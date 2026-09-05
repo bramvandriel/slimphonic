@@ -1,5 +1,8 @@
 /target
 
+# Never commit credentials
+config/git_token_*
+
 # Third-party/sourced sample audio (settings/config live in config/ instead,
 # and stay tracked) — check each sample's own license before distributing.
 /assets/

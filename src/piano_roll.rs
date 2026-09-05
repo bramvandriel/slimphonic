@@ -552,32 +552,35 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                                 n.length_beats = snap(orig_length_beats + delta_beats, *grid_division).max(min_len);
                             }
                         }
-                        // Whichever dimension the pointer has moved *more*
-                        // in wins, re-decided every frame (not locked
-                        // once) — so drifting the mouse up mid-drag
-                        // switches to pitch even if the drag started out
-                        // horizontal, and vice versa. The dimension not
-                        // currently winning stays at its original value
-                        // rather than accumulating. Applied identically to
-                        // every note in the set, so a multi-selection
-                        // moves as one rigid block.
+                        // Leans toward a clean horizontal (time) or
+                        // vertical (pitch) move — re-decided every frame,
+                        // not locked once, so drifting the mouse changes
+                        // which axis is favored mid-drag — but only while
+                        // the drag stays *close* to one of those two
+                        // directions. Stray far enough off either axis
+                        // (past AXIS_LOCK_RATIO) and the lock releases
+                        // entirely: both dimensions move together, freely,
+                        // rather than forcing a diagonal drag to commit to
+                        // just one. Applied identically to every note in
+                        // the set, so a multi-selection moves as one rigid
+                        // block either way.
                         DragState::Move { notes: move_set } => {
                             if delta.length() > 4.0 {
-                                if delta.x.abs() >= delta.y.abs() {
-                                    let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                                    for (id, orig_start, orig_note) in &move_set {
-                                        if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-                                            n.start_beat = snap((*orig_start + delta_beats).max(0.0), *grid_division);
-                                            n.note = *orig_note;
-                                        }
-                                    }
-                                } else {
-                                    let delta_rows = (delta.y / ROW_H).round() as i32;
-                                    for (id, orig_start, orig_note) in &move_set {
-                                        if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-                                            n.note = (*orig_note as i32 - delta_rows).clamp(LOW_NOTE as i32, HIGH_NOTE as i32) as u8;
-                                            n.start_beat = *orig_start;
-                                        }
+                                let ax = delta.x.abs();
+                                let ay = delta.y.abs();
+                                let larger = ax.max(ay);
+                                let smaller = ax.min(ay);
+                                const AXIS_LOCK_RATIO: f32 = 0.35; // within ~19° of an axis: snap to it
+                                let axis_locked = smaller <= larger * AXIS_LOCK_RATIO;
+                                let move_x = !axis_locked || ax >= ay;
+                                let move_y = !axis_locked || ay > ax;
+
+                                let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
+                                let delta_rows = (delta.y / ROW_H).round() as i32;
+                                for (id, orig_start, orig_note) in &move_set {
+                                    if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
+                                        n.start_beat = if move_x { snap((*orig_start + delta_beats).max(0.0), *grid_division) } else { *orig_start };
+                                        n.note = if move_y { (*orig_note as i32 - delta_rows).clamp(LOW_NOTE as i32, HIGH_NOTE as i32) as u8 } else { *orig_note };
                                     }
                                 }
                             }
