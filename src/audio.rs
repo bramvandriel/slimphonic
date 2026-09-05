@@ -708,41 +708,89 @@ fn mix_callback(
     }
 }
 
-/// Loads a WAV file, downmixes to stereo, and linearly resamples it to
-/// `target_sample_rate` so the audio callback never has to resample (or
-/// allocate) per-frame.
-pub fn load_wav_resampled(path: &Path, target_sample_rate: u32) -> Result<Arc<AudioBuffer>, String> {
-    let mut reader = hound::WavReader::open(path).map_err(|e| e.to_string())?;
-    let spec = reader.spec();
-    let channels = spec.channels as usize;
-    let src_rate = spec.sample_rate;
+/// Decodes any audio file `symphonia` supports (WAV, AIFF, FLAC, MP3,
+/// AAC, OGG/Vorbis — see the `symphonia` feature list in `Cargo.toml`),
+/// downmixed to interleaved stereo, plus its native sample rate. Split out
+/// of `load_audio_file_resampled` so the format-probing/decoding half (the
+/// part that actually differs per file type) stays separate from the
+/// resampling half (which doesn't care what the source format was).
+fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::errors::Error as SymphoniaError;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
 
-    let samples_f32: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .map(|s| s.unwrap_or(0.0))
-            .collect(),
-        hound::SampleFormat::Int => {
-            let max = (1i64 << (spec.bits_per_sample - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .map(|s| s.unwrap_or(0) as f32 / max)
-                .collect()
-        }
-    };
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
-    let frame_count_src = if channels > 0 { samples_f32.len() / channels } else { 0 };
-    let mut stereo_src = Vec::with_capacity(frame_count_src * 2);
-    for f in 0..frame_count_src {
-        let base = f * channels;
-        let (l, r) = if channels == 1 {
-            (samples_f32[base], samples_f32[base])
-        } else {
-            (samples_f32[base], samples_f32[base + 1])
-        };
-        stereo_src.push(l);
-        stereo_src.push(r);
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
     }
+
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("unrecognized audio format: {e}"))?;
+    let mut format = probed.format;
+
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or("no supported audio track found in this file")?;
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| e.to_string())?;
+
+    let mut stereo_src: Vec<f32> = Vec::new();
+    let mut src_rate: Option<u32> = None;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            // A truncated/corrupt trailing packet or a clean end of
+            // stream both surface as an IO error here — either way,
+            // stop decoding and keep whatever was already gathered
+            // rather than failing the whole load over it.
+            Err(SymphoniaError::IoError(_)) => break,
+            Err(e) => return Err(e.to_string()),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            // A single bad packet mid-stream shouldn't sink an
+            // otherwise-decodable file.
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        let spec = *decoded.spec();
+        src_rate.get_or_insert(spec.rate);
+        let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        sample_buf.copy_interleaved_ref(decoded);
+        let samples = sample_buf.samples();
+        let channels = spec.channels.count().max(1);
+        for frame in samples.chunks(channels) {
+            let (l, r) = if channels == 1 { (frame[0], frame[0]) } else { (frame[0], frame[1]) };
+            stereo_src.push(l);
+            stereo_src.push(r);
+        }
+    }
+
+    let src_rate = src_rate.ok_or("file contained no decodable audio")?;
+    Ok((stereo_src, src_rate))
+}
+
+/// Loads any supported audio file (see `decode_audio_file`), downmixes to
+/// stereo, and linearly resamples it to `target_sample_rate` so the audio
+/// callback never has to resample (or allocate) per-frame.
+pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result<Arc<AudioBuffer>, String> {
+    let (stereo_src, src_rate) = decode_audio_file(path)?;
+    let frame_count_src = stereo_src.len() / 2;
 
     let resampled = if src_rate == target_sample_rate || frame_count_src == 0 {
         stereo_src
@@ -766,6 +814,53 @@ pub fn load_wav_resampled(path: &Path, target_sample_rate: u32) -> Result<Arc<Au
 
     let frames = resampled.len() / 2;
     Ok(Arc::new(AudioBuffer { samples: resampled, frames }))
+}
+
+/// Regression coverage for multi-format audio loading — `test_fixtures/`
+/// holds the same few seconds of a self-generated tone (not a
+/// third-party sample, unlike `assets/samples/`, so it's safe to commit)
+/// re-encoded into every format `decode_audio_file` is supposed to
+/// support, committed alongside the code specifically so this doesn't
+/// depend on `assets/` (gitignored) or anything downloaded at test time.
+#[cfg(test)]
+mod multi_format_decode_tests {
+    use super::*;
+
+    fn fixture(name: &str) -> String {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/test_fixtures/").to_string() + name
+    }
+
+    fn assert_decodes_to_real_audio(name: &str) {
+        let buf = load_audio_file_resampled(Path::new(&fixture(name)), 48000).unwrap_or_else(|e| panic!("{name} failed to decode: {e}"));
+        assert!(buf.frames > 0, "{name}: decoded zero frames");
+        let energy: f32 = buf.samples.iter().map(|s| s.abs()).sum();
+        assert!(energy > 0.0, "{name}: decoded silence");
+    }
+
+    #[test]
+    fn decodes_wav() {
+        assert_decodes_to_real_audio("tone.wav");
+    }
+    #[test]
+    fn decodes_flac() {
+        assert_decodes_to_real_audio("tone.flac");
+    }
+    #[test]
+    fn decodes_mp3() {
+        assert_decodes_to_real_audio("tone.mp3");
+    }
+    #[test]
+    fn decodes_ogg_vorbis() {
+        assert_decodes_to_real_audio("tone.ogg");
+    }
+    #[test]
+    fn decodes_aac_m4a() {
+        assert_decodes_to_real_audio("tone.m4a");
+    }
+    #[test]
+    fn decodes_aiff() {
+        assert_decodes_to_real_audio("tone.aiff");
+    }
 }
 
 /// Regression coverage for the mixer routing "bus" feature — calls

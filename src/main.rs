@@ -630,8 +630,9 @@ impl Channel {
     }
 }
 
-/// Browses the real filesystem for WAV files to load, rooted wherever the
-/// app was launched from.
+/// Browses the real filesystem for audio samples to load (see
+/// `is_supported_audio_file` for which formats), rooted wherever the app
+/// was launched from.
 struct FileBrowser {
     current_dir: PathBuf,
 }
@@ -657,7 +658,7 @@ impl FileBrowser {
                 let path = entry.path();
                 if path.is_dir() {
                     dirs.push(path);
-                } else if path.extension().map(|e| e.eq_ignore_ascii_case("wav")).unwrap_or(false) {
+                } else if is_supported_audio_file(&path) {
                     wavs.push(path);
                 } else if is_supported_plugin_file(&path) {
                     plugins.push(path);
@@ -694,6 +695,17 @@ impl FileBrowser {
         plugins.sort();
         (dirs, plugins)
     }
+}
+
+/// Whether `path`'s extension is an audio format `decode_audio_file`
+/// (via `symphonia`) can load — every extension here has a matching
+/// feature enabled in `Cargo.toml`, so this list and that one must be
+/// kept in sync.
+fn is_supported_audio_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some(ext) if ["wav", "aiff", "aif", "flac", "mp3", "m4a", "aac", "ogg"].iter().any(|s| ext.eq_ignore_ascii_case(s))
+    )
 }
 
 /// Whether `path`'s extension identifies it as a plugin file this DAW
@@ -1123,7 +1135,7 @@ impl MinimalDawApp {
     /// replace the synth you deliberately chose.
     fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let buffer = match audio::load_wav_resampled(path, sample_rate) {
+        let buffer = match audio::load_audio_file_resampled(path, sample_rate) {
             Ok(b) => b,
             Err(e) => {
                 self.status_message = Some(format!("Failed to load {}: {e}", path.display()));
@@ -1182,7 +1194,7 @@ impl MinimalDawApp {
                     }
                 }
                 if let Some(path) = sample_path {
-                    if let Ok(buffer) = audio::load_wav_resampled(path, sample_rate) {
+                    if let Ok(buffer) = audio::load_audio_file_resampled(path, sample_rate) {
                         if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<clap_host::ClapInstrument>() {
                             clap_instrument.load_sample(&buffer);
                         }
@@ -3405,12 +3417,13 @@ impl eframe::App for MinimalDawApp {
                         ui.separator();
 
                         // Generic: every file in the current directory is
-                        // listed, not just WAVs — recognized types (WAV
-                        // samples, LADSPA/CLAP plugins) are draggable and
-                        // clickable, landing wherever that type actually
-                        // makes sense (a sample onto a channel's sampler,
-                        // a plugin onto a channel or an effect chain);
-                        // anything else is just shown by name.
+                        // listed, not just audio samples — recognized
+                        // types (audio samples, LADSPA/CLAP plugins) are
+                        // draggable and clickable, landing wherever that
+                        // type actually makes sense (a sample onto a
+                        // channel's sampler, a plugin onto a channel or an
+                        // effect chain); anything else is just shown by
+                        // name.
                         let (dirs, wavs, plugins, other) = self.file_browser.entries();
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for dir in &dirs {
