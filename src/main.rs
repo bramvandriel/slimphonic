@@ -2811,6 +2811,37 @@ fn draw_lane(
                 }
             }
         }
+        // A miniature piano-roll silhouette: every note actually playing
+        // in this instance's window (already resolved to absolute song
+        // beats, loop-tiling included, by the same `instance_notes` the
+        // audio engine itself plays back), pitch mapped to *this clip's
+        // own* lowest..highest range rather than the full MIDI range —
+        // so the shape reads as "this melody's contour", not a speck near
+        // the bottom of a 0..127 scale. Skipped on slivers too thin for
+        // it to read as anything but noise.
+        if clip_rect.width() > 10.0 {
+            let notes = instance_notes(inst, midi_library, beats_per_bar as f32);
+            if let (Some(min_note), Some(max_note)) = (notes.iter().map(|n| n.note).min(), notes.iter().map(|n| n.note).max()) {
+                let note_span = (max_note as i32 - min_note as i32).max(1) as f32;
+                let pad = 3.0_f32;
+                let top = clip_rect.top() + pad;
+                let bottom = clip_rect.bottom() - pad;
+                let usable_height = (bottom - top).max(1.0);
+                let note_color = egui::Color32::from_white_alpha(190);
+                for note in &notes {
+                    let nx0 = view.beat_to_x(rect, note.start_beat).max(clip_rect.left());
+                    let nx1 = view.beat_to_x(rect, note.start_beat + note.length_beats).min(clip_rect.right());
+                    if nx1 <= clip_rect.left() || nx0 >= clip_rect.right() {
+                        continue;
+                    }
+                    let t = (note.note as i32 - min_note as i32) as f32 / note_span;
+                    let y = bottom - t * usable_height;
+                    let note_rect = egui::Rect::from_min_max(egui::pos2(nx0, y - 0.8), egui::pos2(nx1.max(nx0 + 1.0), y + 0.8));
+                    painter.rect_filled(note_rect, 0.5, note_color);
+                }
+            }
+        }
+
         if clip_rect.width() > 24.0 {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
