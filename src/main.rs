@@ -688,6 +688,14 @@ struct MinimalDawApp {
     /// selection — mutually exclusive with `selected_channel`, so the
     /// bottom panel knows to show Master's routing instead of a channel's.
     master_selected: bool,
+    /// Sideways "pluck" displacement of the mixer routing rope (see
+    /// `draw_rope`), in points — 0 at rest. Driven directly while the rope
+    /// handle is dragged, then relaxed back to 0 by a damped spring each
+    /// frame it isn't (`rope_pluck_velocity` is that spring's momentum).
+    /// Persists across frames (and across which channel is selected) since
+    /// only one rope is ever shown at a time.
+    rope_pluck_offset: f32,
+    rope_pluck_velocity: f32,
     file_browser: FileBrowser,
     left_tab: LeftTab,
     status_message: Option<String>,
@@ -804,6 +812,8 @@ impl MinimalDawApp {
             next_midi_instance_id: 0,
             selected_channel: None,
             master_selected: false,
+            rope_pluck_offset: 0.0,
+            rope_pluck_velocity: 0.0,
             file_browser: FileBrowser::new(),
             status_message: None,
             left_tab: LeftTab::Files,
@@ -2818,6 +2828,71 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
     response
 }
 
+/// A mixer strip's routing connector: a small white dot, always visible,
+/// sized to match the "tension" sub-knobs (`KNOB_SIZE * 0.5`). Doesn't
+/// carry any routing logic itself — `draw_panel` reads back its `rect`
+/// center to know where a rope should terminate at this strip.
+fn routing_dot_ui(ui: &mut egui::Ui, id: egui::Id) -> egui::Response {
+    let size = KNOB_SIZE * 0.5;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let response = ui.interact(rect, id, egui::Sense::hover());
+    let painter = ui.painter();
+    let fill = if response.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(230) };
+    painter.circle_filled(rect.center(), size * 0.5, fill);
+    painter.circle_stroke(rect.center(), size * 0.5, egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(120)));
+    response
+}
+
+/// Draws a sagging "rope" between two routing dots on an unclipped
+/// foreground layer (so it can cross the mixer's ScrollArea boundary and
+/// bulge past the panel's own edge), and returns the screen position of
+/// its belly (the point a click-and-drag "pluck" handle should sit at).
+///
+/// The sag is stylized rather than physical: instead of hanging straight
+/// down under gravity, it bulges sideways — `sag_x` positive pulls the
+/// belly to the right, matching the "gravity pulls it to the right" brief
+/// literally rather than simulating real gravity. `pluck_offset` (an
+/// extra, animated sideways displacement driven by `MinimalDawApp`'s
+/// spring state) adds on top of that static sag so grabbing the rope
+/// visibly deforms it.
+fn draw_rope(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: egui::Color32, pluck_offset: f32) -> egui::Pos2 {
+    let span = to.y - from.y;
+    let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
+    let belly_x = (from.x + to.x) * 0.5 + static_sag + pluck_offset;
+    let belly_y = (from.y + to.y) * 0.5;
+    let belly = egui::pos2(belly_x, belly_y);
+
+    // Cubic Bezier control points pull the curve toward the belly near
+    // its middle while staying anchored (no sideways pull) at the ends,
+    // so the rope reads as slack in the middle, taut at the dots.
+    let c1 = egui::pos2(from.x + (belly.x - from.x) * 0.6, from.y + span * 0.33);
+    let c2 = egui::pos2(to.x + (belly.x - to.x) * 0.6, from.y + span * 0.67);
+
+    const SEGMENTS: usize = 28;
+    let mut points = Vec::with_capacity(SEGMENTS + 1);
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let mt = 1.0 - t;
+        let p = from.to_vec2() * (mt * mt * mt)
+            + c1.to_vec2() * (3.0 * mt * mt * t)
+            + c2.to_vec2() * (3.0 * mt * t * t)
+            + to.to_vec2() * (t * t * t);
+        // A tiny deterministic wobble (fixed per segment index, not
+        // per-frame random) so the line reads as a hand-drawn rope
+        // rather than a perfectly smooth curve, without flickering.
+        let wobble = ((i as f32 * 2.7).sin()) * 0.8;
+        points.push(egui::pos2(p.x + wobble, p.y));
+    }
+    painter.add(egui::Shape::line(points, egui::Stroke::new(2.5_f32, color)));
+
+    // Re-draw small caps on top of the rope's own ends so it reads as
+    // plugged into the dots rather than drawn over them.
+    painter.circle_filled(from, KNOB_SIZE * 0.25, egui::Color32::WHITE);
+    painter.circle_filled(to, KNOB_SIZE * 0.25, egui::Color32::WHITE);
+
+    belly
+}
+
 impl eframe::App for MinimalDawApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(audio) = &self.audio {
@@ -3397,6 +3472,15 @@ impl eframe::App for MinimalDawApp {
                 }
             });
 
+        // Filled in while drawing the mixer below: the selected channel's
+        // (or Master's, but Master is never itself the rope's source)
+        // routing dot position/color, and Master's dot position — the
+        // rope-drawing pass right after the panel needs both, in screen
+        // space, and can't be done from inside the panel closure since it
+        // has to paint on an unclipped layer that extends past the panel.
+        let mut source_dot: Option<(egui::Pos2, egui::Color32)> = None;
+        let mut master_dot: Option<egui::Pos2> = None;
+
         egui::SidePanel::right("mixer")
             .resizable(false)
             .exact_width(140.0)
@@ -3431,6 +3515,12 @@ impl eframe::App for MinimalDawApp {
                             row_frame(ui, ROW_HEIGHT, |ui| {
                                 knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut channel.pan, 0.0, 100.0, KNOB_SIZE);
                                 knob_ui(ui, egui::Id::new(("mixer_vol", i)), &mut channel.output_volume, 0.0, 100.0, KNOB_SIZE);
+                                let dot_response = routing_dot_ui(ui, egui::Id::new(("mixer_dot", i)));
+                                if self.selected_channel == Some(i) && !self.master_selected {
+                                    let color = channel_highlight_color(channel, &self.midi_library)
+                                        .unwrap_or(theme::palette().waveform_selected);
+                                    source_dot = Some((dot_response.rect.center(), color));
+                                }
                             });
                             ui.separator();
                         }
@@ -3454,6 +3544,11 @@ impl eframe::App for MinimalDawApp {
                                 ui.label("Vol");
                                 knob_ui(ui, egui::Id::new("master_vol"), &mut self.master_volume, 0.0, 100.0, KNOB_SIZE);
                             });
+                            ui.vertical(|ui| {
+                                ui.add_space(18.0);
+                                let dot_response = routing_dot_ui(ui, egui::Id::new("master_dot"));
+                                master_dot = Some(dot_response.rect.center());
+                            });
                         });
                     })
                     .response;
@@ -3462,6 +3557,54 @@ impl eframe::App for MinimalDawApp {
                     self.selected_channel = None;
                 }
             });
+
+        // Routing ropes: only ever shown while a real channel (not Master)
+        // is selected, per the brief — everything stays hidden otherwise.
+        // Drawn on an unclipped foreground layer since the rope has to
+        // cross the mixer ScrollArea's clip boundary and can bulge past
+        // the panel's own right edge.
+        if let (Some((from, color)), Some(to)) = (source_dot, master_dot) {
+            let rope_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("mixer_ropes")));
+            let belly = draw_rope(&rope_painter, from, to, color, self.rope_pluck_offset);
+
+            // An invisible drag handle at the rope's belly so it can be
+            // "plucked" — dragging it live-deforms the sag sideways;
+            // letting go hands off to the spring relaxation below.
+            let handle_size = 22.0;
+            let handle_rect = egui::Rect::from_center_size(belly, egui::vec2(handle_size, handle_size));
+            let pluck_id = egui::Id::new("rope_pluck_handle");
+            egui::Area::new(pluck_id)
+                .fixed_pos(handle_rect.min)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    let (_, resp) = ui.allocate_exact_size(handle_rect.size(), egui::Sense::click_and_drag());
+                    if resp.dragged() {
+                        self.rope_pluck_offset = (self.rope_pluck_offset + resp.drag_delta().x).clamp(-70.0, 90.0);
+                        self.rope_pluck_velocity = 0.0;
+                        ctx.request_repaint();
+                    } else if self.rope_pluck_offset.abs() > 0.02 || self.rope_pluck_velocity.abs() > 0.02 {
+                        // Damped spring relaxing the pluck back to rest —
+                        // stiff enough to feel taut, underdamped enough to
+                        // overshoot once or twice like a plucked string.
+                        let dt = ui.input(|i| i.stable_dt).min(0.05);
+                        let stiffness = 140.0;
+                        let damping = 7.0;
+                        let accel = -stiffness * self.rope_pluck_offset - damping * self.rope_pluck_velocity;
+                        self.rope_pluck_velocity += accel * dt;
+                        self.rope_pluck_offset += self.rope_pluck_velocity * dt;
+                        ctx.request_repaint();
+                    } else {
+                        self.rope_pluck_offset = 0.0;
+                        self.rope_pluck_velocity = 0.0;
+                    }
+                });
+        } else if self.rope_pluck_offset != 0.0 || self.rope_pluck_velocity != 0.0 {
+            // No rope showing (nothing selected, or Master is) — snap the
+            // spring state back to rest so it doesn't jump when a channel
+            // is selected again later.
+            self.rope_pluck_offset = 0.0;
+            self.rope_pluck_velocity = 0.0;
+        }
 
         // Which chain the bottom panel shows this frame — Master's or the
         // selected channel's own — captured before the panel closure so
