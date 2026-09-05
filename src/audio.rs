@@ -67,27 +67,32 @@ pub struct TrackHandle {
     /// those callers, including the audio thread itself, can update it.
     active_notes: [AtomicBool; 128],
     /// This channel's insert-effect chain, run on its own rendered signal
-    /// (post-instrument, post-gain) before it's summed into the master
-    /// bus — see `effects::EffectChain`.
+    /// combined with anything routed in (see `received_input`), before
+    /// it's forwarded onward — see `effects::EffectChain`.
     pub effects: EffectChain,
-    /// Where this track's signal goes: `None` means straight to master
-    /// (the default, and the only option before mixer routing existed);
-    /// `Some` names another track to sum into instead — see the mixer
-    /// routing "rope" in the GUI. Read fresh each callback via `try_lock`,
-    /// same pattern as every other cross-thread field here.
-    route_target: Mutex<Option<Arc<TrackHandle>>>,
-    /// Whether this track is a deliberately instrument-less bus/group —
-    /// if so, `mix_callback` skips rendering it directly and instead
-    /// forwards whatever accumulated into `bus_input` this callback,
-    /// through its own effects chain, to its own `route_target`.
-    is_bus: AtomicBool,
-    /// Accumulator for every other track whose `route_target` names this
-    /// one — cleared at the start of each callback, summed into during
-    /// pass one, consumed during pass two. Only ever touched by the audio
-    /// thread itself, but a `Mutex` (not a plain `Vec` behind a raw
-    /// pointer) so `TrackHandle` stays `Send + Sync` the same way every
-    /// other per-track buffer here does.
-    bus_input: Mutex<Vec<f32>>,
+    /// Every other track this one's processed signal fans out to, in
+    /// addition to (or instead of) master — see `routes_to_master`. Any
+    /// track can be a destination now (not just a designated "bus"), so
+    /// this doubles as the audio engine's routing graph: `mix_callback`
+    /// topologically orders every callback so a track is only rendered
+    /// once everything routed into it has already arrived. Read fresh
+    /// each callback via `try_lock`, same pattern as every other
+    /// cross-thread field here.
+    route_targets: Mutex<Vec<Arc<TrackHandle>>>,
+    /// Whether this track's processed signal also goes straight to
+    /// master, independent of (and possibly in addition to)
+    /// `route_targets` — a track can do both at once (1-to-N fan-out).
+    routes_to_master: AtomicBool,
+    /// Accumulator for every other track that names this one in its
+    /// `route_targets` — cleared at the start of each callback, summed
+    /// into as each upstream track is processed in topological order,
+    /// folded into this track's own signal (scaled by `input_gain`, the
+    /// same knob a mixer "bus" strip's connector shows) right before its
+    /// own effects chain runs. Only ever touched by the audio thread
+    /// itself, but a `Mutex` (not a plain `Vec` behind a raw pointer) so
+    /// `TrackHandle` stays `Send + Sync` the same way every other
+    /// per-track buffer here does.
+    received_input: Mutex<Vec<f32>>,
 }
 
 impl TrackHandle {
@@ -101,9 +106,9 @@ impl TrackHandle {
             instrument: Mutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             effects: EffectChain::new(),
-            route_target: Mutex::new(None),
-            is_bus: AtomicBool::new(false),
-            bus_input: Mutex::new(Vec::new()),
+            route_targets: Mutex::new(Vec::new()),
+            routes_to_master: AtomicBool::new(true),
+            received_input: Mutex::new(Vec::new()),
         })
     }
 
@@ -134,15 +139,14 @@ impl TrackHandle {
         self.muted.store(m, Ordering::Relaxed);
     }
 
-    /// `None` routes to master (the default); `Some` sums this track's
-    /// output into the named track's `bus_input` instead — see the
-    /// `route_target` field doc comment.
-    pub fn set_route_target(&self, target: Option<Arc<TrackHandle>>) {
-        *self.route_target.lock().unwrap() = target;
+    /// Replaces the full set of other tracks this one fans out to — see
+    /// the `route_targets` field doc comment.
+    pub fn set_route_targets(&self, targets: Vec<Arc<TrackHandle>>) {
+        *self.route_targets.lock().unwrap() = targets;
     }
 
-    pub fn set_is_bus(&self, is_bus: bool) {
-        self.is_bus.store(is_bus, Ordering::Relaxed);
+    pub fn set_routes_to_master(&self, v: bool) {
+        self.routes_to_master.store(v, Ordering::Relaxed);
     }
 
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
@@ -534,48 +538,94 @@ fn mix_callback(
     }
 
     if let Ok(tracks) = tracks.try_lock() {
-        // Pass zero: clear every bus's accumulator before anything sums
-        // into it this callback — several source tracks can share one
-        // bus target, so this has to happen before any of them render.
+        let n = tracks.len();
+
+        // Every track can now route to every other (1-to-N fan-out, any
+        // channel to any channel — including for sidechaining), so this
+        // is a real dependency graph: a track has to be fully rendered
+        // (its own instrument, PLUS anything routed into it) before it
+        // can hand its signal to whatever it feeds in turn. Snapshot the
+        // graph once per callback as plain indices into `tracks` (small
+        // and short-lived; a few tiny Vec allocations here are fine at
+        // hobby-project channel counts, unlike anything in the per-frame
+        // sample loop below).
+        let mut out_edges: Vec<Vec<usize>> = Vec::with_capacity(n);
+        let mut direct_to_master: Vec<bool> = Vec::with_capacity(n);
         for track in tracks.iter() {
-            if track.is_bus.load(Ordering::Relaxed) {
-                if let Ok(mut bus_input) = track.bus_input.try_lock() {
-                    if bus_input.len() != output.len() {
-                        bus_input.resize(output.len(), 0.0);
-                    } else {
-                        bus_input.fill(0.0);
+            let mut edges = Vec::new();
+            if let Ok(targets) = track.route_targets.try_lock() {
+                for target in targets.iter() {
+                    if let Some(j) = tracks.iter().position(|c| Arc::ptr_eq(c, target)) {
+                        edges.push(j);
                     }
+                }
+            }
+            out_edges.push(edges);
+            direct_to_master.push(track.routes_to_master.load(Ordering::Relaxed));
+        }
+
+        // Kahn's algorithm: a track is only processed once every track
+        // that feeds it already has been. Anything left over once the
+        // queue empties is part of a routing cycle (or downstream of
+        // one) — correct audio for a cyclic graph isn't well-defined
+        // anyway, so those are just processed last, in whatever order
+        // remains, rather than risking a hang over it.
+        let mut in_degree = vec![0u32; n];
+        for edges in &out_edges {
+            for &j in edges {
+                in_degree[j] += 1;
+            }
+        }
+        let mut queue: std::collections::VecDeque<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
+        let mut processed = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        while let Some(i) = queue.pop_front() {
+            if processed[i] {
+                continue;
+            }
+            processed[i] = true;
+            order.push(i);
+            for &j in &out_edges[i] {
+                in_degree[j] = in_degree[j].saturating_sub(1);
+                if in_degree[j] == 0 && !processed[j] {
+                    queue.push_back(j);
+                }
+            }
+        }
+        for i in 0..n {
+            if !processed[i] {
+                order.push(i);
+            }
+        }
+
+        // Pass zero: clear every track's incoming-routing accumulator
+        // before anything sums into it this callback — several tracks
+        // can target the same one.
+        for track in tracks.iter() {
+            if let Ok(mut received) = track.received_input.try_lock() {
+                if received.len() != output.len() {
+                    received.resize(output.len(), 0.0);
+                } else {
+                    received.fill(0.0);
                 }
             }
         }
 
-        // Pass one: render every non-bus track's own instrument and
-        // effects, then sum it either straight into master (the default,
-        // and the only path that existed before mixer routing) or into
-        // its route target's `bus_input` instead. A bus itself renders
-        // nothing of its own here — it's entirely skipped, and picked up
-        // in pass two below once every source that feeds it has run.
-        for track in tracks.iter() {
-            if track.muted.load(Ordering::Relaxed) || track.is_bus.load(Ordering::Relaxed) {
+        for &i in &order {
+            let track = &tracks[i];
+            if track.muted.load(Ordering::Relaxed) {
                 continue;
             }
             let in_gain = load_f32(&track.input_gain_bits) / 100.0;
-            let out_gain = load_f32(&track.output_gain_bits) / 100.0;
-            let pan = (load_f32(&track.pan_bits) / 100.0).clamp(0.0, 1.0);
-            let routed_to_bus = track.route_target.try_lock().ok().and_then(|t| t.clone());
-            // Master's own volume is a separate, final stage (applied
-            // once, in pass two or below) — a track routed to a bus
-            // shouldn't have it baked in twice by the time that bus's own
-            // signal reaches master too.
-            let gain = if routed_to_bus.is_some() { in_gain * out_gain } else { in_gain * out_gain * master };
-            let gain_l = gain * (1.0 - pan).sqrt();
-            let gain_r = gain * pan.sqrt();
 
             track_scratch.fill(0.0);
 
             // Instruments render live regardless of transport state, so a
             // MIDI keyboard (or the test-note button) can be monitored
-            // while the project is stopped, same as any real DAW.
+            // while the project is stopped, same as any real DAW. Gain
+            // here is just `in_gain` (mono-equivalent, no pan split yet)
+            // — pan and the output fader apply once, uniformly, further
+            // down, after anything routed in has been folded in too.
             if let Ok(mut instrument) = track.instrument.try_lock() {
                 if let Some(instrument) = instrument.as_mut() {
                     // Piano-roll playback: trigger any note whose start or
@@ -600,66 +650,60 @@ fn mix_callback(
                             }
                         }
                     }
-                    instrument.render(track_scratch, out_channels, sample_rate, gain_l, gain_r);
+                    instrument.render(track_scratch, out_channels, sample_rate, in_gain, in_gain);
                 }
             }
 
-            // Insert effects run on this track's own signal — post-gain,
-            // pre-mix — before it's summed into master or its bus.
+            // Fold in whatever's routed into this track from
+            // already-processed upstream tracks (guaranteed by the
+            // topological order above), trimmed by the same input-gain
+            // knob the mixer's connector shows as a receiving strip's
+            // "input volume" — one knob governs everything arriving on
+            // this strip, its own instrument included, same as a real
+            // channel strip's trim.
+            if let Ok(received) = track.received_input.try_lock() {
+                if received.len() == track_scratch.len() {
+                    for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
+                        *d += *s * in_gain;
+                    }
+                }
+            }
+
+            // Insert effects run on the combined signal — post-gain,
+            // pre-mix — before it's forwarded onward.
             track.effects.process(track_scratch, out_channels, sample_rate);
 
-            match routed_to_bus {
-                Some(bus) => {
-                    if let Ok(mut bus_input) = bus.bus_input.try_lock() {
-                        if bus_input.len() == track_scratch.len() {
-                            for (b, s) in bus_input.iter_mut().zip(track_scratch.iter()) {
-                                *b += *s;
-                            }
-                        }
-                    }
-                }
-                None => {
-                    for (o, s) in output.iter_mut().zip(track_scratch.iter()) {
-                        *o += *s;
-                    }
-                }
-            }
-        }
-
-        // Pass two: forward every bus's accumulated input onward — its
-        // own connector-dot input-gain trim first, then its own effects
-        // chain (on the summed signal, not any one source alone), then
-        // its own pan/output fader and master — the same final stage
-        // every other track already went through above, just sourced
-        // from `bus_input` instead of an instrument.
-        for track in tracks.iter() {
-            if !track.is_bus.load(Ordering::Relaxed) || track.muted.load(Ordering::Relaxed) {
-                continue;
-            }
-            let Ok(mut bus_input) = track.bus_input.try_lock() else { continue };
-            if bus_input.len() != output.len() {
-                continue;
-            }
-            let in_gain = load_f32(&track.input_gain_bits) / 100.0;
-            for s in bus_input.iter_mut() {
-                *s *= in_gain;
-            }
-            track.effects.process(&mut bus_input, out_channels, sample_rate);
-
+            // This track's own fader/pan — applied once, uniformly, to
+            // everything on the strip, same as a bus's fader on a real
+            // mixing desk controls its whole summed signal at once.
             let out_gain = load_f32(&track.output_gain_bits) / 100.0;
             let pan = (load_f32(&track.pan_bits) / 100.0).clamp(0.0, 1.0);
-            let gain = out_gain * master;
             if out_channels >= 2 {
-                let gain_l = gain * (1.0 - pan).sqrt();
-                let gain_r = gain * pan.sqrt();
+                let gain_l = out_gain * (1.0 - pan).sqrt();
+                let gain_r = out_gain * pan.sqrt();
                 for frame in 0..frame_count {
                     let base = frame * out_channels;
-                    output[base] += bus_input[base] * gain_l;
-                    output[base + 1] += bus_input[base + 1] * gain_r;
+                    track_scratch[base] *= gain_l;
+                    track_scratch[base + 1] *= gain_r;
                 }
             } else {
-                for (o, s) in output.iter_mut().zip(bus_input.iter()) {
-                    *o += *s * gain;
+                for s in track_scratch.iter_mut() {
+                    *s *= out_gain;
+                }
+            }
+
+            if direct_to_master[i] {
+                for (o, s) in output.iter_mut().zip(track_scratch.iter()) {
+                    *o += *s * master;
+                }
+            }
+            for &j in &out_edges[i] {
+                if let Ok(mut received) = tracks[j].received_input.try_lock() {
+                    if received.len() == track_scratch.len() {
+                        for (d, s) in received.iter_mut().zip(track_scratch.iter()) {
+                            *d += *s;
+                        }
+                    }
                 }
             }
         }
@@ -960,16 +1004,51 @@ mod bus_routing_tests {
         source.set_pan(50.0);
 
         let bus = TrackHandle::new();
-        bus.set_is_bus(true);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
 
-        source.set_route_target(Some(bus.clone()));
+        source.set_route_targets(vec![bus.clone()]);
+        source.set_routes_to_master(false);
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
         assert!(energy(&output) > 0.0, "expected the source track's signal to reach master via the bus, got silence");
+    }
+
+    #[test]
+    fn a_track_can_fan_out_to_master_and_a_bus_at_once() {
+        // The 1-to-N case: a channel routed to both master directly *and*
+        // a bus simultaneously (e.g. a normal send plus a sidechain-input
+        // bus) should reach both, not just whichever was set last.
+        let source = TrackHandle::new();
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_input_gain(100.0);
+        source.set_output_gain(100.0);
+        source.set_pan(50.0);
+
+        let bus = TrackHandle::new();
+        bus.set_input_gain(100.0);
+        bus.set_output_gain(100.0);
+        bus.set_pan(50.0);
+        // The bus's own effect on `output` only shows up through this
+        // route -- give it a distinctive output gain so a test can tell
+        // whether its contribution actually landed, not just the
+        // source's own direct-to-master path.
+        bus.set_output_gain(37.0);
+
+        source.set_route_targets(vec![bus.clone()]);
+        source.set_routes_to_master(true);
+
+        let reference = TrackHandle::new();
+        reference.set_instrument(Some(Box::new(ConstantInstrument)));
+        reference.set_input_gain(100.0);
+        reference.set_output_gain(100.0);
+        reference.set_pan(50.0);
+        let direct_only = energy(&MixHarness::new(vec![reference]).render_block());
+
+        let combined = energy(&MixHarness::new(vec![source, bus]).render_block());
+        assert!(combined > direct_only, "expected the bus's contribution to add on top of the direct-to-master path, got {combined} (direct alone was {direct_only})");
     }
 
     #[test]
@@ -996,13 +1075,13 @@ mod bus_routing_tests {
         source.set_pan(50.0);
 
         let bus = TrackHandle::new();
-        bus.set_is_bus(true);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
         bus.set_muted(true);
 
-        source.set_route_target(Some(bus.clone()));
+        source.set_route_targets(vec![bus.clone()]);
+        source.set_routes_to_master(false);
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
@@ -1022,12 +1101,12 @@ mod bus_routing_tests {
         source.set_pan(50.0);
 
         let bus = TrackHandle::new();
-        bus.set_is_bus(true);
         bus.set_input_gain(0.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
 
-        source.set_route_target(Some(bus.clone()));
+        source.set_route_targets(vec![bus.clone()]);
+        source.set_routes_to_master(false);
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
