@@ -326,12 +326,18 @@ impl AnyPluginInfo {
 /// plugin from the left panel (the first two droppable onto a channel row
 /// or the add-channel slot, the plugin onto a channel's or Master's
 /// effect chain); an existing MIDI instance being repositioned/moved
-/// between channels (dragged directly off a channel's own lane); or a
+/// between channels (dragged directly off a channel's own lane); a
 /// library MIDI clip being placed as a brand-new instance (dragged from
-/// the MIDI tab).
+/// the MIDI tab); or a mixer routing connection being drawn from a
+/// channel's own connector dot to another strip's.
 #[derive(Clone)]
 enum DragPayload {
     Wav(PathBuf),
+    /// Dragged from a (non-bus) channel's own connector dot — dropping it
+    /// on Master's dot or a bus channel's dot points that source
+    /// channel's `route_target` there. Carries the source channel's
+    /// stable `id`, not its index, since the drag can outlive a reorder.
+    RouteConnection { source_channel_id: u64 },
     Instrument(InstrumentKind),
     MidiInstance { source_channel_idx: usize, instance_id: u64 },
     MidiFromLibrary(u64),
@@ -348,17 +354,21 @@ const BUNDLED_SAMPLER_ID: &str = "com.minimaldaw.sampler";
 const BUNDLED_SYNTH_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/minimal_daw_synth/synth.clap");
 const BUNDLED_SYNTH_ID: &str = "com.minimaldaw.additive_synth";
 
-/// The two "Basic" instruments quick-added from the Instruments tab —
-/// both real bundled CLAP plugins (see `plugins/minimal_daw_sampler` and
-/// `plugins/minimal_daw_synth`), not special-cased Rust modules. This
-/// enum only exists to give the tab's two one-click entries a name and a
-/// path to load; once loaded, a channel's slot doesn't remember which of
-/// these it came from; it's just `InstrumentSlot::Clap` like any other
-/// loaded plugin.
+/// The "Basic" entries quick-added from the Instruments tab. `Sampler`
+/// and `AdditiveSynth` are real bundled CLAP plugins (see
+/// `plugins/minimal_daw_sampler` and `plugins/minimal_daw_synth`), not
+/// special-cased Rust modules — once loaded, a channel's slot doesn't
+/// remember which of these it came from, it's just `InstrumentSlot::Clap`
+/// like any other loaded plugin. `Bus` is different: it never loads a
+/// plugin at all, just marks the channel as deliberately instrument-less
+/// (see `Channel::is_bus`) — `bundled_path_and_id` is meaningless for it,
+/// and every caller must check for it first, same as they'd check for any
+/// other kind that needs different handling.
 #[derive(Clone, Copy, PartialEq)]
 enum InstrumentKind {
     Sampler,
     AdditiveSynth,
+    Bus,
 }
 
 impl InstrumentKind {
@@ -366,12 +376,24 @@ impl InstrumentKind {
         match self {
             InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
             InstrumentKind::AdditiveSynth => (BUNDLED_SYNTH_PATH, BUNDLED_SYNTH_ID),
+            InstrumentKind::Bus => unreachable!("Bus has no bundled plugin -- callers must special-case it before calling this"),
         }
     }
     fn label(self) -> &'static str {
         match self {
             InstrumentKind::Sampler => "Sampler",
             InstrumentKind::AdditiveSynth => "Additive Synth",
+            InstrumentKind::Bus => "Bus (no instrument)",
+        }
+    }
+    /// A channel actually named after this kind uses this instead of the
+    /// picker's more descriptive `label()` — "Bus (no instrument)" reads
+    /// fine as a menu entry but is a poor, truncation-prone channel name
+    /// next to Sampler/Additive Synth's own short ones.
+    fn channel_name(self) -> &'static str {
+        match self {
+            InstrumentKind::Bus => "Bus",
+            other => other.label(),
         }
     }
 }
@@ -477,6 +499,8 @@ struct ChannelSnap {
     output_volume: f32,
     pan: f32,
     muted: bool,
+    is_bus: bool,
+    route_target: RouteTarget,
     slot: SlotSnap,
     midi_instances: Vec<MidiClipInstance>,
 }
@@ -520,6 +544,22 @@ fn instrument_picker_ui(ui: &mut egui::Ui, mut on_pick: impl FnMut(InstrumentKin
         on_pick(InstrumentKind::AdditiveSynth);
         ui.close_menu();
     }
+    if ui.button(InstrumentKind::Bus.label()).clicked() {
+        on_pick(InstrumentKind::Bus);
+        ui.close_menu();
+    }
+}
+
+/// Where a channel's mixer output goes — visualized as the "rope" from its
+/// connector dot. `Master` (the default, and the only option that existed
+/// before mixer routing) needs no id to find; `Channel` names another
+/// channel's stable `id` so it survives that channel being reordered.
+/// Resolved to the actual `Arc<TrackHandle>` the audio engine sums into
+/// once a frame — see the `route_target` sync in `MinimalDawApp::update`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RouteTarget {
+    Master,
+    Channel(u64),
 }
 
 struct Channel {
@@ -530,7 +570,10 @@ struct Channel {
     id: u64,
     name: String,
     /// Channel-row knob: input gain going into the channel. Independent of
-    /// `output_volume` — the two are separate stages, not mirrored.
+    /// `output_volume` — the two are separate stages, not mirrored. Also
+    /// doubles as the mixer routing dot's input-gain knob when this channel
+    /// is a bus with at least one incoming connection — see
+    /// `mixer_receives_a_connection`.
     input_volume: f32, // 0.0 ..= 100.0
     /// Mixer-row knob: output gain to the master bus.
     output_volume: f32, // 0.0 ..= 100.0
@@ -541,6 +584,16 @@ struct Channel {
     /// (if any) the live instrument.
     track: Arc<audio::TrackHandle>,
     slot: InstrumentSlot,
+    /// Deliberately empty — a group/bus channel added via the Insts tab's
+    /// "Bus (no instrument)" entry rather than a channel nobody's gotten
+    /// around to configuring yet. Purely a display distinction (its header
+    /// shows "Bus" instead of the usual instrument picker) until something
+    /// routes into it, at which point it also gets to run an effects chain
+    /// on the summed signal before forwarding to its own route target.
+    /// Cleared the moment a real instrument gets loaded into the slot.
+    is_bus: bool,
+    /// Where this channel's mixer output goes — see `RouteTarget`.
+    route_target: RouteTarget,
     /// Whether this channel's instrument editor window is currently open.
     /// Every instrument opens in its own native window (in preparation for
     /// CLAP/VST3 plugin editors later, which *must* — they render outside
@@ -568,6 +621,8 @@ impl Channel {
             muted: false,
             track,
             slot: InstrumentSlot::Empty,
+            is_bus: false,
+            route_target: RouteTarget::Master,
             show_editor: false,
             test_note_held: false,
             midi_instances: Vec::new(),
@@ -699,6 +754,12 @@ struct MinimalDawApp {
     snap_enabled: bool,
     master_volume: f32,
     master_pan: f32,
+    /// The mixer routing dot's knob on the Master strip — a separate gain
+    /// stage from `master_volume`'s own "Vol" fader, applied earlier (see
+    /// `audio::AudioEngine::set_master_input_gain`). 0 marks Master as a
+    /// sidechain input conceptually; there's no sidechain-aware effect
+    /// yet, so today that's literal silence, not ducking.
+    master_input_gain: f32,
     playing: bool,
     recording: bool,
     playhead_beats: f32,
@@ -830,6 +891,7 @@ impl MinimalDawApp {
             snap_enabled: true,
             master_volume: 80.0,
             master_pan: 50.0,
+            master_input_gain: 100.0,
             playing: false,
             recording: false,
             playhead_beats: 0.0,
@@ -1136,6 +1198,12 @@ impl MinimalDawApp {
                 if let Some(channel) = self.channels.get_mut(idx) {
                     channel.track.set_instrument(Some(instrument));
                     channel.slot = InstrumentSlot::Clap(handle);
+                    // Loading a real instrument here means this channel
+                    // is no longer deliberately empty, wherever the call
+                    // came from (add, "Change Instrument", a WAV/plugin
+                    // drop) — same rule uniformly instead of every
+                    // caller having to remember to clear it themselves.
+                    channel.is_bus = false;
                 }
             }
             Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
@@ -1246,10 +1314,16 @@ impl MinimalDawApp {
     /// This is the only way channels come into being from the UI.
     fn add_channel(&mut self, kind: InstrumentKind) -> usize {
         self.push_app_undo();
-        let name = self.unique_instrument_name(kind.label());
+        let name = self.unique_instrument_name(kind.channel_name());
         let idx = self.add_channel_with_name(name);
-        let (path, id) = kind.bundled_path_and_id();
-        self.load_clap_instrument_onto_channel(idx, Path::new(path), id, kind.label(), &[], &None);
+        if kind == InstrumentKind::Bus {
+            if let Some(channel) = self.channels.get_mut(idx) {
+                channel.is_bus = true;
+            }
+        } else {
+            let (path, id) = kind.bundled_path_and_id();
+            self.load_clap_instrument_onto_channel(idx, Path::new(path), id, kind.label(), &[], &None);
+        }
         self.select_channel(idx);
         idx
     }
@@ -1275,7 +1349,19 @@ impl MinimalDawApp {
     /// module) — used by the right-click "Change Instrument" menu.
     fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
         self.push_app_undo();
-        let name = self.unique_instrument_name(kind.label());
+        let name = self.unique_instrument_name(kind.channel_name());
+        if kind == InstrumentKind::Bus {
+            // A bus explicitly holds no generator — clear whatever
+            // instrument was there rather than leaving it running
+            // silently underneath the new "Bus" label.
+            if let Some(channel) = self.channels.get_mut(idx) {
+                channel.track.set_instrument(None);
+                channel.slot = InstrumentSlot::Empty;
+                channel.is_bus = true;
+                channel.name = name;
+            }
+            return;
+        }
         let (path, id) = kind.bundled_path_and_id();
         self.load_clap_instrument_onto_channel(idx, Path::new(path), id, kind.label(), &[], &None);
         if let Some(channel) = self.channels.get_mut(idx) {
@@ -1321,6 +1407,8 @@ impl MinimalDawApp {
                     output_volume: c.output_volume,
                     pan: c.pan,
                     muted: c.muted,
+                    is_bus: c.is_bus,
+                    route_target: c.route_target,
                     slot: match &c.slot {
                         InstrumentSlot::Empty => SlotSnap::Empty,
                         InstrumentSlot::Clap(handle) => SlotSnap::Clap {
@@ -1375,6 +1463,8 @@ impl MinimalDawApp {
             channel.output_volume = cs.output_volume;
             channel.pan = cs.pan;
             channel.muted = cs.muted;
+            channel.is_bus = cs.is_bus;
+            channel.route_target = cs.route_target;
             channel.midi_instances = cs.midi_instances;
             self.channels.push(channel);
             let idx = self.channels.len() - 1;
@@ -1429,6 +1519,15 @@ impl MinimalDawApp {
         let channel = self.channels.remove(idx);
         if let Some(audio) = &self.audio {
             audio.remove_track(&channel.track);
+        }
+        // Anything routed into the deleted channel falls back to Master
+        // rather than pointing at a bus that no longer exists — the
+        // per-frame sync below would otherwise just never find it and
+        // silently drop that audio instead.
+        for other in &mut self.channels {
+            if other.route_target == RouteTarget::Channel(channel.id) {
+                other.route_target = RouteTarget::Master;
+            }
         }
         match self.selected_channel {
             Some(sel) if sel == idx => self.selected_channel = None,
@@ -2856,14 +2955,17 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
     response
 }
 
-/// A mixer strip's routing connector: a small white dot, always visible,
-/// sized to match the "tension" sub-knobs (`KNOB_SIZE * 0.5`). Doesn't
-/// carry any routing logic itself — `draw_panel` reads back its `rect`
-/// center to know where a rope should terminate at this strip.
+/// A mixer strip's routing connector: a small white dot, sized to match
+/// the "tension" sub-knobs (`KNOB_SIZE * 0.5`), shown for a channel with
+/// no incoming connection (Master's and a connected bus's own dot become
+/// an input-gain knob instead — see the mixer panel). Click-and-drag so a
+/// (non-bus) channel's own dot can start a routing connection; the
+/// caller decides whether that's meaningful and checks the returned
+/// `rect` for drop hit-testing either way.
 fn routing_dot_ui(ui: &mut egui::Ui, id: egui::Id) -> egui::Response {
     let size = KNOB_SIZE * 0.5;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let response = ui.interact(rect, id, egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let painter = ui.painter();
     let fill = if response.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(230) };
     painter.circle_filled(rect.center(), size * 0.5, fill);
@@ -2882,7 +2984,11 @@ fn routing_dot_ui(ui: &mut egui::Ui, id: egui::Id) -> egui::Response {
 /// literally rather than simulating real gravity. `pluck_offset` (an
 /// extra, animated sideways displacement driven by `MinimalDawApp`'s
 /// spring state) adds on top of that static sag so grabbing the rope
-/// visibly deforms it.
+/// visibly deforms it. Rendered as a true cubic Bezier `Shape` — egui
+/// tessellates that into its own smooth curve — rather than a hand-sampled
+/// polyline; an earlier version added a small per-segment sine wobble for
+/// a "hand-drawn" look, but it read as jittery rather than rope-like, so
+/// the curve is now left clean.
 fn draw_rope(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: egui::Color32, pluck_offset: f32) -> egui::Pos2 {
     let span = to.y - from.y;
     let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
@@ -2890,28 +2996,18 @@ fn draw_rope(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: e
     let belly_y = (from.y + to.y) * 0.5;
     let belly = egui::pos2(belly_x, belly_y);
 
-    // Cubic Bezier control points pull the curve toward the belly near
-    // its middle while staying anchored (no sideways pull) at the ends,
-    // so the rope reads as slack in the middle, taut at the dots.
+    // Control points pull the curve toward the belly near its middle
+    // while staying anchored (no sideways pull) at the ends, so the rope
+    // reads as slack in the middle, taut at the dots.
     let c1 = egui::pos2(from.x + (belly.x - from.x) * 0.6, from.y + span * 0.33);
     let c2 = egui::pos2(to.x + (belly.x - to.x) * 0.6, from.y + span * 0.67);
 
-    const SEGMENTS: usize = 28;
-    let mut points = Vec::with_capacity(SEGMENTS + 1);
-    for i in 0..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
-        let mt = 1.0 - t;
-        let p = from.to_vec2() * (mt * mt * mt)
-            + c1.to_vec2() * (3.0 * mt * mt * t)
-            + c2.to_vec2() * (3.0 * mt * t * t)
-            + to.to_vec2() * (t * t * t);
-        // A tiny deterministic wobble (fixed per segment index, not
-        // per-frame random) so the line reads as a hand-drawn rope
-        // rather than a perfectly smooth curve, without flickering.
-        let wobble = ((i as f32 * 2.7).sin()) * 0.8;
-        points.push(egui::pos2(p.x + wobble, p.y));
-    }
-    painter.add(egui::Shape::line(points, egui::Stroke::new(2.5_f32, color)));
+    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+        [from, c1, c2, to],
+        false,
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::new(2.5_f32, color),
+    ));
 
     // Re-draw small caps on top of the rope's own ends so it reads as
     // plugged into the dots rather than drawn over them.
@@ -2928,6 +3024,7 @@ impl eframe::App for MinimalDawApp {
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
+            audio.set_master_input_gain(self.master_input_gain);
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
         }
@@ -3004,6 +3101,7 @@ impl eframe::App for MinimalDawApp {
                     DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => format!("🎹 {}", self.dragged_midi_name(payload)),
                     DragPayload::Plugin(plugin) if plugin.is_instrument() => format!("🎛 {}", plugin.name()),
                     DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
+                    DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
                 };
                 egui::Area::new(egui::Id::new("dragging_ghost"))
                     .fixed_pos(pos + egui::vec2(4.0, 4.0))
@@ -3207,9 +3305,11 @@ impl eframe::App for MinimalDawApp {
                         DragPayload::Instrument(kind) => kind.label().to_string(),
                         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
                         DragPayload::Plugin(plugin) => plugin.name().to_string(),
+                        DragPayload::RouteConnection { .. } => "connection".to_string(),
                     };
                     let hint = match payload {
                         DragPayload::Plugin(p) if !p.is_instrument() => "drop on the selected channel or Master's effect chain",
+                        DragPayload::RouteConnection { .. } => "drop on Master's dot or a bus channel's dot",
                         _ => "drop on a channel row or the + slot",
                     };
                     ui.weak(format!("Dragging {what} — {hint}"));
@@ -3328,7 +3428,7 @@ impl eframe::App for MinimalDawApp {
 
                     LeftTab::Instruments => {
                         ui.label(egui::RichText::new("Basic").weak());
-                        for kind in [InstrumentKind::Sampler, InstrumentKind::AdditiveSynth] {
+                        for kind in [InstrumentKind::Sampler, InstrumentKind::AdditiveSynth, InstrumentKind::Bus] {
                             let response = ui
                                 .add(egui::Label::new(kind.label()).sense(egui::Sense::click_and_drag()))
                                 .on_hover_text("Click: add as a new channel. Drag onto a channel: change its instrument. Drag onto the + slot: add a new channel.");
@@ -3508,6 +3608,19 @@ impl eframe::App for MinimalDawApp {
         // has to paint on an unclipped layer that extends past the panel.
         let mut source_dot: Option<(egui::Pos2, egui::Color32)> = None;
         let mut master_dot: Option<egui::Pos2> = None;
+        // Every channel's own dot position, by id — filled in during the
+        // loop below, read back afterward (once every channel's has been
+        // seen) to resolve wherever the *selected* channel's rope should
+        // actually end, whether that's Master or another channel's dot.
+        let mut channel_dot_positions: std::collections::HashMap<u64, egui::Pos2> = std::collections::HashMap::new();
+        // Every channel currently named as *some* channel's route target —
+        // a bus's dot renders as its input-gain knob once it's in this
+        // set, a plain dot otherwise. Built ahead of the panel since it
+        // needs to see every channel's `route_target` at once, before the
+        // loop below starts mutably borrowing them one at a time.
+        let receiving_ids: std::collections::HashSet<u64> =
+            self.channels.iter().filter_map(|c| if let RouteTarget::Channel(id) = c.route_target { Some(id) } else { None }).collect();
+        let mut new_route: Option<(u64, RouteTarget)> = None;
 
         egui::SidePanel::right("mixer")
             .resizable(false)
@@ -3543,11 +3656,53 @@ impl eframe::App for MinimalDawApp {
                             row_frame(ui, ROW_HEIGHT, |ui| {
                                 knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut channel.pan, 0.0, 100.0, KNOB_SIZE);
                                 knob_ui(ui, egui::Id::new(("mixer_vol", i)), &mut channel.output_volume, 0.0, 100.0, KNOB_SIZE);
-                                let dot_response = routing_dot_ui(ui, egui::Id::new(("mixer_dot", i)));
+
+                                let is_receiving = channel.is_bus && receiving_ids.contains(&channel.id);
+                                let dot_rect = if is_receiving {
+                                    // Connected: the dot becomes this bus's
+                                    // input-gain trim — reuses the same
+                                    // `input_volume` already wired into the
+                                    // audio engine's bus-forwarding stage.
+                                    knob_ui(ui, egui::Id::new(("mixer_dot", i)), &mut channel.input_volume, 0.0, 100.0, KNOB_SIZE * 0.5).rect
+                                } else {
+                                    let response = routing_dot_ui(ui, egui::Id::new(("mixer_dot", i)));
+                                    // Only a real (non-bus) channel can be a
+                                    // routing *source* — a bus's own dot is
+                                    // receive-only in this iteration (the
+                                    // audio engine only forwards one hop, a
+                                    // bus straight to master, so letting a
+                                    // bus start its own outgoing drag would
+                                    // offer a connection that silently does
+                                    // nothing).
+                                    if !channel.is_bus && response.drag_started() {
+                                        self.dragging = Some(DragPayload::RouteConnection { source_channel_id: channel.id });
+                                    }
+                                    response.rect
+                                };
+
+                                channel_dot_positions.insert(channel.id, dot_rect.center());
                                 if self.selected_channel == Some(i) && !self.master_selected {
                                     let color = channel_highlight_color(channel, &self.midi_library)
                                         .unwrap_or(theme::palette().waveform_selected);
-                                    source_dot = Some((dot_response.rect.center(), color));
+                                    source_dot = Some((dot_rect.center(), color));
+                                }
+                                // A bus's own dot/knob is a valid drop
+                                // target for another channel's connection —
+                                // spatial hit-test only, independent of
+                                // whichever widget's own Sense claimed the
+                                // drag (the knob case above needs its drag
+                                // free to adjust the input-gain value, not
+                                // to also start a new connection).
+                                if channel.is_bus {
+                                    if let Some(DragPayload::RouteConnection { source_channel_id }) = &self.dragging {
+                                        if pointer_released && *source_channel_id != channel.id {
+                                            if let Some(pos) = pointer_pos {
+                                                if dot_rect.contains(pos) {
+                                                    new_route = Some((*source_channel_id, RouteTarget::Channel(channel.id)));
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             });
                             ui.separator();
@@ -3574,8 +3729,23 @@ impl eframe::App for MinimalDawApp {
                             });
                             ui.vertical(|ui| {
                                 ui.add_space(18.0);
-                                let dot_response = routing_dot_ui(ui, egui::Id::new("master_dot"));
-                                master_dot = Some(dot_response.rect.center());
+                                // Master always receives (it's the default
+                                // target for every channel that isn't
+                                // explicitly routed elsewhere) so its dot
+                                // is unconditionally the input-gain knob,
+                                // never the plain "not yet connected" dot a
+                                // bus starts as.
+                                let master_dot_rect = knob_ui(ui, egui::Id::new("master_dot"), &mut self.master_input_gain, 0.0, 100.0, KNOB_SIZE * 0.5).rect;
+                                master_dot = Some(master_dot_rect.center());
+                                if let Some(DragPayload::RouteConnection { source_channel_id }) = &self.dragging {
+                                    if pointer_released {
+                                        if let Some(pos) = pointer_pos {
+                                            if master_dot_rect.contains(pos) {
+                                                new_route = Some((*source_channel_id, RouteTarget::Master));
+                                            }
+                                        }
+                                    }
+                                }
                             });
                         });
                     })
@@ -3586,12 +3756,30 @@ impl eframe::App for MinimalDawApp {
                 }
             });
 
+        if let Some((source_id, target)) = new_route {
+            if let Some(channel) = self.channels.iter_mut().find(|c| c.id == source_id) {
+                channel.route_target = target;
+            }
+        }
+
+        // Resolve the selected channel's rope endpoint now that every
+        // channel's dot position has been seen — Master's position, or
+        // (if routed to a bus instead) that bus's own dot, wherever it
+        // landed in the list.
+        let target_dot = match self.selected_channel.filter(|_| !self.master_selected).and_then(|idx| self.channels.get(idx)) {
+            Some(channel) => match channel.route_target {
+                RouteTarget::Master => master_dot,
+                RouteTarget::Channel(id) => channel_dot_positions.get(&id).copied(),
+            },
+            None => None,
+        };
+
         // Routing ropes: only ever shown while a real channel (not Master)
         // is selected, per the brief — everything stays hidden otherwise.
         // Drawn on an unclipped foreground layer since the rope has to
         // cross the mixer ScrollArea's clip boundary and can bulge past
         // the panel's own right edge.
-        if let (Some((from, color)), Some(to)) = (source_dot, master_dot) {
+        if let (Some((from, color)), Some(to)) = (source_dot, target_dot) {
             let rope_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("mixer_ropes")));
             let belly = draw_rope(&rope_painter, from, to, color, self.rope_pluck_offset);
 
@@ -3669,7 +3857,11 @@ impl eframe::App for MinimalDawApp {
                     match self.selected_channel.and_then(|i| self.channels.get(i)) {
                         Some(channel) => {
                             ui.strong(format!("{} — Filters & Routing", channel.name));
-                            ui.label("Output: Master");
+                            let output = match channel.route_target {
+                                RouteTarget::Master => "Master".to_string(),
+                                RouteTarget::Channel(id) => self.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| "Master".to_string()),
+                            };
+                            ui.label(format!("Output: {output}"));
                         }
                         None => {
                             ui.weak("Select a channel to view its filters and routing.");
@@ -4124,6 +4316,11 @@ impl eframe::App for MinimalDawApp {
                             }
                         }
                     }
+                    // A routing connection only means anything dropped on
+                    // a mixer dot (handled separately, after the mixer
+                    // panel below) — dropped on a channel's timeline lane
+                    // instead, it's just discarded.
+                    Some(DragPayload::RouteConnection { .. }) => {}
                     None => {}
                 }
             }
@@ -4156,6 +4353,7 @@ impl eframe::App for MinimalDawApp {
                             }
                         }
                     }
+                    Some(DragPayload::RouteConnection { .. }) => {}
                     None => {}
                 }
             }
@@ -4223,11 +4421,21 @@ impl eframe::App for MinimalDawApp {
         // hobby-project scale, and keeps the audio callback decoupled from
         // exactly when/where in the UI a value changed.
         let beats_per_bar = self.time_sig_num.max(1) as f32;
+        // Built once, ahead of the loop below, so resolving each
+        // channel's route target doesn't need a second borrow of
+        // `self.channels` while the loop already holds one.
+        let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self.channels.iter().map(|c| (c.id, c.track.clone())).collect();
         for channel in &self.channels {
             channel.track.set_input_gain(channel.input_volume);
             channel.track.set_output_gain(channel.output_volume);
             channel.track.set_pan(channel.pan);
             channel.track.set_muted(channel.muted);
+            channel.track.set_is_bus(channel.is_bus);
+            let route_target = match channel.route_target {
+                RouteTarget::Master => None,
+                RouteTarget::Channel(id) => track_by_id.get(&id).cloned(),
+            };
+            channel.track.set_route_target(route_target);
             channel.track.set_midi_notes(channel.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
         }
     }
