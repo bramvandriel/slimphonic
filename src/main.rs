@@ -3897,7 +3897,24 @@ impl eframe::App for MinimalDawApp {
                             // rather than `self.dragging`, and applied
                             // live every frame rather than only on drop.
                             if lane_response.drag_started() {
-                                let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_instance_edges(&channel.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
+                                // Classify the drag from where the pointer
+                                // was *pressed*, not `interact_pointer_pos()`
+                                // — by the frame `drag_started()` fires, the
+                                // pointer has already moved past egui's drag
+                                // threshold, so `interact_pointer_pos()` can
+                                // sit several pixels away from the actual
+                                // press point. That was enough to push an
+                                // edge grab outside `EDGE_PX`'s tolerance,
+                                // silently falling through to a body hit
+                                // (a move) instead of a resize. `press_origin`
+                                // is also what the resize-delta math below
+                                // already anchors to, so this keeps both
+                                // ends of the drag consistent with the same
+                                // reference point.
+                                let hit = ui
+                                    .input(|inp| inp.pointer.press_origin())
+                                    .or_else(|| lane_response.interact_pointer_pos())
+                                    .and_then(|pos| hit_test_instance_edges(&channel.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
                                 let resize_state = match hit {
                                     Some(InstanceHit::Body(id)) => {
                                         self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: id });
