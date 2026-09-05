@@ -1,0 +1,15 @@
+{
+  "playhead": "#FF5A5A",
+  "clip_fill": "#4678A0",
+  "clip_text": "#DCE6F0",
+  "mute_active": "#B48C14",
+  "record_active": "#B42828",
+  "status_error": "#DC5A5A",
+  "drag_drop_highlight": "#5AA0DC",
+  "waveform_selected": "#5AA0DC",
+  "active_note": "#3CDC8C",
+  "midi_clip_fill": "#9C6ADE",
+  "selected_note": "#FFD24C",
+  "ghost_note": "#8A8A9A",
+  "loop_point": "#FF9F40"
+}

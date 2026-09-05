@@ -1,0 +1,24 @@
+/// Anything that can be plugged into a channel's instrument slot and
+/// driven by MIDI note events. Implemented today by
+/// `clap_host::ClapInstrument` — every instrument, bundled (Sampler,
+/// Additive Synth) or third-party, is a real CLAP plugin; there is no
+/// special-cased Rust DSP module left in this app.
+pub trait Instrument: Send {
+    fn note_on(&mut self, note: u8, velocity: u8);
+    fn note_off(&mut self, note: u8);
+    /// Renders `output.len() / out_channels` frames, *adding* into
+    /// `output` (never overwriting) so it composes with anything else the
+    /// track mixes in. `gain_l`/`gain_r` are the track's own gain/pan,
+    /// already resolved by the mixer.
+    fn render(&mut self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32);
+    /// Immediately silences every voice — used by transport Stop so
+    /// nothing keeps ringing (release tails included) after playback
+    /// stops, while leaving the instrument ready for fresh input right
+    /// away (unlike `note_off`, which lets release play out normally).
+    fn reset(&mut self);
+    /// Lets a caller holding only `&mut dyn Instrument` recover the
+    /// concrete type when it needs a capability the shared trait doesn't
+    /// have — today, downcasting to `clap_host::ClapInstrument` to load a
+    /// sample into the bundled Sampler plugin.
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}

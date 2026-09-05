@@ -1,0 +1,94 @@
+//! A generic, format-agnostic insert-effect chain: up to `MAX_CHAIN_LEN`
+//! plugins in series, audio flowing left (first) to right (last). Each
+//! channel and the master bus owns one. The chain itself doesn't know or
+//! care whether a slot is backed by LADSPA, CLAP, or anything else — it
+//! only calls `Effect::process` — so a future CLAP host (`clap_host.rs`)
+//! plugs into the exact same `EffectSlot`/`EffectChain` shape LADSPA uses
+//! today, no rework needed here.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::params::AtomicF32;
+
+pub const MAX_CHAIN_LEN: usize = 10;
+
+/// Upper bound on how many frames a single audio-callback block can ever
+/// contain — plugin scratch buffers are allocated once at this size (their
+/// addresses must never move once connected), so this needs to comfortably
+/// exceed whatever block size the audio backend actually settles on.
+pub const MAX_BLOCK_FRAMES: usize = 8192;
+
+/// One plugin instance's audio-thread side: processes an interleaved
+/// buffer in place. Implementations own whatever native handle/library
+/// they need; the chain only ever calls `process`.
+pub trait Effect: Send {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32);
+}
+
+/// One editable parameter on a loaded effect, shared lock-free between the
+/// GUI (which writes new values from a knob) and the plugin's own
+/// processor (which reads the latest one every block) — same pattern as
+/// every instrument module's params.
+pub struct EffectControl {
+    pub name: String,
+    pub value: Arc<AtomicF32>,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// A single loaded plugin sitting in a chain slot. Shared via `Arc`
+/// between the GUI (which reads `display_name`/`controls` to draw the
+/// chain and the parameter editor, and flips `bypassed`/`show_editor`) and
+/// the audio thread (which `try_lock`s `processor` to run it) — never both
+/// touching the same field in a way that could block either side.
+pub struct EffectSlot {
+    pub id: u64,
+    pub display_name: String,
+    pub bypassed: AtomicBool,
+    /// Whether this slot's parameter-editor OS window is currently open.
+    pub show_editor: AtomicBool,
+    pub controls: Vec<EffectControl>,
+    pub processor: Mutex<Box<dyn Effect>>,
+}
+
+static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
+
+impl EffectSlot {
+    pub fn new(display_name: String, controls: Vec<EffectControl>, processor: Box<dyn Effect>) -> Arc<Self> {
+        Arc::new(Self {
+            id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
+            display_name,
+            bypassed: AtomicBool::new(false),
+            show_editor: AtomicBool::new(false),
+            controls,
+            processor: Mutex::new(processor),
+        })
+    }
+}
+
+/// An ordered list of up to `MAX_CHAIN_LEN` effect slots. `process` runs
+/// every non-bypassed slot in order via `try_lock` — never blocks the
+/// audio thread, same convention as everything else it touches.
+pub struct EffectChain {
+    pub slots: Mutex<Vec<Arc<EffectSlot>>>,
+}
+
+impl EffectChain {
+    pub fn new() -> Self {
+        Self { slots: Mutex::new(Vec::new()) }
+    }
+
+    pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
+        if let Ok(slots) = self.slots.try_lock() {
+            for slot in slots.iter() {
+                if slot.bypassed.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if let Ok(mut processor) = slot.processor.try_lock() {
+                    processor.process(buffer, channels, sample_rate);
+                }
+            }
+        }
+    }
+}
