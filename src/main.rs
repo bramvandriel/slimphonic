@@ -249,6 +249,34 @@ struct InstanceDragState {
     orig_length: f32,
 }
 
+/// Pure resize math for trimming an instance's left edge — the offset
+/// into the clip and the start move together (clamped so the offset
+/// can't go negative and the window can't shrink below the grid's
+/// minimum), while the end stays put. Returns the new
+/// `(start_beat, trim_start, length)`. Extracted out of the drag
+/// handler specifically so it's unit-testable without a live egui
+/// context/pointer — see `resize_tests` below.
+fn resize_left_result(state: &InstanceDragState, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> (f32, f32, f32) {
+    let min_len = 1.0 / grid_division.max(1) as f32;
+    let raw_start = state.orig_start_beat + delta_beats;
+    let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
+    let applied_delta = (snapped_start - state.orig_start_beat).clamp(-state.orig_trim_start, state.orig_length - min_len);
+    (state.orig_start_beat + applied_delta, state.orig_trim_start + applied_delta, state.orig_length - applied_delta)
+}
+
+/// Pure resize math for trimming/extending an instance's right edge.
+/// `max_length` is `f32::MAX` for a looped clip (or one whose backing
+/// clip wasn't found), otherwise the clip's own note-content length
+/// minus the trim offset — computing that is the caller's job since it
+/// needs the MIDI library lookup; this function only does the
+/// beat/snap/clamp arithmetic. Returns the new `length`.
+fn resize_right_result(state: &InstanceDragState, delta_beats: f32, grid_division: u32, snap_enabled: bool, max_length: f32) -> f32 {
+    let min_len = 1.0 / grid_division.max(1) as f32;
+    let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
+    let snapped_end = snap_beat(raw_end, grid_division, snap_enabled);
+    (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
+}
+
 /// A discovered plugin, regardless of which backend hosts it — lets the
 /// Plugins tab, the Instruments tab's file browser, and the effect-chain
 /// drop logic treat LADSPA and CLAP identically everywhere except the one
@@ -3944,30 +3972,15 @@ impl eframe::App for MinimalDawApp {
                                         let min_len = 1.0 / self.grid_division.max(1) as f32;
                                         match state.kind {
                                             InstanceDragKind::ResizeLeft => {
-                                                // Trimming the front: the
-                                                // instance's start and its
-                                                // offset into the clip move
-                                                // together (clamped so the
-                                                // offset can't go negative
-                                                // and the window can't
-                                                // shrink below the grid's
-                                                // minimum), while the *end*
-                                                // stays put — this is what
-                                                // "kicks in later without
-                                                // moving the clip's own
-                                                // start" means.
-                                                let raw_start = state.orig_start_beat + delta_beats;
-                                                let snapped_start = snap_beat(raw_start, self.grid_division, self.snap_enabled).max(0.0);
-                                                let mut applied_delta = snapped_start - state.orig_start_beat;
-                                                applied_delta = applied_delta.clamp(-state.orig_trim_start, state.orig_length - min_len);
+                                                let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
                                                 if let Some(inst) = channel.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                    inst.start_beat = state.orig_start_beat + applied_delta;
-                                                    inst.trim_start = state.orig_trim_start + applied_delta;
+                                                    inst.start_beat = new_start;
+                                                    inst.trim_start = new_trim_start;
                                                     // Trimming an edge is the explicit
                                                     // resize that pins the length —
                                                     // it stops auto-growing with the
                                                     // clip's own notes from here on.
-                                                    inst.length = Some(state.orig_length - applied_delta);
+                                                    inst.length = Some(new_length);
                                                 }
                                             }
                                             InstanceDragKind::ResizeRight => {
@@ -3984,14 +3997,13 @@ impl eframe::App for MinimalDawApp {
                                                     Some(c) => (c.length_beats(beats_per_bar_val) - state.orig_trim_start).max(min_len),
                                                     None => f32::MAX,
                                                 };
-                                                let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
-                                                let snapped_end = snap_beat(raw_end, self.grid_division, self.snap_enabled);
+                                                let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, max_length);
                                                 if let Some(inst) = channel.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                     // Pins the length (see the ResizeLeft
                                                     // arm above) — dragging the right edge,
                                                     // even to extend it, is an explicit
                                                     // choice that overrides auto-growth.
-                                                    inst.length = Some((snapped_end - inst.start_beat).clamp(min_len, max_length));
+                                                    inst.length = Some(new_length);
                                                 }
                                             }
                                         }
@@ -4364,5 +4376,153 @@ mod app_instrument_flow_tests {
 
         let idx2 = app.add_channel(InstrumentKind::AdditiveSynth);
         assert!(matches!(app.channels[idx2].slot, InstrumentSlot::Clap(_)), "expected the Additive Synth to load into a Clap slot too");
+    }
+}
+
+/// Regression coverage for the channel-lane MIDI instance interactions
+/// (position/grow/shrink via drag) — added alongside the bugs they
+/// caught rather than after the fact, so this file is the record of
+/// "what already broke once" as the app grows. New drag/resize bugs
+/// should get a case here the same way; a case that would have caught a
+/// real interaction bug (not just restated the implementation) is worth
+/// more than one that merely mirrors the code.
+#[cfg(test)]
+mod midi_instance_drag_tests {
+    use super::*;
+
+    fn test_view_and_rect() -> (TimelineView, egui::Rect) {
+        // 100 beats visible across 1000px -> 1 beat == 10.0 px, scrolled
+        // to 0 — makes expected pixel math trivial to check by hand in
+        // each test below.
+        (TimelineView::new(100.0, 0.0, 1.0), egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0)))
+    }
+
+    fn instance_at(id: u64, midi_id: u64, start_beat: f32, length: Option<f32>) -> MidiClipInstance {
+        MidiClipInstance { id, midi_id, start_beat, trim_start: 0.0, length }
+    }
+
+    // --- hit_test_instance_edges: this exact tolerance/containment logic
+    // is what silently broke resize-from-the-right-edge earlier this
+    // session (an exclusive `beat < end` pre-filter made the precise
+    // right edge unreachable) — pin its behavior at the boundaries.
+
+    #[test]
+    fn hit_test_finds_right_edge_exactly_at_the_boundary_pixel() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        // Instance spans beats [2, 6) -> pixels [20, 60).
+        let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
+        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(60.0, 20.0), &midi_library, 4.0);
+        assert!(matches!(hit, Some(InstanceHit::RightEdge(1))), "expected RightEdge exactly at the boundary pixel, got {:?}", hit.is_some());
+    }
+
+    #[test]
+    fn hit_test_finds_left_edge_exactly_at_the_boundary_pixel() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
+        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(20.0, 20.0), &midi_library, 4.0);
+        assert!(matches!(hit, Some(InstanceHit::LeftEdge(1))));
+    }
+
+    #[test]
+    fn hit_test_finds_body_between_the_edges() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
+        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(40.0, 20.0), &midi_library, 4.0);
+        assert!(matches!(hit, Some(InstanceHit::Body(1))));
+    }
+
+    #[test]
+    fn hit_test_finds_nothing_in_the_gap_between_instances() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        let instances = vec![instance_at(1, 100, 0.0, Some(2.0)), instance_at(2, 100, 5.0, Some(2.0))];
+        // Gap is beats [2, 5) -> pixels [20, 50); well clear of both
+        // instances' own edge tolerance.
+        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(35.0, 20.0), &midi_library, 4.0);
+        assert!(hit.is_none());
+    }
+
+    // --- effective_length / auto-grow vs. pinned: the "grow while
+    // adding notes, then stop growing the instant a user shortens it"
+    // behavior the auto-grow bug fix implemented.
+
+    #[test]
+    fn unpinned_instance_tracks_the_clips_current_length() {
+        let mut clip = piano_roll::MidiClip::new(100, "Test".to_string());
+        let midi_library = vec![clip.clone()];
+        let inst = instance_at(1, 100, 0.0, None);
+        assert_eq!(inst.effective_length(&midi_library, 4.0), 4.0, "empty clip should report one bar");
+
+        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 9.0, velocity: 100 });
+        let midi_library = vec![clip];
+        assert_eq!(inst.effective_length(&midi_library, 4.0), 12.0, "an unpinned instance should grow to the clip's new content length");
+    }
+
+    #[test]
+    fn pinned_instance_ignores_further_clip_growth() {
+        let mut clip = piano_roll::MidiClip::new(100, "Test".to_string());
+        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 2.0, velocity: 100 });
+        let inst = instance_at(1, 100, 0.0, Some(3.0));
+        let midi_library = vec![clip.clone()];
+        assert_eq!(inst.effective_length(&midi_library, 4.0), 3.0, "a pinned instance should report exactly the pinned length");
+
+        clip.notes.push(piano_roll::MidiNote { id: 2, note: 60, start_beat: 0.0, length_beats: 20.0, velocity: 100 });
+        let midi_library = vec![clip];
+        assert_eq!(inst.effective_length(&midi_library, 4.0), 3.0, "growing the clip's own content must not move a pinned instance's length");
+    }
+
+    // --- resize_left_result / resize_right_result: the pure arithmetic
+    // behind dragging an instance's edges, extracted specifically so
+    // this suite doesn't need a live egui pointer to exercise it.
+
+    #[test]
+    fn resize_right_extends_length_by_the_dragged_delta() {
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 2.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let new_length = resize_right_result(&state, 3.0, 2, true, f32::MAX);
+        assert_eq!(new_length, 7.0);
+    }
+
+    #[test]
+    fn resize_right_extend_is_capped_at_max_length_without_a_loop() {
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 0.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        // Dragging far past what an un-looped clip's own content
+        // supports must clamp, not silently do nothing (the earlier
+        // "always moves instead of resizing" symptom looked exactly
+        // like this from the outside).
+        let new_length = resize_right_result(&state, 100.0, 2, true, 4.0);
+        assert_eq!(new_length, 4.0);
+    }
+
+    #[test]
+    fn resize_right_shrink_is_not_capped_by_max_length() {
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 0.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let new_length = resize_right_result(&state, -2.0, 2, true, 4.0);
+        assert_eq!(new_length, 2.0, "shrinking should always work regardless of the clip's own content cap");
+    }
+
+    #[test]
+    fn resize_left_moves_start_and_trim_together_and_shrinks_length() {
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeLeft, orig_start_beat: 2.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let (new_start, new_trim_start, new_length) = resize_left_result(&state, 1.0, 2, true);
+        assert_eq!(new_start, 3.0);
+        assert_eq!(new_trim_start, 1.0);
+        assert_eq!(new_length, 3.0, "the end must stay put: length shrinks by exactly the start's delta");
+    }
+
+    #[test]
+    fn resize_left_cannot_push_trim_start_negative() {
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeLeft, orig_start_beat: 2.0, orig_trim_start: 1.0, orig_length: 4.0 };
+        // Dragging left far enough to ask for more of the clip than
+        // exists before its own trim point must clamp at trim_start ==
+        // 0 (reading before the clip's beat 0 isn't possible), not go
+        // negative — start_beat is locked to the same delta, so it
+        // floors at orig_start_beat - orig_trim_start, not all the way
+        // to wherever the drag itself reached.
+        let (new_start, new_trim_start, _) = resize_left_result(&state, -10.0, 2, true);
+        assert_eq!(new_trim_start, 0.0);
+        assert_eq!(new_start, 1.0);
     }
 }
