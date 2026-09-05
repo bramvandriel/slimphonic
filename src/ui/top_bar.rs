@@ -1,0 +1,331 @@
+//! The top bar (transport, tempo, time signature, grid, buffer size, MIDI
+//! port), the slim feedback row beneath it, and the New/Open folder-picker
+//! window those buttons launch.
+
+use std::path::PathBuf;
+
+use eframe::egui;
+
+use crate::{grid_option_label, theme, DragPayload, MinimalDawApp, BUFFER_SIZE_OPTIONS, GRID_OPTIONS, TIME_SIG_PRESETS};
+
+#[derive(Clone, Copy, PartialEq)]
+enum PickerMode {
+    New,
+    Open,
+}
+
+/// A folder-navigation window used for both "New Project" (pick or create
+/// an empty folder) and "Open Project" (pick a folder containing
+/// `project.json`) — built on our own in-app directory browsing rather
+/// than a native OS dialog, keeping the project's zero-GTK/Qt dependency
+/// footprint intact.
+pub(crate) struct FolderPicker {
+    mode: PickerMode,
+    current_dir: PathBuf,
+    new_folder_name: String,
+}
+
+enum PickerAction {
+    Confirm(PathBuf),
+    Cancel,
+}
+
+impl MinimalDawApp {
+    pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
+        let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 10.0, bottom: 8.0 });
+        egui::TopBottomPanel::top("top_bar").frame(top_bar_frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("New").on_hover_text("Start a new project in an empty folder").clicked() {
+                    self.folder_picker = Some(FolderPicker {
+                        mode: PickerMode::New,
+                        current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                        new_folder_name: String::new(),
+                    });
+                }
+                if ui.button("Open").on_hover_text("Open a project folder").clicked() {
+                    self.folder_picker = Some(FolderPicker {
+                        mode: PickerMode::Open,
+                        current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                        new_folder_name: String::new(),
+                    });
+                }
+                if ui.button("Save").on_hover_text("Save the project").clicked() {
+                    if self.project_dir.is_some() {
+                        self.status_message = match self.save_project() {
+                            Ok(()) => Some("Project saved.".to_string()),
+                            Err(e) => Some(format!("Save failed: {e}")),
+                        };
+                    } else {
+                        self.folder_picker = Some(FolderPicker {
+                            mode: PickerMode::New,
+                            current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                            new_folder_name: String::new(),
+                        });
+                    }
+                }
+
+                ui.separator();
+
+                // App-level undo/redo (channel/instrument/MIDI-clip
+                // structural actions — see `AppSnapshot`). Ctrl+Z / Ctrl+Y
+                // do the same thing; each open piano roll has its own,
+                // separate undo history for note edits.
+                ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
+                    if ui.button("↶").on_hover_text("Undo (Ctrl+Z)").clicked() {
+                        self.undo();
+                    }
+                });
+                ui.add_enabled_ui(!self.app_redo_stack.is_empty(), |ui| {
+                    if ui.button("↷").on_hover_text("Redo (Ctrl+Y)").clicked() {
+                        self.redo();
+                    }
+                });
+
+                ui.separator();
+
+                // One play/stop toggle rather than separate play/pause and
+                // stop buttons — there's no pause state, so showing both
+                // never made sense. Space bar does the same thing, except
+                // while some other widget (a text field, a rename) wants
+                // the keyboard.
+                let space_toggled = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
+                let icon = if self.playing { "⏹" } else { "▶" };
+                let hover = if self.playing { "Stop (Space)" } else { "Play (Space)" };
+                if ui.button(icon).on_hover_text(hover).clicked() || space_toggled {
+                    self.toggle_playback();
+                }
+                let record_button = egui::Button::new("⏺").fill(if self.recording {
+                    theme::palette().record_active
+                } else {
+                    ui.visuals().widgets.inactive.bg_fill
+                });
+                if ui
+                    .add(record_button)
+                    .on_hover_text("Recording not implemented yet")
+                    .clicked()
+                {
+                    self.recording = !self.recording;
+                }
+
+                ui.separator();
+
+                ui.label("Tempo");
+                ui.add(egui::DragValue::new(&mut self.tempo_bpm).speed(0.5).range(20.0..=300.0).suffix(" BPM"));
+
+                ui.separator();
+
+                ui.label("Time Sig");
+                let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
+                egui::ComboBox::from_id_salt("time_sig_combo").width(42.0).selected_text(time_sig_label).show_ui(ui, |ui| {
+                    for (num, den) in TIME_SIG_PRESETS {
+                        let is_selected = self.time_sig_num == num && self.time_sig_den == den;
+                        if ui.selectable_label(is_selected, format!("{num}/{den}")).clicked() {
+                            self.time_sig_num = num;
+                            self.time_sig_den = den;
+                        }
+                    }
+                });
+
+                ui.separator();
+
+                ui.label("Grid");
+                egui::ComboBox::from_id_salt("grid_division_combo")
+                    .width(42.0)
+                    .selected_text(grid_option_label(self.grid_division))
+                    .show_ui(ui, |ui| {
+                        for division in GRID_OPTIONS {
+                            ui.selectable_value(&mut self.grid_division, division, grid_option_label(division));
+                        }
+                    });
+                ui.toggle_value(&mut self.snap_enabled, "Snap").on_hover_text("Snap new clips to the grid");
+
+                ui.separator();
+
+                // Lets a plugin-heavy chain (or just a slower machine) get
+                // more headroom per callback — cpal rebuilds the whole
+                // stream on change, but every track/effect/transport Arc
+                // carries straight over untouched, so nothing resets.
+                ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns");
+                let buffer_label = match self.buffer_size_frames {
+                    Some(n) => format!("{n}"),
+                    // "Default" was requested — show the size it actually
+                    // resolved to (measured from the running stream) once
+                    // known, rather than the meaningless word "Default".
+                    None => match self.audio.as_ref().and_then(|a| a.observed_buffer_frames()) {
+                        Some(n) => format!("{n} (Default)"),
+                        None => "Default".to_string(),
+                    },
+                };
+                egui::ComboBox::from_id_salt("buffer_size_combo").width(64.0).selected_text(buffer_label).show_ui(ui, |ui| {
+                    for option in BUFFER_SIZE_OPTIONS {
+                        let label = match option {
+                            Some(n) => format!("{n}"),
+                            None => "Default".to_string(),
+                        };
+                        if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
+                            if let Some(audio) = &mut self.audio {
+                                match audio.set_buffer_size(option) {
+                                    Ok(()) => {
+                                        self.buffer_size_frames = audio.buffer_size_frames;
+                                        self.status_message = None;
+                                    }
+                                    Err(e) => self.status_message = Some(format!("Failed to change buffer size: {e}")),
+                                }
+                            }
+                        }
+                    }
+                });
+
+                ui.separator();
+
+                ui.label("MIDI In:");
+                self.midi.auto_connect();
+                let current = self.midi.connected_port_name().unwrap_or("— none —").to_string();
+                egui::ComboBox::from_id_salt("midi_port_combo").selected_text(current).show_ui(ui, |ui| {
+                    let ports = self.midi.available_ports();
+                    if ports.is_empty() {
+                        ui.weak("No MIDI devices found");
+                    }
+                    for port in ports {
+                        let is_selected = self.midi.connected_port_name() == Some(port.as_str());
+                        if ui.selectable_label(is_selected, &port).clicked() {
+                            if let Err(e) = self.midi.connect(&port) {
+                                self.status_message = Some(format!("MIDI connect failed: {e}"));
+                            }
+                        }
+                    }
+                });
+
+                if let Some(event_text) = self.midi.last_event_text() {
+                    ui.add_space(6.0);
+                    ui.monospace(event_text);
+                }
+
+                if let Some(err) = &self.audio_error {
+                    ui.separator();
+                    ui.colored_label(theme::palette().status_error, "⚠ no audio device")
+                        .on_hover_text(err.as_str());
+                }
+            });
+        });
+
+        // A slim row for transient feedback (load/connect failures, drag
+        // status) — kept separate from the bottom panel, which now holds
+        // only filters/routing for the selected channel.
+        egui::TopBottomPanel::top("feedback_row").exact_height(22.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(msg) = &self.status_message {
+                    ui.colored_label(theme::palette().status_error, msg);
+                } else if let Some(payload) = &self.dragging {
+                    let what = match payload {
+                        DragPayload::Wav(wav) => wav.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                        DragPayload::Instrument(kind) => kind.label().to_string(),
+                        DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
+                        DragPayload::Plugin(plugin) => plugin.name().to_string(),
+                        DragPayload::RouteConnection { .. } => "connection".to_string(),
+                    };
+                    let hint = match payload {
+                        DragPayload::Plugin(p) if !p.is_instrument() => "drop on the selected channel or Master's effect chain",
+                        DragPayload::RouteConnection { .. } => "drop on Master's dot or a bus channel's dot",
+                        _ => "drop on a channel row or the + slot",
+                    };
+                    ui.weak(format!("Dragging {what} — {hint}"));
+                }
+            });
+        });
+    }
+
+    /// Draws the New/Open folder-picker window, if one is active. Unlike
+    /// the instrument/piano-roll windows, this one does *not* close when
+    /// the main window regains focus — it behaves like a modal dialog you
+    /// explicitly confirm or cancel, not a transient view.
+    pub(crate) fn draw_folder_picker_window(&mut self, ctx: &egui::Context) {
+        let Some(picker) = &mut self.folder_picker else { return };
+        let mode = picker.mode;
+        let title = match mode {
+            PickerMode::New => "New Project — Choose an Empty Folder",
+            PickerMode::Open => "Open Project — Choose a Project Folder",
+        };
+        let confirm_label = match mode {
+            PickerMode::New => "Use This Folder",
+            PickerMode::Open => "Open This Folder",
+        };
+        let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size([440.0, 400.0]);
+        let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
+
+        let mut action: Option<PickerAction> = None;
+
+        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                        if let Some(parent) = picker.current_dir.parent() {
+                            picker.current_dir = parent.to_path_buf();
+                        }
+                    }
+                    ui.add(egui::Label::new(picker.current_dir.display().to_string()).truncate());
+                });
+                ui.separator();
+
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    if let Ok(read_dir) = std::fs::read_dir(&picker.current_dir) {
+                        let mut dirs: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                        dirs.sort();
+                        for d in dirs {
+                            let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            let is_project = d.join("project.json").exists();
+                            let label = if is_project { format!("📁 {name}  (project)") } else { format!("📁 {name}") };
+                            if ui.selectable_label(false, label).clicked() {
+                                picker.current_dir = d;
+                            }
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("New folder:");
+                    ui.text_edit_singleline(&mut picker.new_folder_name);
+                    if ui.button("Create").clicked() && !picker.new_folder_name.trim().is_empty() {
+                        let new_dir = picker.current_dir.join(picker.new_folder_name.trim());
+                        if std::fs::create_dir_all(&new_dir).is_ok() {
+                            picker.current_dir = new_dir;
+                            picker.new_folder_name.clear();
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(confirm_label).clicked() {
+                        action = Some(PickerAction::Confirm(picker.current_dir.clone()));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = Some(PickerAction::Cancel);
+                    }
+                });
+            });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                action = Some(PickerAction::Cancel);
+            }
+        });
+
+        match action {
+            Some(PickerAction::Confirm(dir)) => {
+                self.folder_picker = None;
+                let result = match mode {
+                    PickerMode::New => self.start_new_project(dir),
+                    PickerMode::Open => self.open_project(dir),
+                };
+                self.status_message = match result {
+                    Ok(()) => Some("Project ready.".to_string()),
+                    Err(e) => Some(e),
+                };
+            }
+            Some(PickerAction::Cancel) => {
+                self.folder_picker = None;
+            }
+            None => {}
+        }
+    }
+}

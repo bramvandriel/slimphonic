@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use crate::{apply_timeline_pan, apply_timeline_zoom, grid_option_label, TimelineView, GRID_OPTIONS};
+use crate::ui::{apply_timeline_pan, apply_timeline_zoom, TimelineView};
+use crate::{grid_option_label, GRID_OPTIONS};
 
 /// One note within a `MidiClip`, in beats *relative to the clip's own
 /// start* — so moving the clip is just changing one number rather than
