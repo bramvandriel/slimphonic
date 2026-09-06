@@ -1198,7 +1198,17 @@ impl MinimalDawApp {
             if let Some(idx) = open_and_focus {
                 self.select_channel(idx);
                 for (j, c) in self.channels.iter_mut().enumerate() {
-                    c.show_editor = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
+                    let want_open = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
+                    if want_open {
+                        c.show_editor = true;
+                    } else if c.show_editor {
+                        // Only one instrument editor open at a time —
+                        // closing every other one this way (not just
+                        // `show_editor = false`) also tears down its
+                        // plugin's native GUI companion window, if it had
+                        // one open; see `Channel::close_editor`.
+                        c.close_editor();
+                    }
                 }
                 if let Some(c) = self.channels.get(idx) {
                     if !matches!(c.slot, InstrumentSlot::Empty) {

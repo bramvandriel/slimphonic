@@ -211,6 +211,20 @@ impl TrackHandle {
         false
     }
 
+    /// Runs `f` against this track's instrument if (and only if) it's a
+    /// real CLAP plugin — every instrument is, today, but this stays
+    /// `Option`-returning rather than assuming so for the same reason
+    /// `instrument_load_sample` does. Used by the wrapper window's native
+    /// GUI embedding (`ClapInstrument::gui_*`, driven from
+    /// `ui/effects_ui.rs`) — `[main-thread]` only, same as
+    /// `instrument_load_sample`.
+    pub fn with_clap_instrument_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R) -> Option<R> {
+        let mut guard = self.instrument.lock().unwrap();
+        let instrument = guard.as_mut()?;
+        let clap_instrument = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()?;
+        Some(f(clap_instrument))
+    }
+
     /// Test-only direct access to render this track's instrument, without
     /// going through the real audio callback — lets a test exercise the
     /// exact instrument that `add_channel`/`load_wav_as_sampler` installed
@@ -219,7 +233,8 @@ impl TrackHandle {
     #[cfg(test)]
     pub fn render_for_test(&self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32) {
         if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
-            instrument.render(output, out_channels, sample_rate, gain_l, gain_r);
+            let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+            instrument.render(output, out_channels, sample_rate, gain_l, gain_r, &transport);
         }
     }
 }
@@ -258,6 +273,7 @@ pub struct AudioEngine {
     playhead_samples: Arc<AtomicU64>,
     tempo_bpm_bits: Arc<AtomicU32>,
     time_sig_num: Arc<AtomicU32>,
+    time_sig_den: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
@@ -287,6 +303,7 @@ impl AudioEngine {
         let playhead_samples = Arc::new(AtomicU64::new(0));
         let tempo_bpm_bits = Arc::new(AtomicU32::new(120f32.to_bits()));
         let time_sig_num = Arc::new(AtomicU32::new(4));
+        let time_sig_den = Arc::new(AtomicU32::new(4));
         let master_volume_bits = Arc::new(AtomicU32::new(80f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -302,6 +319,7 @@ impl AudioEngine {
             playhead_samples.clone(),
             tempo_bpm_bits.clone(),
             time_sig_num.clone(),
+            time_sig_den.clone(),
             master_volume_bits.clone(),
             master_pan_bits.clone(),
             tracks.clone(),
@@ -318,6 +336,7 @@ impl AudioEngine {
             playhead_samples,
             tempo_bpm_bits,
             time_sig_num,
+            time_sig_den,
             master_volume_bits,
             master_pan_bits,
             tracks,
@@ -348,6 +367,7 @@ impl AudioEngine {
             self.playhead_samples.clone(),
             self.tempo_bpm_bits.clone(),
             self.time_sig_num.clone(),
+            self.time_sig_den.clone(),
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
             self.tracks.clone(),
@@ -420,6 +440,10 @@ impl AudioEngine {
         self.time_sig_num.store(n, Ordering::Relaxed);
     }
 
+    pub fn set_time_sig_den(&self, d: u32) {
+        self.time_sig_den.store(d, Ordering::Relaxed);
+    }
+
     pub fn set_master_volume(&self, v: f32) {
         store_f32(&self.master_volume_bits, v);
     }
@@ -451,6 +475,7 @@ fn build_stream(
     playhead_samples: Arc<AtomicU64>,
     tempo_bpm_bits: Arc<AtomicU32>,
     time_sig_num: Arc<AtomicU32>,
+    time_sig_den: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
@@ -485,6 +510,7 @@ fn build_stream(
                     &playhead_samples,
                     &tempo_bpm_bits,
                     &time_sig_num,
+                    &time_sig_den,
                     &master_volume_bits,
                     &master_pan_bits,
                     &tracks,
@@ -509,6 +535,7 @@ fn mix_callback(
     playhead_samples: &AtomicU64,
     tempo_bpm_bits: &AtomicU32,
     time_sig_num: &AtomicU32,
+    time_sig_den: &AtomicU32,
     master_volume_bits: &AtomicU32,
     master_pan_bits: &AtomicU32,
     tracks: &Mutex<Vec<Arc<TrackHandle>>>,
@@ -526,6 +553,13 @@ fn mix_callback(
     let tempo = load_f32(tempo_bpm_bits).max(1.0);
     let master = load_f32(master_volume_bits) / 100.0;
     let sr = sample_rate as f32;
+    let transport = crate::instrument::TransportInfo {
+        tempo_bpm: tempo,
+        time_sig_num: time_sig_num.load(Ordering::Relaxed),
+        time_sig_den: time_sig_den.load(Ordering::Relaxed),
+        playing: is_playing,
+        song_pos_beats: base_sample as f64 / sr as f64 / 60.0 * tempo as f64,
+    };
 
     if track_scratch.len() != output.len() {
         track_scratch.resize(output.len(), 0.0);
@@ -650,7 +684,7 @@ fn mix_callback(
                             }
                         }
                     }
-                    instrument.render(track_scratch, out_channels, sample_rate, in_gain, in_gain);
+                    instrument.render(track_scratch, out_channels, sample_rate, in_gain, in_gain, &transport);
                 }
             }
 
@@ -915,7 +949,7 @@ mod bus_routing_tests {
     impl Instrument for ConstantInstrument {
         fn note_on(&mut self, _note: u8, _velocity: u8) {}
         fn note_off(&mut self, _note: u8) {}
-        fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32) {
+        fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, _transport: &crate::instrument::TransportInfo) {
             for frame in output.chunks_mut(out_channels) {
                 if let [l, r, ..] = frame {
                     *l += gain_l;
@@ -937,6 +971,7 @@ mod bus_routing_tests {
         playhead_samples: AtomicU64,
         tempo_bpm_bits: AtomicU32,
         time_sig_num: AtomicU32,
+        time_sig_den: AtomicU32,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_effects: EffectChain,
@@ -950,6 +985,7 @@ mod bus_routing_tests {
                 playhead_samples: AtomicU64::new(0),
                 tempo_bpm_bits: AtomicU32::new(120f32.to_bits()),
                 time_sig_num: AtomicU32::new(4),
+                time_sig_den: AtomicU32::new(4),
                 master_volume_bits: AtomicU32::new(80f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_effects: EffectChain::new(),
@@ -968,6 +1004,7 @@ mod bus_routing_tests {
                 &self.playhead_samples,
                 &self.tempo_bpm_bits,
                 &self.time_sig_num,
+                &self.time_sig_den,
                 &self.master_volume_bits,
                 &self.master_pan_bits,
                 &self.tracks,

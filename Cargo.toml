@@ -14,5 +14,12 @@ serde_json = "1"
 libloading = "0.8"
 palette = "0.7"
 
+# Only used by src/embedded_gui.rs, to embed a CLAP plugin's native GUI (the
+# `clap.gui` x11 API) into its own companion window. Linux-only on purpose —
+# see that module's doc comment for the Windows story (its own win32
+# embedding path, not written yet).
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
 [profile.release]
 opt-level = 2

@@ -1,0 +1,142 @@
+//! Embeds a CLAP plugin's own native GUI (via `clap.gui`'s `x11` embedding
+//! API — see `clap_host.rs`'s `ClapInstrument::gui_*`, and
+//! `tools/clap_gui_probe` for where the technique was first proven) into a
+//! borderless companion window that tracks the instrument editor wrapper
+//! viewport's reserved content rect every frame.
+//!
+//! Why a companion window rather than a true child of the wrapper's own
+//! OS window: eframe/egui-winit's raw window handle for a *secondary*
+//! viewport (as opposed to the root window) isn't part of either crate's
+//! public API — only `eframe::Frame::window_handle()` is, and `Frame`
+//! isn't reachable inside a `show_viewport_immediate` closure. Rather than
+//! depend on eframe internals that could change under us, this creates
+//! its own independent, undecorated (override-redirect) X11 window on its
+//! own connection, and repositions/resizes it every frame to sit exactly
+//! under the wrapper's reserved rect — visually indistinguishable from a
+//! true child window without needing eframe to expose one.
+//!
+//! Windows: not implemented — `clap.gui`'s `win32` API would need the
+//! equivalent technique via `SetParent`/`SetWindowPos` on an `HWND`
+//! instead of X11 calls. Gated out entirely at compile time (see
+//! Cargo.toml's `x11rb` dependency) rather than half-implemented, so the
+//! rest of the app stays buildable on a future Windows port — nothing
+//! outside `ui/effects_ui.rs` needs to know embedding exists at all, let
+//! alone how.
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, StackMode, WindowClass};
+    use x11rb::rust_connection::RustConnection;
+
+    pub struct EmbeddedPluginGui {
+        conn: RustConnection,
+        win_id: u32,
+        /// Last position/size actually applied (screen-absolute, physical
+        /// pixels) — lets `sync_rect` skip the X round-trip on a frame
+        /// where nothing moved, which is most of them.
+        rect: Option<(i32, i32, u32, u32)>,
+    }
+
+    impl EmbeddedPluginGui {
+        /// Creates the (initially unmapped, 1x1) companion window on its
+        /// own X11 connection. Actual placement happens on the first
+        /// `sync_rect` call.
+        pub fn new() -> Result<Self, String> {
+            let (conn, screen_num) = x11rb::connect(None).map_err(|e| e.to_string())?;
+            let win_id = conn.generate_id().map_err(|e| e.to_string())?;
+            let (root, root_visual, black_pixel) = {
+                let screen = &conn.setup().roots[screen_num];
+                (screen.root, screen.root_visual, screen.black_pixel)
+            };
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                win_id,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                root_visual,
+                // override_redirect: the window manager should leave this
+                // window alone entirely (no decorations, no repositioning,
+                // no taskbar/alt-tab entry) — we drive its position/size
+                // ourselves every frame to track the wrapper viewport.
+                &CreateWindowAux::new().background_pixel(black_pixel).override_redirect(1).event_mask(EventMask::STRUCTURE_NOTIFY),
+            )
+            .map_err(|e| e.to_string())?;
+            conn.flush().map_err(|e| e.to_string())?;
+            Ok(Self { conn, win_id, rect: None })
+        }
+
+        pub fn window_id(&self) -> u64 {
+            self.win_id as u64
+        }
+
+        /// Moves/resizes/raises the companion window to `(x, y, width,
+        /// height)` — screen-absolute, physical pixels — and makes sure
+        /// it's mapped. Cheap to call every frame: a no-op once the rect
+        /// stops changing.
+        pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+            let width = width.max(1);
+            let height = height.max(1);
+            let target = (x, y, width, height);
+            if self.rect == Some(target) {
+                return;
+            }
+            let _ = self.conn.configure_window(
+                self.win_id,
+                &ConfigureWindowAux::new().x(x).y(y).width(width).height(height).stack_mode(StackMode::ABOVE),
+            );
+            let _ = self.conn.map_window(self.win_id);
+            let _ = self.conn.flush();
+            self.rect = Some(target);
+        }
+
+        /// Unmaps the companion window without destroying it — used when
+        /// switching away from the Native tab so the plugin's GUI resources
+        /// stay alive (cheap to show again) but nothing is drawn on screen.
+        pub fn hide(&mut self) {
+            let _ = self.conn.unmap_window(self.win_id);
+            let _ = self.conn.flush();
+            self.rect = None;
+        }
+
+        /// Drains any pending X11 events for our own window. The embedded
+        /// plugin manages its own reparented child window fully
+        /// independently once shown, so there's nothing to act on here —
+        /// this just keeps the connection's incoming event buffer from
+        /// growing unbounded.
+        pub fn pump(&mut self) {
+            while let Ok(Some(_event)) = self.conn.poll_for_event() {}
+        }
+    }
+
+    impl Drop for EmbeddedPluginGui {
+        fn drop(&mut self) {
+            let _ = self.conn.destroy_window(self.win_id);
+            let _ = self.conn.flush();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::EmbeddedPluginGui;
+
+#[cfg(not(target_os = "linux"))]
+pub struct EmbeddedPluginGui;
+
+#[cfg(not(target_os = "linux"))]
+impl EmbeddedPluginGui {
+    pub fn new() -> Result<Self, String> {
+        Err("native plugin GUI embedding isn't implemented on this platform yet".to_string())
+    }
+    pub fn window_id(&self) -> u64 {
+        0
+    }
+    pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+    pub fn hide(&mut self) {}
+    pub fn pump(&mut self) {}
+}

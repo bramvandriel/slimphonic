@@ -31,6 +31,24 @@ const TEST_NOTE: u8 = 72;
 /// Height of the instrument-editor wrapper's top bar — see
 /// `draw_instrument_windows`.
 const WRAPPER_BAR_HEIGHT: f32 = 28.0;
+/// Matches `egui::Frame::central_panel`'s own default `inner_margin` (8pt
+/// on every side) — the wrapper window's target size (see
+/// `wrapper_size_for_native`) adds this back on top of a plugin's native
+/// GUI size so the *reserved content rect*, which `CentralPanel` insets by
+/// exactly this much before our code ever sees it, ends up exactly the
+/// right size instead of a bit too small.
+const CENTRAL_PANEL_MARGIN: f32 = 8.0;
+
+/// The wrapper window's own logical `InnerSize`/`MinInnerSize` for a
+/// native GUI reporting `native_size` physical pixels — its own size plus
+/// the wrapper bar and `CentralPanel`'s default margin, converted to
+/// logical points at `ppp`. Shared by the one-time snap-to-native-size on
+/// embed and the min-size floor enforced for a non-resizable plugin (see
+/// `draw_instrument_windows`) so both agree on exactly what "big enough"
+/// means.
+fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
+    egui::vec2(native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN, native_size.1 as f32 / ppp + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN)
+}
 
 /// The generic instrument-editor panel: works identically for the
 /// bundled Sampler/Additive Synth and any other CLAP instrument plugin —
@@ -594,35 +612,209 @@ impl MinimalDawApp {
                 InstrumentSlot::Empty => "Empty".to_string(),
                 InstrumentSlot::Clap(handle) => handle.display_name.clone(),
             };
+            // Checked up front (cheap — just two extension-pointer
+            // lookups) so both the window's default size and the wrapper
+            // bar's tab strip (or lack of one) can be decided before the
+            // viewport even opens. `None`/no-Clap-slot both read as
+            // unsupported.
+            let gui_supported = channel.track.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false);
+            let effective_tab = channel.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
+
             let viewport_id = instrument_viewport_id(channel.id);
-            let builder = egui::ViewportBuilder::default()
-                .with_title(format!("{} — {}", channel.name, slot_label))
+            let default_size = if gui_supported {
+                // A reasonable starting guess for a real synth GUI —
+                // corrected to the plugin's own exact preferred size in a
+                // one-time `InnerSize` command right after it's actually
+                // created, below (its true size isn't known until then).
+                [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
+            } else {
                 // Wide enough for the Additive Synth's three oscillator
                 // columns (waveform-icon row + level knob each) to sit
                 // side by side without the third one's icons clipping;
                 // tall enough for the generic panel's usual content plus
                 // the wrapper bar reserved above it.
-                .with_inner_size([460.0, 400.0 + WRAPPER_BAR_HEIGHT]);
+                [460.0, 400.0 + WRAPPER_BAR_HEIGHT]
+            };
+            let builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", channel.name, slot_label)).with_inner_size(default_size);
 
             let slot = &channel.slot;
             let track = &channel.track;
             let test_note_held = &mut channel.test_note_held;
+            let wrapper_tab = &mut channel.wrapper_tab;
+            let embedded_gui = &mut channel.embedded_gui;
             let mut close_requested = false;
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-                // A wrapper around the instrument's own content: today
-                // that's just this generic knob/slider panel, but this
-                // bar is the seam a real plugin GUI (hosted as a native
-                // child window once we support that) and per-instrument
-                // settings (e.g. picking a sidechain source) will slot
-                // into later — placeholder only for now.
+                // A wrapper around the instrument's own content — its
+                // top bar reserved for plugin settings/management (a
+                // sidechain-source picker, etc. — placeholder for now)
+                // plus, for a plugin with a real native GUI, the tab
+                // strip choosing between it and this app's generic
+                // knob/slider panel.
                 egui::TopBottomPanel::top("instrument_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
-                    ui.add_space(4.0);
-                    ui.weak("Plugin Settings — coming soon");
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        if gui_supported {
+                            if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
+                                *wrapper_tab = Some(crate::WrapperTab::Native);
+                            }
+                            if ui.selectable_label(effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
+                                *wrapper_tab = Some(crate::WrapperTab::Generic);
+                            }
+                        } else {
+                            ui.weak("Plugin Settings — coming soon");
+                        }
+                    });
                 });
                 egui::CentralPanel::default().show(ctx, |ui| match slot {
                     InstrumentSlot::Clap(handle) => {
-                        draw_generic_instrument_panel(ui, handle, track, test_note_held);
+                        if effective_tab == crate::WrapperTab::Native && gui_supported {
+                            // Reserve the space now (before we know
+                            // whether embedding actually succeeds this
+                            // frame) so layout doesn't jump once it does.
+                            let content_rect = ui.available_rect_before_wrap();
+                            ui.allocate_rect(content_rect, egui::Sense::hover());
+
+                            if embedded_gui.is_none() {
+                                let created = track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
+                                if let Some(native_size) = created {
+                                    if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
+                                        let ok = track.with_clap_instrument_mut(|inst| inst.gui_embed(win.window_id())).unwrap_or(false);
+                                        if ok {
+                                            *embedded_gui = Some(win);
+                                            // Snap to the plugin's own
+                                            // preferred size (plus the
+                                            // wrapper bar and
+                                            // `CentralPanel`'s own margin)
+                                            // once, right now — after this
+                                            // the user is free to resize
+                                            // the window (a fixed literal
+                                            // passed to `with_inner_size`
+                                            // on every subsequent frame,
+                                            // same as the Generic-only
+                                            // window already did before
+                                            // this change, doesn't fight a
+                                            // manual resize — egui's own
+                                            // viewport-builder diffing
+                                            // only reacts to a *changed*
+                                            // value, not the window's
+                                            // live actual size).
+                                            let ppp = ctx.pixels_per_point();
+                                            let target = wrapper_size_for_native(native_size, ppp);
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+                                            // A non-resizable plugin can't
+                                            // be told to shrink (there's no
+                                            // `set_size` call for it — see
+                                            // below), so instead of
+                                            // letting the wrapper drag
+                                            // smaller than its native size
+                                            // — which the clamp below
+                                            // would then have to crop to —
+                                            // it simply isn't allowed to.
+                                            // Sent *once*, here, same as
+                                            // `InnerSize` just above:
+                                            // `send_viewport_cmd` has no
+                                            // deduplication of its own
+                                            // (unlike the `ViewportBuilder`
+                                            // diffing `InnerSize`'s own
+                                            // comment describes) — sending
+                                            // this every frame instead
+                                            // fights the window manager's
+                                            // own live corner-drag resize
+                                            // handling, which is
+                                            // (confirmed) what broke it.
+                                            if !track.with_clap_instrument_mut(|inst| inst.gui_can_resize()).unwrap_or(false) {
+                                                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(target));
+                                            }
+                                        }
+                                        // `ok == false`: `win`'s Drop
+                                        // destroys the companion X11
+                                        // window again; falls through to
+                                        // the generic panel below.
+                                    }
+                                }
+                            }
+
+                            // A plugin that reported its GUI closed on
+                            // its own (spec says this "shouldn't
+                            // normally" happen for an embedded, non-
+                            // floating GUI like ours, but a plugin is
+                            // free to do it anyway) tears down the same
+                            // way the wrapper window's own close would.
+                            let plugin_closed_its_gui = embedded_gui.is_some() && track.with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false);
+                            if plugin_closed_its_gui {
+                                track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+                                *embedded_gui = None;
+                            }
+
+                            if let Some(win) = embedded_gui.as_mut() {
+                                // Drain a plugin-initiated resize (e.g. a
+                                // size preset picked inside its own GUI)
+                                // *before* computing this frame's target
+                                // size below — sending the wrapper-resize
+                                // command first means `content_rect` (read
+                                // fresh at the top of this match arm, once
+                                // per frame) reflects it as soon as the OS
+                                // applies it, rather than this frame's
+                                // still-stale `content_rect` immediately
+                                // fighting the plugin's own request.
+                                if let Some((w, h)) = track.with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten() {
+                                    let ppp = ctx.pixels_per_point();
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
+                                }
+
+                                // A resizable plugin follows the wrapper's
+                                // own reserved content rect exactly; one
+                                // that isn't prefers its own native size,
+                                // but either way is clamped to never
+                                // exceed the *current* content rect. The
+                                // companion window is a separate top-level
+                                // X11 window (see embedded_gui.rs), not a
+                                // true child, so nothing else would clip
+                                // an oversized one — without this clamp,
+                                // shrinking the wrapper smaller than
+                                // whatever size was last applied leaves a
+                                // stray black rectangle hanging past its
+                                // edges instead of shrinking with it. (The
+                                // `MinInnerSize` floor for a non-resizable
+                                // plugin is set once, at embed time above,
+                                // not here — see that comment for why.)
+                                let resizable = track.with_clap_instrument_mut(|inst| inst.gui_can_resize()).unwrap_or(false);
+                                let native_size = track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
+                                if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
+                                    let ppp = ctx.pixels_per_point();
+                                    let content_w = (content_rect.width() * ppp).round() as u32;
+                                    let content_h = (content_rect.height() * ppp).round() as u32;
+                                    let (mut target_w, mut target_h) = if resizable { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
+                                    target_w = target_w.min(content_w.max(1));
+                                    target_h = target_h.min(content_h.max(1));
+                                    if resizable {
+                                        track.with_clap_instrument_mut(|inst| inst.gui_set_size(target_w, target_h));
+                                    }
+                                    let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
+                                    let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
+                                    win.sync_rect(x, y, target_w, target_h);
+                                }
+                                win.pump();
+                                track.with_clap_instrument_mut(|inst| inst.gui_pump());
+                                // Keep repainting continuously while a
+                                // native GUI is open, so its
+                                // `clap.timer-support` heartbeat (what a
+                                // JUCE-toolkit plugin like Vital animates
+                                // off) actually gets serviced at a
+                                // reasonable rate rather than only
+                                // whenever something else causes a
+                                // repaint.
+                                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                            } else {
+                                draw_generic_instrument_panel(ui, handle, track, test_note_held);
+                            }
+                        } else {
+                            if let Some(win) = embedded_gui.as_mut() {
+                                win.hide();
+                            }
+                            draw_generic_instrument_panel(ui, handle, track, test_note_held);
+                        }
                     }
                     InstrumentSlot::Empty => {
                         ui.weak("No instrument loaded.");
@@ -639,7 +831,7 @@ impl MinimalDawApp {
             });
 
             if close_requested {
-                channel.show_editor = false;
+                channel.close_editor();
             }
         }
         if space_toggled {

@@ -1,3 +1,18 @@
+/// The DAW's current tempo/time-signature/transport state, rebuilt fresh
+/// from live engine state on every `render()` call — a plugin instrument
+/// (Vital, say, syncing an LFO or arpeggiator to the host) always sees
+/// up-to-date values with no separate "settings changed" notification
+/// needed, since the next audio block just carries whatever is current.
+#[derive(Clone, Copy)]
+pub struct TransportInfo {
+    pub tempo_bpm: f32,
+    pub time_sig_num: u32,
+    pub time_sig_den: u32,
+    pub playing: bool,
+    /// Song position, in beats, at the start of this block.
+    pub song_pos_beats: f64,
+}
+
 /// Anything that can be plugged into a channel's instrument slot and
 /// driven by MIDI note events. Implemented today by
 /// `clap_host::ClapInstrument` — every instrument, bundled (Sampler,
@@ -10,7 +25,7 @@ pub trait Instrument: Send {
     /// `output` (never overwriting) so it composes with anything else the
     /// track mixes in. `gain_l`/`gain_r` are the track's own gain/pan,
     /// already resolved by the mixer.
-    fn render(&mut self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32);
+    fn render(&mut self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32, transport: &TransportInfo);
     /// Immediately silences every voice — used by transport Stop so
     /// nothing keeps ringing (release tails included) after playback
     /// stops, while leaving the instrument ready for fresh input right

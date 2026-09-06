@@ -209,6 +209,11 @@ struct ClapPluginParams {
 // --- note events (for instruments — see `ClapInstrument`) ---
 const CLAP_EVENT_NOTE_ON: u16 = 0;
 const CLAP_EVENT_NOTE_OFF: u16 = 1;
+// "NOTE_CHOKE is meant to choke the voice(s)... the user double-clicks the
+// DAW's stop button in the transport which then stops the sound on every
+// track" — verbatim the CLAP spec's own example for this, and exactly
+// `ClapInstrument::reset`'s use of it below (transport Stop).
+const CLAP_EVENT_NOTE_CHOKE: u16 = 2;
 
 #[repr(C)]
 struct ClapEventNote {
@@ -218,6 +223,36 @@ struct ClapEventNote {
     channel: i16,
     key: i16,
     velocity: f64,
+}
+
+// --- transport info (fed to every instrument's `process()` call via
+// `ClapProcess::transport` — see `crate::instrument::TransportInfo` and
+// `ClapInstrument::render`). Field-for-field from `clap/events.h` and
+// `clap/fixedpoint.h`: `clap_beattime`/`clap_sectime` are both a 1<<31
+// fixed-point `int64_t` (whole units = raw value / CLAP_BEATTIME_FACTOR).
+const CLAP_EVENT_TRANSPORT: u16 = 9;
+const CLAP_BEATTIME_FACTOR: f64 = (1i64 << 31) as f64;
+const CLAP_TRANSPORT_HAS_TEMPO: u32 = 1 << 0;
+const CLAP_TRANSPORT_HAS_BEATS_TIMELINE: u32 = 1 << 1;
+const CLAP_TRANSPORT_HAS_TIME_SIGNATURE: u32 = 1 << 3;
+const CLAP_TRANSPORT_IS_PLAYING: u32 = 1 << 4;
+
+#[repr(C)]
+struct ClapEventTransport {
+    header: ClapEventHeader,
+    flags: u32,
+    song_pos_beats: i64,
+    song_pos_seconds: i64,
+    tempo: f64,
+    tempo_inc: f64,
+    loop_start_beats: i64,
+    loop_end_beats: i64,
+    loop_start_seconds: i64,
+    loop_end_seconds: i64,
+    bar_start: i64,
+    bar_number: i32,
+    tsig_num: u16,
+    tsig_denom: u16,
 }
 
 // --- clap.state (for loading a sample into the bundled sampler
@@ -241,6 +276,197 @@ struct ClapPluginState {
     save: unsafe extern "C" fn(*const ClapPlugin, *const ClapOStream) -> bool,
     load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream) -> bool,
 }
+
+// --- clap.gui (embedding a third-party plugin's own native GUI — see
+// `ClapInstrument::gui_*` and `src/embedded_gui.rs`, which drives these
+// through that safe wrapper rather than touching this raw FFI directly).
+// Field layout transcribed from `clap/ext/gui.h`; verified end-to-end
+// against Vital's own CLAP build in `tools/clap_gui_probe` before being
+// carried over here — see that tool's doc comment. ---
+const CLAP_EXT_GUI: &[u8] = b"clap.gui\0";
+const CLAP_WINDOW_API_X11: &[u8] = b"x11\0";
+
+#[repr(C)]
+struct ClapWindow {
+    api: *const c_char,
+    // The union's widest member (a pointer, or `clap_xwnd` = `unsigned
+    // long`) is 8 bytes on every 64-bit platform CLAP targets; we only
+    // ever populate the x11 variant, so a raw u64 here is bit-compatible
+    // with the C union's layout.
+    handle: u64,
+}
+
+#[repr(C)]
+struct ClapGuiResizeHints {
+    can_resize_horizontally: bool,
+    can_resize_vertically: bool,
+    preserve_aspect_ratio: bool,
+    aspect_ratio_width: u32,
+    aspect_ratio_height: u32,
+}
+
+#[repr(C)]
+struct ClapPluginGui {
+    is_api_supported: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
+    get_preferred_api: unsafe extern "C" fn(*const ClapPlugin, *mut *const c_char, *mut bool) -> bool,
+    create: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
+    destroy: unsafe extern "C" fn(*const ClapPlugin),
+    set_scale: unsafe extern "C" fn(*const ClapPlugin, f64) -> bool,
+    get_size: unsafe extern "C" fn(*const ClapPlugin, *mut u32, *mut u32) -> bool,
+    can_resize: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+    get_resize_hints: unsafe extern "C" fn(*const ClapPlugin, *mut ClapGuiResizeHints) -> bool,
+    adjust_size: unsafe extern "C" fn(*const ClapPlugin, *mut u32, *mut u32) -> bool,
+    set_size: unsafe extern "C" fn(*const ClapPlugin, u32, u32) -> bool,
+    set_parent: unsafe extern "C" fn(*const ClapPlugin, *const ClapWindow) -> bool,
+    set_transient: unsafe extern "C" fn(*const ClapPlugin, *const ClapWindow) -> bool,
+    suggest_title: unsafe extern "C" fn(*const ClapPlugin, *const c_char),
+    show: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+    hide: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+}
+
+#[repr(C)]
+struct ClapHostGui {
+    resize_hints_changed: unsafe extern "C" fn(*const ClapHost),
+    request_resize: unsafe extern "C" fn(*const ClapHost, u32, u32) -> bool,
+    request_show: unsafe extern "C" fn(*const ClapHost) -> bool,
+    request_hide: unsafe extern "C" fn(*const ClapHost) -> bool,
+    closed: unsafe extern "C" fn(*const ClapHost, bool),
+}
+
+// --- clap.timer-support (a plugin's GUI toolkit — Vital's JUCE, for
+// instance — typically needs a periodic main-thread callback to animate;
+// see `ClapInstrument::gui_pump`). ---
+const CLAP_EXT_TIMER_SUPPORT: &[u8] = b"clap.timer-support\0";
+
+#[repr(C)]
+struct ClapPluginTimerSupport {
+    on_timer: unsafe extern "C" fn(*const ClapPlugin, u32),
+}
+
+#[repr(C)]
+struct ClapHostTimerSupport {
+    register_timer: unsafe extern "C" fn(*const ClapHost, u32, *mut u32) -> bool,
+    unregister_timer: unsafe extern "C" fn(*const ClapHost, u32) -> bool,
+}
+
+// --- clap.thread-check (host-only — there's no plugin-side
+// `clap_plugin_thread_check` to look up, just our own answers to a
+// plugin's `is_main_thread`/`is_audio_thread` queries). ---
+#[repr(C)]
+struct ClapHostThreadCheck {
+    is_main_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
+    is_audio_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
+}
+
+/// Per-instance host-side state a plugin's GUI extensions call back into
+/// (reached via `ClapHost::host_data`) — timers it has registered via
+/// `clap.timer-support`, anything it's asked the host to do
+/// asynchronously (resize, close) since we last checked, and the
+/// `clap.thread-check` bookkeeping described on `main_thread_id` and
+/// `pretend_audio_thread` below. Lives in a `Box` on
+/// `LoadedClapPlugin`/`ClapInstrument` so its heap address stays stable
+/// for the plugin's whole lifetime, same reasoning as `ClapHost` itself.
+struct ClapHostState {
+    timers: Vec<ClapHostTimer>,
+    next_timer_id: u32,
+    pending_resize: Option<(u32, u32)>,
+    gui_closed: bool,
+    /// The OS thread that loaded this plugin — every call into it *except*
+    /// `render`/`process` (the real cpal audio callback thread) and the
+    /// two exceptions below happens from here, so `clap.thread-check`
+    /// answers by comparing the calling thread's id against this one.
+    main_thread_id: std::thread::ThreadId,
+    /// `start_processing`/`stop_processing` are spec'd `[audio-thread]`
+    /// only, but this host calls them from the main thread: once at load
+    /// (`load_and_activate`, immediately after `activate`) and once at
+    /// teardown (`Drop`), never concurrently with a real `process()` call
+    /// on the same instance either time — `render`'s `try_lock` and the
+    /// GUI thread's blocking `lock` on the same `TrackHandle.instrument`
+    /// mutex already guarantee that mutual exclusion. Setting this before
+    /// each of those two calls (and clearing it right after) answers
+    /// `clap.thread-check` honestly about *why* it's safe — same
+    /// non-concurrency guarantee a real audio-thread call would have —
+    /// without a genuine cross-thread handoff a hobby-scale host like
+    /// this one doesn't otherwise need. A plugin like Vital validates
+    /// this strictly enough to abort the process on a wrong answer here
+    /// (confirmed live — this is what fixed it), so it isn't just a
+    /// defensive nicety.
+    pretend_audio_thread: bool,
+}
+
+impl ClapHostState {
+    fn new() -> Self {
+        Self {
+            timers: Vec::new(),
+            next_timer_id: 1,
+            pending_resize: None,
+            gui_closed: false,
+            main_thread_id: std::thread::current().id(),
+            pretend_audio_thread: false,
+        }
+    }
+}
+
+struct ClapHostTimer {
+    id: u32,
+    period: std::time::Duration,
+    next_due: std::time::Instant,
+}
+
+unsafe extern "C" fn host_gui_resize_hints_changed(_host: *const ClapHost) {}
+
+unsafe extern "C" fn host_gui_request_resize(host: *const ClapHost, width: u32, height: u32) -> bool {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_resize = Some((width, height));
+    true
+}
+unsafe extern "C" fn host_gui_request_show(_host: *const ClapHost) -> bool {
+    true
+}
+unsafe extern "C" fn host_gui_request_hide(_host: *const ClapHost) -> bool {
+    true
+}
+unsafe extern "C" fn host_gui_closed(host: *const ClapHost, _was_destroyed: bool) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.gui_closed = true;
+}
+static HOST_GUI: ClapHostGui = ClapHostGui {
+    resize_hints_changed: host_gui_resize_hints_changed,
+    request_resize: host_gui_request_resize,
+    request_show: host_gui_request_show,
+    request_hide: host_gui_request_hide,
+    closed: host_gui_closed,
+};
+
+unsafe extern "C" fn host_register_timer(host: *const ClapHost, period_ms: u32, timer_id_out: *mut u32) -> bool {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let id = state.next_timer_id;
+    state.next_timer_id += 1;
+    // "30 Hz should be allowed" per the spec — clamp anything shorter
+    // than that up to our own polling granularity rather than rejecting
+    // it outright.
+    let period = std::time::Duration::from_millis(period_ms.max(16) as u64);
+    state.timers.push(ClapHostTimer { id, period, next_due: std::time::Instant::now() + period });
+    *timer_id_out = id;
+    true
+}
+unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32) -> bool {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let before = state.timers.len();
+    state.timers.retain(|t| t.id != timer_id);
+    state.timers.len() != before
+}
+static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport { register_timer: host_register_timer, unregister_timer: host_unregister_timer };
+
+unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
+    let state = &*((*host).host_data as *const ClapHostState);
+    !state.pretend_audio_thread && std::thread::current().id() == state.main_thread_id
+}
+unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
+    let state = &*((*host).host_data as *const ClapHostState);
+    state.pretend_audio_thread || std::thread::current().id() != state.main_thread_id
+}
+static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck { is_main_thread: host_is_main_thread, is_audio_thread: host_is_audio_thread };
 
 unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
@@ -379,8 +605,13 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
     found
 }
 
-unsafe extern "C" fn clap_host_get_extension(_host: *const ClapHost, _id: *const c_char) -> *const c_void {
-    std::ptr::null() // we don't offer any host extensions to the plugin
+unsafe extern "C" fn clap_host_get_extension(_host: *const ClapHost, id: *const c_char) -> *const c_void {
+    match CStr::from_ptr(id).to_bytes() {
+        b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
+        b"clap.timer-support" => &HOST_TIMER_SUPPORT as *const ClapHostTimerSupport as *const c_void,
+        b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
+        _ => std::ptr::null(),
+    }
 }
 unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
 
@@ -455,6 +686,11 @@ pub struct ClapEffect {
     _library: Arc<libloading::Library>,
     _host: Box<ClapHost>,
     _host_strings: ClapHostStrings,
+    // `ClapHost::host_data` points into this for the plugin's whole
+    // lifetime (see `load_and_activate`) — Drop below also uses it to
+    // answer `clap.thread-check` correctly around `stop_processing`, same
+    // as `ClapInstrument`.
+    host_state: Box<ClapHostState>,
     entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
     in_bufs: Vec<Vec<f32>>,
@@ -477,7 +713,12 @@ impl Drop for ClapEffect {
     fn drop(&mut self) {
         unsafe {
             let plugin = &*self.plugin_ptr;
+            // See `ClapHostState::pretend_audio_thread` — `stop_processing`
+            // is spec'd `[audio-thread]` but this always runs wherever the
+            // effect chain's `Mutex<EffectChain>` last gets dropped from.
+            self.host_state.pretend_audio_thread = true;
             (plugin.stop_processing)(self.plugin_ptr);
+            self.host_state.pretend_audio_thread = false;
             (plugin.deactivate)(self.plugin_ptr);
             (plugin.destroy)(self.plugin_ptr);
             let entry = &*self.entry_ptr;
@@ -610,6 +851,7 @@ struct LoadedClapPlugin {
     library: Arc<libloading::Library>,
     host: Box<ClapHost>,
     host_strings: ClapHostStrings,
+    host_state: Box<ClapHostState>,
     entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
 }
@@ -642,12 +884,21 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
     let plugin_id_c = CString::new(plugin_id).map_err(|e| e.to_string())?;
 
     let host_strings = ClapHostStrings::new();
+    // Same reasoning as `host` below: boxed so the plugin can hold this
+    // pointer (via `ClapHost::host_data`) for its whole lifetime and call
+    // back into it any time (`clap.gui`'s request_resize/closed,
+    // `clap.timer-support`'s register_timer) — must exist before
+    // `create_plugin` in case the plugin queries host extensions
+    // synchronously during creation.
+    let mut host_state = Box::new(ClapHostState::new());
+    let host_state_ptr: *mut ClapHostState = &mut *host_state;
+
     // Boxed so its heap address stays stable for the plugin's whole
     // lifetime — the plugin captures this pointer in `create_plugin` and
     // may call back into it (via `get_extension` etc.) any time afterward.
     let host = Box::new(ClapHost {
         clap_version: CLAP_VERSION,
-        host_data: std::ptr::null_mut(),
+        host_data: host_state_ptr as *mut c_void,
         name: host_strings.name.as_ptr(),
         vendor: host_strings.vendor.as_ptr(),
         url: host_strings.url.as_ptr(),
@@ -676,12 +927,19 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
         (entry.deinit)();
         return Err(format!("{name} failed to activate"));
     }
-    if !(plugin.start_processing)(plugin_ptr) {
+    // `start_processing` is spec'd `[audio-thread]` — see
+    // `ClapHostState::pretend_audio_thread` for why answering
+    // `clap.thread-check` this way here is safe despite `load_and_activate`
+    // itself always running on the main/GUI thread.
+    host_state.pretend_audio_thread = true;
+    let started = (plugin.start_processing)(plugin_ptr);
+    host_state.pretend_audio_thread = false;
+    if !started {
         (entry.deinit)();
         return Err(format!("{name} failed to start processing"));
     }
 
-    Ok(LoadedClapPlugin { library: lib, host, host_strings, entry_ptr, plugin_ptr })
+    Ok(LoadedClapPlugin { library: lib, host, host_strings, host_state, entry_ptr, plugin_ptr })
 }
 
 /// Parameters: enumerate once at load time and mirror each into a shared
@@ -749,6 +1007,7 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             _library: loaded.library,
             _host: loaded.host,
             _host_strings: loaded.host_strings,
+            host_state: loaded.host_state,
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
@@ -776,11 +1035,30 @@ pub struct ClapInstrument {
     _library: Arc<libloading::Library>,
     _host: Box<ClapHost>,
     _host_strings: ClapHostStrings,
+    /// `ClapHost::host_data` points into this — see `gui_*` below for the
+    /// only thing that actually reads/writes it (timer registrations,
+    /// pending-resize/closed flags from `clap.gui`/`clap.timer-support`).
+    host_state: Box<ClapHostState>,
     entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
     /// Cached `clap.state` extension pointer, if the plugin implements it
     /// (only the Sampler does, for loading a `.wav`) — `None` otherwise.
     state_ext: Option<*const ClapPluginState>,
+    /// Cached `clap.gui`/`clap.timer-support` extension pointers, if the
+    /// plugin implements them (a third-party synth like Vital; neither
+    /// bundled instrument does) — `None` otherwise. See `gui_*` below.
+    gui_ext: Option<*const ClapPluginGui>,
+    timer_ext: Option<*const ClapPluginTimerSupport>,
+    /// Whether `gui_create` has been called (without a matching
+    /// `gui_destroy` yet) — the CLAP spec requires `create()` before any
+    /// other `clap.gui` method, so this guards against calling e.g.
+    /// `gui_embed` twice in a row without the plugin having asked for it.
+    gui_created: bool,
+    /// The size `clap.gui`'s `get_size` reported right after `create()` —
+    /// cached so `gui_create` is safe (and cheap) to call every frame
+    /// once the GUI already exists, instead of the caller having to track
+    /// "did I already create this" itself.
+    gui_native_size: Option<(u32, u32)>,
     out_bufs: Vec<Vec<f32>>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
@@ -791,6 +1069,12 @@ pub struct ClapInstrument {
     /// reached through the same outer `Mutex` in `TrackHandle`, which
     /// already serializes them.
     pending_notes: Vec<(u8, u8, bool)>,
+    /// Set by `reset` (transport Stop), consumed by the next `render` call
+    /// — a `CLAP_EVENT_NOTE_CHOKE` delivered through the normal event
+    /// queue, same as `pending_notes`, rather than anything synchronous:
+    /// `reset` itself only clears buffers/DSP state per spec, it doesn't
+    /// guarantee silence the way an actual choke event does.
+    pending_choke: bool,
     steady_time: i64,
     max_block: usize,
 }
@@ -800,8 +1084,22 @@ unsafe impl Send for ClapInstrument {}
 impl Drop for ClapInstrument {
     fn drop(&mut self) {
         unsafe {
+            // Safety net: a well-behaved caller calls `gui_destroy` when
+            // the editor window closes, but if the instrument is dropped
+            // first (channel removed while its editor was open), the
+            // plugin still needs `destroy()` before the instance itself
+            // goes away.
+            if self.gui_created {
+                self.gui_destroy();
+            }
             let plugin = &*self.plugin_ptr;
+            // See `ClapHostState::pretend_audio_thread` — `stop_processing`
+            // is spec'd `[audio-thread]` but this always runs on whatever
+            // thread drops the instrument (removing/replacing a channel is
+            // a GUI-thread action).
+            self.host_state.pretend_audio_thread = true;
             (plugin.stop_processing)(self.plugin_ptr);
+            self.host_state.pretend_audio_thread = false;
             (plugin.deactivate)(self.plugin_ptr);
             (plugin.destroy)(self.plugin_ptr);
             let entry = &*self.entry_ptr;
@@ -819,7 +1117,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         self.pending_notes.push((note, 0, false));
     }
 
-    fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32) {
+    fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, transport: &crate::instrument::TransportInfo) {
         if out_channels == 0 {
             return;
         }
@@ -854,6 +1152,26 @@ impl crate::instrument::Instrument for ClapInstrument {
                 velocity: velocity as f64 / 127.0,
             });
         }
+        if self.pending_choke {
+            self.pending_choke = false;
+            // port/channel/key/note_id all -1: a wildcard per the spec's
+            // own PCKN convention, matching every currently-sounding
+            // voice regardless of which port/channel/key it's on.
+            events.push(ClapEventNote {
+                header: ClapEventHeader {
+                    size: std::mem::size_of::<ClapEventNote>() as u32,
+                    time: 0,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    event_type: CLAP_EVENT_NOTE_CHOKE,
+                    flags: 0,
+                },
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                velocity: 0.0,
+            });
+        }
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
             if (current - self.last_values[i]).abs() > f32::EPSILON {
@@ -880,10 +1198,36 @@ impl crate::instrument::Instrument for ClapInstrument {
         let in_events = ClapInputEvents { ctx: &events as *const EventList as *mut c_void, size: events_size, get: events_get };
         let out_events = ClapOutputEvents { ctx: std::ptr::null_mut(), try_push: out_events_try_push };
 
+        let transport_event = ClapEventTransport {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventTransport>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_TRANSPORT,
+                flags: 0,
+            },
+            flags: CLAP_TRANSPORT_HAS_TEMPO
+                | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+                | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+                | if transport.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 },
+            song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
+            song_pos_seconds: 0,
+            tempo: transport.tempo_bpm as f64,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: transport.time_sig_num.min(u16::MAX as u32) as u16,
+            tsig_denom: transport.time_sig_den.min(u16::MAX as u32) as u16,
+        };
+
         let process = ClapProcess {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,
-            transport: std::ptr::null(),
+            transport: &transport_event as *const ClapEventTransport as *const c_void,
             audio_inputs: std::ptr::null(),
             audio_outputs: &mut audio_out,
             audio_inputs_count: 0,
@@ -929,9 +1273,25 @@ impl crate::instrument::Instrument for ClapInstrument {
     fn reset(&mut self) {
         unsafe {
             let plugin = &*self.plugin_ptr;
+            // `reset` is spec'd `[audio-thread]` too, same reasoning as
+            // `start_processing`/`stop_processing` — see
+            // `ClapHostState::pretend_audio_thread`. Called from transport
+            // Stop (`TrackHandle::reset_instrument`), always on the
+            // GUI/main thread, never concurrently with a real `process()`
+            // on this same instance (same mutex).
+            self.host_state.pretend_audio_thread = true;
             (plugin.reset)(self.plugin_ptr);
+            self.host_state.pretend_audio_thread = false;
         }
         self.pending_notes.clear();
+        // `reset` itself only guarantees clearing DSP/buffer state per
+        // spec ("clears all buffers... kills all voices" is `reset`'s own
+        // doc, but a plugin's *audible* silence is more reliably driven
+        // through its normal event queue) — pairing it with an explicit
+        // choke event delivered on the next `render` is the documented
+        // way a host signals "the transport just stopped, silence
+        // everything now" (see `CLAP_EVENT_NOTE_CHOKE`'s own doc comment).
+        self.pending_choke = true;
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -961,6 +1321,145 @@ impl ClapInstrument {
             let state = &*state_ext;
             (state.load)(self.plugin_ptr, &istream)
         }
+    }
+
+    /// Whether this plugin can embed its own GUI into a window we own,
+    /// via `clap.gui`'s `x11` API — checked once by the wrapper to decide
+    /// whether the "Native" tab is even offered (see `WrapperTab`).
+    /// `[main-thread]`.
+    pub fn gui_supported(&self) -> bool {
+        let Some(gui_ext) = self.gui_ext else { return false };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.is_api_supported)(self.plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false)
+        }
+    }
+
+    /// Allocates the plugin's GUI resources and returns its initial size
+    /// in physical pixels (the x11 API's own convention — see
+    /// `embedded_gui`). Must be called before `gui_embed`; `None` means
+    /// either the plugin has no `clap.gui` extension or it declined.
+    /// `[main-thread]`.
+    pub fn gui_create(&mut self) -> Option<(u32, u32)> {
+        if self.gui_created {
+            return self.gui_native_size;
+        }
+        let gui_ext = self.gui_ext?;
+        unsafe {
+            let gui = &*gui_ext;
+            if !(gui.create)(self.plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false) {
+                return None;
+            }
+            self.gui_created = true;
+            let mut width = 0u32;
+            let mut height = 0u32;
+            if !(gui.get_size)(self.plugin_ptr, &mut width, &mut height) {
+                return None;
+            }
+            let size = (width.max(1), height.max(1));
+            self.gui_native_size = Some(size);
+            Some(size)
+        }
+    }
+
+    /// Whether the plugin's GUI can be resized by dragging (as opposed to
+    /// only by the host calling `gui_set_size`). `[main-thread]`.
+    pub fn gui_can_resize(&self) -> bool {
+        let Some(gui_ext) = self.gui_ext else { return false };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.can_resize)(self.plugin_ptr)
+        }
+    }
+
+    /// Embeds into the given x11 window id (a plain container window we
+    /// created and own — see `embedded_gui::EmbeddedPluginGui`) and shows
+    /// it. Must be called after a successful `gui_create`. `[main-thread]`.
+    pub fn gui_embed(&mut self, x11_window: u64) -> bool {
+        let Some(gui_ext) = self.gui_ext else { return false };
+        if !self.gui_created {
+            return false;
+        }
+        let window = ClapWindow { api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char, handle: x11_window };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.set_parent)(self.plugin_ptr, &window) && (gui.show)(self.plugin_ptr)
+        }
+    }
+
+    /// Tells the plugin its container window's size changed (we drive
+    /// this, not drag-resize by the plugin itself — the embedded GUI
+    /// tracks the wrapper viewport's own reserved rect, see
+    /// `embedded_gui`). `[main-thread]`.
+    pub fn gui_set_size(&mut self, width: u32, height: u32) -> bool {
+        let Some(gui_ext) = self.gui_ext else { return false };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.set_size)(self.plugin_ptr, width, height)
+        }
+    }
+
+    /// Services any `clap.timer-support` timers due since the last call —
+    /// call this once per host frame while the GUI is open, so a
+    /// JUCE-toolkit plugin like Vital keeps animating. `[main-thread]`.
+    pub fn gui_pump(&mut self) {
+        let Some(timer_ext) = self.timer_ext else { return };
+        let now = std::time::Instant::now();
+        // Collect due ids first — `on_timer` could plausibly call back
+        // into `register_timer`/`unregister_timer` (mutating
+        // `self.host_state.timers`), so it can't run while we're still
+        // borrowing that `Vec` to iterate it.
+        let mut due = Vec::new();
+        for t in &mut self.host_state.timers {
+            if now >= t.next_due {
+                due.push(t.id);
+                t.next_due = now + t.period;
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        unsafe {
+            let timer = &*timer_ext;
+            for id in due {
+                (timer.on_timer)(self.plugin_ptr, id);
+            }
+        }
+    }
+
+    /// A size the plugin itself asked for via `clap_host_gui`'s
+    /// `request_resize` since the last call, if any (draining it, so it's
+    /// only ever handed back once). `[main-thread]`.
+    pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        self.host_state.pending_resize.take()
+    }
+
+    /// Whether the plugin reported its GUI closed since the last call —
+    /// for an embedded (non-floating) GUI like ours this shouldn't
+    /// normally fire (there's no plugin-owned window chrome to close),
+    /// but it's handled so a plugin that does it anyway doesn't leave us
+    /// pointing at a dead window. `[main-thread]`.
+    pub fn gui_was_closed(&mut self) -> bool {
+        std::mem::take(&mut self.host_state.gui_closed)
+    }
+
+    /// Frees the plugin's GUI resources — call when the "Native" tab is
+    /// hidden or the editor window closes. Safe to call even if
+    /// `gui_create` was never called or already failed. `[main-thread]`.
+    pub fn gui_destroy(&mut self) {
+        if !self.gui_created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                (gui.destroy)(self.plugin_ptr);
+            }
+        }
+        self.gui_created = false;
+        self.gui_native_size = None;
+        self.host_state.timers.clear();
+        self.host_state.pending_resize = None;
     }
 }
 
@@ -1014,19 +1513,41 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
                 Some(ptr)
             }
         };
+        let gui_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char) as *const ClapPluginGui;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+        let timer_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_TIMER_SUPPORT.as_ptr() as *const c_char) as *const ClapPluginTimerSupport;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
 
         let instrument = ClapInstrument {
             _library: loaded.library,
             _host: loaded.host,
             _host_strings: loaded.host_strings,
+            host_state: loaded.host_state,
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             state_ext,
+            gui_ext,
+            timer_ext,
+            gui_created: false,
+            gui_native_size: None,
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             param_ids,
             param_atomics,
             last_values,
             pending_notes: Vec::new(),
+            pending_choke: false,
             steady_time: 0,
             max_block,
         };

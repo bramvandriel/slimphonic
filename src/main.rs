@@ -1,6 +1,7 @@
 mod audio;
 mod clap_host;
 mod effects;
+mod embedded_gui;
 mod instrument;
 mod ladspa;
 mod midi;
@@ -559,6 +560,16 @@ struct Channel {
     /// down. Lives per-channel (not per-app) since more than one editor
     /// window can be open at once.
     test_note_held: bool,
+    /// Which of the wrapper's tabs is showing — `None` means "no explicit
+    /// choice yet", which defaults to `Native` for a plugin that supports
+    /// embedding its own GUI (`clap.gui`, x11) and `Generic` otherwise;
+    /// set explicitly once the user actually clicks a tab.
+    wrapper_tab: Option<WrapperTab>,
+    /// The plugin's own native GUI, embedded via a borderless companion
+    /// window tracking the wrapper viewport's reserved content rect —
+    /// live only while the `Native` tab is showing and the editor window
+    /// is open. See `embedded_gui::EmbeddedPluginGui`.
+    embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
 
     /// Placements of library MIDI clips on this channel's lane — each one
     /// an independent, draggable/resizable box referencing a clip in
@@ -581,9 +592,38 @@ impl Channel {
             route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
             show_editor: false,
             test_note_held: false,
+            wrapper_tab: None,
+            embedded_gui: None,
             midi_instances: Vec::new(),
         }
     }
+
+    /// Closes this channel's instrument editor — every path that stops
+    /// showing it (its own window's close button, opening a different
+    /// channel's editor instead, clicking back on the main window) must
+    /// go through this rather than setting `show_editor = false` directly,
+    /// or a plugin's native GUI (`embedded_gui`, a companion window
+    /// entirely independent of the egui viewport `show_editor` gates —
+    /// see `embedded_gui.rs`) keeps running, visible and receiving input,
+    /// with no wrapper left to close it from.
+    fn close_editor(&mut self) {
+        if self.embedded_gui.is_some() {
+            self.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+        }
+        self.embedded_gui = None;
+        self.show_editor = false;
+    }
+}
+
+/// The instrument editor wrapper window's two tabs — see `Channel::wrapper_tab`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrapperTab {
+    /// The plugin's own native GUI, embedded via `clap.gui`.
+    Native,
+    /// This app's generic knob/slider panel (`draw_generic_instrument_panel`)
+    /// — the only option for a plugin with no native GUI extension, and
+    /// always available as a fallback even for one that has it.
+    Generic,
 }
 
 struct MinimalDawApp {
@@ -1911,6 +1951,7 @@ impl eframe::App for MinimalDawApp {
         if let Some(audio) = &self.audio {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
+            audio.set_time_sig_den(self.time_sig_den);
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
@@ -1946,7 +1987,7 @@ impl eframe::App for MinimalDawApp {
         let main_focused_now = ctx.input(|i| i.focused);
         if main_focused_now && !self.main_window_was_focused {
             for channel in &mut self.channels {
-                channel.show_editor = false;
+                channel.close_editor();
             }
             for clip in &mut self.midi_library {
                 clip.show_piano_roll = false;
