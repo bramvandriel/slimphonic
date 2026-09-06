@@ -663,7 +663,7 @@ impl MinimalDawApp {
                                     select_channel_idx = Some(i);
                                 }
                             } else {
-                                let knob_response = knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, 100.0, KNOB_SIZE);
+                                let knob_response = knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE);
                                 if knob_response.clicked() {
                                     select_channel_idx = Some(i);
                                 }

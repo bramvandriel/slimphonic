@@ -32,10 +32,11 @@
 //! K-weighting filter later if full EBU R128 compliance is ever actually
 //! needed.
 //!
-//! Nothing outside this module and its own tests calls into it yet —
-//! deliberately, per the request this was built from ("for a later
-//! stage"); wiring an actual VU/peak meter widget up to these functions
-//! is future UI work, not part of this batch.
+//! `dbfs_peak` and `PeakHold` now drive the mixer's volume-knob VU
+//! meters (`ui/mixer.rs`) — `dba_rms`/`AWeighting` and
+//! `lufs_momentary`/`KWeighting` are still unconnected, kept for
+//! whenever a meter wants a perceptually-weighted reading instead of a
+//! plain peak; hence the blanket allow below rather than pruning them.
 #![allow(dead_code)]
 
 /// A general-purpose IIR filter (arbitrary order), run one sample at a
@@ -287,6 +288,19 @@ pub fn dbfs_rms(samples: &[f32]) -> f32 {
     to_db((sum_sq / samples.len() as f32).sqrt())
 }
 
+/// Defaults for the mixer's volume-knob VU meters (`ui/mixer.rs`): no
+/// real hold (falls immediately once the signal quiets down, since
+/// there's no separate numeric peak readout here to make readable — just
+/// a knob's glow) and a smooth decay, fast enough to feel responsive
+/// without flickering frame to frame.
+pub const VU_HOLD_SECONDS: f32 = 0.0;
+pub const VU_DECAY_DB_PER_SECOND: f32 = 24.0;
+/// Where the knob-fill VU meters go fully dark / reach full brightness —
+/// the user's own request: 0dBFS (or louder, capped) is full color,
+/// -20dBFS is "totally dark again".
+pub const VU_DARK_AT_DBFS: f32 = -20.0;
+pub const VU_FULL_AT_DBFS: f32 = 0.0;
+
 /// Classic VU-meter ballistics: holds at the loudest value seen for
 /// `hold_seconds` after it's reached, then decays down at
 /// `decay_db_per_second` until either a new (higher) peak arrives or it
@@ -325,6 +339,18 @@ impl PeakHold {
         self.current_db = f32::NEG_INFINITY;
         self.time_since_peak = 0.0;
     }
+}
+
+/// Maps a dB level to a `0.0..=1.0` "how full" fraction for a VU-style
+/// meter — `0.0` at/below `dark_at_db`, `1.0` at/above `full_at_db`,
+/// linear in dB in between. `level_db` being non-finite (silence reads
+/// as `NEG_INFINITY` throughout this module) reads as `0.0`, same as any
+/// level at or below `dark_at_db`.
+pub fn vu_fraction(level_db: f32, dark_at_db: f32, full_at_db: f32) -> f32 {
+    if !level_db.is_finite() || full_at_db <= dark_at_db {
+        return 0.0;
+    }
+    ((level_db - dark_at_db) / (full_at_db - dark_at_db)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -430,5 +456,20 @@ mod tests {
         let mut hold = PeakHold::new(0.5, 20.0);
         hold.update(-20.0, 0.1);
         assert_eq!(hold.update(-5.0, 0.1), -5.0, "a louder peak should replace the held value immediately, not wait out the hold/decay");
+    }
+
+    #[test]
+    fn vu_fraction_maps_the_dark_to_full_range_onto_zero_to_one() {
+        assert_eq!(vu_fraction(-20.0, -20.0, 0.0), 0.0);
+        assert_eq!(vu_fraction(0.0, -20.0, 0.0), 1.0);
+        assert!((vu_fraction(-10.0, -20.0, 0.0) - 0.5).abs() < 1e-6);
+        // Capped, not extrapolated, past either end.
+        assert_eq!(vu_fraction(5.0, -20.0, 0.0), 1.0);
+        assert_eq!(vu_fraction(-40.0, -20.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn vu_fraction_of_silence_is_zero() {
+        assert_eq!(vu_fraction(f32::NEG_INFINITY, -20.0, 0.0), 0.0);
     }
 }

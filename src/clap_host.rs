@@ -1379,16 +1379,6 @@ impl ClapInstrument {
         }
     }
 
-    /// Whether the plugin's GUI can be resized by dragging (as opposed to
-    /// only by the host calling `gui_set_size`). `[main-thread]`.
-    pub fn gui_can_resize(&self) -> bool {
-        let Some(gui_ext) = self.gui_ext else { return false };
-        unsafe {
-            let gui = &*gui_ext;
-            (gui.can_resize)(self.plugin_ptr)
-        }
-    }
-
     /// Embeds into the given x11 window id (a plain container window we
     /// created and own — see `embedded_gui::EmbeddedPluginGui`) and shows
     /// it. Must be called after a successful `gui_create`. `[main-thread]`.

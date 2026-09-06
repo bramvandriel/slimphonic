@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::{knob_ui, row_frame, theme, DragPayload, MinimalDawApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
+use crate::{knob_ui, metering, name_color, row_frame, theme, vu_knob_ui, DragPayload, MasterChartMode, MinimalDawApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
 
 use super::channels::channel_color;
 
@@ -65,13 +65,13 @@ fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already
         }
         if !pulling_cable && editable {
             let delta = -response.drag_delta().y;
-            *value = (*value + delta * 0.6).clamp(0.0, 100.0);
+            *value = (*value + delta * 0.6).clamp(0.0, crate::VOLUME_MAX);
         }
     }
     if !pulling_cable && editable && response.hovered() {
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
-            *value = (*value + scroll * 0.1).clamp(0.0, 100.0);
+            *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
         }
     }
 
@@ -88,7 +88,7 @@ fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already
     match visual {
         EndpointVisual::Knob => {
             painter.circle_stroke(center, radius, egui::Stroke::new(1.2_f32, color));
-            let t = (*value / 100.0).clamp(0.0, 1.0);
+            let t = (*value / crate::VOLUME_MAX).clamp(0.0, 1.0);
             let start_angle = std::f32::consts::PI * 0.75;
             let sweep = std::f32::consts::PI * 1.5;
             let angle = start_angle + t * sweep;
@@ -190,6 +190,14 @@ fn draw_rope(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: e
 
 impl MinimalDawApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
+        // Whether any VU meter still has something to show/animate this
+        // frame — checked as each one's drawn below, and used at the end
+        // to decide whether a continuous repaint is even worth asking
+        // for. Once the transport's stopped and every meter has decayed
+        // to fully dark, there's nothing left to animate, so this stops
+        // requesting repaints — no continuous redraw burning CPU/GPU for
+        // a mixer that's just sitting there silent.
+        let mut any_vu_signal = self.playing;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         let side_panel_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
@@ -256,11 +264,13 @@ impl MinimalDawApp {
                 ui.separator();
 
                 // Master gets its own fixed box below the scrolling
-                // channels — not part of the "effects chain" bottom
-                // panel, and not scrolling with the rest since it isn't a
+                // channels — not part of the Filters & Effects panel,
+                // and not scrolling with the rest since it isn't a
                 // channel — but otherwise laid out exactly like every
-                // other row, no separate bordered frame of its own.
-                const MASTER_BOX_HEIGHT: f32 = ROW_HEIGHT + 30.0;
+                // other row, no separate bordered frame of its own. Room
+                // for the pan/vol/endpoint row, plus the loudness chart
+                // (`MASTER_CHART_HEIGHT`) below it.
+                const MASTER_BOX_HEIGHT: f32 = ROW_HEIGHT + 30.0 + MASTER_CHART_HEIGHT + 6.0;
                 let scroll_height = (ui.available_height() - MASTER_BOX_HEIGHT).max(0.0);
 
                 egui::ScrollArea::vertical()
@@ -280,7 +290,18 @@ impl MinimalDawApp {
                         for (i, channel) in self.channels.iter_mut().enumerate() {
                             let already_selected = self.selected_channel == Some(i) && !self.master_selected;
                             let is_selected_sender = already_selected && !channel.route_targets.is_empty();
-                            let visual = if receiving_ids.contains(&channel.id) {
+                            // The selected channel's own row is *never*
+                            // shown as a receiving Knob, even if some
+                            // other channel also routes into it (e.g. a
+                            // Bus fed by a Synth) — otherwise, once
+                            // anyone routes into this channel, its own
+                            // endpoint gets permanently stuck showing
+                            // that incoming gain control instead of its
+                            // own outgoing connector, and there's no way
+                            // left to ever start a *new* cable out of it
+                            // (a receiving Knob never allows a cable
+                            // pull — see `allow_cable_pull` below).
+                            let visual = if !already_selected && receiving_ids.contains(&channel.id) {
                                 EndpointVisual::Knob
                             } else if is_selected_sender {
                                 EndpointVisual::WhiteDot
@@ -301,9 +322,34 @@ impl MinimalDawApp {
                             // this connection's own gain control there.
                             let allow_cable_pull = !matches!(visual, EndpointVisual::Knob);
 
+                            // VU-meter-style fill for this row's volume
+                            // knob: the channel's own color, stable hue,
+                            // brightness alone tracking loudness — fading
+                            // to black by -20dBFS — see `metering::VU_*`.
+                            // Never swapped out for a different color:
+                            // clipping is signaled by the separate white
+                            // flicker overlay `vu_knob_ui` paints on top,
+                            // not by changing this base fill.
+                            let dt = ui.input(|i| i.stable_dt);
+                            let vu_db = channel.track.level_dbfs();
+                            let held_db = channel.vu_peak_hold.update(vu_db, dt);
+                            let vu_t = metering::vu_fraction(held_db, metering::VU_DARK_AT_DBFS, metering::VU_FULL_AT_DBFS);
+                            let vu_fill = name_color::scale_lightness(channel_color(channel), vu_t);
+                            // `>=`, not `>`: Master's own reading is hard-
+                            // clipped and can only ever reach exactly
+                            // `VU_FULL_AT_DBFS` at most, never exceed it
+                            // (see `master_vu_clipping` below) — a
+                            // channel row can go either way, but using
+                            // the same `>=` here keeps both rows'
+                            // clipping threshold consistent.
+                            let vu_clipping = held_db >= metering::VU_FULL_AT_DBFS;
+                            if vu_t > 0.0 {
+                                any_vu_signal = true;
+                            }
+
                             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                                 knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut channel.pan, 0.0, 100.0, KNOB_SIZE);
-                                knob_ui(ui, egui::Id::new(("mixer_vol", i)), &mut channel.output_volume, 0.0, 100.0, KNOB_SIZE);
+                                vu_knob_ui(ui, egui::Id::new(("mixer_vol", i)), &mut channel.output_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE, Some(vu_fill), vu_clipping);
 
                                 let already_pulling = dragging_source_id == Some(channel.id);
                                 let (endpoint_rect, pulling_cable) =
@@ -350,9 +396,34 @@ impl MinimalDawApp {
                 // line up on the same x positions as every channel row's
                 // pan/vol/endpoint above.
                 ui.label("Master");
+                // Same VU-fill idea as each channel row, but Master has
+                // no name to derive a hue from — its own fixed accent
+                // color instead, same fallback already used elsewhere in
+                // this file for "no specific channel" cases.
+                let master_dt = ui.input(|i| i.stable_dt);
+                let master_db = self.audio.as_ref().map(|a| a.master_level_dbfs()).unwrap_or(f32::NEG_INFINITY);
+                let master_lufs = self.audio.as_ref().map(|a| a.master_level_lufs()).unwrap_or(f32::NEG_INFINITY);
+                let master_dba = self.audio.as_ref().map(|a| a.master_level_dba()).unwrap_or(f32::NEG_INFINITY);
+                let master_held_db = self.master_vu_peak_hold.update(master_db, master_dt);
+                let master_vu_t = metering::vu_fraction(master_held_db, metering::VU_DARK_AT_DBFS, metering::VU_FULL_AT_DBFS);
+                let master_vu_fill = name_color::scale_lightness(theme::palette().waveform_selected, master_vu_t);
+                // `>=`, not `>`: Master's own reading is taken after the
+                // final hard clip (`AudioEngine::master_level_dbfs`'s own
+                // doc comment), so it can only ever reach exactly
+                // `VU_FULL_AT_DBFS` at most, never strictly exceed it —
+                // with a strict `>` here, Master could clip its actual
+                // output all day and this would never once fire.
+                let master_vu_clipping = master_held_db >= metering::VU_FULL_AT_DBFS;
+                if master_vu_t > 0.0 {
+                    any_vu_signal = true;
+                }
+
+                let mut master_pan_rect = egui::Rect::NOTHING;
+                let mut master_vol_rect = egui::Rect::NOTHING;
+                let mut master_endpoint_rect = egui::Rect::NOTHING;
                 let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                    knob_ui(ui, egui::Id::new("master_pan"), &mut self.master_pan, 0.0, 100.0, KNOB_SIZE);
-                    knob_ui(ui, egui::Id::new("master_vol"), &mut self.master_volume, 0.0, 100.0, KNOB_SIZE);
+                    master_pan_rect = knob_ui(ui, egui::Id::new("master_pan"), &mut self.master_pan, 0.0, 100.0, KNOB_SIZE).rect;
+                    master_vol_rect = vu_knob_ui(ui, egui::Id::new("master_vol"), &mut self.master_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE, Some(master_vu_fill), master_vu_clipping).rect;
 
                     // Master is always a valid destination, never a drag
                     // source (nothing routes further downstream of it) —
@@ -366,10 +437,14 @@ impl MinimalDawApp {
                     let mut endpoint_value = edge_idx.map(|idx| selected_edges[idx].gain).unwrap_or(100.0);
                     let (endpoint_rect, _) = routing_endpoint_ui(ui, egui::Id::new("master_endpoint"), &mut endpoint_value, false, false, editable, master_visual);
                     master_endpoint_pos = Some(endpoint_rect.center());
+                    master_endpoint_rect = endpoint_rect;
                     if editable {
                         new_edge_gains.push((selected_source_id.unwrap(), RouteTarget::Master, endpoint_value));
                     }
                 });
+                let chart_readings = MasterChartReadings { lufs: master_lufs, db: master_db, dba: master_dba };
+                let chart_time = ui.input(|i| i.time);
+                draw_master_loudness_chart(ui, &mut self.master_chart_mode, &mut self.master_chart_history, chart_time, chart_readings, master_pan_rect, master_vol_rect, master_endpoint_rect);
                 // Hit-tested against the whole Master row, not just the
                 // small knob — same reasoning as a channel row above.
                 if let Some(DragPayload::RouteConnection { source_channel_id }) = &self.dragging {
@@ -510,5 +585,123 @@ impl MinimalDawApp {
             }
             ctx.request_repaint();
         }
+
+        // Keep animating the VU meters' decay at a smooth cadence while
+        // anything's still lit up; once the transport's stopped and
+        // every meter has settled to fully dark, fall back to a much
+        // slower cadence — the Master loudness chart still needs *some*
+        // continuous repaint even then (it keeps scrolling its 20-second
+        // window forward regardless of whether anything's actually
+        // playing), just not at full VU-meter smoothness, since a slow-
+        // moving strip chart doesn't need 30fps to read as "live".
+        let repaint_after = if any_vu_signal { std::time::Duration::from_millis(33) } else { std::time::Duration::from_millis(150) };
+        ctx.request_repaint_after(repaint_after);
     }
+}
+
+/// The three loudness readings the Master chart can show, taken once per
+/// frame from the audio engine — which one's actually plotted/appended to
+/// history depends on `MasterChartMode`.
+#[derive(Clone, Copy)]
+struct MasterChartReadings {
+    lufs: f32,
+    db: f32,
+    dba: f32,
+}
+
+impl MasterChartReadings {
+    fn for_mode(self, mode: MasterChartMode) -> f32 {
+        match mode {
+            MasterChartMode::Lufs => self.lufs,
+            MasterChartMode::Db => self.db,
+            MasterChartMode::DbA => self.dba,
+        }
+    }
+}
+
+/// How far back the Master chart's scrolling window reaches.
+const MASTER_CHART_WINDOW_SECONDS: f64 = 20.0;
+/// The chart's own plotted height — shared between `draw_mixer` (which
+/// budgets vertical space for the whole Master box, this included) and
+/// `draw_master_loudness_chart` (which actually allocates and paints it),
+/// so the two can never quietly drift apart.
+const MASTER_CHART_HEIGHT: f32 = 40.0;
+/// The dB range the chart's vertical axis covers — anything quieter than
+/// the bottom just reads as a flat line at the floor, same as a real VU
+/// meter has a practical noise floor.
+const MASTER_CHART_DB_FLOOR: f32 = -60.0;
+const MASTER_CHART_DB_CEIL: f32 = 6.0;
+
+/// Draws the Master strip's loudness-history chart directly below its
+/// pan/vol/endpoint row — exactly as wide as the two knobs together
+/// (`pan_rect`'s left edge to `vol_rect`'s right edge), with the current
+/// numeric reading right-aligned under the endpoint (`endpoint_rect`).
+/// Clicking anywhere in the chart cycles `*mode` (Lufs -> Db -> DbA ->
+/// Lufs) and clears `*history` — a mode switch starts a fresh trace
+/// rather than continuing the previous mode's line in a new color.
+fn draw_master_loudness_chart(
+    ui: &mut egui::Ui,
+    mode: &mut MasterChartMode,
+    history: &mut std::collections::VecDeque<(f64, f32)>,
+    now: f64,
+    readings: MasterChartReadings,
+    pan_rect: egui::Rect,
+    vol_rect: egui::Rect,
+    endpoint_rect: egui::Rect,
+) {
+    if pan_rect == egui::Rect::NOTHING || vol_rect == egui::Rect::NOTHING {
+        return;
+    }
+    let current = readings.for_mode(*mode);
+    history.push_back((now, current));
+    while history.front().is_some_and(|&(t, _)| now - t > MASTER_CHART_WINDOW_SECONDS) {
+        history.pop_front();
+    }
+
+    let width = (vol_rect.max.x - pan_rect.min.x).max(1.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, MASTER_CHART_HEIGHT), egui::Sense::click());
+    // `allocate_exact_size` places the rect at the layout cursor, which
+    // is already `pan_rect.min.x` (this is drawn right after the row
+    // above, same horizontal starting point) — nudge it explicitly
+    // anyway so a future layout change upstream can't silently misalign
+    // the chart under the knobs.
+    let rect = egui::Rect::from_min_size(egui::pos2(pan_rect.min.x, rect.min.y), rect.size());
+
+    if response.clicked() {
+        *mode = mode.next();
+        history.clear();
+        history.push_back((now, current));
+    }
+
+    let color = match *mode {
+        MasterChartMode::Lufs => theme::palette().waveform_selected,
+        MasterChartMode::Db => theme::palette().active_note,
+        MasterChartMode::DbA => theme::palette().loop_point,
+    };
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+
+    let db_to_y = |db: f32| -> f32 {
+        let t = ((db - MASTER_CHART_DB_FLOOR) / (MASTER_CHART_DB_CEIL - MASTER_CHART_DB_FLOOR)).clamp(0.0, 1.0);
+        rect.max.y - t * rect.height()
+    };
+    let time_to_x = |t: f64| -> f32 { rect.max.x - ((now - t) / MASTER_CHART_WINDOW_SECONDS) as f32 * rect.width() };
+
+    let points: Vec<egui::Pos2> = history
+        .iter()
+        .map(|&(t, db)| egui::pos2(time_to_x(t), db_to_y(if db.is_finite() { db } else { MASTER_CHART_DB_FLOOR })))
+        .collect();
+    if points.len() >= 2 {
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
+    }
+
+    painter.text(rect.min + egui::vec2(4.0, 3.0), egui::Align2::LEFT_TOP, mode.label(), egui::FontId::proportional(10.0), color);
+
+    let reading_text = if current.is_finite() { format!("{current:.1}") } else { "-∞".to_string() };
+    // Right-aligned under the endpoint connector above, not the chart's
+    // own right edge — the endpoint is narrower than the vol knob it
+    // sits next to, and aligning the number under it (rather than the
+    // full chart width) is what the request specifically asked for.
+    painter.text(egui::pos2(endpoint_rect.center().x, rect.min.y + 3.0), egui::Align2::CENTER_TOP, reading_text, egui::FontId::proportional(10.0), color);
 }

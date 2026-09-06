@@ -38,23 +38,39 @@ Keep three layers cleanly separated:
 
 ## UI layout
 
-Four-panel `eframe` layout, referencing panel roles:
+Five-region `eframe` layout. These are the agreed names for each region —
+use them consistently in code comments, commit messages, and conversation,
+not ad hoc descriptions like "the left panel":
 
-- **Top bar** (`TopBottomPanel::top`) — full width. Global transport
-  (play/stop/record), tempo, time signature, project name.
-- **Left panel** (`SidePanel::left`) — fixed width, always visible. Project
-  and file navigation (browsing for WAVs/VST3s on disk).
-- **Main panel** (`CentralPanel`) — channel list, top to bottom. Each channel
-  row = one instrument, WAV, or VST/CLAP plugin. Per row, left to right:
-  volume knob, instrument name, mute button, then a horizontal timeline lane
-  where MIDI or audio-clip regions are placed.
-- **Right panel** (`SidePanel::right`) — fixed width, always visible. Mixer:
-  one row per channel, vertically aligned with the main panel's channel
-  rows. Each row has a pan knob and a volume knob. No routing yet — always
-  goes to master.
-- **Bottom panel** (`TopBottomPanel::bottom`) — empty by default. When a
-  channel is selected, shows that channel's filters and (future) routing,
-  default destination is Master.
+- **Top menu** (`TopBottomPanel::top`, id `"top_bar"`) — full width. Global
+  transport (play/stop/record), tempo, time signature, project name.
+- **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full width,
+  22px, directly below the Top menu. Transient feedback only: load/connect
+  errors, live drag-and-drop status ("Dragging X — drop on..."). Not a
+  right-click menu — that's a separate, unrelated concept in this app
+  (context menus on channels/clips), which is why this region is called
+  "Status bar" rather than "Context menu".
+- **Browser** (`SidePanel::left`, id `"file_browser"`) — fixed width, always
+  visible. Tabs for browsing Samples, Instruments/Effects (plugins), and the
+  MIDI clip library.
+- **Channels** (`CentralPanel`) — the channel list, top to bottom. Each
+  channel row = one instrument, WAV, or CLAP plugin. Per row, left to
+  right: reorder handle, volume knob, instrument name, mute button, then a
+  horizontal timeline lane where MIDI or audio-clip regions are placed.
+  Deliberately not called "Sequencer" — there's no step-sequencer grid here,
+  just channel rows with clip lanes, and "Sequencer" would set the wrong
+  expectation.
+- **Mixer** (`SidePanel::right`, id `"mixer"`) — fixed width, always
+  visible. One row per channel, vertically aligned with the Channels
+  region's rows. Each row has a pan knob and a VU-metered volume knob, plus
+  a routing endpoint for cable-based signal routing to Master or a bus.
+- **Filters & Effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`) —
+  empty by default. When a channel or Master is selected, shows that
+  channel's effect chain (plugin slots) plus a read-only summary of its
+  current inputs and outputs (who feeds it, gains, and where it currently
+  goes). Not called "...& Routing" — routing *management* (pulling and
+  dropping cables) lives entirely in the Mixer pane; this pane only
+  displays the resulting state, it never edits it.
 
 Important: the main panel's channel row height and the mixer's row height
 must share one constant so rows stay visually aligned as channels are

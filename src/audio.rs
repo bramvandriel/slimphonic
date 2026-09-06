@@ -98,13 +98,18 @@ pub struct TrackHandle {
     /// `TrackHandle` stays `Send + Sync` the same way every other
     /// per-track buffer here does.
     received_input: Mutex<Vec<f32>>,
+    /// This track's own post-fader/pan peak level, in dBFS, from the most
+    /// recent audio block — see `mix_callback`'s own write site. Read by
+    /// the mixer's volume-knob VU meter (`ui/mixer.rs`); `NEG_INFINITY`
+    /// (silence) until the first block ever runs.
+    level_dbfs_bits: AtomicU32,
 }
 
 impl TrackHandle {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            input_gain_bits: AtomicU32::new(80f32.to_bits()),
-            output_gain_bits: AtomicU32::new(80f32.to_bits()),
+            input_gain_bits: AtomicU32::new(100f32.to_bits()),
+            output_gain_bits: AtomicU32::new(100f32.to_bits()),
             pan_bits: AtomicU32::new(50f32.to_bits()),
             muted: AtomicBool::new(false),
             midi_notes: Mutex::new(Vec::new()),
@@ -115,6 +120,7 @@ impl TrackHandle {
             routes_to_master: AtomicBool::new(true),
             master_gain_bits: AtomicU32::new(100f32.to_bits()),
             received_input: Mutex::new(Vec::new()),
+            level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
         })
     }
 
@@ -130,6 +136,14 @@ impl TrackHandle {
     }
     pub fn is_note_active(&self, note: u8) -> bool {
         self.active_notes.get(note as usize).map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+    }
+
+    /// This track's own peak level, in dBFS, from the most recent audio
+    /// block — post-instrument, post-routed-in signal, post-effects,
+    /// post-fader/pan (i.e. exactly what the mixer's volume knob
+    /// represents). `NEG_INFINITY` before the first block has run.
+    pub fn level_dbfs(&self) -> f32 {
+        load_f32(&self.level_dbfs_bits)
     }
 
     pub fn set_input_gain(&self, v: f32) {
@@ -302,6 +316,19 @@ pub struct AudioEngine {
     time_sig_den: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
+    /// The master bus's own peak level, in dBFS, from the most recent
+    /// audio block — post-volume/pan/effects, after the final hard clip
+    /// (see `mix_callback`'s own write site), so it can never itself
+    /// read past 0dBFS. Read by the mixer's Master volume-knob VU meter.
+    master_level_dbfs_bits: Arc<AtomicU32>,
+    /// The master bus's own momentary LUFS/dB(A) readings, from the same
+    /// block `master_level_dbfs_bits` was computed from — see
+    /// `mix_callback`'s own write site. Read by the Master loudness
+    /// chart (`ui/mixer.rs`), which cycles between these and
+    /// `master_level_dbfs_bits` depending on which of its three states
+    /// is showing.
+    master_level_lufs_bits: Arc<AtomicU32>,
+    master_level_dba_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     /// The master bus's own insert-effect chain, run once on the fully
     /// summed mix, after every track's own chain has already run on its
@@ -330,8 +357,11 @@ impl AudioEngine {
         let tempo_bpm_bits = Arc::new(AtomicU32::new(120f32.to_bits()));
         let time_sig_num = Arc::new(AtomicU32::new(4));
         let time_sig_den = Arc::new(AtomicU32::new(4));
-        let master_volume_bits = Arc::new(AtomicU32::new(80f32.to_bits()));
+        let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
+        let master_level_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
+        let master_level_lufs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
+        let master_level_dba_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
@@ -348,6 +378,9 @@ impl AudioEngine {
             time_sig_den.clone(),
             master_volume_bits.clone(),
             master_pan_bits.clone(),
+            master_level_dbfs_bits.clone(),
+            master_level_lufs_bits.clone(),
+            master_level_dba_bits.clone(),
             tracks.clone(),
             master_effects.clone(),
             observed_buffer_frames.clone(),
@@ -365,6 +398,9 @@ impl AudioEngine {
             time_sig_den,
             master_volume_bits,
             master_pan_bits,
+            master_level_dbfs_bits,
+            master_level_lufs_bits,
+            master_level_dba_bits,
             tracks,
             master_effects,
         })
@@ -396,6 +432,9 @@ impl AudioEngine {
             self.time_sig_den.clone(),
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
+            self.master_level_dbfs_bits.clone(),
+            self.master_level_lufs_bits.clone(),
+            self.master_level_dba_bits.clone(),
             self.tracks.clone(),
             self.master_effects.clone(),
             self.observed_buffer_frames.clone(),
@@ -478,6 +517,26 @@ impl AudioEngine {
         store_f32(&self.master_pan_bits, v);
     }
 
+    /// The master bus's own peak level, in dBFS, from the most recent
+    /// audio block (post hard-clip, so never above 0dBFS) — see
+    /// `master_level_dbfs_bits`'s own doc comment.
+    pub fn master_level_dbfs(&self) -> f32 {
+        load_f32(&self.master_level_dbfs_bits)
+    }
+
+    /// The master bus's own momentary LUFS reading, from the same block
+    /// `master_level_dbfs` was computed from — see
+    /// `master_level_lufs_bits`'s own doc comment.
+    pub fn master_level_lufs(&self) -> f32 {
+        load_f32(&self.master_level_lufs_bits)
+    }
+
+    /// The master bus's own A-weighted RMS ("dB(A)") reading, from the
+    /// same block `master_level_dbfs` was computed from.
+    pub fn master_level_dba(&self) -> f32 {
+        load_f32(&self.master_level_dba_bits)
+    }
+
     pub fn playhead_beats(&self) -> f32 {
         let samples = self.playhead_samples.load(Ordering::Relaxed) as f32;
         let tempo = load_f32(&self.tempo_bpm_bits);
@@ -504,6 +563,9 @@ fn build_stream(
     time_sig_den: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
+    master_level_dbfs_bits: Arc<AtomicU32>,
+    master_level_lufs_bits: Arc<AtomicU32>,
+    master_level_dba_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
@@ -522,6 +584,14 @@ fn build_stream(
     eprintln!("Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}", config.buffer_size);
 
     let mut track_scratch: Vec<f32> = Vec::new();
+    // One weighting-filter instance per output channel, not one shared
+    // across the whole interleaved stream — an IIR filter has memory, so
+    // running it straight over interleaved L/R/L/R samples would corrupt
+    // each channel's own filtered signal with the other channel's
+    // history. Built once here (not per-callback) since each carries a
+    // real filter state that must persist frame to frame.
+    let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels).map(|_| crate::metering::AWeighting::new(sample_rate as f32)).collect();
+    let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels).map(|_| crate::metering::KWeighting::new(sample_rate as f32)).collect();
 
     let stream = device
         .build_output_stream(
@@ -539,9 +609,14 @@ fn build_stream(
                     &time_sig_den,
                     &master_volume_bits,
                     &master_pan_bits,
+                    &master_level_dbfs_bits,
+                    &master_level_lufs_bits,
+                    &master_level_dba_bits,
                     &tracks,
                     &master_effects,
                     &mut track_scratch,
+                    &mut master_a_weighting,
+                    &mut master_k_weighting,
                 );
             },
             |err| eprintln!("audio stream error: {err}"),
@@ -564,9 +639,14 @@ fn mix_callback(
     time_sig_den: &AtomicU32,
     master_volume_bits: &AtomicU32,
     master_pan_bits: &AtomicU32,
+    master_level_dbfs_bits: &AtomicU32,
+    master_level_lufs_bits: &AtomicU32,
+    master_level_dba_bits: &AtomicU32,
     tracks: &Mutex<Vec<Arc<TrackHandle>>>,
     master_effects: &EffectChain,
     track_scratch: &mut Vec<f32>,
+    master_a_weighting: &mut [crate::metering::AWeighting],
+    master_k_weighting: &mut [crate::metering::KWeighting],
 ) {
     output.fill(0.0);
     if out_channels == 0 {
@@ -752,6 +832,11 @@ fn mix_callback(
                 }
             }
 
+            // For the mixer's volume-knob VU meter — this track's own
+            // final level, exactly what its fader/pan just produced,
+            // before it's summed into anything downstream.
+            store_f32(&track.level_dbfs_bits, crate::metering::dbfs_peak(track_scratch));
+
             if direct_to_master[i] {
                 let g = master * direct_to_master_gain[i];
                 for (o, s) in output.iter_mut().zip(track_scratch.iter()) {
@@ -797,6 +882,42 @@ fn mix_callback(
     // protecting speakers/ears from a spike, not shaping the sound.
     for s in output.iter_mut() {
         *s = s.clamp(-1.0, 1.0);
+    }
+
+    // For the mixer's Master volume-knob VU meter — after the hard clip,
+    // so this can never itself read past 0dBFS.
+    store_f32(master_level_dbfs_bits, crate::metering::dbfs_peak(output));
+
+    // For the Master loudness chart's LUFS/dB(A) states — also after the
+    // hard clip, same reasoning as the peak reading above. Each output
+    // channel is filtered through its own weighting-filter instance (not
+    // the interleaved stream through one shared filter — see
+    // `master_a_weighting`/`master_k_weighting`'s own doc comment), then
+    // combined as BS.1770 does for a set of equally-weighted channels:
+    // the mean of each channel's own mean-square.
+    if out_channels > 0 && frame_count > 0 && master_a_weighting.len() == out_channels && master_k_weighting.len() == out_channels {
+        let mut k_mean_sq_sum = 0.0f64;
+        let mut a_mean_sq_sum = 0.0f64;
+        for ch in 0..out_channels {
+            let mut k_sum_sq = 0.0f64;
+            let mut a_sum_sq = 0.0f64;
+            for frame in 0..frame_count {
+                let s = output[frame * out_channels + ch];
+                let k = master_k_weighting[ch].process(s) as f64;
+                k_sum_sq += k * k;
+                let a = master_a_weighting[ch].process(s) as f64;
+                a_sum_sq += a * a;
+            }
+            k_mean_sq_sum += k_sum_sq / frame_count as f64;
+            a_mean_sq_sum += a_sum_sq / frame_count as f64;
+        }
+        let k_mean_sq = k_mean_sq_sum / out_channels as f64;
+        let lufs = if k_mean_sq > 0.0 { (-0.691 + 10.0 * k_mean_sq.log10()) as f32 } else { f32::NEG_INFINITY };
+        store_f32(master_level_lufs_bits, lufs);
+
+        let a_mean_sq = a_mean_sq_sum / out_channels as f64;
+        let dba = if a_mean_sq > 0.0 { (10.0 * a_mean_sq.log10()) as f32 } else { f32::NEG_INFINITY };
+        store_f32(master_level_dba_bits, dba);
     }
 
     if is_playing {
@@ -1010,6 +1131,9 @@ mod bus_routing_tests {
         time_sig_den: AtomicU32,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
+        master_level_dbfs_bits: AtomicU32,
+        master_level_lufs_bits: AtomicU32,
+        master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
     }
 
@@ -1022,8 +1146,11 @@ mod bus_routing_tests {
                 tempo_bpm_bits: AtomicU32::new(120f32.to_bits()),
                 time_sig_num: AtomicU32::new(4),
                 time_sig_den: AtomicU32::new(4),
-                master_volume_bits: AtomicU32::new(80f32.to_bits()),
+                master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
+                master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+                master_level_lufs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+                master_level_dba_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_effects: EffectChain::new(),
             }
         }
@@ -1032,6 +1159,8 @@ mod bus_routing_tests {
         fn render_block(&self) -> Vec<f32> {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
+            let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
+            let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             mix_callback(
                 &mut output,
                 2,
@@ -1043,9 +1172,14 @@ mod bus_routing_tests {
                 &self.time_sig_den,
                 &self.master_volume_bits,
                 &self.master_pan_bits,
+                &self.master_level_dbfs_bits,
+                &self.master_level_lufs_bits,
+                &self.master_level_dba_bits,
                 &self.tracks,
                 &self.master_effects,
                 &mut track_scratch,
+                &mut a_weighting,
+                &mut k_weighting,
             );
             output
         }

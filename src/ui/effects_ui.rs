@@ -1,5 +1,7 @@
-//! The bottom panel (the selected channel's or Master's filters & routing
-//! summary, plus its effect chain), the effect-chain widget itself, every
+//! The Filters & Effects pane (the selected channel's or Master's effect
+//! chain, plus a read-only summary of its current inputs/outputs — actual
+//! routing *management*, pulling and dropping cables, is the Mixer pane's
+//! job, not this one's), the effect-chain widget itself, every
 //! instrument/effect editor pop-out window, and the knob-cluster helpers
 //! those editors are built from.
 
@@ -8,7 +10,11 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{effects, instrument_viewport_id, knob_ui, nested_knob_ui, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, MinimalDawApp, RouteTarget, KNOB_SIZE};
+use crate::{
+    blend_color, effects, instrument_viewport_id, knob_ui, nested_knob_ui, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, MinimalDawApp, RouteTarget,
+    KNOB_SIZE,
+};
+use super::channels::channel_color;
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
@@ -28,6 +34,16 @@ const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay"
 /// button — C5, the same "C4 = middle C = 60" convention the old
 /// hardcoded Sampler used.
 const TEST_NOTE: u8 = 72;
+/// Every effect-chain slot box (`draw_effect_chain_ui`) is this exact
+/// size, regardless of how much it's showing today — a plain bypass/
+/// remove slot looks the same size as a slot exposing controls, and
+/// adding a new one to the chain never reflows the others taller or
+/// shorter. Height specifically leaves room for a future 2x2 grid of
+/// small control knobs (`KNOB_SIZE` each) below the existing handle/
+/// label and bypass/remove rows — some LADSPA plugin sliders can be
+/// exposed as knobs there later; nothing draws in that space yet.
+const EFFECT_SLOT_WIDTH: f32 = 88.0;
+const EFFECT_SLOT_HEIGHT: f32 = 112.0;
 /// Height of the instrument-editor wrapper's top bar — see
 /// `draw_instrument_windows`.
 const WRAPPER_BAR_HEIGHT: f32 = 28.0;
@@ -379,7 +395,8 @@ fn draw_effect_chain_ui(
                 let slot_response = egui::Frame::group(ui.style())
                     .fill(if bypassed { ui.visuals().faint_bg_color } else { ui.visuals().extreme_bg_color })
                     .show(ui, |ui| {
-                        ui.set_width(88.0);
+                        ui.set_width(EFFECT_SLOT_WIDTH);
+                        ui.set_height(EFFECT_SLOT_HEIGHT);
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 let handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()).selectable(false)).on_hover_text("Drag to reorder");
@@ -404,6 +421,10 @@ fn draw_effect_chain_ui(
                                     remove_idx = Some(i);
                                 }
                             });
+                            // Reserved for a future 2x2 grid of small
+                            // control knobs (see `EFFECT_SLOT_HEIGHT`'s
+                            // own doc comment) — deliberately empty for
+                            // now.
                         });
                     })
                     .response;
@@ -435,7 +456,7 @@ fn draw_effect_chain_ui(
 
         let can_add = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
         if can_add {
-            let (slot_rect, response) = ui.allocate_exact_size(egui::vec2(48.0, 58.0), egui::Sense::click());
+            let (slot_rect, response) = ui.allocate_exact_size(egui::vec2(48.0, EFFECT_SLOT_HEIGHT), egui::Sense::click());
             let visuals = ui.visuals().clone();
             ui.painter().rect_stroke(slot_rect, 3.0, egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
             ui.painter().text(slot_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(16.0), visuals.weak_text_color());
@@ -475,8 +496,11 @@ fn draw_effect_chain_ui(
 }
 
 impl MinimalDawApp {
-    /// The bottom panel: the selected channel's (or Master's) filters &
-    /// routing summary, and its effect chain.
+    /// The Filters & Effects pane: the selected channel's (or Master's)
+    /// effect chain, plus a read-only summary of who currently feeds it
+    /// and where it currently goes. Actual routing *management* — pulling
+    /// or dropping a cable — lives entirely in the Mixer pane; this is
+    /// display only.
     pub(crate) fn draw_bottom_panel(&mut self, ctx: &egui::Context) {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
@@ -504,18 +528,55 @@ impl MinimalDawApp {
         let available_effects: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().collect();
         let mut picked_effect: Option<AnyPluginInfo> = None;
 
+        // Matches the selected channel row's own highlight (`ui/
+        // channels.rs`: 85% panel background + 15% the channel's own
+        // color) — Master has no name to derive a color from, so it uses
+        // the same fixed accent already used as its stand-in elsewhere
+        // (the mixer's own Master VU-meter fill).
+        let panel_bg = if self.master_selected {
+            Some(blend_color(ctx.style().visuals.panel_fill, theme::palette().waveform_selected, 0.15))
+        } else {
+            self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, channel_color(c), 0.15))
+        };
+        let frame = match panel_bg {
+            Some(bg) => egui::Frame::side_top_panel(&ctx.style()).fill(bg),
+            None => egui::Frame::side_top_panel(&ctx.style()),
+        };
+
+        // Tall enough for the title/I-O lines above, plus one row of
+        // fixed-size effect slots (`EFFECT_SLOT_HEIGHT`) below — every
+        // slot is the same size regardless of what it's showing, so this
+        // never has to grow or shrink as effects are added/removed.
+        const PANEL_HEIGHT: f32 = 4.0 + 18.0 + 18.0 + 18.0 + 10.0 + EFFECT_SLOT_HEIGHT + 6.0;
+
         egui::TopBottomPanel::bottom("bottom_panel")
+            .frame(frame)
             .resizable(false)
-            .exact_height(120.0)
+            .exact_height(PANEL_HEIGHT)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 if self.master_selected {
-                    ui.strong("Master — Filters & Routing");
-                    ui.label("Output: Speakers");
+                    ui.strong("Filters & Effects for Master");
+                    let inputs: Vec<String> = self
+                        .channels
+                        .iter()
+                        .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Master).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
+                        .collect();
+                    let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
+                    ui.label(format!("Inputs: {inputs}"));
+                    ui.label("Outputs: Speakers");
                 } else {
                     match self.selected_channel.and_then(|i| self.channels.get(i)) {
                         Some(channel) => {
-                            ui.strong(format!("{} — Filters & Routing", channel.name));
+                            ui.strong(format!("Filters & Effects for {}", channel.name));
+                            let inputs: Vec<String> = self
+                                .channels
+                                .iter()
+                                .filter(|c| c.id != channel.id)
+                                .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Channel(channel.id)).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
+                                .collect();
+                            let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
+                            ui.label(format!("Inputs: {inputs}"));
                             let outputs: Vec<String> = channel
                                 .route_targets
                                 .iter()
@@ -527,11 +588,11 @@ impl MinimalDawApp {
                                     format!("{name} ({:.0}%)", edge.gain)
                                 })
                                 .collect();
-                            let output = if outputs.is_empty() { "(none)".to_string() } else { outputs.join(", ") };
-                            ui.label(format!("Output: {output}"));
+                            let outputs = if outputs.is_empty() { "(none)".to_string() } else { outputs.join(", ") };
+                            ui.label(format!("Outputs: {outputs}"));
                         }
                         None => {
-                            ui.weak("Select a channel to view its filters and routing.");
+                            ui.weak("Select a channel to view its filters and effects.");
                         }
                     }
                 }
@@ -702,30 +763,35 @@ impl MinimalDawApp {
                                             let ppp = ctx.pixels_per_point();
                                             let target = wrapper_size_for_native(native_size, ppp);
                                             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
-                                            // A non-resizable plugin can't
-                                            // be told to shrink (there's no
-                                            // `set_size` call for it — see
-                                            // below), so instead of
-                                            // letting the wrapper drag
-                                            // smaller than its native size
-                                            // — which the clamp below
-                                            // would then have to crop to —
-                                            // it simply isn't allowed to.
-                                            // Sent *once*, here, same as
-                                            // `InnerSize` just above:
-                                            // `send_viewport_cmd` has no
-                                            // deduplication of its own
-                                            // (unlike the `ViewportBuilder`
-                                            // diffing `InnerSize`'s own
-                                            // comment describes) — sending
-                                            // this every frame instead
-                                            // fights the window manager's
-                                            // own live corner-drag resize
-                                            // handling, which is
-                                            // (confirmed) what broke it.
-                                            if !track.with_clap_instrument_mut(|inst| inst.gui_can_resize()).unwrap_or(false) {
-                                                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(target));
-                                            }
+                                            // No `MinInnerSize` floor here
+                                            // (an earlier version set one
+                                            // for a plugin reporting
+                                            // `can_resize() == false`,
+                                            // reasoning that such a plugin
+                                            // could never be told to
+                                            // shrink) — that turned out to
+                                            // be wrong: `clap.gui`'s
+                                            // `set_size()` isn't actually
+                                            // gated on `can_resize()` in
+                                            // the spec, and Vital in
+                                            // particular honors a
+                                            // `set_size()` call and shrinks
+                                            // its own content to fit even
+                                            // though it reports itself as
+                                            // non-resizable. The per-frame
+                                            // block below now always
+                                            // attempts `gui_set_size()` and
+                                            // trusts *its own* boolean
+                                            // return rather than the
+                                            // cached `can_resize()` flag,
+                                            // so a wrapper this size floor
+                                            // would have blocked can still
+                                            // shrink freely; a plugin that
+                                            // genuinely refuses the resize
+                                            // falls back to its native size
+                                            // clamped to the content rect
+                                            // (still no overflow — see that
+                                            // block's own comment).
                                         }
                                         // `ok == false`: `win`'s Drop
                                         // destroys the companion X11
@@ -763,37 +829,72 @@ impl MinimalDawApp {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
                                 }
 
-                                // A resizable plugin follows the wrapper's
-                                // own reserved content rect exactly; one
-                                // that isn't prefers its own native size,
-                                // but either way is clamped to never
-                                // exceed the *current* content rect. The
-                                // companion window is a separate top-level
-                                // X11 window (see embedded_gui.rs), not a
-                                // true child, so nothing else would clip
-                                // an oversized one — without this clamp,
-                                // shrinking the wrapper smaller than
-                                // whatever size was last applied leaves a
-                                // stray black rectangle hanging past its
-                                // edges instead of shrinking with it. (The
-                                // `MinInnerSize` floor for a non-resizable
-                                // plugin is set once, at embed time above,
-                                // not here — see that comment for why.)
-                                let resizable = track.with_clap_instrument_mut(|inst| inst.gui_can_resize()).unwrap_or(false);
+                                // Always *try* to follow the wrapper's own
+                                // reserved content rect, regardless of
+                                // what `gui_can_resize()` claims — the
+                                // CLAP spec doesn't gate `set_size()` on
+                                // it, and in practice Vital honors a
+                                // `set_size()` call and shrinks its own
+                                // content to fit even though it reports
+                                // itself as non-resizable. Whether it
+                                // actually took is read back from
+                                // `gui_set_size()`'s own return value, not
+                                // assumed from the cached flag. A plugin
+                                // that genuinely refuses falls back to its
+                                // native size — either way, still clamped
+                                // to never exceed the *current* content
+                                // rect: the companion window is a separate
+                                // top-level X11 window (see
+                                // embedded_gui.rs), not a true child, so
+                                // nothing else would clip an oversized
+                                // one, and without this clamp a plugin
+                                // that refused to shrink would leave a
+                                // stray black rectangle hanging past the
+                                // wrapper's edges instead of shrinking
+                                // with it.
                                 let native_size = track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
                                 if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
                                     let ppp = ctx.pixels_per_point();
                                     let content_w = (content_rect.width() * ppp).round() as u32;
                                     let content_h = (content_rect.height() * ppp).round() as u32;
-                                    let (mut target_w, mut target_h) = if resizable { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
+                                    let honored = track.with_clap_instrument_mut(|inst| inst.gui_set_size(content_w.max(1), content_h.max(1))).unwrap_or(false);
+                                    let (mut target_w, mut target_h) = if honored { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
                                     target_w = target_w.min(content_w.max(1));
                                     target_h = target_h.min(content_h.max(1));
-                                    if resizable {
-                                        track.with_clap_instrument_mut(|inst| inst.gui_set_size(target_w, target_h));
-                                    }
                                     let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
                                     let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
                                     win.sync_rect(x, y, target_w, target_h);
+                                    // The plugin didn't honor the resize
+                                    // and its own native size overflows
+                                    // what's currently available — a
+                                    // real, resizable synth like Vital
+                                    // never reaches this branch, but a
+                                    // genuinely fixed-size plugin (or one
+                                    // this host's `set_size()` support
+                                    // doesn't cover yet) would silently
+                                    // get cropped without this: it's a
+                                    // clear, visible signal rather than
+                                    // just missing controls with no
+                                    // explanation. See the module doc for
+                                    // why a real scrollable viewport isn't
+                                    // implemented here (the companion
+                                    // window has no true child-window
+                                    // clipping to pan within safely).
+                                    if !honored {
+                                        if let Some(native) = native_size {
+                                            if native.0 > content_w || native.1 > content_h {
+                                                let msg = format!("{} needs at least {}x{} — enlarge this window to see all of it", slot_label, native.0, native.1);
+                                                egui::Area::new(egui::Id::new(("gui_overflow_hint", viewport_id)))
+                                                    .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
+                                                    .order(egui::Order::Foreground)
+                                                    .show(ctx, |ui| {
+                                                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                                            ui.colored_label(theme::palette().status_error, msg);
+                                                        });
+                                                    });
+                                            }
+                                        }
+                                    }
                                 }
                                 win.pump();
                                 track.with_clap_instrument_mut(|inst| inst.gui_pump());

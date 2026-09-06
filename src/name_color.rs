@@ -95,6 +95,23 @@ pub fn color_for_name(name: &str) -> Color32 {
     Color32::from_rgb(srgb.red, srgb.green, srgb.blue)
 }
 
+/// Scales `base_color`'s OKLCH lightness by `t` (`0.0` = black, `1.0` =
+/// unchanged) — chroma and hue stay exactly as `base_color`'s. Used for
+/// the mixer's VU-meter-style knob fills (`ui/mixer.rs`): the channel's
+/// (or Master's) own color at full brightness when the signal is loud,
+/// fading to black as it quiets down — but written generally, so it
+/// works on any `Color32`, not just one of this module's own
+/// name-derived ones.
+pub fn scale_lightness(base_color: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let srgb = Srgb::new(base_color.r() as f32 / 255.0, base_color.g() as f32 / 255.0, base_color.b() as f32 / 255.0);
+    let oklch: Oklch = srgb.into_color();
+    let dimmed = Oklch::new(oklch.l * t, oklch.chroma, oklch.hue);
+    let out: Srgb = dimmed.into_color();
+    let out = out.into_format::<u8>();
+    Color32::from_rgb(out.red, out.green, out.blue)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +162,37 @@ mod tests {
     fn empty_or_symbols_only_name_does_not_panic() {
         assert_eq!(weighted_hue(""), 0.0);
         assert_eq!(weighted_hue("--.."), 0.0);
+    }
+
+    #[test]
+    fn scale_lightness_of_zero_is_essentially_black() {
+        // Not bit-for-bit pure black: L=0 with nonzero chroma is
+        // technically out-of-gamut, so the OKLCH round-trip back to
+        // sRGB can leave a barely-visible tint rather than (0,0,0) —
+        // deliberately not special-cased away, so this just checks
+        // "very dark", not "exactly black".
+        let base = color_for_name("Vital");
+        let scaled = scale_lightness(base, 0.0);
+        assert!(scaled.r() <= 40 && scaled.g() <= 40 && scaled.b() <= 40, "expected a near-black color, got {scaled:?}");
+    }
+
+    #[test]
+    fn scale_lightness_of_one_is_unchanged() {
+        let base = color_for_name("Vital");
+        let scaled = scale_lightness(base, 1.0);
+        // Round-tripping through OKLCH can shift a channel by a hair of
+        // rounding error — allow a tiny tolerance rather than demanding
+        // bit-for-bit equality.
+        for (a, b) in [(base.r(), scaled.r()), (base.g(), scaled.g()), (base.b(), scaled.b())] {
+            assert!((a as i16 - b as i16).abs() <= 1, "expected t=1.0 to leave the color essentially unchanged, got {base:?} -> {scaled:?}");
+        }
+    }
+
+    #[test]
+    fn scale_lightness_in_between_is_dimmer_but_not_black() {
+        let base = color_for_name("Vital");
+        let half = scale_lightness(base, 0.5);
+        assert_ne!(half, Color32::BLACK);
+        assert_ne!(half, base);
     }
 }

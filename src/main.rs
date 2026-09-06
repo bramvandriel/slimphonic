@@ -42,7 +42,12 @@ const RULER_HEIGHT: f32 = 20.0;
 /// weight (bold), not by a larger size.
 const UI_FONT_SIZE: f32 = 13.0;
 
-const DEFAULT_VOLUME: f32 = 80.0;
+/// Every volume knob in the DAW (channel input, mixer output, Master,
+/// and per-connection routing gain) shares this same default and range:
+/// 0..120%, unity gain (no change) at 100%, with headroom above that to
+/// amplify a signal a little rather than only ever attenuate it.
+const DEFAULT_VOLUME: f32 = 100.0;
+const VOLUME_MAX: f32 = 120.0;
 const DEFAULT_PAN: f32 = 50.0; // center
 
 /// Time signatures worth supporting for now — free-form ones aren't useful
@@ -627,6 +632,11 @@ struct Channel {
     /// live only while the `Native` tab is showing and the editor window
     /// is open. See `embedded_gui::EmbeddedPluginGui`.
     embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
+    /// Ballistics for the mixer's own VU-meter-style fill behind this
+    /// channel's volume knob (`ui/mixer.rs`) — persistent per-channel so
+    /// its hold/decay carries smoothly across frames instead of jumping
+    /// straight to each new block's raw peak.
+    vu_peak_hold: metering::PeakHold,
 
     /// Placements of library MIDI clips on this channel's lane — each one
     /// an independent, draggable/resizable box referencing a clip in
@@ -651,23 +661,46 @@ impl Channel {
             test_note_held: false,
             wrapper_tab: None,
             embedded_gui: None,
+            vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             midi_instances: Vec::new(),
         }
     }
 
     /// Closes this channel's instrument editor — every path that stops
-    /// showing it (its own window's close button, opening a different
-    /// channel's editor instead, clicking back on the main window) must
-    /// go through this rather than setting `show_editor = false` directly,
-    /// or a plugin's native GUI (`embedded_gui`, a companion window
-    /// entirely independent of the egui viewport `show_editor` gates —
-    /// see `embedded_gui.rs`) keeps running, visible and receiving input,
-    /// with no wrapper left to close it from.
+    /// showing it *for good* (its own window's close button, opening a
+    /// different channel's editor instead) must go through this rather
+    /// than setting `show_editor = false` directly, or a plugin's native
+    /// GUI (`embedded_gui`, a companion window entirely independent of
+    /// the egui viewport `show_editor` gates — see `embedded_gui.rs`)
+    /// keeps running, visible and receiving input, with no wrapper left
+    /// to close it from.
     fn close_editor(&mut self) {
         if self.embedded_gui.is_some() {
             self.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
         }
         self.embedded_gui = None;
+        self.show_editor = false;
+    }
+
+    /// Closes this channel's instrument editor *window* without tearing
+    /// down the plugin's native GUI resources — used for the "clicking
+    /// back on the main window hides any open instrument editors"
+    /// behavior, which fires on every single focus transition back to
+    /// the main window (extremely frequent during normal use, unlike an
+    /// explicit close). A plugin's `clap.gui` `create`/`destroy` pair is
+    /// spec'd as safe to call repeatedly, but in practice at least one
+    /// real-world plugin (Vital) doesn't reliably come back
+    /// input-responsive after a second `create()` within the same
+    /// session — it renders but stops reacting to clicks. Only actually
+    /// unmapping the companion window (`EmbeddedPluginGui::hide`, already
+    /// used for the Native/Generic tab switch within a single open
+    /// editor) sidesteps that: the plugin's GUI instance stays alive the
+    /// whole time, so reopening just remaps and resyncs the *same*
+    /// instance rather than recreating it.
+    fn hide_editor(&mut self) {
+        if let Some(win) = self.embedded_gui.as_mut() {
+            win.hide();
+        }
         self.show_editor = false;
     }
 }
@@ -683,6 +716,35 @@ pub(crate) enum WrapperTab {
     Generic,
 }
 
+/// Which loudness measure the Master strip's history chart (`ui/mixer.rs`)
+/// is currently showing — clicking the chart cycles through these in
+/// order, clearing its history each time so the previous mode's trace
+/// never bleeds into the next one's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MasterChartMode {
+    Lufs,
+    Db,
+    DbA,
+}
+
+impl MasterChartMode {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            MasterChartMode::Lufs => MasterChartMode::Db,
+            MasterChartMode::Db => MasterChartMode::DbA,
+            MasterChartMode::DbA => MasterChartMode::Lufs,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            MasterChartMode::Lufs => "LUFS",
+            MasterChartMode::Db => "dB",
+            MasterChartMode::DbA => "dB(A)",
+        }
+    }
+}
+
 struct MinimalDawApp {
     project_name: String,
     tempo_bpm: f32,
@@ -695,6 +757,18 @@ struct MinimalDawApp {
     snap_enabled: bool,
     master_volume: f32,
     master_pan: f32,
+    /// Ballistics for the mixer's Master volume-knob VU-meter-style fill
+    /// — same idea as `Channel::vu_peak_hold`, just the one Master
+    /// strip's own instance.
+    master_vu_peak_hold: metering::PeakHold,
+    /// Which measure the Master strip's loudness-history chart is
+    /// currently showing — see `MasterChartMode`.
+    master_chart_mode: MasterChartMode,
+    /// The last 20 seconds of `master_chart_mode` readings, as
+    /// `(ctx.input's time, reading in dB)` — oldest first, evicted past
+    /// the 20s window every frame. Cleared whenever `master_chart_mode`
+    /// changes (a mode switch is a fresh trace, not a continuation).
+    master_chart_history: std::collections::VecDeque<(f64, f32)>,
     playing: bool,
     recording: bool,
     playhead_beats: f32,
@@ -845,8 +919,11 @@ impl MinimalDawApp {
             time_sig_den: 4,
             grid_division: 2,
             snap_enabled: true,
-            master_volume: 80.0,
+            master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
+            master_vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
+            master_chart_mode: MasterChartMode::Lufs,
+            master_chart_history: std::collections::VecDeque::new(),
             playing: false,
             recording: false,
             playhead_beats: 0.0,
@@ -1622,7 +1699,7 @@ impl MinimalDawApp {
         self.time_sig_den = 4;
         self.grid_division = 2;
         self.snap_enabled = true;
-        self.master_volume = 80.0;
+        self.master_volume = DEFAULT_VOLUME;
         self.master_pan = 50.0;
         self.project_dir = Some(dir);
 
@@ -1845,6 +1922,16 @@ impl MinimalDawApp {
                 audio.stop();
                 self.playing = false;
                 self.playhead_beats = 0.0;
+                // Snap every VU meter dark immediately rather than
+                // waiting out its own decay ballistics — nothing's
+                // sounding anymore, so there's nothing left to animate
+                // (see `ui/mixer.rs`'s own repaint-request logic, which
+                // stops asking for continuous repaints once every meter
+                // reads fully dark).
+                for channel in &mut self.channels {
+                    channel.vu_peak_hold.reset();
+                }
+                self.master_vu_peak_hold.reset();
             } else {
                 audio.set_playing(true);
                 self.playing = true;
@@ -1915,6 +2002,158 @@ fn row_frame(ui: &mut egui::Ui, height: f32, add_contents: impl FnOnce(&mut egui
 pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: f32) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     knob_at_rect(ui, rect, id, value, min, max, false)
+}
+
+/// How many times per second the clip-warning overlay's *primary* wave
+/// switches between visible and transparent — fast enough to read as an
+/// alarm rather than a slow pulse. The actual on-screen toggle rate ends
+/// up higher and irregular, not a clean multiple of this — see
+/// `vu_clip_flicker_on`.
+const VU_CLIP_FLICKER_HZ: f64 = 17.0;
+/// A second toggle wave, combined with the primary one in
+/// `vu_clip_flicker_on`, at a deliberately non-integer ratio to it (so
+/// the two never re-synchronize on any short, predictable cycle) — this
+/// is what turns a clean metronomic blink into an irregular flicker.
+const VU_CLIP_FLICKER_HZ_2: f64 = VU_CLIP_FLICKER_HZ * 1.37;
+
+/// A stable, per-id phase offset in `[0, 1)` for the clip-warning
+/// flicker, so different knobs don't all toggle in perfect lockstep —
+/// purely a display/dedup concern, so this doesn't need to be a real
+/// random number, just spread out and deterministic per id.
+///
+/// `id.value()` is a near-full-range `u64`; casting that directly to
+/// `f64` before extracting a fraction throws away exactly the low-order
+/// bits the fraction would depend on (an `f64` mantissa is 52 bits), so
+/// two different large ids can silently collapse to the *same* phase.
+/// Fibonacci-hashing it first (multiplying by the odd 64-bit constant
+/// nearest `2^64/φ`, a standard technique for spreading hash bits) and
+/// keeping only the low 53 bits — which convert to `f64` exactly,
+/// losslessly — avoids that collapse.
+fn vu_clip_flicker_phase(id: egui::Id) -> f64 {
+    let mixed = id.value().wrapping_mul(0x9E3779B97F4A7C15);
+    let low53 = mixed & ((1u64 << 53) - 1);
+    low53 as f64 / (1u64 << 53) as f64
+}
+
+/// Whether the clip-warning overlay should be visible at `time` seconds
+/// — not a single clean square wave, but two hard on/off waves (`hz` and
+/// `hz * 1.37`, both offset by `phase` so different knobs stay out of
+/// sync) combined with XOR. Two waves at an incommensurate frequency
+/// ratio never realign on a short, predictable cycle, so the combined
+/// result reads as an irregular, unstable flicker rather than a
+/// metronomic blink — no randomness needed, just a beat pattern between
+/// two deterministic waves. Pulled out of `vu_knob_ui` as a pure
+/// function so the toggling itself can be unit-tested without a live
+/// `egui::Ui`.
+fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
+    let primary = ((time * hz + phase).floor() as i64).rem_euclid(2) == 0;
+    let secondary = ((time * hz * 1.37 + phase * 1.71).floor() as i64).rem_euclid(2) == 0;
+    primary ^ secondary
+}
+
+/// Like `knob_ui`, but with a solid VU-meter-style disc painted behind
+/// it first when `vu_fill` is `Some` — the mixer's own volume knobs only
+/// (see `ui/mixer.rs`), reflecting how loud that channel or Master
+/// currently is. `None` draws exactly like a plain `knob_ui`.
+///
+/// `clipping` never changes `vu_fill` itself — the base color always
+/// stays the channel's own stable hue, only its lightness tracking
+/// loudness. Instead, a second circle is superimposed on top: plain
+/// white, fully transparent at rest, and while `clipping` is true it
+/// flickers irregularly (see `vu_clip_flicker_on`) — not a smooth fade,
+/// not even a regular blink — so going over 0dBFS reads as an
+/// unmistakable, unstable warning rather than just a different static
+/// color.
+pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: f32, vu_fill: Option<egui::Color32>, clipping: bool) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    if let Some(color) = vu_fill {
+        ui.painter().circle_filled(rect.center(), size / 2.0, color);
+    }
+    if clipping {
+        let time = ui.input(|i| i.time);
+        if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
+            ui.painter().circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0)));
+    }
+    knob_at_rect(ui, rect, id, value, min, max, false)
+}
+
+#[cfg(test)]
+mod vu_clip_flicker_tests {
+    use super::*;
+
+    #[test]
+    fn is_deterministic_for_the_same_inputs() {
+        let hz = VU_CLIP_FLICKER_HZ;
+        for t in [0.0, 0.123, 0.5, 1.777] {
+            assert_eq!(vu_clip_flicker_on(t, 0.0, hz), vu_clip_flicker_on(t, 0.0, hz), "the same (time, phase, hz) must always agree with itself");
+        }
+    }
+
+    #[test]
+    fn toggles_more_often_than_the_primary_wave_alone() {
+        // Combining two incommensurate waves (see `vu_clip_flicker_on`'s
+        // own doc comment) should toggle at *least* as often as either
+        // wave alone, not accidentally cancel out into something calmer
+        // than the base rate -- sanity check for "flicker faster", not
+        // an exact rate assertion (that's what the irregularity is for).
+        let hz = VU_CLIP_FLICKER_HZ;
+        let window_seconds = 1.0;
+        let samples = 4000;
+        let mut transitions = 0;
+        let mut prev = vu_clip_flicker_on(0.0, 0.0, hz);
+        for i in 1..samples {
+            let t = window_seconds * i as f64 / samples as f64;
+            let cur = vu_clip_flicker_on(t, 0.0, hz);
+            if cur != prev {
+                transitions += 1;
+            }
+            prev = cur;
+        }
+        assert!(transitions as f64 > hz, "expected more than {hz} transitions/sec from the combined wave, got {transitions}");
+    }
+
+    #[test]
+    fn is_not_perfectly_periodic_at_the_primary_rate() {
+        // A single plain square wave at `hz` repeats identically every
+        // 1/hz seconds. The combined wave shouldn't, since the second
+        // wave's own (incommensurate) period keeps drifting relative to
+        // it -- that drift is exactly what makes the flicker read as
+        // irregular rather than a clean metronome.
+        let hz = VU_CLIP_FLICKER_HZ;
+        let period = 1.0 / hz;
+        let reference = vu_clip_flicker_on(0.01, 0.0, hz);
+        let differs = (1..20).any(|k| vu_clip_flicker_on(0.01 + period * k as f64, 0.0, hz) != reference);
+        assert!(differs, "expected the flicker pattern to eventually drift out of sync with the primary wave's own period");
+    }
+
+    #[test]
+    fn different_phases_disagree_across_a_full_cycle() {
+        // The whole point of a per-id phase offset: two knobs clipping
+        // at the same moment shouldn't blink in perfect lockstep for
+        // the whole cycle -- assert they disagree at *some* point
+        // across one full period, not necessarily at every instant (a
+        // phase offset doesn't guarantee opposite parity at every single
+        // sampled time, only that the two sequences aren't identical).
+        let hz = VU_CLIP_FLICKER_HZ;
+        let disagreement = (0..24).any(|i| {
+            let t = i as f64 / (hz * 2.0);
+            vu_clip_flicker_on(t, 0.0, hz) != vu_clip_flicker_on(t, 0.5, hz)
+        });
+        assert!(disagreement, "a half-cycle phase offset should disagree with zero phase somewhere across a full cycle");
+    }
+
+    #[test]
+    fn phase_is_deterministic_and_spreads_across_distinct_ids() {
+        let p1 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 1)));
+        let p2 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 1)));
+        assert_eq!(p1, p2, "the same id must always produce the same phase");
+
+        let p3 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 2)));
+        assert_ne!(p1, p3, "different ids should (almost always) land on different phases");
+        assert!((0.0..1.0).contains(&p1) && (0.0..1.0).contains(&p3));
+    }
 }
 
 /// Two knobs drawn concentrically in a single layout slot: an outer one
@@ -2091,7 +2330,7 @@ impl eframe::App for MinimalDawApp {
         let main_focused_now = ctx.input(|i| i.focused);
         if main_focused_now && !self.main_window_was_focused {
             for channel in &mut self.channels {
-                channel.close_editor();
+                channel.hide_editor();
             }
             let open_ids: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| c.id).collect();
             for id in open_ids {
