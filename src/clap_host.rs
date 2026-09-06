@@ -1300,6 +1300,23 @@ impl crate::instrument::Instrument for ClapInstrument {
 }
 
 impl ClapInstrument {
+    /// Forces one synchronous `render` call (its audio output discarded)
+    /// with `clap.thread-check` answering as if this were the real audio
+    /// thread — see `ClapHostState::pretend_audio_thread`. Used by
+    /// `TrackHandle::reset_instrument` to make sure a just-queued
+    /// `note_off`/choke (from `reset`/`note_off` themselves, called just
+    /// before this) actually reaches the plugin's `process()` right now,
+    /// instead of staying queued for the real audio thread's next block
+    /// — which might not come in time if the app is about to exit (see
+    /// `MinimalDawApp::on_exit`).
+    pub fn flush_pending_events(&mut self) {
+        self.host_state.pretend_audio_thread = true;
+        let mut scratch = [0.0f32; 64];
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        crate::instrument::Instrument::render(self, &mut scratch, 2, 48000, 0.0, 0.0, &transport);
+        self.host_state.pretend_audio_thread = false;
+    }
+
     /// Feeds `buffer` into the plugin via `clap.state.load()` — the
     /// spec-correct way to hand a CLAP plugin arbitrary state beyond what
     /// its numeric params can express, used here to load a `.wav` into

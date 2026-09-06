@@ -185,10 +185,36 @@ impl TrackHandle {
     }
 
     /// Hard-silences this track's instrument (every voice, release tails
-    /// included) and clears its lit-up notes — used by transport Stop.
+    /// included) and clears its lit-up notes — used by transport Stop and
+    /// by app shutdown (`MinimalDawApp::on_exit`), so a still-sounding
+    /// plugin never reaches teardown with a live voice.
+    ///
+    /// `reset` runs first (it clears any *other* still-queued note
+    /// events as one of its own side effects, so it has to go before,
+    /// not after, the explicit `note_off`s below), then an explicit
+    /// `note_off` for every currently-active note — the same event path
+    /// a real MIDI key-up already goes through, so it's exercised (and
+    /// proven to work) far more often than `reset`'s own CLAP-level
+    /// "kill everything" event, belt-and-suspenders alongside it. A
+    /// single wildcard "choke everything" event alone turned out not to
+    /// reliably silence at least one real plugin (Vital) in practice.
+    ///
+    /// Finally, if this is a CLAP instrument, flushes those queued
+    /// events through a synchronous `process()` call right now rather
+    /// than leaving them queued for the real audio thread's next block —
+    /// which might not come in time if the app is exiting (see
+    /// `MinimalDawApp::on_exit`).
     pub fn reset_instrument(&self) {
         if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
             instrument.reset();
+            for (note, cell) in self.active_notes.iter().enumerate() {
+                if cell.load(Ordering::Relaxed) {
+                    instrument.note_off(note as u8);
+                }
+            }
+            if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
+                clap_instrument.flush_pending_events();
+            }
         }
         for cell in &self.active_notes {
             cell.store(false, Ordering::Relaxed);
@@ -763,6 +789,16 @@ fn mix_callback(
         }
     }
 
+    // Hard clip: the final safety net on the actual output device, after
+    // every fader, pan, and effect above has already had its say. Loud
+    // instruments/effects stacking up can otherwise sum well past full
+    // scale — clamping here (rather than, say, a soft limiter) is
+    // deliberately simple and unmissable, since the whole point is
+    // protecting speakers/ears from a spike, not shaping the sound.
+    for s in output.iter_mut() {
+        *s = s.clamp(-1.0, 1.0);
+    }
+
     if is_playing {
         let time_sig = time_sig_num.load(Ordering::Relaxed);
         let total_samples = (total_beats(time_sig) / tempo * 60.0 * sr) as u64;
@@ -1170,5 +1206,31 @@ mod bus_routing_tests {
             loud_only > quiet_only * 2.0,
             "expected the 100%-gain connection to contribute noticeably more than the 25%-gain one, got quiet={quiet_only} loud={loud_only}"
         );
+    }
+
+    #[test]
+    fn master_output_is_hard_clipped_to_full_scale() {
+        // Two full-gain sources summing at master should genuinely push
+        // past +-1.0 pre-clip — this is the realistic "too many loud
+        // things stacked up" scenario the hard clip exists to protect
+        // speakers/ears from.
+        let a = TrackHandle::new();
+        a.set_instrument(Some(Box::new(ConstantInstrument)));
+        a.set_input_gain(100.0);
+        a.set_output_gain(100.0);
+        a.set_pan(50.0);
+
+        let b = TrackHandle::new();
+        b.set_instrument(Some(Box::new(ConstantInstrument)));
+        b.set_input_gain(100.0);
+        b.set_output_gain(100.0);
+        b.set_pan(50.0);
+
+        let harness = MixHarness::new(vec![a, b]);
+        harness.master_volume_bits.store(100f32.to_bits(), Ordering::Relaxed);
+        let output = harness.render_block();
+
+        assert!(output.iter().all(|&s| (-1.0..=1.0).contains(&s)), "expected every sample clamped within [-1.0, 1.0], found one outside that range: {output:?}");
+        assert!(output.iter().any(|&s| s.abs() > 0.99), "expected the summed signal to actually reach the clip boundary, got max {:?}", output.iter().cloned().fold(0.0f32, |m, s| m.max(s.abs())));
     }
 }

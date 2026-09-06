@@ -4,6 +4,7 @@ mod effects;
 mod embedded_gui;
 mod instrument;
 mod ladspa;
+mod metering;
 mod midi;
 mod midi_file;
 mod name_color;
@@ -82,6 +83,62 @@ fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
 /// "1".."9" then "A".."Z", appended (not prepended, unlike channel
 /// naming) since that's what reads naturally for something like "Bass 2".
 const NAME_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// The counter alphabet for a freshly-created MIDI clip's default name
+/// (see `default_midi_clip_name`) — "1".."9" then "A".."Z", same
+/// characters as `NAME_SUFFIXES` but with its own recursive continuation
+/// once all 35 are taken (see `midi_default_suffix`) instead of ever
+/// giving up.
+const MIDI_DEFAULT_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// The Nth (1-based) suffix in the default-MIDI-name counting scheme:
+/// "1", "2", ... "9", "A", ... "Z" for `n` in `1..=35`; past that it
+/// prepends "Z" and recurses — "Z1", "Z2", ... "ZZ", "ZZ1", ... — rather
+/// than a standard bijective-base-35 counter (which would move on to
+/// "A1" after "Z"), since a stable "Z" prefix reads more clearly as
+/// "still counting past Z" than a leading letter that looks like it
+/// could be a fresh first letter.
+fn midi_default_suffix(n: u64) -> String {
+    let chars: Vec<char> = MIDI_DEFAULT_SUFFIXES.chars().collect();
+    let base = chars.len() as u64;
+    if n <= base {
+        chars[(n - 1) as usize].to_string()
+    } else {
+        format!("Z{}", midi_default_suffix(n - base))
+    }
+}
+
+/// The first whitespace-separated word in `name` that contains a letter
+/// — trimmed of any leading/trailing punctuation — or `None` if there
+/// isn't one. Skips a purely-numeric leading token (like the "3" in a
+/// disambiguated channel name "3. Vital") so it lands on the actually
+/// meaningful word instead.
+fn first_alphanumeric_word(name: &str) -> Option<String> {
+    name.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .find(|w| w.chars().any(|c| c.is_alphabetic()))
+        .map(|w| w.to_string())
+}
+
+/// A freshly-created MIDI clip's default name: `<word>_<suffix>` where
+/// `word` is `source_channel`'s own first alphanumeric word (its
+/// instrument's name, typically — "Vital" for a channel named "Vital" or
+/// "3. Vital") and `suffix` is the first free `midi_default_suffix`
+/// value — "Vital_1", "Vital_2", and so on. Falls back to plain "MIDI"
+/// naming (see `make_unique_name`) with no source channel to draw a word
+/// from.
+fn default_midi_clip_name(channels: &[Channel], midi_library: &[piano_roll::MidiClip], source_channel: Option<usize>) -> String {
+    let Some(word) = source_channel.and_then(|idx| channels.get(idx)).and_then(|c| first_alphanumeric_word(&c.name)) else {
+        return make_unique_name("MIDI", |n| midi_library.iter().any(|c| c.name == n)).unwrap_or_else(|| "MIDI".to_string());
+    };
+    for n in 1u64.. {
+        let candidate = format!("{word}_{}", midi_default_suffix(n));
+        if !midi_library.iter().any(|c| c.name == candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("midi_default_suffix never repeats, so a free candidate always exists")
+}
 
 /// If `desired` doesn't collide (per `taken`), returns it unchanged.
 /// Otherwise tries appending " 1", " 2", ... " 9", " A", ... " Z" and
@@ -849,6 +906,18 @@ impl MinimalDawApp {
         snap_beat(beat, self.grid_division, self.snap_enabled)
     }
 
+    /// Rounds `beat` *down* to the start of whichever bar it falls in —
+    /// unlike `snap_beat`, always applied regardless of the fine
+    /// snap-grid setting. Used for placing a brand-new MIDI clip (see
+    /// `place_new_midi_at`'s handling): a bar boundary is coarse enough
+    /// that an accidental click still lands somewhere sane, and "which
+    /// bar was I roughly clicking in" is a easier target to hit than any
+    /// fine grid line.
+    fn floor_to_bar(&self, beat: f32) -> f32 {
+        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        (beat / beats_per_bar).floor() * beats_per_bar
+    }
+
     /// Selects a real channel, deselecting Master if it was selected.
     fn select_channel(&mut self, idx: usize) {
         self.selected_channel = Some(idx);
@@ -882,18 +951,50 @@ impl MinimalDawApp {
         format!("{base} {}", self.channels.len())
     }
 
-    /// Creates a fresh, empty library clip named "MIDI" (or the first free
-    /// "MIDI N" if that's taken), opens its piano roll immediately, and
-    /// returns its id — the only way a MIDI clip comes into being.
-    fn create_midi_clip(&mut self) -> u64 {
+    /// Creates a fresh, empty library clip, opens its piano roll
+    /// immediately, and returns its id — the only way a MIDI clip comes
+    /// into being. `source_channel`, when given (the channel whose lane
+    /// was clicked to start this), names it after that channel's own
+    /// instrument — see `default_midi_clip_name`; `None` (the "+ New
+    /// MIDI" button, not tied to any one channel) falls back to plain
+    /// "MIDI"/"MIDI N" naming. Either way the clip discards itself if its
+    /// piano roll closes while it's still empty — see
+    /// `close_piano_roll`.
+    fn create_midi_clip(&mut self, source_channel: Option<usize>) -> u64 {
         self.push_app_undo();
-        let name = make_unique_name("MIDI", |n| self.midi_library.iter().any(|c| c.name == n)).unwrap_or_else(|| "MIDI".to_string());
+        let name = default_midi_clip_name(&self.channels, &self.midi_library, source_channel);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = piano_roll::MidiClip::new(id, name);
         clip.show_piano_roll = true;
+        clip.discard_if_closed_empty = true;
         self.midi_library.push(clip);
         id
+    }
+
+    /// Closes a library clip's piano roll — every path that stops
+    /// showing it (its own window's close button, opening a different
+    /// clip's piano roll instead, clicking back on the main window) must
+    /// go through this rather than setting `show_piano_roll = false`
+    /// directly, so a freshly-created clip nobody ever added a note to
+    /// (see `create_midi_clip`) gets discarded instead of lingering as a
+    /// stray, empty, never-used clip in the library.
+    fn close_piano_roll(&mut self, midi_id: u64) {
+        let discard = if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.show_piano_roll = false;
+            clip.discard_if_closed_empty && clip.notes.is_empty()
+        } else {
+            false
+        };
+        if discard {
+            self.midi_library.retain(|c| c.id != midi_id);
+            for channel in &mut self.channels {
+                channel.midi_instances.retain(|inst| inst.midi_id != midi_id);
+            }
+            if self.renaming_midi == Some(midi_id) {
+                self.renaming_midi = None;
+            }
+        }
     }
 
     /// Renames a library clip, auto-suffixing on a collision (see
@@ -979,15 +1080,18 @@ impl MinimalDawApp {
     }
 
     /// Places a new instance of library clip `midi_id` on `channel_idx`'s
-    /// lane at `drop_beat` (snapped), with its length left unpinned
-    /// (`None`) so it tracks the clip's own current length — see
+    /// lane at `start_beat` — already whatever snap the caller wants
+    /// (fine grid for an existing clip being dropped, a bar floor for a
+    /// brand-new one — see `create_midi_clip`'s callers), just clamped to
+    /// non-negative here. Its length is left unpinned (`None`) so it
+    /// tracks the clip's own current length — see
     /// `MidiClipInstance::effective_length`. Does nothing if `midi_id` no
     /// longer exists.
-    fn create_midi_instance(&mut self, channel_idx: usize, midi_id: u64, drop_beat: f32) {
+    fn create_midi_instance(&mut self, channel_idx: usize, midi_id: u64, start_beat: f32) {
         if !self.midi_library.iter().any(|c| c.id == midi_id) {
             return;
         }
-        let start_beat = self.snap_beat(drop_beat.max(0.0));
+        let start_beat = start_beat.max(0.0);
         self.push_app_undo();
         let id = self.next_midi_instance_id;
         self.next_midi_instance_id += 1;
@@ -1989,8 +2093,9 @@ impl eframe::App for MinimalDawApp {
             for channel in &mut self.channels {
                 channel.close_editor();
             }
-            for clip in &mut self.midi_library {
-                clip.show_piano_roll = false;
+            let open_ids: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| c.id).collect();
+            for id in open_ids {
+                self.close_piano_roll(id);
             }
         }
         self.main_window_was_focused = main_focused_now;
@@ -2097,6 +2202,20 @@ impl eframe::App for MinimalDawApp {
             channel.track.set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
             channel.track.set_route_targets(route_targets);
             channel.track.set_midi_notes(channel.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
+        }
+    }
+
+    /// Called once on shutdown, before the app itself (and every loaded
+    /// plugin instance along with it — see `clap_host.rs`'s `Drop for
+    /// ClapInstrument`) is actually dropped. Silences every channel the
+    /// same way transport Stop does, *regardless* of whether the user
+    /// ever pressed Stop: a plugin (Vital, in practice) reaching teardown
+    /// while still actively processing a voice is exactly the scenario
+    /// that produced a segfault on exit — nothing should still be
+    /// sounding by the time `Drop` runs.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(audio) = &self.audio {
+            audio.stop();
         }
     }
 }
@@ -2311,6 +2430,110 @@ mod app_instrument_flow_tests {
 
         let idx2 = app.add_channel(InstrumentKind::AdditiveSynth);
         assert!(matches!(app.channels[idx2].slot, InstrumentSlot::Clap(_)), "expected the Additive Synth to load into a Clap slot too");
+    }
+}
+
+#[cfg(test)]
+mod midi_default_naming_tests {
+    use super::*;
+
+    #[test]
+    fn suffix_counts_one_through_z_then_recurses_with_a_z_prefix() {
+        assert_eq!(midi_default_suffix(1), "1");
+        assert_eq!(midi_default_suffix(9), "9");
+        assert_eq!(midi_default_suffix(10), "A");
+        assert_eq!(midi_default_suffix(35), "Z");
+        assert_eq!(midi_default_suffix(36), "Z1");
+        assert_eq!(midi_default_suffix(37), "Z2");
+        assert_eq!(midi_default_suffix(70), "ZZ");
+        assert_eq!(midi_default_suffix(71), "ZZ1");
+    }
+
+    #[test]
+    fn suffix_ordering_sorts_digits_before_letters_as_plain_strings() {
+        // The whole point of this scheme (per the user's own request) is
+        // that a plain lexicographic sort already puts these in the
+        // right order — no natural/numeric-aware comparator needed.
+        let mut names: Vec<String> = (1..=40).map(midi_default_suffix).collect();
+        let sorted = {
+            let mut s = names.clone();
+            s.sort();
+            s
+        };
+        names.sort();
+        assert_eq!(names, sorted);
+        assert!(names.iter().position(|n| n == "9").unwrap() < names.iter().position(|n| n == "A").unwrap());
+        assert!(names.iter().position(|n| n == "Z").unwrap() < names.iter().position(|n| n == "Z1").unwrap());
+    }
+
+    #[test]
+    fn first_alphanumeric_word_skips_a_leading_pure_number() {
+        assert_eq!(first_alphanumeric_word("Vital"), Some("Vital".to_string()));
+        assert_eq!(first_alphanumeric_word("3. Vital"), Some("Vital".to_string()));
+        assert_eq!(first_alphanumeric_word("12 Vital"), Some("Vital".to_string()));
+        assert_eq!(first_alphanumeric_word("123"), None);
+        assert_eq!(first_alphanumeric_word(""), None);
+    }
+
+    #[test]
+    fn default_clip_names_increment_from_the_source_channels_word() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        let base_word = first_alphanumeric_word(&app.channels[idx].name).unwrap();
+
+        let id1 = app.create_midi_clip(Some(idx));
+        let id2 = app.create_midi_clip(Some(idx));
+        let name1 = app.midi_library.iter().find(|c| c.id == id1).unwrap().name.clone();
+        let name2 = app.midi_library.iter().find(|c| c.id == id2).unwrap().name.clone();
+        assert_eq!(name1, format!("{base_word}_1"));
+        assert_eq!(name2, format!("{base_word}_2"));
+    }
+
+    #[test]
+    fn new_midi_button_falls_back_to_plain_midi_naming_with_no_source_channel() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let id = app.create_midi_clip(None);
+        assert_eq!(app.midi_library.iter().find(|c| c.id == id).unwrap().name, "MIDI");
+    }
+
+    #[test]
+    fn closing_a_freshly_created_empty_clip_discards_it() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        let id = app.create_midi_clip(Some(idx));
+        assert!(app.midi_library.iter().any(|c| c.id == id));
+
+        app.close_piano_roll(id);
+        assert!(!app.midi_library.iter().any(|c| c.id == id), "an empty, never-edited clip should be discarded on close");
+    }
+
+    #[test]
+    fn closing_a_freshly_created_clip_with_notes_keeps_it() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        let id = app.create_midi_clip(Some(idx));
+        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
+            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+        }
+
+        app.close_piano_roll(id);
+        assert!(app.midi_library.iter().any(|c| c.id == id), "a clip with notes should survive closing");
+    }
+
+    #[test]
+    fn floor_to_bar_rounds_down_to_the_containing_bars_start() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        app.time_sig_num = 4;
+        assert_eq!(app.floor_to_bar(0.0), 0.0);
+        assert_eq!(app.floor_to_bar(3.9), 0.0);
+        assert_eq!(app.floor_to_bar(4.0), 4.0);
+        assert_eq!(app.floor_to_bar(5.7), 4.0);
+        assert_eq!(app.floor_to_bar(11.99), 8.0);
     }
 }
 

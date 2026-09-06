@@ -270,24 +270,16 @@ fn instrument_picker_ui(ui: &mut egui::Ui, mut on_pick: impl FnMut(InstrumentKin
     }
 }
 
-/// The channel-name button's selected-highlight color, when it should
-/// differ from the theme's default: the color of whichever library MIDI
-/// clip appears most often among this channel's placed instances (ties
-/// broken toward the instance encountered last) — so a channel playing
-/// mostly one clip reads, at a glance, in that clip's own color. `None`
-/// (falling back to the ordinary selection color) if the channel has no
-/// MIDI instances at all.
-pub(crate) fn channel_highlight_color(channel: &Channel, midi_library: &[piano_roll::MidiClip]) -> Option<egui::Color32> {
-    let mut counts: Vec<(u64, usize)> = Vec::new();
-    for inst in &channel.midi_instances {
-        match counts.iter_mut().find(|(id, _)| *id == inst.midi_id) {
-            Some(entry) => entry.1 += 1,
-            None => counts.push((inst.midi_id, 1)),
-        }
-    }
-    let (mode_id, _) = counts.into_iter().max_by_key(|&(_, count)| count)?;
-    let name = &midi_library.iter().find(|c| c.id == mode_id)?.name;
-    Some(name_color::color_for_name(name))
+/// The channel's own color — driven by its name (which, for an
+/// instrument channel, reads as the instrument's name; a Bus's own
+/// user-given name works the same way) via the same `color_for_name`
+/// hash a MIDI clip's color comes from. Deliberately independent of what
+/// clips happen to be placed on the channel: two channels both named
+/// "Vital" (or a channel and a clip named alike) converge on the same
+/// color, but a channel's color no longer drifts based on which clip it
+/// happens to play most.
+pub(crate) fn channel_color(channel: &Channel) -> egui::Color32 {
+    name_color::color_for_name(&channel.name)
 }
 
 /// A channel row's timeline lane: a beat/bar grid with finer snap-grid
@@ -460,6 +452,7 @@ impl MinimalDawApp {
         let channels = &self.channels;
         let ghost_map = self.compute_ghost_clips();
         let mut space_toggled = false;
+        let mut closed_ids: Vec<u64> = Vec::new();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
@@ -491,8 +484,11 @@ impl MinimalDawApp {
             });
 
             if close_requested {
-                clip.show_piano_roll = false;
+                closed_ids.push(midi_id);
             }
+        }
+        for id in closed_ids {
+            self.close_piano_roll(id);
         }
         if space_toggled {
             self.toggle_playback();
@@ -624,7 +620,7 @@ impl MinimalDawApp {
                             // naturally sit on top of it rather than
                             // being covered.
                             let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
-                            let tint = channel_highlight_color(channel, &self.midi_library).unwrap_or(theme::palette().waveform_selected);
+                            let tint = channel_color(channel);
                             let blended = blend_color(ui.visuals().panel_fill, tint, 0.15);
                             ui.painter().rect_filled(bg_rect, 0.0, blended);
                         }
@@ -692,13 +688,11 @@ impl MinimalDawApp {
                                     self.renaming_channel = None;
                                 }
                             } else {
-                                let highlight = channel_highlight_color(channel, &self.midi_library);
+                                let highlight = channel_color(channel);
                                 let name_response = ui
                                     .scope(|ui| {
-                                        if let Some(color) = highlight {
-                                            ui.visuals_mut().selection.bg_fill = color;
-                                            ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
-                                        }
+                                        ui.visuals_mut().selection.bg_fill = highlight;
+                                        ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
                                         ui.add_sized(
                                             [NAME_COL_WIDTH, KNOB_SIZE],
                                             egui::SelectableLabel::new(selected == Some(i), truncate_label(&channel.name, NAME_MAX_CHARS)),
@@ -1111,7 +1105,8 @@ impl MinimalDawApp {
                     }
                     Some(DragPayload::MidiFromLibrary(midi_id)) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                        self.create_midi_instance(idx, midi_id, beat);
+                        let snapped = self.snap_beat(beat.max(0.0));
+                        self.create_midi_instance(idx, midi_id, snapped);
                     }
                     // An instrument plugin drops onto a channel row just
                     // like the bundled Sampler/Additive Synth. An effect
@@ -1220,19 +1215,24 @@ impl MinimalDawApp {
                 self.select_channel(idx);
             }
             if let Some((idx, beat)) = place_new_midi_at {
-                let new_id = self.create_midi_clip();
-                self.create_midi_instance(idx, new_id, beat);
+                let new_id = self.create_midi_clip(Some(idx));
+                let bar_start = self.floor_to_bar(beat.max(0.0));
+                self.create_midi_instance(idx, new_id, bar_start);
                 open_piano_roll_for = Some(new_id);
             }
             if let Some(midi_id) = open_piano_roll_for {
                 // Only one piano roll open at a time, same as the
-                // instrument editors — close every other clip's.
-                for c in &mut self.midi_library {
-                    let is_target = c.id == midi_id;
-                    c.show_piano_roll = is_target;
-                    if is_target {
-                        c.needs_scroll_reset = true;
-                    }
+                // instrument editors — close every other clip's (which,
+                // if it was a freshly-created, never-touched empty clip,
+                // discards it rather than leaving it behind — see
+                // `close_piano_roll`).
+                let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != midi_id).map(|c| c.id).collect();
+                for close_id in to_close {
+                    self.close_piano_roll(close_id);
+                }
+                if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+                    c.show_piano_roll = true;
+                    c.needs_scroll_reset = true;
                 }
                 focus_piano_roll_viewport = Some(piano_roll_viewport_id(midi_id));
             }

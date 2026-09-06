@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::{knob_ui, row_frame, theme, DragPayload, MinimalDawApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
 
-use super::channels::channel_highlight_color;
+use super::channels::channel_color;
 
 /// How a mixer strip's routing endpoint paints itself — its interactive
 /// behavior (drag-to-adjust, cable-pull, drop target) never changes, only
@@ -421,7 +421,7 @@ impl MinimalDawApp {
         let mut any_rope_drawn = false;
         if let Some(channel) = selected {
             let source_id = channel.id;
-            let color = channel_highlight_color(channel, &self.midi_library).unwrap_or(theme::palette().waveform_selected);
+            let color = channel_color(channel);
             if let Some(&from) = channel_endpoint_positions.get(&source_id) {
                 for edge in channel.route_targets.clone() {
                     let target = edge.target;
@@ -498,12 +498,7 @@ impl MinimalDawApp {
         // appearing once dropped.
         if let Some(source_id) = dragging_source_id {
             if let (Some(&from), Some(cursor)) = (channel_endpoint_positions.get(&source_id), pointer_pos) {
-                let color = self
-                    .channels
-                    .iter()
-                    .find(|c| c.id == source_id)
-                    .and_then(|c| channel_highlight_color(c, &self.midi_library))
-                    .unwrap_or(theme::palette().waveform_selected);
+                let color = self.channels.iter().find(|c| c.id == source_id).map(channel_color).unwrap_or(theme::palette().waveform_selected);
                 draw_rope(&rope_painter, from, cursor, color, 0.0);
                 ctx.request_repaint();
             }

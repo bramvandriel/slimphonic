@@ -84,6 +84,14 @@ pub struct MidiClip {
     /// to on the channel's lane — see
     /// `MinimalDawApp::instance_notes`/`MidiClipInstance::effective_length`.
     pub loop_point: f32,
+    /// Set only by `MinimalDawApp::create_midi_clip` — if this clip is
+    /// still empty the first time its piano roll closes, it's discarded
+    /// outright (see `MinimalDawApp::close_piano_roll`) rather than left
+    /// behind as a stray, never-used clip from what may just have been an
+    /// accidental click. `false` for every other clip (loaded from a
+    /// project file, cloned, etc.) — an *existing* empty clip a user
+    /// opens and closes without editing should never vanish on them.
+    pub discard_if_closed_empty: bool,
 }
 
 impl MidiClip {
@@ -105,6 +113,7 @@ impl MidiClip {
             selected_notes: HashSet::new(),
             show_ghost_notes: true,
             loop_point: 0.0,
+            discard_if_closed_empty: false,
         }
     }
 

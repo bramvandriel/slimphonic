@@ -382,7 +382,7 @@ impl MinimalDawApp {
 
                     LeftTab::Midi => {
                         if ui.button("+ New MIDI").on_hover_text("Creates an empty MIDI clip and opens its piano roll").clicked() {
-                            self.create_midi_clip();
+                            self.create_midi_clip(None);
                         }
                         ui.separator();
 
@@ -484,12 +484,18 @@ impl MinimalDawApp {
                         });
 
                         if let Some(id) = open_id {
-                            for c in &mut self.midi_library {
-                                let is_target = c.id == id;
-                                c.show_piano_roll = is_target;
-                                if is_target {
-                                    c.needs_scroll_reset = true;
-                                }
+                            // Only one piano roll open at a time — closing
+                            // every other one this way (not just
+                            // `show_piano_roll = false`) also discards it
+                            // if it was a freshly-created, never-touched
+                            // empty clip; see `close_piano_roll`.
+                            let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != id).map(|c| c.id).collect();
+                            for close_id in to_close {
+                                self.close_piano_roll(close_id);
+                            }
+                            if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
+                                c.show_piano_roll = true;
+                                c.needs_scroll_reset = true;
                             }
                             focus_piano_roll_viewport = Some(piano_roll_viewport_id(id));
                         }
