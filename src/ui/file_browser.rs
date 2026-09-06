@@ -21,15 +21,13 @@ impl FileBrowser {
         }
     }
 
-    /// Returns (subdirectories, wav files, plugin files, other files) in
-    /// the current directory, sorted — the generic "shows everything"
-    /// listing: recognized types get their own bucket so the caller can
-    /// make them draggable/clickable, anything else falls into `other`.
-    fn entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    /// Returns (subdirectories, sample files) in the current directory,
+    /// sorted — the Samples tab only ever shows folders to navigate and
+    /// files `is_supported_audio_file` recognizes; plugins and anything
+    /// else live in the Insts/Effects tabs instead.
+    fn entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut wavs = Vec::new();
-        let mut plugins = Vec::new();
-        let mut other = Vec::new();
         if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
             for entry in read_dir.flatten() {
                 let path = entry.path();
@@ -37,18 +35,12 @@ impl FileBrowser {
                     dirs.push(path);
                 } else if is_supported_audio_file(&path) {
                     wavs.push(path);
-                } else if is_supported_plugin_file(&path) {
-                    plugins.push(path);
-                } else {
-                    other.push(path);
                 }
             }
         }
         dirs.sort();
         wavs.sort();
-        plugins.sort();
-        other.sort();
-        (dirs, wavs, plugins, other)
+        (dirs, wavs)
     }
 
     /// Returns (subdirectories, plugin files) in the current directory,
@@ -103,7 +95,7 @@ fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum LeftTab {
-    Files,
+    Samples,
     Instruments,
     Effects,
     Midi,
@@ -120,7 +112,9 @@ pub(crate) enum LeftTab {
 fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, dragging: &mut Option<DragPayload>) -> bool {
     let icon = if plugin.is_instrument() { "🎛" } else { "🔌" };
     let label = truncate_label(plugin.name(), 24);
-    let response = ui.add(egui::Label::new(format!("{icon} {label}")).sense(egui::Sense::click_and_drag())).on_hover_text(plugin.hover_text());
+    let response = ui
+        .add(egui::Label::new(format!("{icon} {label}")).sense(egui::Sense::click_and_drag()).selectable(false))
+        .on_hover_text(plugin.hover_text());
     if response.drag_started() {
         *dragging = Some(DragPayload::Plugin(plugin.clone()));
     }
@@ -198,7 +192,7 @@ impl MinimalDawApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Files, "Files");
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Instruments, "Insts");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Midi, "Midi");
@@ -206,7 +200,7 @@ impl MinimalDawApp {
                 ui.separator();
 
                 match self.left_tab {
-                    LeftTab::Files => {
+                    LeftTab::Samples => {
                         if let Some(dir) = self.project_dir.clone() {
                             ui.add(egui::Label::new(dir.display().to_string()).truncate()).on_hover_text(dir.display().to_string());
                             if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no channel references anymore").clicked() {
@@ -238,15 +232,11 @@ impl MinimalDawApp {
                         });
                         ui.separator();
 
-                        // Generic: every file in the current directory is
-                        // listed, not just audio samples — recognized
-                        // types (audio samples, LADSPA/CLAP plugins) are
-                        // draggable and clickable, landing wherever that
-                        // type actually makes sense (a sample onto a
-                        // channel's sampler, a plugin onto a channel or an
-                        // effect chain); anything else is just shown by
-                        // name.
-                        let (dirs, wavs, plugins, other) = self.file_browser.entries();
+                        // Only folders to navigate and recognized sample
+                        // formats — plugins live in the Insts/Effects tabs
+                        // instead, and anything else isn't shown here at
+                        // all any more.
+                        let (dirs, wavs) = self.file_browser.entries();
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for dir in &dirs {
                                 let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -256,14 +246,36 @@ impl MinimalDawApp {
                                 }
                             }
                             for wav in &wavs {
-                                let label = format!("🎵 {}", wav.file_name().unwrap_or_default().to_string_lossy());
+                                if self.renaming_sample.as_deref() == Some(wav.as_path()) {
+                                    let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.sample_rename_buffer));
+                                    if self.sample_rename_needs_focus {
+                                        response.request_focus();
+                                        self.sample_rename_needs_focus = false;
+                                    }
+                                    let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                                    let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                                    if response.lost_focus() && enter {
+                                        let desired = self.sample_rename_buffer.clone();
+                                        match self.rename_sample_file(wav, &desired) {
+                                            Ok(()) => self.renaming_sample = None,
+                                            Err(e) => self.status_message = Some(e),
+                                        }
+                                    } else if escape || (response.lost_focus() && !enter) {
+                                        self.renaming_sample = None;
+                                    }
+                                    continue;
+                                }
+
+                                let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                let label = format!("🎵 {}", truncate_label(&name, 22));
                                 let response = ui
-                                    .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).truncate())
-                                    .on_hover_text("Click or drag onto a channel: load into its sampler.");
+                                    .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
+                                    .on_hover_text("Click or drag onto a channel: load into its sampler. Long-press, shift-click, or right-click: rename.");
                                 if response.drag_started() {
                                     self.dragging = Some(DragPayload::Wav(wav.clone()));
                                 }
-                                if response.clicked() {
+                                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+                                if response.clicked() && !shift_clicked {
                                     if self.channels.is_empty() {
                                         self.status_message = Some("Add a channel first".to_string());
                                     } else {
@@ -271,39 +283,58 @@ impl MinimalDawApp {
                                         self.load_wav_as_sampler(idx, wav);
                                     }
                                 }
-                            }
-                            for plugin_path in &plugins {
-                                for plugin in any_plugins_in_file(plugin_path) {
-                                    let clicked = plugin_row_ui(ui, &plugin, &mut self.dragging);
-                                    if clicked {
-                                        match &plugin {
-                                            AnyPluginInfo::Clap(info) if info.is_instrument => {
-                                                self.add_channel_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                                            }
-                                            _ => self.add_effect_to_current_chain(&plugin),
-                                        }
-                                    }
+                                if shift_clicked {
+                                    self.renaming_sample = Some(wav.clone());
+                                    self.sample_rename_buffer = name.clone();
+                                    self.sample_rename_needs_focus = true;
                                 }
-                            }
-                            for path in &other {
-                                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                ui.weak(truncate_label(&name, 26));
+                                response.context_menu(|ui| {
+                                    if ui.button("Rename").clicked() {
+                                        self.renaming_sample = Some(wav.clone());
+                                        self.sample_rename_buffer = name.clone();
+                                        self.sample_rename_needs_focus = true;
+                                        ui.close_menu();
+                                    }
+                                });
+
+                                // Long-press (without dragging) to rename
+                                // — same pattern as the MIDI tab's own
+                                // long-press.
+                                if response.is_pointer_button_down_on() && !response.dragged() {
+                                    let now = ui.input(|i| i.time);
+                                    match &self.sample_long_press {
+                                        Some((p, start)) if p == wav => {
+                                            if now - start >= LONG_PRESS_SECONDS {
+                                                self.renaming_sample = Some(wav.clone());
+                                                self.sample_rename_buffer = name.clone();
+                                                self.sample_rename_needs_focus = true;
+                                                self.sample_long_press = None;
+                                            }
+                                        }
+                                        _ => self.sample_long_press = Some((wav.clone(), now)),
+                                    }
+                                } else if self.sample_long_press.as_ref().map(|(p, _)| p) == Some(wav) {
+                                    self.sample_long_press = None;
+                                }
                             }
                         });
                     }
 
                     LeftTab::Instruments => {
-                        ui.label(egui::RichText::new("Basic").weak());
-                        for kind in [InstrumentKind::Sampler, InstrumentKind::AdditiveSynth, InstrumentKind::Bus] {
-                            let response = ui
-                                .add(egui::Label::new(kind.label()).sense(egui::Sense::click_and_drag()))
-                                .on_hover_text("Click: add as a new channel. Drag onto a channel: change its instrument. Drag onto the + slot: add a new channel.");
-                            if response.drag_started() {
-                                self.dragging = Some(DragPayload::Instrument(kind));
-                            }
-                            if response.clicked() {
-                                self.add_channel(kind);
-                            }
+                        // Bus has no backing plugin file, so it can never
+                        // show up in "Discovered" the way the bundled
+                        // Sampler/Additive Synth already do (their own
+                        // directories are in the scan path) — it stays a
+                        // standalone quick-add up top instead of grouped
+                        // under a "Basic" heading with them.
+                        let response = ui
+                            .add(egui::Label::new(InstrumentKind::Bus.label()).sense(egui::Sense::click_and_drag()).selectable(false))
+                            .on_hover_text("Click: add as a new channel. Drag onto a channel: change its instrument. Drag onto the + slot: add a new channel.");
+                        if response.drag_started() {
+                            self.dragging = Some(DragPayload::Instrument(InstrumentKind::Bus));
+                        }
+                        if response.clicked() {
+                            self.add_channel(InstrumentKind::Bus);
                         }
 
                         ui.separator();
@@ -397,14 +428,20 @@ impl MinimalDawApp {
                                     ui.painter().rect_filled(dot_rect, 2.0, name_color::color_for_name(&name));
 
                                     let response = ui
-                                        .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()))
-                                        .on_hover_text("Click: open its piano roll. Drag onto a channel: place an instance. Long-press or right-click: rename/clone/delete.");
+                                        .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
+                                        .on_hover_text("Click: open its piano roll. Drag onto a channel: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
 
                                     if response.drag_started() {
                                         self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
                                     }
-                                    if response.clicked() {
+                                    let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+                                    if response.clicked() && !shift_clicked {
                                         open_id = Some(midi_id);
+                                    }
+                                    if shift_clicked {
+                                        self.renaming_midi = Some(midi_id);
+                                        self.midi_rename_buffer = name.clone();
+                                        self.midi_rename_needs_focus = true;
                                     }
                                     response.context_menu(|ui| {
                                         if ui.button("Clone").clicked() {

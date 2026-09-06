@@ -29,6 +29,9 @@ pub(crate) const KNOB_SIZE: f32 = 28.0;
 const NAME_COL_WIDTH: f32 = 92.0;
 const NAME_MAX_CHARS: usize = 11;
 const MUTE_COL_WIDTH: f32 = 24.0;
+/// Width of the channel-reorder drag-handle column, leftmost in every
+/// channel row (before the input-volume knob).
+const REORDER_HANDLE_WIDTH: f32 = 16.0;
 /// Height of the timing ruler shown above the channel rows. The mixer
 /// panel reserves the same amount of empty space above its rows so the
 /// two panels' rows line up.
@@ -252,9 +255,19 @@ enum DragPayload {
     /// drag can outlive a reorder.
     RouteConnection { source_channel_id: u64 },
     Instrument(InstrumentKind),
-    MidiInstance { source_channel_idx: usize, instance_id: u64 },
+    /// `grab_offset_beats` is where within the instance the drag actually
+    /// started (beats past its own `start_beat`) — the landing preview
+    /// and the eventual drop both subtract it back out, so the point you
+    /// grabbed stays under the cursor instead of the instance's left
+    /// edge always snapping there.
+    MidiInstance { source_channel_idx: usize, instance_id: u64, grab_offset_beats: f32 },
     MidiFromLibrary(u64),
     Plugin(AnyPluginInfo),
+    /// Dragged from a channel row's reorder handle — dropping it on
+    /// another row moves it there. Indexed rather than id-keyed since the
+    /// move is applied immediately on drop, the same frame the index is
+    /// still valid.
+    ChannelReorder { from_idx: usize },
 }
 
 /// Absolute paths to this app's two bundled CLAP instrument plugins —
@@ -406,7 +419,7 @@ struct ChannelSnap {
     pan: f32,
     muted: bool,
     is_bus: bool,
-    route_targets: Vec<RouteTarget>,
+    route_targets: Vec<RouteEdge>,
     slot: SlotSnap,
     midi_instances: Vec<MidiClipInstance>,
 }
@@ -421,6 +434,49 @@ enum SlotSnap {
 /// fine on-screen but better avoided in a filename meant to be portable.
 fn sanitize_filename(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// Derives a channel name from a dropped sample's file name: strips a
+/// leading run of alphanumeric characters, spaces, dots, and dashes —
+/// the numeric-id-and-punctuation prefix many sample packs (Freesound's
+/// own `<id>__<user>__<description>.<ext>` convention included) put in
+/// front of the part that actually describes the sound — then drops the
+/// extension. Falls back to the plain file stem if that strip would
+/// otherwise leave nothing (a name with no such prefix to strip, e.g.
+/// "kick.wav").
+fn sample_display_name(path: &Path) -> String {
+    let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let stripped = file_name.trim_start_matches(|c: char| c.is_alphanumeric() || c.is_whitespace() || c == '.' || c == '-');
+    let stem = Path::new(stripped).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    if stem.trim().is_empty() {
+        path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(file_name)
+    } else {
+        stem
+    }
+}
+
+#[cfg(test)]
+mod sample_display_name_tests {
+    use super::*;
+
+    #[test]
+    fn strips_a_freesound_style_numeric_id_prefix() {
+        assert_eq!(sample_display_name(Path::new("265998__bootstrap193__multi-clap.wav")), "__bootstrap193__multi-clap");
+    }
+
+    #[test]
+    fn strips_a_short_alphanumeric_prefix_before_an_underscore() {
+        assert_eq!(sample_display_name(Path::new("c5_synth_tone.wav")), "_synth_tone");
+    }
+
+    #[test]
+    fn falls_back_to_the_plain_stem_when_theres_no_prefix_to_strip() {
+        // Every character here is alphanumeric or a dot, so the strip
+        // would otherwise consume the whole name (extension included),
+        // leaving nothing -- the fallback keeps this a sane result
+        // instead of an empty channel name.
+        assert_eq!(sample_display_name(Path::new("kick.wav")), "kick");
+    }
 }
 
 fn instrument_viewport_id(channel_id: u64) -> egui::ViewportId {
@@ -445,6 +501,18 @@ enum RouteTarget {
     Channel(u64),
 }
 
+/// One outgoing connection from a channel: where it goes, and this
+/// connection's own gain (0..100, default 100 at creation) — two
+/// channels feeding the same destination each get their own independent
+/// value here, rather than sharing one "how loud is this input" knob on
+/// the destination. See `routing_endpoint_ui`'s per-edge binding in
+/// `ui::mixer`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RouteEdge {
+    target: RouteTarget,
+    gain: f32,
+}
+
 struct Channel {
     /// Stable identity independent of position in `channels` — needed
     /// because the instrument editor's OS window is keyed off this (an
@@ -452,11 +520,11 @@ struct Channel {
     /// under a new id whenever an earlier channel is removed).
     id: u64,
     name: String,
-    /// Channel-row knob: input gain going into the channel. Independent of
-    /// `output_volume` — the two are separate stages, not mirrored. Also
-    /// doubles as the mixer routing dot's input-gain knob when this channel
-    /// is a bus with at least one incoming connection — see
-    /// `mixer_receives_a_connection`.
+    /// Channel-row knob: input gain going into this channel's own
+    /// instrument. Independent of `output_volume` — the two are separate
+    /// stages, not mirrored. Meaningless (and hidden) for a Bus channel,
+    /// which has no instrument of its own; a bus's *incoming* connections
+    /// each carry their own gain instead — see `RouteEdge`.
     input_volume: f32, // 0.0 ..= 100.0
     /// Mixer-row knob: output gain to the master bus.
     output_volume: f32, // 0.0 ..= 100.0
@@ -475,13 +543,13 @@ struct Channel {
     /// on the summed signal before forwarding to its own route target.
     /// Cleared the moment a real instrument gets loaded into the slot.
     is_bus: bool,
-    /// Every destination this channel's output goes to — a channel (or
-    /// Master) can appear at most once; empty means it goes nowhere.
-    /// Support for 1-to-N routing (fan-out to several destinations, e.g.
-    /// a channel feeding both Master and a sidechain-input bus) — see
-    /// `RouteTarget` and the audio engine's per-callback topological
-    /// mix order in `audio::mix_callback`.
-    route_targets: Vec<RouteTarget>,
+    /// Every destination this channel's output goes to, each with its own
+    /// gain — a channel (or Master) can appear at most once; empty means
+    /// it goes nowhere. Support for 1-to-N routing (fan-out to several
+    /// destinations, e.g. a channel feeding both Master and a
+    /// sidechain-input bus) — see `RouteEdge` and the audio engine's
+    /// per-callback topological mix order in `audio::mix_callback`.
+    route_targets: Vec<RouteEdge>,
     /// Whether this channel's instrument editor window is currently open.
     /// Every instrument opens in its own native window (in preparation for
     /// CLAP/VST3 plugin editors later, which *must* — they render outside
@@ -510,7 +578,7 @@ impl Channel {
             track,
             slot: InstrumentSlot::Empty,
             is_bus: false,
-            route_targets: vec![RouteTarget::Master],
+            route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
             show_editor: false,
             test_note_held: false,
             midi_instances: Vec::new(),
@@ -530,12 +598,6 @@ struct MinimalDawApp {
     snap_enabled: bool,
     master_volume: f32,
     master_pan: f32,
-    /// The mixer routing dot's knob on the Master strip — a separate gain
-    /// stage from `master_volume`'s own "Vol" fader, applied earlier (see
-    /// `audio::AudioEngine::set_master_input_gain`). 0 marks Master as a
-    /// sidechain input conceptually; there's no sidechain-aware effect
-    /// yet, so today that's literal silence, not ducking.
-    master_input_gain: f32,
     playing: bool,
     recording: bool,
     playhead_beats: f32,
@@ -612,6 +674,23 @@ struct MinimalDawApp {
     /// would.
     midi_long_press: Option<(u64, f64)>,
 
+    /// Tracks a long-press-to-rename gesture on a channel's name label —
+    /// same pattern as `midi_long_press`, keyed by list index since
+    /// channel rename already uses index-based `renaming_channel`.
+    channel_long_press: Option<(usize, f64)>,
+
+    /// Path of the sample file currently being renamed in-place, if any —
+    /// same in-place-rename pattern as `renaming_midi`/`renaming_channel`,
+    /// except confirming it also renames the real file on disk via
+    /// `std::fs::rename` (see `MinimalDawApp::rename_sample_file`).
+    renaming_sample: Option<PathBuf>,
+    sample_rename_buffer: String,
+    sample_rename_needs_focus: bool,
+    /// Long-press-to-rename state for a sample row — same shape as
+    /// `midi_long_press`, keyed by the sample's path since a directory
+    /// listing has no other stable id.
+    sample_long_press: Option<(PathBuf, f64)>,
+
     /// Tracks the root window's OS focus so an instrument editor window
     /// can be hidden the moment the user clicks back onto the main window
     /// (detected as a rising edge, not "currently focused", so opening a
@@ -671,7 +750,6 @@ impl MinimalDawApp {
             snap_enabled: true,
             master_volume: 80.0,
             master_pan: 50.0,
-            master_input_gain: 100.0,
             playing: false,
             recording: false,
             playhead_beats: 0.0,
@@ -687,7 +765,7 @@ impl MinimalDawApp {
             rope_pluck_velocity: 0.0,
             file_browser: ui::FileBrowser::new(),
             status_message: None,
-            left_tab: ui::LeftTab::Files,
+            left_tab: ui::LeftTab::Samples,
             dragging: None,
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
@@ -702,6 +780,11 @@ impl MinimalDawApp {
             midi_rename_buffer: String::new(),
             midi_rename_needs_focus: false,
             midi_long_press: None,
+            channel_long_press: None,
+            renaming_sample: None,
+            sample_rename_buffer: String::new(),
+            sample_rename_needs_focus: false,
+            sample_long_press: None,
             main_window_was_focused: true,
             channels_scroll_y: 0.0,
             channels_visible_bars: audio::TIMELINE_BARS as f32,
@@ -736,13 +819,23 @@ impl MinimalDawApp {
     /// type name if free, else that name prefixed "0. ", "1. ", ... "9. ",
     /// "A. ", "B. ", ... "Z. " — the first free prefix in that order.
     fn unique_instrument_name(&self, base: &str) -> String {
-        if !self.channels.iter().any(|c| c.name == base) {
+        self.unique_name_excluding(base, None)
+    }
+
+    /// Same as `unique_instrument_name`, but a specific channel's own
+    /// current name is never treated as a collision — for renaming a
+    /// channel in place (e.g. after loading a new sample into it),
+    /// where checking against every OTHER channel is what's wanted, not
+    /// including the one about to receive this exact name itself.
+    fn unique_name_excluding(&self, base: &str, exclude_idx: Option<usize>) -> String {
+        let taken = |candidate: &str| self.channels.iter().enumerate().any(|(j, c)| Some(j) != exclude_idx && c.name == candidate);
+        if !taken(base) {
             return base.to_string();
         }
         const PREFIXES: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         for ch in PREFIXES.chars() {
             let candidate = format!("{ch}. {base}");
-            if !self.channels.iter().any(|c| c.name == candidate) {
+            if !taken(&candidate) {
                 return candidate;
             }
         }
@@ -831,7 +924,7 @@ impl MinimalDawApp {
     /// match arm already guarded to one of the two MIDI variants.
     fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
-            DragPayload::MidiInstance { source_channel_idx, instance_id } => self
+            DragPayload::MidiInstance { source_channel_idx, instance_id, .. } => self
                 .channels
                 .get(*source_channel_idx)
                 .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
@@ -931,6 +1024,15 @@ impl MinimalDawApp {
 
         if let Some(InstrumentSlot::Clap(handle)) = self.channels.get(idx).map(|c| &c.slot) {
             *handle.sample_path.lock().unwrap() = Some(path.to_path_buf());
+        }
+
+        // Renaming after a successful load (not before) means a rejected
+        // drop onto an incompatible instrument above never touches the
+        // channel's name.
+        let base_name = sample_display_name(path);
+        let new_name = self.unique_name_excluding(&base_name, Some(idx));
+        if let Some(channel) = self.channels.get_mut(idx) {
+            channel.name = new_name;
         }
 
         self.select_channel(idx);
@@ -1256,15 +1358,52 @@ impl MinimalDawApp {
         // go falls back to Master rather than going silently silent as a
         // side effect of an unrelated deletion.
         for other in &mut self.channels {
-            other.route_targets.retain(|t| *t != RouteTarget::Channel(channel.id));
+            other.route_targets.retain(|e| e.target != RouteTarget::Channel(channel.id));
             if other.route_targets.is_empty() {
-                other.route_targets.push(RouteTarget::Master);
+                other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
             }
         }
         match self.selected_channel {
             Some(sel) if sel == idx => self.selected_channel = None,
             Some(sel) if sel > idx => self.selected_channel = Some(sel - 1),
             _ => {}
+        }
+    }
+
+    /// Moves the channel at `from` to sit at `to` (dragged via the
+    /// reorder handle) — a no-op for an out-of-range index or a drop back
+    /// onto itself. Remaps `selected_channel`/`renaming_channel` through
+    /// the move so either keeps pointing at the same channel, not
+    /// whatever now occupies its old index.
+    ///
+    /// Doesn't push an undo snapshot itself: the drag that calls this
+    /// applies it live, once per row crossed, so undo-ing the *whole*
+    /// drag as one step means the snapshot has to be taken once, up
+    /// front, by the caller (see the reorder handle's `drag_started`) —
+    /// not on every intermediate hop.
+    fn move_channel(&mut self, from: usize, to: usize) {
+        if from >= self.channels.len() || to >= self.channels.len() || from == to {
+            return;
+        }
+        let channel = self.channels.remove(from);
+        self.channels.insert(to, channel);
+
+        let remap = |idx: usize| -> usize {
+            if idx == from {
+                to
+            } else if from < to && idx > from && idx <= to {
+                idx - 1
+            } else if to < from && idx >= to && idx < from {
+                idx + 1
+            } else {
+                idx
+            }
+        };
+        if let Some(sel) = self.selected_channel {
+            self.selected_channel = Some(remap(sel));
+        }
+        if let Some(r) = self.renaming_channel {
+            self.renaming_channel = Some(remap(r));
         }
     }
 
@@ -1515,6 +1654,40 @@ impl MinimalDawApp {
         project::cleanup_unused_samples(dir, &keep)
     }
 
+    /// Renames a sample file on disk in place (`old_path`'s directory,
+    /// new file name `desired` — extension included, same as any file
+    /// manager's rename). Updates any loaded channel's `sample_path` that
+    /// currently points at `old_path` so an already-loaded sample doesn't
+    /// end up referencing a now-stale path. Leaves everything untouched
+    /// and returns `Err` if `desired` is empty, a file already exists
+    /// under that name, or the actual filesystem rename fails.
+    fn rename_sample_file(&mut self, old_path: &Path, desired: &str) -> Result<(), String> {
+        let desired = desired.trim();
+        if desired.is_empty() {
+            return Err("Name can't be empty.".to_string());
+        }
+        let Some(parent) = old_path.parent() else {
+            return Err("Can't rename this file.".to_string());
+        };
+        let new_path = parent.join(desired);
+        if new_path == old_path {
+            return Ok(());
+        }
+        if new_path.exists() {
+            return Err(format!("{desired} already exists."));
+        }
+        std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
+        for channel in &mut self.channels {
+            if let InstrumentSlot::Clap(handle) = &channel.slot {
+                let mut sample_path = handle.sample_path.lock().unwrap();
+                if sample_path.as_deref() == Some(old_path) {
+                    *sample_path = Some(new_path.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The one Play/Stop toggle, shared by the top-bar button, the main
     /// window's Space-bar shortcut, and every pop-out window's own
     /// Space-bar shortcut (each is a separate OS window, so each gets its
@@ -1553,9 +1726,23 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 /// the ruler row silently taller than the mixer's matching spacer row,
 /// throwing every row below it out of alignment by the difference.
 fn row_prefix_spacer(ui: &mut egui::Ui, height: f32) {
+    ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, height), egui::Sense::hover());
     ui.allocate_exact_size(egui::vec2(KNOB_SIZE, height), egui::Sense::hover());
     ui.allocate_exact_size(egui::vec2(NAME_COL_WIDTH, height), egui::Sense::hover());
     ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, height), egui::Sense::hover());
+}
+
+/// Linearly blends `tint` into `base` by `tint_fraction` (0..1) — used to
+/// paint a selected channel row's background as a faded wash of its own
+/// highlight color rather than the full-strength color, which would be
+/// too loud spread across a whole row.
+pub(crate) fn blend_color(base: egui::Color32, tint: egui::Color32, tint_fraction: f32) -> egui::Color32 {
+    let base_fraction = 1.0 - tint_fraction;
+    egui::Color32::from_rgb(
+        (base.r() as f32 * base_fraction + tint.r() as f32 * tint_fraction).round() as u8,
+        (base.g() as f32 * base_fraction + tint.g() as f32 * tint_fraction).round() as u8,
+        (base.b() as f32 * base_fraction + tint.b() as f32 * tint_fraction).round() as u8,
+    )
 }
 
 /// Allocates one row's worth of layout space (full available width, given
@@ -1583,7 +1770,7 @@ fn row_frame(ui: &mut egui::Ui, height: f32, add_contents: impl FnOnce(&mut egui
 /// pass `KNOB_SIZE` for a normal knob, smaller for a compact secondary one.
 pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: f32) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    knob_at_rect(ui, rect, id, value, min, max)
+    knob_at_rect(ui, rect, id, value, min, max, false)
 }
 
 /// Two knobs drawn concentrically in a single layout slot: an outer one
@@ -1612,16 +1799,24 @@ fn nested_knob_ui(
     inner_size: f32,
 ) -> (egui::Response, egui::Response) {
     let (outer_rect, _) = ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
-    let outer_response = knob_at_rect(ui, outer_rect, outer_id, outer_value, outer_min, outer_max);
+    let outer_response = knob_at_rect(ui, outer_rect, outer_id, outer_value, outer_min, outer_max, false);
     let inner_rect = egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
-    let inner_response = knob_at_rect(ui, inner_rect, inner_id, inner_value, inner_min, inner_max);
+    // Filled (unlike every other knob) so it reads as sitting visibly on
+    // top of the outer knob beneath it, rather than blending into its
+    // ring — otherwise a nested tension knob is hard to tell apart from
+    // the larger control it shares a center with.
+    let inner_response = knob_at_rect(ui, inner_rect, inner_id, inner_value, inner_min, inner_max, true);
     (outer_response, inner_response)
 }
 
 /// The interactive/drawing guts of a knob at an already-allocated `rect`
 /// — separated from `knob_ui` so `nested_knob_ui` can place two of these
 /// at different sizes around the same center without a layout slot each.
-fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f32, min: f32, max: f32) -> egui::Response {
+/// `filled` paints a solid background disc behind the ring before
+/// anything else, so a knob nested on top of another (see
+/// `nested_knob_ui`) reads as its own distinct control rather than
+/// visually merging with whatever's underneath it.
+fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f32, min: f32, max: f32, filled: bool) -> egui::Response {
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
 
     if response.dragged() {
@@ -1696,6 +1891,9 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
         ui.visuals().widgets.inactive.fg_stroke.color
     };
 
+    if filled {
+        painter.circle_filled(center, radius, ui.visuals().extreme_bg_color);
+    }
     painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
 
     let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
@@ -1715,7 +1913,6 @@ impl eframe::App for MinimalDawApp {
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
-            audio.set_master_input_gain(self.master_input_gain);
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
         }
@@ -1792,6 +1989,7 @@ impl eframe::App for MinimalDawApp {
                     DragPayload::Plugin(plugin) if plugin.is_instrument() => format!("🎛 {}", plugin.name()),
                     DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
                     DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
+                    DragPayload::ChannelReorder { .. } => "↕ Reorder".to_string(),
                 };
                 egui::Area::new(egui::Id::new("dragging_ghost"))
                     .fixed_pos(pos + egui::vec2(4.0, 4.0))
@@ -1845,16 +2043,17 @@ impl eframe::App for MinimalDawApp {
             channel.track.set_output_gain(channel.output_volume);
             channel.track.set_pan(channel.pan);
             channel.track.set_muted(channel.muted);
-            let routes_to_master = channel.route_targets.iter().any(|t| matches!(t, RouteTarget::Master));
-            let route_targets: Vec<Arc<audio::TrackHandle>> = channel
+            let master_edge = channel.route_targets.iter().find(|e| e.target == RouteTarget::Master);
+            let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = channel
                 .route_targets
                 .iter()
-                .filter_map(|t| match t {
+                .filter_map(|e| match e.target {
                     RouteTarget::Master => None,
-                    RouteTarget::Channel(id) => track_by_id.get(id).cloned(),
+                    RouteTarget::Channel(id) => track_by_id.get(&id).cloned().map(|t| (t, e.gain)),
                 })
                 .collect();
-            channel.track.set_routes_to_master(routes_to_master);
+            channel.track.set_routes_to_master(master_edge.is_some());
+            channel.track.set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
             channel.track.set_route_targets(route_targets);
             channel.track.set_midi_notes(channel.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
         }
@@ -1865,6 +2064,12 @@ impl eframe::App for MinimalDawApp {
 /// its `[trim_start, trim_start + length)` window into the referenced
 /// clip, shifted so the window's start lands at `instance.start_beat`.
 /// Empty if the clip no longer exists.
+///
+/// A note already sounding at `trim_start` (it started earlier but
+/// hasn't ended yet — dragging an instance's left edge later than a
+/// note's own start is the usual way this happens) is cut short to
+/// begin exactly at the window's edge rather than dropped entirely, so
+/// trimming into a note still lets it play, just for less time.
 ///
 /// If the clip has a loop point set (> 0 beats), the window is filled by
 /// tiling the `[0, loop_point)` motif with that period instead of reading
@@ -1886,28 +2091,89 @@ fn instance_notes(instance: &MidiClipInstance, midi_library: &[piano_roll::MidiC
             let cycle_offset = cycle as f32 * period;
             for n in &motif {
                 let clip_beat = cycle_offset + n.start_beat;
-                if clip_beat >= instance.trim_start && clip_beat < window_end {
-                    out.push(audio::PlacedMidiNote {
-                        note: n.note,
-                        start_beat: instance.start_beat + (clip_beat - instance.trim_start),
-                        length_beats: n.length_beats,
-                        velocity: n.velocity,
-                    });
+                let clip_beat_end = clip_beat + n.length_beats;
+                // A note already sounding right at the trim point (it
+                // started earlier but hasn't ended yet) still plays —
+                // cut short to start exactly at the window's edge —
+                // rather than being dropped entirely just because its
+                // own start falls before `trim_start`.
+                if clip_beat_end <= instance.trim_start || clip_beat >= window_end {
+                    continue;
                 }
+                let effective_start = clip_beat.max(instance.trim_start);
+                out.push(audio::PlacedMidiNote {
+                    note: n.note,
+                    start_beat: instance.start_beat + (effective_start - instance.trim_start),
+                    length_beats: clip_beat_end - effective_start,
+                    velocity: n.velocity,
+                });
             }
         }
         out
     } else {
         clip.notes
             .iter()
-            .filter(|n| n.start_beat >= instance.trim_start && n.start_beat < window_end)
-            .map(|n| audio::PlacedMidiNote {
-                note: n.note,
-                start_beat: instance.start_beat + (n.start_beat - instance.trim_start),
-                length_beats: n.length_beats,
-                velocity: n.velocity,
+            .filter_map(|n| {
+                let note_end = n.start_beat + n.length_beats;
+                // Same cut-short-rather-than-drop treatment as the
+                // looped branch above.
+                if note_end <= instance.trim_start || n.start_beat >= window_end {
+                    return None;
+                }
+                let effective_start = n.start_beat.max(instance.trim_start);
+                Some(audio::PlacedMidiNote {
+                    note: n.note,
+                    start_beat: instance.start_beat + (effective_start - instance.trim_start),
+                    length_beats: note_end - effective_start,
+                    velocity: n.velocity,
+                })
             })
             .collect()
+    }
+}
+
+/// Regression coverage for the "cut short, don't drop" trim behavior —
+/// added alongside the fix (a note straddling `trim_start` used to
+/// vanish entirely rather than just losing its already-past portion).
+#[cfg(test)]
+mod instance_notes_tests {
+    use super::*;
+
+    #[test]
+    fn a_note_still_sounding_at_trim_start_is_cut_short_not_dropped() {
+        let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
+        // Starts at beat 0, lasts 4 beats -- still sounding at beat 2,
+        // exactly where this instance's trim point falls.
+        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 4.0, velocity: 100 });
+        let midi_library = vec![clip];
+        let inst = MidiClipInstance { id: 1, midi_id: 1, start_beat: 10.0, trim_start: 2.0, length: Some(4.0) };
+        let notes = instance_notes(&inst, &midi_library, 4.0);
+        assert_eq!(notes.len(), 1, "expected the straddling note to still play, just shortened");
+        assert_eq!(notes[0].start_beat, 10.0, "should start right at the instance's own beginning");
+        assert_eq!(notes[0].length_beats, 2.0, "should be cut down to whatever's left after the trim point");
+    }
+
+    #[test]
+    fn a_note_entirely_before_trim_start_is_still_dropped() {
+        let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
+        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+        let midi_library = vec![clip];
+        let inst = MidiClipInstance { id: 1, midi_id: 1, start_beat: 10.0, trim_start: 2.0, length: Some(4.0) };
+        let notes = instance_notes(&inst, &midi_library, 4.0);
+        assert!(notes.is_empty(), "a note that ends before the trim point shouldn't play at all");
+    }
+
+    #[test]
+    fn a_looped_note_still_sounding_at_trim_start_is_cut_short() {
+        let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
+        clip.loop_point = 8.0;
+        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 4.0, velocity: 100 });
+        let midi_library = vec![clip];
+        let inst = MidiClipInstance { id: 1, midi_id: 1, start_beat: 10.0, trim_start: 2.0, length: Some(2.0) };
+        let notes = instance_notes(&inst, &midi_library, 4.0);
+        assert_eq!(notes.len(), 1, "expected the same cut-short treatment inside a looped motif");
+        assert_eq!(notes[0].start_beat, 10.0);
+        assert_eq!(notes[0].length_beats, 2.0);
     }
 }
 

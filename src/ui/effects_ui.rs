@@ -23,11 +23,14 @@ fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
 /// opt-in convenience this host applies by name-matching — not a CLAP
 /// convention of any kind — so a third-party plugin using different
 /// names just gets sliders for everything, same as before.
-const ADSR_PARAM_NAMES: [&str; 7] = ["Attack", "Attack Tension", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
+const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
 /// Root note every bundled instrument plugin uses for its "Test Note"
 /// button — C5, the same "C4 = middle C = 60" convention the old
 /// hardcoded Sampler used.
 const TEST_NOTE: u8 = 72;
+/// Height of the instrument-editor wrapper's top bar — see
+/// `draw_instrument_windows`.
+const WRAPPER_BAR_HEIGHT: f32 = 28.0;
 
 /// The generic instrument-editor panel: works identically for the
 /// bundled Sampler/Additive Synth and any other CLAP instrument plugin —
@@ -176,13 +179,14 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
     });
 }
 
-/// Attack, Decay, Sustain, Release, each its own labeled knob — Attack,
-/// Decay, and Release each carry a smaller "tension" knob nested right on
-/// top of them (shaping that stage's curve), rather than the tension pair
-/// sitting off to the side the way it used to. Sustain has no shape to
-/// tension (it's a flat held level), so it stays a single plain knob.
-/// Driven by whichever `EffectControl`s `indices` (into `handle.controls`,
-/// in `ADSR_PARAM_NAMES` order) point at.
+/// Attack, Hold, Decay, Sustain, Release (AHDSR), each its own labeled
+/// knob — Attack, Decay, and Release each carry a smaller "tension" knob
+/// nested right on top of them (shaping that stage's curve), rather than
+/// the tension pair sitting off to the side the way it used to. Hold and
+/// Sustain have no shape to tension (Hold is a flat plateau at full
+/// level, Sustain a flat held level), so they stay plain knobs. Driven by
+/// whichever `EffectControl`s `indices` (into `handle.controls`, in
+/// `ADSR_PARAM_NAMES` order) point at.
 fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize) {
     let tension_size = KNOB_SIZE * 0.5;
     ui.horizontal(|ui| {
@@ -196,25 +200,26 @@ fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>,
             &handle.controls[indices[1]],
             tension_size,
         );
+        labeled_knob_control(ui, "Hold", (salt, "hold"), &handle.controls[indices[2]]);
         nested_knob_control(
             ui,
             "Decay",
             (salt, "dec"),
-            &handle.controls[indices[2]],
+            &handle.controls[indices[3]],
             "Decay Tension",
             (salt, "dten"),
-            &handle.controls[indices[3]],
+            &handle.controls[indices[4]],
             tension_size,
         );
-        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[4]]);
+        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[5]]);
         nested_knob_control(
             ui,
             "Release",
             (salt, "rel"),
-            &handle.controls[indices[5]],
+            &handle.controls[indices[6]],
             "Release Tension",
             (salt, "rten"),
-            &handle.controls[indices[6]],
+            &handle.controls[indices[7]],
             tension_size,
         );
     });
@@ -338,34 +343,73 @@ fn draw_effect_chain_ui(
     // gets when dropped onto a channel's full-width lane, rather than
     // requiring a pixel-precise drop on one small icon.
     let row_rect = ui.available_rect_before_wrap();
+    // Drag-to-reorder state: which slot index (if any) is currently being
+    // dragged by its handle — kept in `ui.memory()`, keyed per-chain,
+    // since this is a purely local, transient gesture that doesn't need
+    // to cross app boundaries the way `self.dragging` payloads do (this
+    // function operates directly on the chain's own `Mutex`, no `&mut
+    // self` at all).
+    let reorder_drag_id = ui.id().with(("effect_reorder_drag", chain as *const effects::EffectChain as usize));
+    let dragging_slot: Option<usize> = ui.memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id)).flatten();
+    let mut reorder: Option<(usize, usize)> = None;
     ui.horizontal(|ui| {
         let mut remove_idx: Option<usize> = None;
         {
             let slots = chain.slots.lock().unwrap();
             for (i, slot) in slots.iter().enumerate() {
                 let bypassed = slot.bypassed.load(Ordering::Relaxed);
-                egui::Frame::group(ui.style())
+                let slot_response = egui::Frame::group(ui.style())
                     .fill(if bypassed { ui.visuals().faint_bg_color } else { ui.visuals().extreme_bg_color })
                     .show(ui, |ui| {
                         ui.set_width(88.0);
                         ui.vertical(|ui| {
-                            let label = ui
-                                .add(egui::Label::new(truncate_label(&slot.display_name, 13)).sense(egui::Sense::click()))
-                                .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
-                            if label.clicked() {
-                                slot.show_editor.store(true, Ordering::Relaxed);
-                            }
+                            ui.horizontal(|ui| {
+                                let handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()).selectable(false)).on_hover_text("Drag to reorder");
+                                if handle.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                }
+                                if handle.drag_started() {
+                                    ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
+                                }
+                                let label = ui
+                                    .add(egui::Label::new(truncate_label(&slot.display_name, 11)).sense(egui::Sense::click()).selectable(false))
+                                    .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
+                                if label.clicked() {
+                                    slot.show_editor.store(true, Ordering::Relaxed);
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 if ui.small_button(if bypassed { "🔇" } else { "🔊" }).on_hover_text("Bypass").clicked() {
                                     slot.bypassed.store(!bypassed, Ordering::Relaxed);
                                 }
-                                if ui.small_button("✕").on_hover_text("Remove from chain").clicked() {
+                                if ui.small_button("🗑").on_hover_text("Remove from chain").clicked() {
                                     remove_idx = Some(i);
                                 }
                             });
                         });
-                    });
+                    })
+                    .response;
+                if let Some(from) = dragging_slot {
+                    if from != i {
+                        if let Some(pos) = pointer_pos {
+                            if slot_response.rect.contains(pos) {
+                                ui.painter().rect_stroke(slot_response.rect, 3.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
+                                if pointer_released {
+                                    reorder = Some((from, i));
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+        if pointer_released && dragging_slot.is_some() {
+            ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
+        }
+        if let Some((from, to)) = reorder {
+            let mut slots = chain.slots.lock().unwrap();
+            let moved = slots.remove(from);
+            slots.insert(to, moved);
         }
         if let Some(idx) = remove_idx {
             chain.slots.lock().unwrap().remove(idx);
@@ -457,9 +501,12 @@ impl MinimalDawApp {
                             let outputs: Vec<String> = channel
                                 .route_targets
                                 .iter()
-                                .map(|t| match t {
-                                    RouteTarget::Master => "Master".to_string(),
-                                    RouteTarget::Channel(id) => self.channels.iter().find(|c| c.id == *id).map(|c| c.name.clone()).unwrap_or_else(|| "?".to_string()),
+                                .map(|edge| {
+                                    let name = match edge.target {
+                                        RouteTarget::Master => "Master".to_string(),
+                                        RouteTarget::Channel(id) => self.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| "?".to_string()),
+                                    };
+                                    format!("{name} ({:.0}%)", edge.gain)
                                 })
                                 .collect();
                             let output = if outputs.is_empty() { "(none)".to_string() } else { outputs.join(", ") };
@@ -552,8 +599,10 @@ impl MinimalDawApp {
                 .with_title(format!("{} — {}", channel.name, slot_label))
                 // Wide enough for the Additive Synth's three oscillator
                 // columns (waveform-icon row + level knob each) to sit
-                // side by side without the third one's icons clipping.
-                .with_inner_size([460.0, 400.0]);
+                // side by side without the third one's icons clipping;
+                // tall enough for the generic panel's usual content plus
+                // the wrapper bar reserved above it.
+                .with_inner_size([460.0, 400.0 + WRAPPER_BAR_HEIGHT]);
 
             let slot = &channel.slot;
             let track = &channel.track;
@@ -561,6 +610,16 @@ impl MinimalDawApp {
             let mut close_requested = false;
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                // A wrapper around the instrument's own content: today
+                // that's just this generic knob/slider panel, but this
+                // bar is the seam a real plugin GUI (hosted as a native
+                // child window once we support that) and per-instrument
+                // settings (e.g. picking a sidechain source) will slot
+                // into later — placeholder only for now.
+                egui::TopBottomPanel::top("instrument_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.weak("Plugin Settings — coming soon");
+                });
                 egui::CentralPanel::default().show(ctx, |ui| match slot {
                     InstrumentSlot::Clap(handle) => {
                         draw_generic_instrument_panel(ui, handle, track, test_note_held);

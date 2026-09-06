@@ -7,9 +7,9 @@ use eframe::egui;
 
 use crate::ui::LeftTab;
 use crate::{
-    audio, first_instance_of, instance_notes, instrument_viewport_id, knob_ui, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
-    truncate_label, AnyPluginInfo, Channel, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS,
-    ROW_HEIGHT, RULER_HEIGHT,
+    audio, blend_color, first_instance_of, instance_notes, instrument_viewport_id, knob_ui, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
+    truncate_label, AnyPluginInfo, Channel, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
+    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_HEIGHT, RULER_HEIGHT,
 };
 
 /// A horizontally zoomable/scrollable window onto a beat timeline: maps
@@ -94,76 +94,32 @@ pub(crate) fn apply_timeline_pan(ctx: &egui::Context, area: egui::Rect, total_ba
     *scroll_beats = (*scroll_beats + delta_beats).clamp(0.0, (total_beats - visible_beats).max(0.0));
 }
 
-/// Cheap pseudo-random noise in 0..1 from a single float seed — the
-/// classic "sine-hash" trick, good enough for a flicker, no RNG crate
-/// needed.
-fn flame_noise(seed: f32) -> f32 {
-    let x = seed.sin() * 43758.5453;
-    x - x.floor()
-}
-
-/// Muted, "muddy" ember color for one flame blob — dull brown-orange at
-/// its hottest (`t` near 0) fading to a dark brown-red (`t` near 1).
-/// Deliberately capped well short of full brightness/saturation so it
-/// reads as smoldering embers, not a vivid campfire.
-fn flame_color(t: f32) -> egui::Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let hot = (200.0, 120.0, 45.0);
-    let cool = (95.0, 40.0, 20.0);
-    egui::Color32::from_rgb(
-        (hot.0 + (cool.0 - hot.0) * t) as u8,
-        (hot.1 + (cool.1 - hot.1) * t) as u8,
-        (hot.2 + (cool.2 - hot.2) * t) as u8,
-    )
-}
-
-/// A small 90s-demo-style fire glow behind the playhead: a few large,
-/// soft-edged blobs stacked along its height. Neighboring blobs share a
-/// small phase offset so they drift together rather than flickering
-/// independently — bigger, muddier shapes that change slowly, rather
-/// than a handful of small triangles sparkling on their own.
-fn draw_fire(painter: &egui::Painter, rect: egui::Rect, x: f32, time: f64) {
-    // Clipped to everything left of the line — an absolute guarantee (not
-    // just careful geometry) that nothing ever renders to its right, so
-    // the line itself stays perfectly crisp.
-    let flame_rect = egui::Rect::from_min_max(rect.left_top(), egui::pos2(x, rect.bottom()));
-    let painter = painter.with_clip_rect(flame_rect);
-
-    const BLOBS: usize = 4;
-    let blob_h = rect.height() / BLOBS as f32;
-    let t = time as f32 * 0.17; // slow, coarse time evolution
-    let max_width = (x - rect.left()).max(0.0);
-
-    for i in 0..BLOBS {
-        // A small phase offset between neighbors (1.3, not the ~11 a fully
-        // independent sample would use) means adjacent blobs rise and
-        // fall together — the visual "texture" of the fire is bigger.
-        let seed = t + i as f32 * 1.3;
-        let reach = flame_noise(seed);
-        let width_n = flame_noise(seed * 0.9 + 4.0);
-        let lean = flame_noise(seed * 0.7 + 9.0) * 4.0;
-
-        let y0 = rect.top() + i as f32 * blob_h - blob_h * 0.2;
-        let y1 = (y0 + blob_h * (1.3 + reach * 0.6)).min(rect.bottom());
-        let width = (5.0 + width_n * 8.0).min(max_width);
-
-        let color = flame_color(width_n);
-        let alpha = (1.0 - i as f32 / BLOBS as f32 * 0.45) * 0.28;
-
-        let blob_rect = egui::Rect::from_min_max(egui::pos2((x - width - lean).max(rect.left()), y0), egui::pos2(x, y1));
-        painter.rect_filled(blob_rect, blob_h * 0.4, color.gamma_multiply(alpha));
+/// A short, static fade trailing the playhead on its left (the direction
+/// it's coming from) while playing — a plain, minimal stand-in for the
+/// motion cue an animated effect would otherwise give, without actually
+/// animating anything: a handful of thin strokes in the playhead's own
+/// color, each a little more transparent than the last.
+fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f32, color: egui::Color32) {
+    const FADE_WIDTH: f32 = 14.0;
+    const STEPS: i32 = 10;
+    for i in 0..STEPS {
+        let t = i as f32 / STEPS as f32;
+        let fx = x - t * FADE_WIDTH;
+        if fx < rect.left() {
+            break;
+        }
+        let alpha = (1.0 - t) * 0.5;
+        painter.line_segment([egui::pos2(fx, rect.top()), egui::pos2(fx, rect.bottom())], egui::Stroke::new(1.0_f32, color.gamma_multiply(alpha)));
     }
 }
 
-fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_beats: f32, view: TimelineView, fire: bool, time: f64) {
+fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_beats: f32, view: TimelineView, playing: bool) {
     let x = view.beat_to_x(rect, playhead_beats);
-    if fire {
-        draw_fire(painter, rect, x, time);
+    let color = theme::palette().playhead;
+    if playing {
+        draw_playhead_fade(painter, rect, x, color);
     }
-    painter.line_segment(
-        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-        egui::Stroke::new(2.0_f32, theme::palette().playhead),
-    );
+    painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0_f32, color));
 }
 
 /// The ruler above the channel rows: bar numbers plus the playhead. Click
@@ -194,8 +150,7 @@ fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32, view: Time
             );
         }
     }
-    let time = ui.input(|i| i.time);
-    draw_playhead(&painter, rect, playhead_beats, view, playing, time);
+    draw_playhead(&painter, rect, playhead_beats, view, playing);
     seek_to
 }
 
@@ -347,7 +302,6 @@ fn draw_lane(
     view: TimelineView,
     playhead_beats: f32,
     playing: bool,
-    time: f64,
     midi_instances: &[MidiClipInstance],
     midi_library: &[piano_roll::MidiClip],
     visuals: &egui::Visuals,
@@ -452,7 +406,7 @@ fn draw_lane(
         }
     }
 
-    draw_playhead(&painter, rect, playhead_beats, view, playing, time);
+    draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 
 impl MinimalDawApp {
@@ -608,6 +562,13 @@ impl MinimalDawApp {
             let mut place_new_midi_at: Option<(usize, f32)> = None;
             let mut change_instrument_action: Option<(usize, InstrumentKind)> = None;
             let mut remove_channel_idx: Option<usize> = None;
+            let mut reorder_target: Option<(usize, usize)> = None;
+            // Set inside the row loop (which already holds a mutable
+            // borrow of `self.channels` via `iter_mut()`) and applied
+            // after it closes, same reason `reorder_target` itself is
+            // deferred — `push_app_undo` needs `&mut self` as a whole,
+            // which isn't available while that borrow is live.
+            let mut push_undo_for_reorder = false;
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
 
             // The dragged instance's (or library clip's, if fresh from the
@@ -616,7 +577,7 @@ impl MinimalDawApp {
             // every row can draw an accurate landing-position preview, not
             // just a generic highlight, while dragging.
             let dragging_clip_len: Option<f32> = match &self.dragging {
-                Some(DragPayload::MidiInstance { source_channel_idx, instance_id }) => self
+                Some(DragPayload::MidiInstance { source_channel_idx, instance_id, .. }) => self
                     .channels
                     .get(*source_channel_idx)
                     .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
@@ -624,12 +585,19 @@ impl MinimalDawApp {
                 Some(DragPayload::MidiFromLibrary(midi_id)) => self.midi_library.iter().find(|c| c.id == *midi_id).map(|c| c.length_beats(beats_per_bar_val)),
                 _ => None,
             };
+            // How far into the instance it was originally grabbed, so the
+            // landing preview below can keep that same point under the
+            // cursor — zero for a fresh library clip, which has no
+            // "inside" to have grabbed yet.
+            let dragging_grab_offset_beats: f32 = match &self.dragging {
+                Some(DragPayload::MidiInstance { grab_offset_beats, .. }) => *grab_offset_beats,
+                _ => 0.0,
+            };
 
             let scroll_output = egui::ScrollArea::vertical()
                 .id_salt("channels_scroll")
                 .show(ui, |ui| {
                     let visuals = ui.visuals().clone();
-                    let time = ui.input(|i| i.time);
 
                     // Ruler: reserves the same knob/name/mute width as the
                     // rows below so its timeline starts at the same x.
@@ -642,8 +610,68 @@ impl MinimalDawApp {
 
                     let selected = self.selected_channel;
                     for (i, channel) in self.channels.iter_mut().enumerate() {
-                        row_frame(ui, ROW_HEIGHT, |ui| {
-                            knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, 100.0, KNOB_SIZE);
+                        // Captured from inside the closure below (either
+                        // branch) so the whole-row drop check after it
+                        // closes can tell the lane apart from the
+                        // knob/name/mute prefix without redoing the
+                        // layout math.
+                        let mut lane_rect_for_row: Option<egui::Rect> = None;
+                        if selected == Some(i) {
+                            // A faded wash of the channel's own highlight
+                            // color across the whole row — painted before
+                            // the row's real content, so knobs/name/mute/
+                            // lane (drawn after, inside the closure below)
+                            // naturally sit on top of it rather than
+                            // being covered.
+                            let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
+                            let tint = channel_highlight_color(channel, &self.midi_library).unwrap_or(theme::palette().waveform_selected);
+                            let blended = blend_color(ui.visuals().panel_fill, tint, 0.15);
+                            ui.painter().rect_filled(bg_rect, 0.0, blended);
+                        }
+                        let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                            let (handle_rect, handle_response) =
+                                ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::click_and_drag());
+                            if handle_response.hovered() || handle_response.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                            }
+                            ui.painter().text(
+                                handle_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "☰",
+                                egui::FontId::proportional(12.0),
+                                ui.visuals().weak_text_color(),
+                            );
+                            if handle_response.drag_started() {
+                                // Applied after the row loop closes (see
+                                // `push_undo_for_reorder`) — the drag
+                                // moves channels live as rows are
+                                // crossed, but the whole gesture should
+                                // still undo as a single step back to
+                                // wherever it started, so the snapshot
+                                // has to be taken once, up front.
+                                push_undo_for_reorder = true;
+                                self.dragging = Some(DragPayload::ChannelReorder { from_idx: i });
+                            }
+                            if handle_response.clicked() {
+                                select_channel_idx = Some(i);
+                            }
+
+                            if channel.is_bus {
+                                // A bus has no instrument to trim the
+                                // input of — reserve the same width so
+                                // the name/mute/lane columns still line
+                                // up with every other row, but there's no
+                                // knob to draw or interact with here.
+                                let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
+                                if resp.clicked() {
+                                    select_channel_idx = Some(i);
+                                }
+                            } else {
+                                let knob_response = knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, 100.0, KNOB_SIZE);
+                                if knob_response.clicked() {
+                                    select_channel_idx = Some(i);
+                                }
+                            }
 
                             if self.renaming_channel == Some(i) {
                                 let response =
@@ -677,8 +705,30 @@ impl MinimalDawApp {
                                         )
                                     })
                                     .inner;
-                                if name_response.clicked() {
+                                let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
+                                if shift_clicked {
+                                    self.renaming_channel = Some(i);
+                                    self.rename_buffer = channel.name.clone();
+                                    self.rename_needs_focus = true;
+                                    select_channel_idx = Some(i);
+                                } else if name_response.double_clicked() {
+                                    // Double-click is the shortcut to
+                                    // activate-and-open regardless of
+                                    // current selection.
+                                    select_channel_idx = Some(i);
                                     open_and_focus = Some(i);
+                                } else if name_response.clicked() {
+                                    // A single click only opens the
+                                    // instrument editor when this channel
+                                    // is already the active (bright-color)
+                                    // one; otherwise it just activates it,
+                                    // matching every other click-to-select
+                                    // path in the row.
+                                    if selected == Some(i) {
+                                        open_and_focus = Some(i);
+                                    } else {
+                                        select_channel_idx = Some(i);
+                                    }
                                 }
                                 name_response.context_menu(|ui| {
                                     if ui.button("Rename").clicked() {
@@ -695,6 +745,25 @@ impl MinimalDawApp {
                                         ui.close_menu();
                                     }
                                 });
+                                // Long-press (without dragging) to rename
+                                // — same pattern as the MIDI tab's own
+                                // long-press.
+                                if name_response.is_pointer_button_down_on() && !name_response.dragged() {
+                                    let now = ui.input(|inp| inp.time);
+                                    match self.channel_long_press {
+                                        Some((idx, start)) if idx == i => {
+                                            if now - start >= LONG_PRESS_SECONDS {
+                                                self.renaming_channel = Some(i);
+                                                self.rename_buffer = channel.name.clone();
+                                                self.rename_needs_focus = true;
+                                                self.channel_long_press = None;
+                                            }
+                                        }
+                                        _ => self.channel_long_press = Some((i, now)),
+                                    }
+                                } else if self.channel_long_press.map(|(idx, _)| idx) == Some(i) {
+                                    self.channel_long_press = None;
+                                }
                             }
 
                             if ui
@@ -709,10 +778,28 @@ impl MinimalDawApp {
                                 .clicked()
                             {
                                 channel.muted = !channel.muted;
+                                select_channel_idx = Some(i);
+                            }
+
+                            if channel.is_bus {
+                                // A bus has no instrument to place MIDI
+                                // on — no grid, no drop target, just a
+                                // plain clickable placeholder so the row
+                                // still reads as "active" when clicked
+                                // anywhere in it.
+                                let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT - 8.0);
+                                let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click());
+                                lane_rect_for_row = Some(lane_rect);
+                                ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
+                                if lane_response.clicked() {
+                                    select_channel_idx = Some(i);
+                                }
+                                return;
                             }
 
                             let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT - 8.0);
                             let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
+                            lane_rect_for_row = Some(lane_rect);
                             let resize_id = lane_response.id.with("instance_resize");
 
                             // Resize-arrow cursor whenever the pointer is
@@ -760,6 +847,7 @@ impl MinimalDawApp {
                                             switch_to_midi_tab = true;
                                         }
                                         None => {
+                                            select_channel_idx = Some(i);
                                             switch_to_midi_tab = true;
                                         }
                                     }
@@ -788,13 +876,23 @@ impl MinimalDawApp {
                                 // already anchors to, so this keeps both
                                 // ends of the drag consistent with the same
                                 // reference point.
-                                let hit = ui
-                                    .input(|inp| inp.pointer.press_origin())
-                                    .or_else(|| lane_response.interact_pointer_pos())
-                                    .and_then(|pos| hit_test_instance_edges(&channel.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
+                                let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
+                                let hit = press_pos.and_then(|pos| hit_test_instance_edges(&channel.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
                                 let resize_state = match hit {
                                     Some(InstanceHit::Body(id)) => {
-                                        self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: id });
+                                        // Where within the instance it was
+                                        // actually grabbed, so the drag
+                                        // preview and eventual drop can
+                                        // keep that same point under the
+                                        // cursor instead of always
+                                        // snapping the instance's left
+                                        // edge there.
+                                        let grab_offset_beats = press_pos
+                                            .map(|pos| view.x_to_beat(lane_rect, pos.x))
+                                            .zip(channel.midi_instances.iter().find(|c| c.id == id))
+                                            .map(|(press_beat, inst)| press_beat - inst.start_beat)
+                                            .unwrap_or(0.0);
+                                        self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: id, grab_offset_beats });
                                         None
                                     }
                                     Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => channel.midi_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
@@ -818,7 +916,6 @@ impl MinimalDawApp {
                                 if let Some(state) = ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten() {
                                     if let (Some(press), Some(cur)) = (ui.input(|inp| inp.pointer.press_origin()), ui.input(|inp| inp.pointer.interact_pos())) {
                                         let delta_beats = (cur.x - press.x) / lane_rect.width() * view.visible_beats();
-                                        let min_len = 1.0 / self.grid_division.max(1) as f32;
                                         match state.kind {
                                             InstanceDragKind::ResizeLeft => {
                                                 let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
@@ -833,20 +930,13 @@ impl MinimalDawApp {
                                                 }
                                             }
                                             InstanceDragKind::ResizeRight => {
-                                                let midi_id = channel.midi_instances.iter().find(|c| c.id == state.instance_id).map(|inst| inst.midi_id);
-                                                let clip = midi_id.and_then(|id| self.midi_library.iter().find(|c| c.id == id));
-                                                // A clip with a loop point set can be
-                                                // stretched arbitrarily far — the loop
-                                                // repeats to fill whatever length the
-                                                // user drags it to. Without one, it's
-                                                // still capped at the clip's own note
-                                                // content, same as before.
-                                                let max_length = match clip {
-                                                    Some(c) if c.loop_point > 0.0 => f32::MAX,
-                                                    Some(c) => (c.length_beats(beats_per_bar_val) - state.orig_trim_start).max(min_len),
-                                                    None => f32::MAX,
-                                                };
-                                                let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, max_length);
+                                                // Always free to stretch further, loop
+                                                // point or not — a block extending past
+                                                // the clip's own note content just plays
+                                                // silence for the extra space, which is
+                                                // harmless, so capping it never actually
+                                                // protected anything.
+                                                let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, f32::MAX);
                                                 if let Some(inst) = channel.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                     // Pins the length (see the ResizeLeft
                                                     // arm above) — dragging the right edge,
@@ -860,6 +950,23 @@ impl MinimalDawApp {
                                 }
                             }
 
+                            // While an instance is being dragged (possibly
+                            // to another channel entirely), hide it in its
+                            // old spot rather than leaving a stale copy
+                            // visible there for the whole drag — the
+                            // landing-position preview drawn below (over
+                            // whichever lane is currently hovered) is the
+                            // one "shadow" that should follow the cursor,
+                            // matching how the piano roll moves a note
+                            // live instead of leaving the original behind.
+                            let dragging_this_instance = match &self.dragging {
+                                Some(DragPayload::MidiInstance { source_channel_idx, instance_id, .. }) if *source_channel_idx == i => Some(*instance_id),
+                                _ => None,
+                            };
+                            let lane_instances: std::borrow::Cow<[MidiClipInstance]> = match dragging_this_instance {
+                                Some(hide_id) => std::borrow::Cow::Owned(channel.midi_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
+                                None => std::borrow::Cow::Borrowed(&channel.midi_instances),
+                            };
                             draw_lane(
                                 ui.painter(),
                                 lane_rect,
@@ -868,8 +975,7 @@ impl MinimalDawApp {
                                 view,
                                 self.playhead_beats,
                                 self.playing,
-                                time,
-                                &channel.midi_instances,
+                                &lane_instances,
                                 &self.midi_library,
                                 &visuals,
                             );
@@ -886,7 +992,12 @@ impl MinimalDawApp {
                                         // will actually apply on release —
                                         // so the preview never lies.
                                         if let Some(len) = dragging_clip_len {
-                                            let raw_beat = view.x_to_beat(lane_rect, pos.x);
+                                            // Offset back by however far into the
+                                            // instance it was originally grabbed,
+                                            // so that point stays under the
+                                            // cursor instead of the instance's
+                                            // left edge always snapping there.
+                                            let raw_beat = view.x_to_beat(lane_rect, pos.x) - dragging_grab_offset_beats;
                                             let snapped = snap_beat(raw_beat.max(0.0), self.grid_division, self.snap_enabled);
                                             let x0 = view.beat_to_x(lane_rect, snapped);
                                             let x1 = view.beat_to_x(lane_rect, snapped + len);
@@ -904,6 +1015,46 @@ impl MinimalDawApp {
                             }
                         });
 
+                        // A sample, instrument, or effect drop doesn't
+                        // need a beat position the way a MIDI drag does,
+                        // so it lands anywhere on the row — not just the
+                        // lane specifically, which is easy to miss when
+                        // the natural target is the channel's own name.
+                        // Only the knob/name/mute prefix needs handling
+                        // here; a drop already inside the lane itself is
+                        // covered by the lane's own check above.
+                        if let Some(payload) = &self.dragging {
+                            let wants_whole_row = matches!(payload, DragPayload::Wav(_) | DragPayload::Instrument(_) | DragPayload::Plugin(_));
+                            if wants_whole_row {
+                                if let Some(pos) = pointer_pos {
+                                    let in_lane = lane_rect_for_row.is_some_and(|r| r.contains(pos));
+                                    if row_rect.contains(pos) && !in_lane {
+                                        ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
+                                        if pointer_released {
+                                            drop_target = Some((i, lane_rect_for_row.unwrap_or(row_rect)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Channel reordering: applied live, the instant
+                        // the drag crosses into another row, rather than
+                        // only on release — so the list already shows
+                        // exactly the order letting go right now would
+                        // produce, the same way the rest of the app
+                        // previews a drop before it happens.
+                        if let Some(DragPayload::ChannelReorder { from_idx }) = &self.dragging {
+                            if let Some(pos) = pointer_pos {
+                                if row_rect.contains(pos) {
+                                    ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
+                                    if *from_idx != i {
+                                        reorder_target = Some((*from_idx, i));
+                                    }
+                                }
+                            }
+                        }
+
                         ui.separator();
                     }
 
@@ -916,6 +1067,7 @@ impl MinimalDawApp {
                     // the new channel's instrument name will appear — to
                     // make clear what clicking it is for.
                     let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                        ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::hover());
                         ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
 
                         ui.menu_button("+ Add", |ui| {
@@ -953,8 +1105,8 @@ impl MinimalDawApp {
                 match self.dragging.take() {
                     Some(DragPayload::Wav(path)) => self.load_wav_as_sampler(idx, &path),
                     Some(DragPayload::Instrument(kind)) => self.change_instrument(idx, kind),
-                    Some(DragPayload::MidiInstance { source_channel_idx, instance_id }) => {
-                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
+                    Some(DragPayload::MidiInstance { source_channel_idx, instance_id, grab_offset_beats }) => {
+                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
                         self.move_midi_instance(source_channel_idx, instance_id, idx, beat);
                     }
                     Some(DragPayload::MidiFromLibrary(midi_id)) => {
@@ -986,6 +1138,9 @@ impl MinimalDawApp {
                     // panel below) — dropped on a channel's timeline lane
                     // instead, it's just discarded.
                     Some(DragPayload::RouteConnection { .. }) => {}
+                    // Applied separately, right after each row is drawn
+                    // (see `reorder_target`) — nothing left to do here.
+                    Some(DragPayload::ChannelReorder { .. }) => {}
                     None => {}
                 }
             }
@@ -1019,6 +1174,7 @@ impl MinimalDawApp {
                         }
                     }
                     Some(DragPayload::RouteConnection { .. }) => {}
+                    Some(DragPayload::ChannelReorder { .. }) => {}
                     None => {}
                 }
             }
@@ -1027,6 +1183,17 @@ impl MinimalDawApp {
             }
             if let Some(idx) = remove_channel_idx {
                 self.remove_channel(idx);
+            }
+            if push_undo_for_reorder {
+                self.push_app_undo();
+            }
+            if let Some((from, to)) = reorder_target {
+                self.move_channel(from, to);
+                // The dragged channel now sits at `to` — keep tracking
+                // it from there so the next row crossed is compared
+                // against its *current* spot, not where it started.
+                self.dragging = Some(DragPayload::ChannelReorder { from_idx: to });
+                ctx.request_repaint();
             }
             if let Some(idx) = open_and_focus {
                 self.select_channel(idx);

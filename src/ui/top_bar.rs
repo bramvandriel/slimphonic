@@ -223,10 +223,12 @@ impl MinimalDawApp {
                         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
                         DragPayload::Plugin(plugin) => plugin.name().to_string(),
                         DragPayload::RouteConnection { .. } => "connection".to_string(),
+                        DragPayload::ChannelReorder { .. } => "channel".to_string(),
                     };
                     let hint = match payload {
                         DragPayload::Plugin(p) if !p.is_instrument() => "drop on the selected channel or Master's effect chain",
                         DragPayload::RouteConnection { .. } => "drop on Master's dot or a bus channel's dot",
+                        DragPayload::ChannelReorder { .. } => "drop on another channel row to move it there",
                         _ => "drop on a channel row or the + slot",
                     };
                     ui.weak(format!("Dragging {what} — {hint}"));

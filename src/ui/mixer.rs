@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::{knob_ui, row_frame, theme, DragPayload, MinimalDawApp, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
+use crate::{knob_ui, row_frame, theme, DragPayload, MinimalDawApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
 
 use super::channels::channel_highlight_color;
 
@@ -14,7 +14,9 @@ use super::channels::channel_highlight_color;
 /// needing to select anything:
 /// - `Knob`: this strip currently receives at least one connection (from
 ///   anyone, not just the selected channel) — shown as the usual
-///   ring-and-needle knob bound to its input-gain trim.
+///   ring-and-needle knob. Its value only reflects (and is only
+///   adjustable as) the *selected* channel's own connection into this
+///   strip — see `editable` on `routing_endpoint_ui`.
 /// - `WhiteDot`: this is the *selected* channel's own endpoint, and it
 ///   currently has at least one outgoing connection — a solid dot, a
 ///   cable plugged into this jack.
@@ -28,22 +30,27 @@ enum EndpointVisual {
 }
 
 /// A mixer strip's routing endpoint — see `EndpointVisual` for what it
-/// looks like; always the same widget underneath; bound to `value` (this
-/// strip's own input-gain trim, meaningful whenever it's actually
-/// receiving, but stored/adjustable regardless).
+/// looks like; always the same widget underneath.
+///
+/// `value` is this *specific connection's* gain (the selected channel's
+/// own edge into this strip) — meaningful, and adjustable by a small
+/// drag/scroll, only while `editable` is set; otherwise the knob still
+/// paints (if `visual` is `Knob`) but a drag/scroll on it does nothing,
+/// since there's no one specific connection at hand to change.
 ///
 /// Doubles as where a routing "cable" is pulled from or dropped onto: a
 /// drag that stays within `CABLE_PULL_RADIUS` of the knob adjusts
-/// `value` like a normal knob; drag farther and (if `allow_cable_pull`)
-/// it's reinterpreted as pulling a cable out instead, leaving `value` at
-/// whatever it was the moment that threshold was crossed.
-/// `already_pulling` makes that decision *sticky* for the rest of one
+/// `value` (while `editable`); drag farther and (if `allow_cable_pull`)
+/// it's reinterpreted as pulling a cable out instead. `allow_cable_pull`
+/// is false for Master (never a drag source) and for any endpoint
+/// currently painting as `Knob` — a receiving connector is exclusively
+/// its connection's gain control, never a place to *start* a new cable
+/// (see the mixer's own connection-drawing rules). `already_pulling`
+/// makes the cable-vs-value decision *sticky* for the rest of one
 /// continuous drag — passed in by the caller, which tracks it via
-/// `self.dragging` — so the cable can't flicker back into a value tweak
-/// if the pointer happens to drift back within the radius.
-/// `allow_cable_pull` is false for Master, which is a valid destination
-/// but never a drag source. Returns `(rect, pulling_cable)`.
-fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already_pulling: bool, allow_cable_pull: bool, visual: EndpointVisual) -> (egui::Rect, bool) {
+/// `self.dragging` — so it can't flicker back if the pointer drifts back
+/// within the radius. Returns `(rect, pulling_cable)`.
+fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already_pulling: bool, allow_cable_pull: bool, editable: bool, visual: EndpointVisual) -> (egui::Rect, bool) {
     const CABLE_PULL_RADIUS: f32 = 16.0;
     let size = KNOB_SIZE * 0.5;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -56,12 +63,12 @@ fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already
                 pulling_cable = press.distance(cur) > CABLE_PULL_RADIUS;
             }
         }
-        if !pulling_cable {
+        if !pulling_cable && editable {
             let delta = -response.drag_delta().y;
             *value = (*value + delta * 0.6).clamp(0.0, 100.0);
         }
     }
-    if !pulling_cable && response.hovered() {
+    if !pulling_cable && editable && response.hovered() {
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, 100.0);
@@ -200,8 +207,8 @@ impl MinimalDawApp {
         // channel's `route_targets` at once, before the loop below starts
         // mutably borrowing them one at a time.
         let receiving_ids: std::collections::HashSet<u64> =
-            self.channels.iter().flat_map(|c| c.route_targets.iter().filter_map(|t| if let RouteTarget::Channel(id) = t { Some(*id) } else { None })).collect();
-        let receiving_master = self.channels.iter().any(|c| c.route_targets.contains(&RouteTarget::Master));
+            self.channels.iter().flat_map(|c| c.route_targets.iter().filter_map(|e| if let RouteTarget::Channel(id) = e.target { Some(id) } else { None })).collect();
+        let receiving_master = self.channels.iter().any(|c| c.route_targets.iter().any(|e| e.target == RouteTarget::Master));
         // Which channel (if any) is currently having a cable pulled out
         // of its own endpoint — checked against every channel's widget so
         // exactly one can claim `already_pulling`, and read back
@@ -210,10 +217,30 @@ impl MinimalDawApp {
             Some(DragPayload::RouteConnection { source_channel_id }) => Some(*source_channel_id),
             _ => None,
         };
+        // The selected (non-Master) channel's own outgoing edges,
+        // snapshotted once ahead of the per-row loop below so each row's
+        // endpoint can look up (and, via `new_edge_gains`, write back) its
+        // own specific connection's gain without a second borrow of
+        // `self.channels` while that loop already holds one.
+        let selected_source_id = if self.master_selected { None } else { self.selected_channel.and_then(|idx| self.channels.get(idx)).map(|c| c.id) };
+        let selected_edges: Vec<RouteEdge> = if self.master_selected {
+            Vec::new()
+        } else {
+            self.selected_channel.and_then(|idx| self.channels.get(idx)).map(|c| c.route_targets.clone()).unwrap_or_default()
+        };
         // Applied after the panel closes: a connection add (drag a cable
-        // out and drop it) or removal (right-click on an existing rope).
+        // out and drop it), removal (right-click on an existing rope), an
+        // edited connection gain, or a plain click activating a channel.
         let mut new_connection: Option<(u64, RouteTarget)> = None;
         let mut removed_connection: Option<(u64, RouteTarget)> = None;
+        // A `Vec`, not a single slot: a channel row's own edit and
+        // Master's can both happen in the same frame (each is
+        // unconditionally re-asserted whenever editable, not just when
+        // actually changed), and sharing one slot let Master's silently
+        // clobber a channel row's write every single frame.
+        let mut new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
+        let mut select_channel_idx: Option<usize> = None;
+        let mut select_master = false;
         // A right-click this frame, and where — checked against every
         // rope actually drawn (the selected channel's own) once the
         // panel closes.
@@ -228,11 +255,12 @@ impl MinimalDawApp {
                 ui.strong("Mixer");
                 ui.separator();
 
-                // Master gets its own fixed box (same knob layout as every
-                // other strip) below the scrolling channels — not part of
-                // the "effects chain" bottom panel, and not scrolling with
-                // the rest since it isn't a channel.
-                const MASTER_BOX_HEIGHT: f32 = 96.0;
+                // Master gets its own fixed box below the scrolling
+                // channels — not part of the "effects chain" bottom
+                // panel, and not scrolling with the rest since it isn't a
+                // channel — but otherwise laid out exactly like every
+                // other row, no separate bordered frame of its own.
+                const MASTER_BOX_HEIGHT: f32 = ROW_HEIGHT + 30.0;
                 let scroll_height = (ui.available_height() - MASTER_BOX_HEIGHT).max(0.0);
 
                 egui::ScrollArea::vertical()
@@ -250,41 +278,56 @@ impl MinimalDawApp {
                         });
 
                         for (i, channel) in self.channels.iter_mut().enumerate() {
+                            let already_selected = self.selected_channel == Some(i) && !self.master_selected;
+                            let is_selected_sender = already_selected && !channel.route_targets.is_empty();
+                            let visual = if receiving_ids.contains(&channel.id) {
+                                EndpointVisual::Knob
+                            } else if is_selected_sender {
+                                EndpointVisual::WhiteDot
+                            } else {
+                                EndpointVisual::EmptyCircle
+                            };
+                            // A receiving endpoint's value/editability
+                            // reflects the *selected* channel's own edge
+                            // into this one, if it has one — never
+                            // anyone else's, even if several channels
+                            // route in at once.
+                            let edge_idx = selected_edges.iter().position(|e| e.target == RouteTarget::Channel(channel.id));
+                            let editable = matches!(visual, EndpointVisual::Knob) && edge_idx.is_some();
+                            let mut endpoint_value = edge_idx.map(|idx| selected_edges[idx].gain).unwrap_or(100.0);
+                            // Never a valid place to *start* a new cable
+                            // while it's showing someone's incoming
+                            // connection — that gesture is exclusively
+                            // this connection's own gain control there.
+                            let allow_cable_pull = !matches!(visual, EndpointVisual::Knob);
+
                             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                                 knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut channel.pan, 0.0, 100.0, KNOB_SIZE);
                                 knob_ui(ui, egui::Id::new(("mixer_vol", i)), &mut channel.output_volume, 0.0, 100.0, KNOB_SIZE);
 
-                                // Every channel is both a valid routing
-                                // source and destination now (any channel
-                                // to any channel, including for
-                                // sidechaining) — same widget everywhere,
-                                // bound to its own input-gain trim, but
-                                // painted according to its current role
-                                // (see `EndpointVisual`) so the mixer
-                                // reads at a glance without selecting
-                                // anything.
-                                let is_selected_sender = self.selected_channel == Some(i) && !self.master_selected && !channel.route_targets.is_empty();
-                                let visual = if receiving_ids.contains(&channel.id) {
-                                    EndpointVisual::Knob
-                                } else if is_selected_sender {
-                                    EndpointVisual::WhiteDot
-                                } else {
-                                    EndpointVisual::EmptyCircle
-                                };
                                 let already_pulling = dragging_source_id == Some(channel.id);
                                 let (endpoint_rect, pulling_cable) =
-                                    routing_endpoint_ui(ui, egui::Id::new(("mixer_endpoint", i)), &mut channel.input_volume, already_pulling, true, visual);
+                                    routing_endpoint_ui(ui, egui::Id::new(("mixer_endpoint", i)), &mut endpoint_value, already_pulling, allow_cable_pull, editable, visual);
                                 if pulling_cable {
                                     self.dragging = Some(DragPayload::RouteConnection { source_channel_id: channel.id });
+                                    if !already_selected {
+                                        select_channel_idx = Some(i);
+                                    }
                                 }
                                 channel_endpoint_positions.insert(channel.id, endpoint_rect.center());
                             });
+                            if editable {
+                                new_edge_gains.push((selected_source_id.unwrap(), RouteTarget::Channel(channel.id), endpoint_value));
+                            }
+
                             // Any channel is a valid drop target now —
                             // hit-tested against the *whole row*, not
                             // just the small knob (easy to miss with a
                             // real mouse release), same as effects
                             // already drop anywhere on a channel's row
-                            // rather than needing a precise slot.
+                            // rather than needing a precise slot. A plain
+                            // click anywhere in the row (not a drag)
+                            // activates the channel, same idea.
                             if let Some(DragPayload::RouteConnection { source_channel_id }) = &self.dragging {
                                 if pointer_released && *source_channel_id != channel.id {
                                     if let Some(pos) = pointer_pos {
@@ -294,66 +337,76 @@ impl MinimalDawApp {
                                     }
                                 }
                             }
+                            if ui.interact(row_rect, egui::Id::new(("mixer_row_click", i)), egui::Sense::click()).clicked() {
+                                select_channel_idx = Some(i);
+                            }
                             ui.separator();
                         }
                     });
 
                 ui.separator();
-                let master_frame = if self.master_selected {
-                    egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.5_f32, theme::palette().waveform_selected))
-                } else {
-                    egui::Frame::group(ui.style())
-                };
-                let master_response = master_frame
-                    .show(ui, |ui| {
-                        ui.strong("Master");
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label("Pan");
-                                knob_ui(ui, egui::Id::new("master_pan"), &mut self.master_pan, 0.0, 100.0, KNOB_SIZE);
-                            });
-                            ui.vertical(|ui| {
-                                ui.label("Vol");
-                                knob_ui(ui, egui::Id::new("master_vol"), &mut self.master_volume, 0.0, 100.0, KNOB_SIZE);
-                            });
-                            ui.vertical(|ui| {
-                                ui.add_space(18.0);
-                                // Master is always a valid destination,
-                                // never a drag source (nothing routes
-                                // further downstream of it) — so it's
-                                // either the receiving knob or an empty
-                                // circle, never the selected-sender dot.
-                                let master_visual = if receiving_master { EndpointVisual::Knob } else { EndpointVisual::EmptyCircle };
-                                let (endpoint_rect, _) = routing_endpoint_ui(ui, egui::Id::new("master_endpoint"), &mut self.master_input_gain, false, false, master_visual);
-                                master_endpoint_pos = Some(endpoint_rect.center());
-                            });
-                        });
-                    })
-                    .response;
-                // Hit-tested against the whole Master box, not just the
+                // "Master" sits on its own line above the knob row — not
+                // inline to their left — so the knobs themselves still
+                // line up on the same x positions as every channel row's
+                // pan/vol/endpoint above.
+                ui.label("Master");
+                let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                    knob_ui(ui, egui::Id::new("master_pan"), &mut self.master_pan, 0.0, 100.0, KNOB_SIZE);
+                    knob_ui(ui, egui::Id::new("master_vol"), &mut self.master_volume, 0.0, 100.0, KNOB_SIZE);
+
+                    // Master is always a valid destination, never a drag
+                    // source (nothing routes further downstream of it) —
+                    // so it's either the receiving knob (showing the
+                    // selected channel's own edge into it, same as any
+                    // other strip) or an empty circle, never the
+                    // selected-sender dot.
+                    let edge_idx = selected_edges.iter().position(|e| e.target == RouteTarget::Master);
+                    let master_visual = if receiving_master { EndpointVisual::Knob } else { EndpointVisual::EmptyCircle };
+                    let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
+                    let mut endpoint_value = edge_idx.map(|idx| selected_edges[idx].gain).unwrap_or(100.0);
+                    let (endpoint_rect, _) = routing_endpoint_ui(ui, egui::Id::new("master_endpoint"), &mut endpoint_value, false, false, editable, master_visual);
+                    master_endpoint_pos = Some(endpoint_rect.center());
+                    if editable {
+                        new_edge_gains.push((selected_source_id.unwrap(), RouteTarget::Master, endpoint_value));
+                    }
+                });
+                // Hit-tested against the whole Master row, not just the
                 // small knob — same reasoning as a channel row above.
                 if let Some(DragPayload::RouteConnection { source_channel_id }) = &self.dragging {
                     if pointer_released {
                         if let Some(pos) = pointer_pos {
-                            if master_response.rect.contains(pos) {
+                            if master_row_rect.contains(pos) {
                                 new_connection = Some((*source_channel_id, RouteTarget::Master));
                             }
                         }
                     }
                 }
-                if master_response.interact(egui::Sense::click()).clicked() {
-                    self.master_selected = true;
-                    self.selected_channel = None;
+                if ui.interact(master_row_rect, egui::Id::new("mixer_master_click"), egui::Sense::click()).clicked() {
+                    select_master = true;
                 }
             });
 
+        if select_master {
+            self.master_selected = true;
+            self.selected_channel = None;
+        } else if let Some(idx) = select_channel_idx {
+            self.select_channel(idx);
+        }
+
         if let Some((source_id, target)) = new_connection {
             if let Some(channel) = self.channels.iter_mut().find(|c| c.id == source_id) {
-                if !channel.route_targets.contains(&target) {
-                    channel.route_targets.push(target);
+                if !channel.route_targets.iter().any(|e| e.target == target) {
+                    channel.route_targets.push(RouteEdge { target, gain: 100.0 });
                 }
             }
             ctx.request_repaint();
+        }
+        for (source_id, target, gain) in new_edge_gains {
+            if let Some(channel) = self.channels.iter_mut().find(|c| c.id == source_id) {
+                if let Some(edge) = channel.route_targets.iter_mut().find(|e| e.target == target) {
+                    edge.gain = gain;
+                }
+            }
         }
 
         // Routing ropes: only ever shown while a real channel (not
@@ -370,7 +423,8 @@ impl MinimalDawApp {
             let source_id = channel.id;
             let color = channel_highlight_color(channel, &self.midi_library).unwrap_or(theme::palette().waveform_selected);
             if let Some(&from) = channel_endpoint_positions.get(&source_id) {
-                for target in channel.route_targets.clone() {
+                for edge in channel.route_targets.clone() {
+                    let target = edge.target;
                     let to = match target {
                         RouteTarget::Master => master_endpoint_pos,
                         RouteTarget::Channel(id) => channel_endpoint_positions.get(&id).copied(),
@@ -457,7 +511,7 @@ impl MinimalDawApp {
 
         if let Some((source_id, target)) = removed_connection {
             if let Some(channel) = self.channels.iter_mut().find(|c| c.id == source_id) {
-                channel.route_targets.retain(|t| *t != target);
+                channel.route_targets.retain(|e| e.target != target);
             }
             ctx.request_repaint();
         }

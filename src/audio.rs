@@ -70,25 +70,30 @@ pub struct TrackHandle {
     /// combined with anything routed in (see `received_input`), before
     /// it's forwarded onward — see `effects::EffectChain`.
     pub effects: EffectChain,
-    /// Every other track this one's processed signal fans out to, in
-    /// addition to (or instead of) master — see `routes_to_master`. Any
-    /// track can be a destination now (not just a designated "bus"), so
-    /// this doubles as the audio engine's routing graph: `mix_callback`
-    /// topologically orders every callback so a track is only rendered
-    /// once everything routed into it has already arrived. Read fresh
-    /// each callback via `try_lock`, same pattern as every other
-    /// cross-thread field here.
-    route_targets: Mutex<Vec<Arc<TrackHandle>>>,
+    /// Every other track this one's processed signal fans out to, each
+    /// with its own gain (0..100), in addition to (or instead of) master
+    /// — see `routes_to_master`/`master_gain_bits`. Any track can be a
+    /// destination now (not just a designated "bus"), so this doubles as
+    /// the audio engine's routing graph: `mix_callback` topologically
+    /// orders every callback so a track is only rendered once everything
+    /// routed into it has already arrived. Read fresh each callback via
+    /// `try_lock`, same pattern as every other cross-thread field here.
+    route_targets: Mutex<Vec<(Arc<TrackHandle>, f32)>>,
     /// Whether this track's processed signal also goes straight to
     /// master, independent of (and possibly in addition to)
     /// `route_targets` — a track can do both at once (1-to-N fan-out).
     routes_to_master: AtomicBool,
+    /// This track's own gain (0..100) on its direct-to-master connection,
+    /// meaningful only while `routes_to_master` is set — the master-bound
+    /// counterpart to each entry's own gain in `route_targets`, since
+    /// Master isn't itself a `TrackHandle` in the mix graph.
+    master_gain_bits: AtomicU32,
     /// Accumulator for every other track that names this one in its
     /// `route_targets` — cleared at the start of each callback, summed
-    /// into as each upstream track is processed in topological order,
-    /// folded into this track's own signal (scaled by `input_gain`, the
-    /// same knob a mixer "bus" strip's connector shows) right before its
-    /// own effects chain runs. Only ever touched by the audio thread
+    /// into as each upstream track is processed in topological order
+    /// (each contribution already scaled by that specific edge's own
+    /// gain), folded directly into this track's own signal right before
+    /// its own effects chain runs. Only ever touched by the audio thread
     /// itself, but a `Mutex` (not a plain `Vec` behind a raw pointer) so
     /// `TrackHandle` stays `Send + Sync` the same way every other
     /// per-track buffer here does.
@@ -108,6 +113,7 @@ impl TrackHandle {
             effects: EffectChain::new(),
             route_targets: Mutex::new(Vec::new()),
             routes_to_master: AtomicBool::new(true),
+            master_gain_bits: AtomicU32::new(100f32.to_bits()),
             received_input: Mutex::new(Vec::new()),
         })
     }
@@ -139,14 +145,21 @@ impl TrackHandle {
         self.muted.store(m, Ordering::Relaxed);
     }
 
-    /// Replaces the full set of other tracks this one fans out to — see
-    /// the `route_targets` field doc comment.
-    pub fn set_route_targets(&self, targets: Vec<Arc<TrackHandle>>) {
+    /// Replaces the full set of other tracks this one fans out to, each
+    /// with its own gain (0..100) — see the `route_targets` field doc
+    /// comment.
+    pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
         *self.route_targets.lock().unwrap() = targets;
     }
 
     pub fn set_routes_to_master(&self, v: bool) {
         self.routes_to_master.store(v, Ordering::Relaxed);
+    }
+
+    /// This track's own gain (0..100) on its direct-to-master connection
+    /// — see `master_gain_bits`.
+    pub fn set_master_gain(&self, v: f32) {
+        store_f32(&self.master_gain_bits, v);
     }
 
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
@@ -247,14 +260,6 @@ pub struct AudioEngine {
     time_sig_num: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
-    /// The mixer routing dot's knob on the Master strip — a separate gain
-    /// stage from `master_volume_bits`'s own "Vol" fader, applied earlier
-    /// (before master's insert effects) so it reads as an input trim on
-    /// what's arriving rather than another output fader. 0 marks the bus
-    /// as a sidechain-input point conceptually; there's no dedicated
-    /// sidechain-aware effect yet, so today that's just silence, not
-    /// ducking — see the GUI-side doc comment on where this knob lives.
-    master_input_gain_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     /// The master bus's own insert-effect chain, run once on the fully
     /// summed mix, after every track's own chain has already run on its
@@ -284,7 +289,6 @@ impl AudioEngine {
         let time_sig_num = Arc::new(AtomicU32::new(4));
         let master_volume_bits = Arc::new(AtomicU32::new(80f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
-        let master_input_gain_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
@@ -300,7 +304,6 @@ impl AudioEngine {
             time_sig_num.clone(),
             master_volume_bits.clone(),
             master_pan_bits.clone(),
-            master_input_gain_bits.clone(),
             tracks.clone(),
             master_effects.clone(),
             observed_buffer_frames.clone(),
@@ -317,7 +320,6 @@ impl AudioEngine {
             time_sig_num,
             master_volume_bits,
             master_pan_bits,
-            master_input_gain_bits,
             tracks,
             master_effects,
         })
@@ -348,7 +350,6 @@ impl AudioEngine {
             self.time_sig_num.clone(),
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
-            self.master_input_gain_bits.clone(),
             self.tracks.clone(),
             self.master_effects.clone(),
             self.observed_buffer_frames.clone(),
@@ -427,10 +428,6 @@ impl AudioEngine {
         store_f32(&self.master_pan_bits, v);
     }
 
-    pub fn set_master_input_gain(&self, v: f32) {
-        store_f32(&self.master_input_gain_bits, v);
-    }
-
     pub fn playhead_beats(&self) -> f32 {
         let samples = self.playhead_samples.load(Ordering::Relaxed) as f32;
         let tempo = load_f32(&self.tempo_bpm_bits);
@@ -456,7 +453,6 @@ fn build_stream(
     time_sig_num: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
-    master_input_gain_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
@@ -491,7 +487,6 @@ fn build_stream(
                     &time_sig_num,
                     &master_volume_bits,
                     &master_pan_bits,
-                    &master_input_gain_bits,
                     &tracks,
                     &master_effects,
                     &mut track_scratch,
@@ -516,7 +511,6 @@ fn mix_callback(
     time_sig_num: &AtomicU32,
     master_volume_bits: &AtomicU32,
     master_pan_bits: &AtomicU32,
-    master_input_gain_bits: &AtomicU32,
     tracks: &Mutex<Vec<Arc<TrackHandle>>>,
     master_effects: &EffectChain,
     track_scratch: &mut Vec<f32>,
@@ -550,18 +544,24 @@ fn mix_callback(
         // hobby-project channel counts, unlike anything in the per-frame
         // sample loop below).
         let mut out_edges: Vec<Vec<usize>> = Vec::with_capacity(n);
+        let mut out_gains: Vec<Vec<f32>> = Vec::with_capacity(n);
         let mut direct_to_master: Vec<bool> = Vec::with_capacity(n);
+        let mut direct_to_master_gain: Vec<f32> = Vec::with_capacity(n);
         for track in tracks.iter() {
             let mut edges = Vec::new();
+            let mut gains = Vec::new();
             if let Ok(targets) = track.route_targets.try_lock() {
-                for target in targets.iter() {
+                for (target, gain) in targets.iter() {
                     if let Some(j) = tracks.iter().position(|c| Arc::ptr_eq(c, target)) {
                         edges.push(j);
+                        gains.push(*gain / 100.0);
                     }
                 }
             }
             out_edges.push(edges);
+            out_gains.push(gains);
             direct_to_master.push(track.routes_to_master.load(Ordering::Relaxed));
+            direct_to_master_gain.push(load_f32(&track.master_gain_bits) / 100.0);
         }
 
         // Kahn's algorithm: a track is only processed once every track
@@ -656,15 +656,15 @@ fn mix_callback(
 
             // Fold in whatever's routed into this track from
             // already-processed upstream tracks (guaranteed by the
-            // topological order above), trimmed by the same input-gain
-            // knob the mixer's connector shows as a receiving strip's
-            // "input volume" — one knob governs everything arriving on
-            // this strip, its own instrument included, same as a real
-            // channel strip's trim.
+            // topological order above) — already scaled by each
+            // individual connection's own gain as it was forwarded (see
+            // below), so this is a plain sum, not scaled again by
+            // `in_gain` (that knob now only trims this track's own
+            // instrument, above).
             if let Ok(received) = track.received_input.try_lock() {
                 if received.len() == track_scratch.len() {
                     for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
-                        *d += *s * in_gain;
+                        *d += *s;
                     }
                 }
             }
@@ -693,31 +693,21 @@ fn mix_callback(
             }
 
             if direct_to_master[i] {
+                let g = master * direct_to_master_gain[i];
                 for (o, s) in output.iter_mut().zip(track_scratch.iter()) {
-                    *o += *s * master;
+                    *o += *s * g;
                 }
             }
-            for &j in &out_edges[i] {
+            for (k, &j) in out_edges[i].iter().enumerate() {
+                let g = out_gains[i][k];
                 if let Ok(mut received) = tracks[j].received_input.try_lock() {
                     if received.len() == track_scratch.len() {
                         for (d, s) in received.iter_mut().zip(track_scratch.iter()) {
-                            *d += *s;
+                            *d += *s * g;
                         }
                     }
                 }
             }
-        }
-    }
-
-    // Master input-gain: the mixer routing dot's own knob on the Master
-    // strip, a separate stage from `master_volume_bits`'s "Vol" fader
-    // (applied further down) — this one acts as an input trim on the
-    // fully summed mix, before master's own insert effects, rather than
-    // an output fader after them.
-    let master_input_gain = load_f32(master_input_gain_bits) / 100.0;
-    if master_input_gain != 1.0 {
-        for s in output.iter_mut() {
-            *s *= master_input_gain;
         }
     }
 
@@ -949,7 +939,6 @@ mod bus_routing_tests {
         time_sig_num: AtomicU32,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
-        master_input_gain_bits: AtomicU32,
         master_effects: EffectChain,
     }
 
@@ -963,7 +952,6 @@ mod bus_routing_tests {
                 time_sig_num: AtomicU32::new(4),
                 master_volume_bits: AtomicU32::new(80f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
-                master_input_gain_bits: AtomicU32::new(100f32.to_bits()),
                 master_effects: EffectChain::new(),
             }
         }
@@ -982,7 +970,6 @@ mod bus_routing_tests {
                 &self.time_sig_num,
                 &self.master_volume_bits,
                 &self.master_pan_bits,
-                &self.master_input_gain_bits,
                 &self.tracks,
                 &self.master_effects,
                 &mut track_scratch,
@@ -1008,7 +995,7 @@ mod bus_routing_tests {
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
 
-        source.set_route_targets(vec![bus.clone()]);
+        source.set_route_targets(vec![(bus.clone(), 100.0)]);
         source.set_routes_to_master(false);
 
         let harness = MixHarness::new(vec![source, bus]);
@@ -1037,7 +1024,7 @@ mod bus_routing_tests {
         // source's own direct-to-master path.
         bus.set_output_gain(37.0);
 
-        source.set_route_targets(vec![bus.clone()]);
+        source.set_route_targets(vec![(bus.clone(), 100.0)]);
         source.set_routes_to_master(true);
 
         let reference = TrackHandle::new();
@@ -1080,7 +1067,7 @@ mod bus_routing_tests {
         bus.set_pan(50.0);
         bus.set_muted(true);
 
-        source.set_route_targets(vec![bus.clone()]);
+        source.set_route_targets(vec![(bus.clone(), 100.0)]);
         source.set_routes_to_master(false);
 
         let harness = MixHarness::new(vec![source, bus]);
@@ -1089,11 +1076,11 @@ mod bus_routing_tests {
     }
 
     #[test]
-    fn a_bus_input_gain_of_zero_silences_its_output() {
-        // The "0 = sidechain" marker from the mixer routing dot's knob --
-        // today that's literal silence (no sidechain-aware effect exists
-        // yet), so this pins down that it's at least real attenuation,
-        // not a knob that does nothing.
+    fn a_routing_edges_own_gain_of_zero_silences_just_that_connection() {
+        // The "0 = sidechain" marker lives on the connection itself now
+        // (not a single shared knob on the destination) -- this pins down
+        // that a zero edge gain is real attenuation, not a knob that does
+        // nothing.
         let source = TrackHandle::new();
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
@@ -1101,15 +1088,50 @@ mod bus_routing_tests {
         source.set_pan(50.0);
 
         let bus = TrackHandle::new();
-        bus.set_input_gain(0.0);
+        bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
 
-        source.set_route_targets(vec![bus.clone()]);
+        source.set_route_targets(vec![(bus.clone(), 0.0)]);
         source.set_routes_to_master(false);
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
-        assert_eq!(energy(&output), 0.0, "a bus with input gain 0 should pass nothing through");
+        assert_eq!(energy(&output), 0.0, "a routing edge with gain 0 should pass nothing through");
+    }
+
+    #[test]
+    fn two_sources_feeding_one_bus_at_different_gains_contribute_proportionally() {
+        // The actual behavior this batch adds: each connection into a bus
+        // carries its own gain, independent of every other connection
+        // into that same bus.
+        let quiet_source = TrackHandle::new();
+        quiet_source.set_instrument(Some(Box::new(ConstantInstrument)));
+        quiet_source.set_input_gain(100.0);
+        quiet_source.set_output_gain(100.0);
+        quiet_source.set_pan(50.0);
+
+        let loud_source = TrackHandle::new();
+        loud_source.set_instrument(Some(Box::new(ConstantInstrument)));
+        loud_source.set_input_gain(100.0);
+        loud_source.set_output_gain(100.0);
+        loud_source.set_pan(50.0);
+
+        let bus = TrackHandle::new();
+        bus.set_input_gain(100.0);
+        bus.set_output_gain(100.0);
+        bus.set_pan(50.0);
+
+        quiet_source.set_route_targets(vec![(bus.clone(), 25.0)]);
+        quiet_source.set_routes_to_master(false);
+        loud_source.set_route_targets(vec![(bus.clone(), 100.0)]);
+        loud_source.set_routes_to_master(false);
+
+        let quiet_only = energy(&MixHarness::new(vec![quiet_source.clone(), bus.clone()]).render_block());
+        let loud_only = energy(&MixHarness::new(vec![loud_source.clone(), bus.clone()]).render_block());
+        assert!(
+            loud_only > quiet_only * 2.0,
+            "expected the 100%-gain connection to contribute noticeably more than the 25%-gain one, got quiet={quiet_only} loud={loud_only}"
+        );
     }
 }

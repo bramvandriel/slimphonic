@@ -31,7 +31,7 @@
 /* --- non-linear ADSR, identical math to instrument.rs::envelope_curve /
  * Envelope::advance --- */
 
-typedef enum { STAGE_IDLE, STAGE_ATTACK, STAGE_DECAY, STAGE_SUSTAIN, STAGE_RELEASE } EnvStage;
+typedef enum { STAGE_IDLE, STAGE_ATTACK, STAGE_HOLD, STAGE_DECAY, STAGE_SUSTAIN, STAGE_RELEASE } EnvStage;
 
 typedef struct {
     EnvStage stage;
@@ -41,7 +41,7 @@ typedef struct {
 } Envelope;
 
 typedef struct {
-    double attack_ms, attack_tension, decay_ms, decay_tension, sustain, release_ms, release_tension;
+    double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain, release_ms, release_tension;
 } AdsrValues;
 
 static float envelope_curve(float t, float tension) {
@@ -75,6 +75,19 @@ static float env_advance(Envelope *e, float dt, const AdsrValues *a) {
             if (t > 1.0f) t = 1.0f;
             e->level = envelope_curve(t, (float)a->attack_tension);
             if (e->elapsed >= attack_s) {
+                e->stage = STAGE_HOLD;
+                e->elapsed = 0.0f;
+            }
+            break;
+        }
+        case STAGE_HOLD: {
+            /* A flat plateau at full level for hold_ms before decay
+             * starts -- zero by default, in which case this stage passes
+             * through in well under a sample's worth of time. */
+            float hold_s = (float)(a->hold_ms / 1000.0);
+            e->level = 1.0f;
+            e->elapsed += dt;
+            if (e->elapsed >= hold_s) {
                 e->stage = STAGE_DECAY;
                 e->elapsed = 0.0f;
             }
@@ -139,12 +152,13 @@ typedef struct {
 
     /* Param storage — connect_port-style: the host writes directly into
      * these via CLAP_EVENT_PARAM_VALUE, we just read the latest value. */
-    double attack_ms, attack_tension, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
+    double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
 } SamplerPlugin;
 
 enum {
     PARAM_ATTACK = 0,
     PARAM_ATTACK_TENSION,
+    PARAM_HOLD,
     PARAM_DECAY,
     PARAM_DECAY_TENSION,
     PARAM_SUSTAIN,
@@ -241,6 +255,12 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             info->max_value = 1.0;
             info->default_value = 0.0;
             return true;
+        case PARAM_HOLD:
+            strncpy(info->name, "Hold", CLAP_NAME_SIZE);
+            info->min_value = 0.0;
+            info->max_value = 5000.0;
+            info->default_value = 0.0;
+            return true;
         case PARAM_DECAY:
             strncpy(info->name, "Decay", CLAP_NAME_SIZE);
             info->min_value = 0.0;
@@ -280,6 +300,7 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
     switch (id) {
         case PARAM_ATTACK: *out = s->attack_ms; return true;
         case PARAM_ATTACK_TENSION: *out = s->attack_tension; return true;
+        case PARAM_HOLD: *out = s->hold_ms; return true;
         case PARAM_DECAY: *out = s->decay_ms; return true;
         case PARAM_DECAY_TENSION: *out = s->decay_tension; return true;
         case PARAM_SUSTAIN: *out = s->sustain_v; return true;
@@ -304,6 +325,7 @@ static void apply_param(SamplerPlugin *s, clap_id id, double value) {
     switch (id) {
         case PARAM_ATTACK: s->attack_ms = value; break;
         case PARAM_ATTACK_TENSION: s->attack_tension = value; break;
+        case PARAM_HOLD: s->hold_ms = value; break;
         case PARAM_DECAY: s->decay_ms = value; break;
         case PARAM_DECAY_TENSION: s->decay_tension = value; break;
         case PARAM_SUSTAIN: s->sustain_v = value; break;
@@ -437,7 +459,7 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
         }
     }
 
-    AdsrValues adsr = {s->attack_ms, s->attack_tension, s->decay_ms, s->decay_tension, s->sustain_v, s->release_ms, s->release_tension};
+    AdsrValues adsr = {s->attack_ms, s->attack_tension, s->hold_ms, s->decay_ms, s->decay_tension, s->sustain_v, s->release_ms, s->release_tension};
     float dt = 1.0f / (float)(s->sample_rate > 0.0 ? s->sample_rate : 44100.0);
 
     for (int v = 0; v < MAX_VOICES; v++) {
@@ -521,6 +543,7 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
     s->host = host;
     s->attack_ms = 5.0;
     s->attack_tension = 0.0;
+    s->hold_ms = 0.0;
     s->decay_ms = 150.0;
     s->decay_tension = 0.0;
     s->sustain_v = 0.7;
