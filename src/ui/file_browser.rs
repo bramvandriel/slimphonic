@@ -7,6 +7,70 @@ use eframe::egui;
 
 use crate::{clap_host, ladspa, name_color, piano_roll_viewport_id, truncate_label, AnyPluginInfo, DragPayload, InstrumentKind, MinimalDawApp, LONG_PRESS_SECONDS};
 
+/// Filters `items` down to those whose `name_of` contains `query`
+/// (case-insensitive), ranked prefix matches first: everything matching
+/// `query*` (alphabetically among themselves), then everything else
+/// matching `*query*` (also alphabetically). An empty `query` returns
+/// every item, in its original order. Shared by every list the
+/// Browser's search box filters — Samples, Insts/Effects "Discovered"
+/// and "Browse for more", the Midi library and its own "Browse for
+/// more" — so they all rank results identically.
+fn filter_and_rank<'a, T>(items: &'a [T], query: &str, name_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
+    if query.is_empty() {
+        return items.iter().collect();
+    }
+    let q = query.to_lowercase();
+    let mut prefix: Vec<&T> = Vec::new();
+    let mut contains: Vec<&T> = Vec::new();
+    for item in items {
+        let name = name_of(item).to_lowercase();
+        if name.starts_with(&q) {
+            prefix.push(item);
+        } else if name.contains(&q) {
+            contains.push(item);
+        }
+    }
+    prefix.sort_by_key(|i| name_of(i).to_lowercase());
+    contains.sort_by_key(|i| name_of(i).to_lowercase());
+    prefix.into_iter().chain(contains).collect()
+}
+
+#[cfg(test)]
+mod filter_and_rank_tests {
+    use super::*;
+
+    #[test]
+    fn prefix_matches_come_first_alphabetically_then_substring_matches() {
+        // The exact example from the request: typing "Bram" should rank
+        // BramAaa/BramBbb/Bramsterdam (all start with "Bram") ahead of
+        // "Different than Bram"/"Similar to Bram" (contain it, but
+        // don't start with it) -- each group alphabetical on its own.
+        let items = ["Bramsterdam filter", "Different than Bram filter", "BramBbb filter", "Similar to Bram filter", "BramAaa filter"];
+        let ranked: Vec<&str> = filter_and_rank(&items, "Bram", |s| s).into_iter().copied().collect();
+        assert_eq!(ranked, vec!["BramAaa filter", "BramBbb filter", "Bramsterdam filter", "Different than Bram filter", "Similar to Bram filter"]);
+    }
+
+    #[test]
+    fn matching_is_case_insensitive() {
+        let items = ["REVERB", "delay", "Bram Reverb"];
+        let ranked: Vec<&str> = filter_and_rank(&items, "reverb", |s| s).into_iter().copied().collect();
+        assert_eq!(ranked, vec!["REVERB", "Bram Reverb"]);
+    }
+
+    #[test]
+    fn empty_query_returns_everything_unranked() {
+        let items = ["Zebra", "Apple", "Mango"];
+        let ranked: Vec<&str> = filter_and_rank(&items, "", |s| s).into_iter().copied().collect();
+        assert_eq!(ranked, vec!["Zebra", "Apple", "Mango"], "an empty query shouldn't reorder anything");
+    }
+
+    #[test]
+    fn no_matches_returns_empty() {
+        let items = ["Zebra", "Apple"];
+        assert!(filter_and_rank(&items, "xyz", |s| s).is_empty());
+    }
+}
+
 /// Browses the real filesystem for audio samples to load (see
 /// `is_supported_audio_file` for which formats), rooted wherever the app
 /// was launched from.
@@ -64,6 +128,28 @@ impl FileBrowser {
         plugins.sort();
         (dirs, plugins)
     }
+
+    /// Returns (subdirectories, MIDI files) in the current directory,
+    /// sorted — for browsing to a `.mid`/`.midi` file anywhere on disk to
+    /// import into the library, same navigation as `entries()` but
+    /// filtered by `is_supported_midi_file`.
+    fn midi_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut dirs = Vec::new();
+        let mut midis = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if is_supported_midi_file(&path) {
+                    midis.push(path);
+                }
+            }
+        }
+        dirs.sort();
+        midis.sort();
+        (dirs, midis)
+    }
 }
 
 /// Whether `path`'s extension is an audio format `decode_audio_file`
@@ -81,6 +167,12 @@ fn is_supported_audio_file(path: &Path) -> bool {
 /// knows how to host — LADSPA's `.so` or CLAP's `.clap`.
 fn is_supported_plugin_file(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("so") || ext.eq_ignore_ascii_case("clap"))
+}
+
+/// Whether `path`'s extension is a Standard MIDI File format `midi_file`
+/// (this project's own hand-rolled SMF reader) can load.
+fn is_supported_midi_file(path: &Path) -> bool {
+    matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
 }
 
 /// Every plugin exported by one file, regardless of format — dispatches
@@ -149,6 +241,7 @@ impl MinimalDawApp {
         }
         let (dirs, _) = self.plugin_browser.plugin_entries();
         let matching: Vec<AnyPluginInfo> = self.plugin_browser_cache.1.iter().filter(|p| p.is_instrument() == want_instruments).cloned().collect();
+        let matching: Vec<AnyPluginInfo> = filter_and_rank(&matching, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
 
         let scroll_salt = if want_instruments { "plugin_browse_scroll_insts" } else { "plugin_browse_scroll_effects" };
         egui::ScrollArea::vertical().id_salt(scroll_salt).show(ui, |ui| {
@@ -169,6 +262,49 @@ impl MinimalDawApp {
                             self.add_channel_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                         }
                         _ => self.add_effect_to_current_chain(&plugin),
+                    }
+                }
+            }
+        });
+    }
+
+    /// The Midi tab's "browse anywhere on disk for a `.mid`/`.midi` file"
+    /// section — same navigable-directory shape as `draw_plugin_browser`,
+    /// but importing a file adds it to the shared MIDI library rather
+    /// than acting on it directly. Clicking a file imports it (and opens
+    /// its piano roll, matching "+ New MIDI"'s own behavior); dragging it
+    /// isn't supported here (unlike the library's own rows) since the
+    /// import has to happen before there's a `midi_id` to drag.
+    fn draw_midi_file_browser(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                if let Some(parent) = self.midi_browser.current_dir.parent() {
+                    self.midi_browser.current_dir = parent.to_path_buf();
+                }
+            }
+            let dir_name = self.midi_browser.current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| self.midi_browser.current_dir.display().to_string());
+            ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(self.midi_browser.current_dir.display().to_string());
+        });
+
+        let (dirs, files) = self.midi_browser.midi_entries();
+        let files: Vec<PathBuf> = filter_and_rank(&files, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
+        egui::ScrollArea::vertical().id_salt("midi_browse_scroll").show(ui, |ui| {
+            for dir in &dirs {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let label = format!("📁 {}", truncate_label(&name, 22));
+                if ui.selectable_label(false, label).on_hover_text(name).clicked() {
+                    self.midi_browser.current_dir = dir.clone();
+                }
+            }
+            if dirs.is_empty() && files.is_empty() {
+                ui.weak("Nothing here.");
+            }
+            for file in &files {
+                let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let label = format!("🎼 {}", truncate_label(&name, 22));
+                if ui.selectable_label(false, label).on_hover_text("Click to import into the MIDI library and open its piano roll").clicked() {
+                    if let Err(e) = self.import_midi_file(file) {
+                        self.status_message = Some(e);
                     }
                 }
             }
@@ -197,6 +333,16 @@ impl MinimalDawApp {
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Midi, "Midi");
                 });
+                // One shared filter box for whichever tab is active (see
+                // `filter_and_rank`) — grabs keyboard focus the instant a
+                // tab is switched to, so the user can just start typing
+                // without clicking into it first.
+                let tab_just_switched = self.left_tab != self.left_tab_prev;
+                self.left_tab_prev = self.left_tab;
+                let filter_response = ui.add(egui::TextEdit::singleline(&mut self.browser_filter).hint_text("Filter…").desired_width(f32::INFINITY));
+                if tab_just_switched {
+                    filter_response.request_focus();
+                }
                 ui.separator();
 
                 match self.left_tab {
@@ -237,6 +383,7 @@ impl MinimalDawApp {
                         // instead, and anything else isn't shown here at
                         // all any more.
                         let (dirs, wavs) = self.file_browser.entries();
+                        let wavs: Vec<PathBuf> = filter_and_rank(&wavs, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for dir in &dirs {
                                 let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -340,8 +487,9 @@ impl MinimalDawApp {
                         ui.separator();
                         ui.label(egui::RichText::new("Discovered").weak());
                         let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().collect();
+                        let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
                         if discovered.is_empty() {
-                            ui.weak("No instrument plugins found.");
+                            ui.weak(if self.browser_filter.is_empty() { "No instrument plugins found." } else { "No matches." });
                         } else {
                             egui::ScrollArea::vertical().id_salt("insts_discovered_scroll").show(ui, |ui| {
                                 for plugin in discovered {
@@ -362,9 +510,14 @@ impl MinimalDawApp {
                     LeftTab::Effects => {
                         ui.label(egui::RichText::new("Discovered").weak());
                         let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().collect();
+                        let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
                         if discovered.is_empty() {
-                            ui.weak("No effect plugins found.");
-                            ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                            if self.browser_filter.is_empty() {
+                                ui.weak("No effect plugins found.");
+                                ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                            } else {
+                                ui.weak("No matches.");
+                            }
                         } else {
                             egui::ScrollArea::vertical().id_salt("effects_discovered_scroll").show(ui, |ui| {
                                 for plugin in discovered {
@@ -386,11 +539,15 @@ impl MinimalDawApp {
                         }
                         ui.separator();
 
-                        let mut sorted_ids: Vec<u64> = self.midi_library.iter().map(|c| c.id).collect();
-                        sorted_ids.sort_by_key(|id| self.midi_library.iter().find(|c| c.id == *id).map(|c| c.name.to_lowercase()).unwrap_or_default());
+                        let mut library_entries: Vec<(u64, String)> = self.midi_library.iter().map(|c| (c.id, c.name.clone())).collect();
+                        library_entries.sort_by_key(|(_, name)| name.to_lowercase());
+                        let library_empty = library_entries.is_empty();
+                        let sorted_ids: Vec<u64> = filter_and_rank(&library_entries, &self.browser_filter, |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
 
-                        if sorted_ids.is_empty() {
+                        if library_empty {
                             ui.weak("No MIDI clips yet.");
+                        } else if sorted_ids.is_empty() {
+                            ui.weak("No matches.");
                         }
 
                         let mut open_id: Option<u64> = None;
@@ -505,6 +662,10 @@ impl MinimalDawApp {
                         if let Some(id) = delete_id {
                             self.delete_midi_clip(id);
                         }
+
+                        ui.separator();
+                        ui.label(egui::RichText::new("Browse for more").weak());
+                        self.draw_midi_file_browser(ui);
                     }
                 }
             });

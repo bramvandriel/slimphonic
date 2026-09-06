@@ -35,6 +35,9 @@ pub struct EffectControl {
     pub value: Arc<AtomicF32>,
     pub min: f32,
     pub max: f32,
+    /// The plugin's own declared default for this param — what a knob
+    /// bound to it resets to on double-click.
+    pub default: f32,
 }
 
 /// A single loaded plugin sitting in a chain slot. Shared via `Arc`

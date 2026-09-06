@@ -366,11 +366,15 @@ impl AudioEngine {
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
 
+        // 512 frames is the default request (rather than the device's own
+        // "Default", which on some drivers can be surprisingly large) —
+        // low enough for responsive plugin GUIs/live playing, still safe
+        // headroom above the smallest sizes that tend to crackle.
         let (stream, sample_rate) = build_stream(
             &device,
             &range,
             target_rate,
-            None,
+            Some(512),
             playing.clone(),
             playhead_samples.clone(),
             tempo_bpm_bits.clone(),
@@ -389,7 +393,7 @@ impl AudioEngine {
         Ok(Self {
             _stream: stream,
             sample_rate,
-            buffer_size_frames: None,
+            buffer_size_frames: Some(512),
             observed_buffer_frames,
             playing,
             playhead_samples,

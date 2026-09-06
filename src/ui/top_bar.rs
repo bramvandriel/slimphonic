@@ -91,7 +91,12 @@ impl MinimalDawApp {
                 let space_toggled = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
                 let icon = if self.playing { "⏹" } else { "▶" };
                 let hover = if self.playing { "Stop (Space)" } else { "Play (Space)" };
-                if ui.button(icon).on_hover_text(hover).clicked() || space_toggled {
+                // A fixed min width — "⏹" and "▶" aren't the same glyph
+                // width, so a plain `ui.button(icon)` visibly resized the
+                // button (and everything after it) every time playback
+                // toggled.
+                let play_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
+                if ui.add_sized(play_button_size, egui::Button::new(icon)).on_hover_text(hover).clicked() || space_toggled {
                     self.toggle_playback();
                 }
                 let record_button = egui::Button::new("⏺").fill(if self.recording {

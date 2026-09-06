@@ -348,8 +348,19 @@ impl MinimalDawApp {
                             }
 
                             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                                knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut channel.pan, 0.0, 100.0, KNOB_SIZE);
-                                vu_knob_ui(ui, egui::Id::new(("mixer_vol", i)), &mut channel.output_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE, Some(vu_fill), vu_clipping);
+                                knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut channel.pan, 0.0, 100.0, KNOB_SIZE, crate::DEFAULT_PAN, crate::HOST_PERCENT_FORMAT);
+                                vu_knob_ui(
+                                    ui,
+                                    egui::Id::new(("mixer_vol", i)),
+                                    &mut channel.output_volume,
+                                    0.0,
+                                    crate::VOLUME_MAX,
+                                    KNOB_SIZE,
+                                    crate::DEFAULT_VOLUME,
+                                    crate::HOST_PERCENT_FORMAT,
+                                    Some(vu_fill),
+                                    vu_clipping,
+                                );
 
                                 let already_pulling = dragging_source_id == Some(channel.id);
                                 let (endpoint_rect, pulling_cable) =
@@ -422,8 +433,20 @@ impl MinimalDawApp {
                 let mut master_vol_rect = egui::Rect::NOTHING;
                 let mut master_endpoint_rect = egui::Rect::NOTHING;
                 let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                    master_pan_rect = knob_ui(ui, egui::Id::new("master_pan"), &mut self.master_pan, 0.0, 100.0, KNOB_SIZE).rect;
-                    master_vol_rect = vu_knob_ui(ui, egui::Id::new("master_vol"), &mut self.master_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE, Some(master_vu_fill), master_vu_clipping).rect;
+                    master_pan_rect = knob_ui(ui, egui::Id::new("master_pan"), &mut self.master_pan, 0.0, 100.0, KNOB_SIZE, crate::DEFAULT_PAN, crate::HOST_PERCENT_FORMAT).rect;
+                    master_vol_rect = vu_knob_ui(
+                        ui,
+                        egui::Id::new("master_vol"),
+                        &mut self.master_volume,
+                        0.0,
+                        crate::VOLUME_MAX,
+                        KNOB_SIZE,
+                        crate::DEFAULT_VOLUME,
+                        crate::HOST_PERCENT_FORMAT,
+                        Some(master_vu_fill),
+                        master_vu_clipping,
+                    )
+                    .rect;
 
                     // Master is always a valid destination, never a drag
                     // source (nothing routes further downstream of it) —
@@ -631,6 +654,10 @@ const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// meter has a practical noise floor.
 const MASTER_CHART_DB_FLOOR: f32 = -60.0;
 const MASTER_CHART_DB_CEIL: f32 = 6.0;
+/// At or below this, the chart's numeric reading just shows "-∞" rather
+/// than a falsely-precise very-negative number — applies in all three
+/// modes (LUFS, dB, dB(A)).
+const MASTER_CHART_INAUDIBLE_AT_DBFS: f32 = -100.0;
 
 /// Draws the Master strip's loudness-history chart directly below its
 /// pan/vol/endpoint row — exactly as wide as the two knobs together
@@ -698,10 +725,12 @@ fn draw_master_loudness_chart(
 
     painter.text(rect.min + egui::vec2(4.0, 3.0), egui::Align2::LEFT_TOP, mode.label(), egui::FontId::proportional(10.0), color);
 
-    let reading_text = if current.is_finite() { format!("{current:.1}") } else { "-∞".to_string() };
-    // Right-aligned under the endpoint connector above, not the chart's
-    // own right edge — the endpoint is narrower than the vol knob it
-    // sits next to, and aligning the number under it (rather than the
-    // full chart width) is what the request specifically asked for.
-    painter.text(egui::pos2(endpoint_rect.center().x, rect.min.y + 3.0), egui::Align2::CENTER_TOP, reading_text, egui::FontId::proportional(10.0), color);
+    // Anything this quiet (or truly silent, `NEG_INFINITY`) just reads
+    // as "-∞" rather than a meaninglessly precise very-negative number.
+    let reading_text = if current <= MASTER_CHART_INAUDIBLE_AT_DBFS { "-∞".to_string() } else { format!("{:.0}", current) };
+    // Aligned under the endpoint connector above (not the chart's own
+    // right edge — the endpoint is narrower than the vol knob it sits
+    // next to), nudged a little further right of dead-center so it
+    // doesn't look glued to the connector.
+    painter.text(egui::pos2(endpoint_rect.center().x + 4.0, rect.min.y + 3.0), egui::Align2::CENTER_TOP, reading_text, egui::FontId::proportional(10.0), color);
 }

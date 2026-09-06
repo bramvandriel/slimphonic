@@ -459,7 +459,17 @@ impl MinimalDawApp {
             }
             let midi_id = clip.id;
             let viewport_id = piano_roll_viewport_id(clip.id);
-            let builder = egui::ViewportBuilder::default().with_title(format!("MIDI — {}", clip.name)).with_inner_size([700.0, 520.0]);
+            // `with_active(true)`: without it, a freshly opened piano
+            // roll window doesn't reliably start with real OS-level
+            // keyboard focus on Linux (mouse-wheel events reach it as
+            // soon as it's under the pointer regardless, but the Ctrl
+            // *key* state doesn't, since that's keyboard input) — so a
+            // Ctrl+scroll right after opening was silently landing
+            // without the Ctrl modifier attached, reading as a plain
+            // scroll (panning the view) instead of a zoom, until some
+            // other action (like placing a note, an ordinary click)
+            // happened to grant the window focus.
+            let builder = egui::ViewportBuilder::default().with_title(format!("MIDI — {}", clip.name)).with_inner_size([700.0, 520.0]).with_active(true);
 
             let mut close_requested = false;
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
@@ -663,7 +673,8 @@ impl MinimalDawApp {
                                     select_channel_idx = Some(i);
                                 }
                             } else {
-                                let knob_response = knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE);
+                                let knob_response =
+                                    knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE, crate::DEFAULT_VOLUME, crate::HOST_PERCENT_FORMAT);
                                 if knob_response.clicked() {
                                     select_channel_idx = Some(i);
                                 }

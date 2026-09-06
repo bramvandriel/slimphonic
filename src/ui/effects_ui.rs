@@ -11,8 +11,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::{
-    blend_color, effects, instrument_viewport_id, knob_ui, nested_knob_ui, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, MinimalDawApp, RouteTarget,
-    KNOB_SIZE,
+    blend_color, effects, instrument_viewport_id, knob_ui, nested_knob_ui, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, KnobFormat, MinimalDawApp,
+    RouteTarget, KNOB_SIZE,
 };
 use super::channels::channel_color;
 
@@ -38,12 +38,13 @@ const TEST_NOTE: u8 = 72;
 /// size, regardless of how much it's showing today — a plain bypass/
 /// remove slot looks the same size as a slot exposing controls, and
 /// adding a new one to the chain never reflows the others taller or
-/// shorter. Height specifically leaves room for a future 2x2 grid of
-/// small control knobs (`KNOB_SIZE` each) below the existing handle/
-/// label and bypass/remove rows — some LADSPA plugin sliders can be
-/// exposed as knobs there later; nothing draws in that space yet.
+/// shorter. Height specifically leaves room for the existing handle/
+/// label and bypass/remove rows, plus one more row fitting two small
+/// control knobs (`KNOB_SIZE` each) below them — some LADSPA plugin
+/// sliders can be exposed as knobs there later; nothing draws in that
+/// space yet.
 const EFFECT_SLOT_WIDTH: f32 = 88.0;
-const EFFECT_SLOT_HEIGHT: f32 = 112.0;
+const EFFECT_SLOT_HEIGHT: f32 = 80.0;
 /// Height of the instrument-editor wrapper's top bar — see
 /// `draw_instrument_windows`.
 const WRAPPER_BAR_HEIGHT: f32 = 28.0;
@@ -208,7 +209,7 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
             }
         });
         let mut lvl = level_control.value.get();
-        knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KNOB_SIZE).on_hover_text("Level");
+        knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KNOB_SIZE, level_control.default, percent_of_control(level_control)).on_hover_text("Level");
         level_control.value.set(lvl);
     });
 }
@@ -234,7 +235,7 @@ fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>,
             &handle.controls[indices[1]],
             tension_size,
         );
-        labeled_knob_control(ui, "Hold", (salt, "hold"), &handle.controls[indices[2]]);
+        labeled_knob_control(ui, "Hold", (salt, "hold"), &handle.controls[indices[2]], KnobFormat::SecondsFromMs);
         nested_knob_control(
             ui,
             "Decay",
@@ -245,7 +246,7 @@ fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>,
             &handle.controls[indices[4]],
             tension_size,
         );
-        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[5]]);
+        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[5]], percent_of_control(&handle.controls[indices[5]]));
         nested_knob_control(
             ui,
             "Release",
@@ -259,18 +260,31 @@ fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>,
     });
 }
 
-fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: (usize, &str), control: &effects::EffectControl) {
+/// `KnobFormat::Percent` referenced to `control`'s own declared max —
+/// the right choice for any CLAP plugin param stored `0.0..=1.0` or a
+/// symmetric `-1.0..=1.0` (Sustain, Tension, oscillator Level): the
+/// param's own max already means "100%". See `KnobFormat`'s own doc
+/// comment for why volume/pan-style host knobs use a fixed `100.0`
+/// instead of this.
+fn percent_of_control(control: &effects::EffectControl) -> KnobFormat {
+    KnobFormat::Percent { hundred_percent_at: control.max }
+}
+
+fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: (usize, &str), control: &effects::EffectControl, format: KnobFormat) {
     ui.vertical(|ui| {
         ui.label(label);
         let mut v = control.value.get();
-        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KNOB_SIZE);
+        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KNOB_SIZE, control.default, format);
         control.value.set(v);
     });
 }
 
 /// A labeled outer knob with a smaller tension knob nested on top of it
 /// (see `nested_knob_ui`) — the ADSR-stage-plus-curve-shape pairing this
-/// app's plugins all share.
+/// app's plugins all share. The outer knob is always a time stage
+/// (Attack/Decay/Release, stored in ms — `KnobFormat::SecondsFromMs`);
+/// the inner tension knob is always `percent_of_control` off its own
+/// `-1.0..=1.0` range.
 #[allow(clippy::too_many_arguments)]
 fn nested_knob_control(
     ui: &mut egui::Ui,
@@ -293,11 +307,15 @@ fn nested_knob_control(
             outer_control.min,
             outer_control.max,
             KNOB_SIZE,
+            outer_control.default,
+            KnobFormat::SecondsFromMs,
             egui::Id::new(inner_salt),
             &mut inner_v,
             inner_control.min,
             inner_control.max,
             inner_size,
+            inner_control.default,
+            percent_of_control(inner_control),
         );
         outer_resp.on_hover_text(outer_label);
         inner_resp.on_hover_text(inner_label);
@@ -421,10 +439,9 @@ fn draw_effect_chain_ui(
                                     remove_idx = Some(i);
                                 }
                             });
-                            // Reserved for a future 2x2 grid of small
-                            // control knobs (see `EFFECT_SLOT_HEIGHT`'s
-                            // own doc comment) — deliberately empty for
-                            // now.
+                            // Reserved for two future small control
+                            // knobs (see `EFFECT_SLOT_HEIGHT`'s own doc
+                            // comment) — deliberately empty for now.
                         });
                     })
                     .response;
@@ -456,10 +473,19 @@ fn draw_effect_chain_ui(
 
         let can_add = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
         if can_add {
-            let (slot_rect, response) = ui.allocate_exact_size(egui::vec2(48.0, EFFECT_SLOT_HEIGHT), egui::Sense::click());
-            let visuals = ui.visuals().clone();
-            ui.painter().rect_stroke(slot_rect, 3.0, egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
-            ui.painter().text(slot_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(16.0), visuals.weak_text_color());
+            // Same `Frame::group` (fill, stroke, padding) as a real slot
+            // box just above — a bare `allocate_exact_size` rect here
+            // used to sit slightly lower than the slots beside it, since
+            // it had none of the group frame's own top padding baked in.
+            let weak_color = ui.visuals().weak_text_color();
+            let group_response = egui::Frame::group(ui.style()).fill(ui.visuals().extreme_bg_color).show(ui, |ui| {
+                ui.set_width(48.0);
+                ui.set_height(EFFECT_SLOT_HEIGHT);
+                ui.centered_and_justified(|ui| {
+                    ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
+                });
+            });
+            let response = ui.interact(group_response.response.rect, ui.id().with(("add_effect_slot", chain as *const effects::EffectChain as usize)), egui::Sense::click());
             let popup_id = ui.make_persistent_id(("add_effect_popup", chain as *const effects::EffectChain as usize));
             if response.clicked() {
                 ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -530,24 +556,22 @@ impl MinimalDawApp {
 
         // Matches the selected channel row's own highlight (`ui/
         // channels.rs`: 85% panel background + 15% the channel's own
-        // color) — Master has no name to derive a color from, so it uses
-        // the same fixed accent already used as its stand-in elsewhere
-        // (the mixer's own Master VU-meter fill).
-        let panel_bg = if self.master_selected {
-            Some(blend_color(ctx.style().visuals.panel_fill, theme::palette().waveform_selected, 0.15))
-        } else {
-            self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, channel_color(c), 0.15))
-        };
+        // color) — Master gets no tint at all (a deliberate exception:
+        // it has no name-derived color of its own, and a fixed stand-in
+        // accent here read as an arbitrary color choice rather than a
+        // meaningful highlight).
+        let panel_bg =
+            if self.master_selected { None } else { self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, channel_color(c), 0.15)) };
         let frame = match panel_bg {
             Some(bg) => egui::Frame::side_top_panel(&ctx.style()).fill(bg),
             None => egui::Frame::side_top_panel(&ctx.style()),
         };
 
-        // Tall enough for the title/I-O lines above, plus one row of
+        // Tall enough for the one-line header above, plus one row of
         // fixed-size effect slots (`EFFECT_SLOT_HEIGHT`) below — every
         // slot is the same size regardless of what it's showing, so this
         // never has to grow or shrink as effects are added/removed.
-        const PANEL_HEIGHT: f32 = 4.0 + 18.0 + 18.0 + 18.0 + 10.0 + EFFECT_SLOT_HEIGHT + 6.0;
+        const PANEL_HEIGHT: f32 = 4.0 + 18.0 + 10.0 + EFFECT_SLOT_HEIGHT + 6.0;
 
         egui::TopBottomPanel::bottom("bottom_panel")
             .frame(frame)
@@ -556,19 +580,24 @@ impl MinimalDawApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 if self.master_selected {
-                    ui.strong("Filters & Effects for Master");
                     let inputs: Vec<String> = self
                         .channels
                         .iter()
                         .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Master).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
                         .collect();
                     let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
-                    ui.label(format!("Inputs: {inputs}"));
-                    ui.label("Outputs: Speakers");
+                    ui.horizontal(|ui| {
+                        ui.strong("Filters & Effects");
+                        ui.separator();
+                        ui.label("Master");
+                        ui.separator();
+                        ui.label(format!("In: {inputs}"));
+                        ui.separator();
+                        ui.label("Out: Speakers");
+                    });
                 } else {
                     match self.selected_channel.and_then(|i| self.channels.get(i)) {
                         Some(channel) => {
-                            ui.strong(format!("Filters & Effects for {}", channel.name));
                             let inputs: Vec<String> = self
                                 .channels
                                 .iter()
@@ -576,7 +605,6 @@ impl MinimalDawApp {
                                 .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Channel(channel.id)).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
                                 .collect();
                             let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
-                            ui.label(format!("Inputs: {inputs}"));
                             let outputs: Vec<String> = channel
                                 .route_targets
                                 .iter()
@@ -589,7 +617,16 @@ impl MinimalDawApp {
                                 })
                                 .collect();
                             let outputs = if outputs.is_empty() { "(none)".to_string() } else { outputs.join(", ") };
-                            ui.label(format!("Outputs: {outputs}"));
+                            let name = channel.name.clone();
+                            ui.horizontal(|ui| {
+                                ui.strong("Filters & Effects");
+                                ui.separator();
+                                ui.label(name);
+                                ui.separator();
+                                ui.label(format!("In: {inputs}"));
+                                ui.separator();
+                                ui.label(format!("Out: {outputs}"));
+                            });
                         }
                         None => {
                             ui.weak("Select a channel to view its filters and effects.");

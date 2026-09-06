@@ -105,7 +105,10 @@ impl MidiClip {
             default_velocity: 100,
             grid_division: 2, // "1/2" — same default as the channel view's own grid
             needs_scroll_reset: true,
-            visible_bars: crate::audio::TIMELINE_BARS as f32,
+            // Opens 3x more zoomed in than the full song length — the
+            // full `TIMELINE_BARS` span used to be the default, which
+            // read as "too many bars" for editing a single clip's notes.
+            visible_bars: crate::audio::TIMELINE_BARS as f32 / 3.0,
             scroll_beats: 0.0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -294,10 +297,23 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
 
     let mut scroll_area = egui::ScrollArea::vertical().id_salt("piano_roll_scroll").max_height(ui.available_height() - VELOCITY_LANE_HEIGHT - 34.0);
     if *needs_scroll_reset {
-        // Center the initial view roughly around C5 (our sampler's root
-        // note) rather than opening at the very top of a 128-note range.
+        // Center the initial view around the clip's own first notes (the
+        // earliest `start_beat`, averaged if there's a chord) so opening
+        // an already-written clip immediately shows what's actually in
+        // it — falling back to C5 (our sampler's root note) only when
+        // there's nothing to center on yet (a freshly created, empty
+        // clip).
+        let center_note = notes
+            .iter()
+            .map(|n| n.start_beat)
+            .fold(None, |min: Option<f32>, s| Some(min.map_or(s, |m| m.min(s))))
+            .map(|min_start| {
+                let first: Vec<u8> = notes.iter().filter(|n| (n.start_beat - min_start).abs() < 1e-3).map(|n| n.note).collect();
+                (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
+            })
+            .unwrap_or(72);
         let viewport_h = ui.available_height();
-        let default_offset = ((HIGH_NOTE as i32 - 72) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
+        let default_offset = ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
         scroll_area = scroll_area.vertical_scroll_offset(default_offset);
         *needs_scroll_reset = false;
     }
@@ -345,7 +361,31 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
         } else {
             "Drag right to mark a loop point — stretching this clip's block in the Channels view will then repeat [0, loop point) to fill it".to_string()
         });
+        // "loop point" label — only once it's actually been moved off
+        // its default (t=0, meaning "no loop"); at 0 the hover text above
+        // already explains it, and a permanent label there would just be
+        // clutter for a clip that isn't using the feature.
+        if *loop_point > 0.0 {
+            painter.text(handle_center + egui::vec2(handle_radius + 3.0, 0.0), egui::Align2::LEFT_CENTER, "loop point", egui::FontId::proportional(9.0), loop_color);
+        }
     }
+
+    // Ctrl+scroll zooms the timeline (around the beat under the cursor),
+    // middle-drag pans it — same behavior as the channel view's lanes.
+    // Deliberately called *before* `scroll_area.show` (which internally
+    // consumes scroll-wheel input for its own vertical scrolling as part
+    // of setting itself up) rather than inside its content closure —
+    // from in there, a Ctrl+scroll could already have been claimed for a
+    // plain vertical scroll before this ever got a chance to zero out
+    // the raw delta (`apply_timeline_zoom`'s own doc comment), which is
+    // exactly what made Ctrl+scroll silently just pan the view instead
+    // of zooming until something else (unrelated) happened to change the
+    // frame's timing. The area used here spans the whole note-grid
+    // region (ruler down through wherever the scroll area/velocity lane
+    // end up), not just the ruler strip itself.
+    let note_area_rect = egui::Rect::from_min_max(ruler_grid_rect.min, egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()));
+    apply_timeline_zoom(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, 0.5, visible_bars, scroll_beats);
+    apply_timeline_pan(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
 
     scroll_area.show(ui, |ui| {
         let content_height = (HIGH_NOTE - LOW_NOTE + 1) as f32 * ROW_H;
@@ -354,13 +394,6 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
         let grid_rect = egui::Rect::from_min_max(egui::pos2(full_rect.left() + KEY_COL_WIDTH, full_rect.top()), full_rect.max);
 
         let visuals = ui.visuals().clone();
-
-        // Ctrl+scroll zooms the timeline (around the beat under the
-        // cursor), middle-drag pans it — same behavior as the channel
-        // view's lanes, scoped to hovering the note area specifically so
-        // it doesn't fire while scrolling the keys column.
-        apply_timeline_zoom(ui.ctx(), grid_rect, total_bars, beats_per_bar_f, 0.5, visible_bars, scroll_beats);
-        apply_timeline_pan(ui.ctx(), grid_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
 
         let painter = ui.painter();
 
@@ -384,6 +417,12 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                 painter.rect_filled(key_rect, 0.0, active_color.gamma_multiply(if black { 0.65 } else { 0.45 }));
                 painter.rect_filled(grid_row_rect, 0.0, active_color.gamma_multiply(0.4));
             }
+            // A thin separator under every key — without it, adjacent
+            // white keys (the common case) read as one solid unbroken
+            // column with no visible boundary between them. A mid-gray,
+            // not black, so it doesn't visually fuse with (and appear to
+            // widen) a black key sitting right below it.
+            painter.line_segment([egui::pos2(key_rect.left(), key_rect.bottom()), egui::pos2(key_rect.right(), key_rect.bottom())], egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)));
             if note % 12 == 0 {
                 painter.line_segment(
                     [egui::pos2(full_rect.left(), row_top), egui::pos2(full_rect.right(), row_top)],
@@ -517,7 +556,14 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        if response.drag_started() {
+        // `Sense::click_and_drag()` doesn't itself distinguish which
+        // pointer button started the drag, so a middle-button drag
+        // (reserved for panning — `apply_timeline_pan`, driven off raw
+        // pointer state, not this widget's own `Response`) would
+        // otherwise also register here and start a box-select. Only the
+        // primary button ever starts a note move/resize/box-select.
+        let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+        if response.drag_started() && primary_drag {
             if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
                 if pos.x >= grid_rect.left() {
                     if let Some(idx) = hit_test(pos, notes) {
@@ -550,7 +596,7 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
             }
         }
 
-        if response.dragged() {
+        if response.dragged() && primary_drag {
             if let Some(Some(state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
                 if let (Some(press), Some(cur)) = (ui.input(|i| i.pointer.press_origin()), ui.input(|i| i.pointer.interact_pos())) {
                     let delta = cur - press;
@@ -628,10 +674,19 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                         .filter(|n| box_rect.contains(egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note) + ROW_H / 2.0)))
                         .map(|n| n.id)
                         .collect();
-                    if !shift_held {
+                    if shift_held {
+                        // Adds newly-caught notes, but a note the box
+                        // caught that was *already* selected toggles
+                        // back out — same as shift-clicking it directly.
+                        for id in hit_ids {
+                            if !selected_notes.remove(&id) {
+                                selected_notes.insert(id);
+                            }
+                        }
+                    } else {
                         selected_notes.clear();
+                        selected_notes.extend(hit_ids);
                     }
-                    selected_notes.extend(hit_ids);
                 }
                 ui.memory_mut(|m| m.data.insert_temp::<Option<egui::Pos2>>(select_box_id, None));
             }
@@ -657,11 +712,10 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                         push_undo(notes, undo_stack, redo_stack);
                         let id = *next_note_id;
                         *next_note_id += 1;
+                        // A newly placed note is *not* selected — it just
+                        // appears in its plain (unselected) color, and
+                        // whatever was already selected stays selected.
                         notes.push(MidiNote { id, note, start_beat: beat, length_beats: *default_length, velocity: *default_velocity });
-                        if !shift_held {
-                            selected_notes.clear();
-                        }
-                        selected_notes.insert(id);
                     }
                 }
             }

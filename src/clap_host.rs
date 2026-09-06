@@ -967,7 +967,7 @@ unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<
             param_ids.push(param_info.id);
             param_atomics.push(atomic.clone());
             last_values.push(default);
-            controls.push(EffectControl { name, value: atomic, min: param_info.min_value as f32, max: param_info.max_value as f32 });
+            controls.push(EffectControl { name, value: atomic, min: param_info.min_value as f32, max: param_info.max_value as f32, default });
         }
     }
     (param_ids, param_atomics, last_values, controls)
@@ -1059,6 +1059,15 @@ pub struct ClapInstrument {
     /// once the GUI already exists, instead of the caller having to track
     /// "did I already create this" itself.
     gui_native_size: Option<(u32, u32)>,
+    /// Set once `gui_set_size` has actually been tried and returned
+    /// `false` — after that, `gui_set_size` stops calling into the
+    /// plugin at all rather than retrying every single frame. Some
+    /// plugins (Vital observed doing this) log their own warning/error
+    /// every time `set_size()` is called while they consider themselves
+    /// non-resizable, so calling it once per frame regardless spams that
+    /// continuously; this remembers the answer instead. Reset on
+    /// `gui_create`/`gui_destroy` so a later re-embed gets a fresh try.
+    gui_resize_confirmed_unsupported: bool,
     out_bufs: Vec<Vec<f32>>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
@@ -1368,6 +1377,7 @@ impl ClapInstrument {
                 return None;
             }
             self.gui_created = true;
+            self.gui_resize_confirmed_unsupported = false;
             let mut width = 0u32;
             let mut height = 0u32;
             if !(gui.get_size)(self.plugin_ptr, &mut width, &mut height) {
@@ -1398,12 +1408,28 @@ impl ClapInstrument {
     /// this, not drag-resize by the plugin itself — the embedded GUI
     /// tracks the wrapper viewport's own reserved rect, see
     /// `embedded_gui`). `[main-thread]`.
+    ///
+    /// Stops actually calling into the plugin once it's confirmed (by a
+    /// prior call returning `false`) that it won't resize — some plugins
+    /// (Vital, observed directly) log their own warning/error every time
+    /// `set_size()` is called while they consider themselves
+    /// non-resizable ("clap_plugin_gui.set_size() was called but the gui
+    /// is not resizable"), so retrying every single frame regardless
+    /// spams that continuously for no benefit. Cleared on the next
+    /// `gui_create`, so a fresh embed gets its own fresh try.
     pub fn gui_set_size(&mut self, width: u32, height: u32) -> bool {
+        if self.gui_resize_confirmed_unsupported {
+            return false;
+        }
         let Some(gui_ext) = self.gui_ext else { return false };
-        unsafe {
+        let ok = unsafe {
             let gui = &*gui_ext;
             (gui.set_size)(self.plugin_ptr, width, height)
+        };
+        if !ok {
+            self.gui_resize_confirmed_unsupported = true;
         }
+        ok
     }
 
     /// Services any `clap.timer-support` timers due since the last call —
@@ -1465,6 +1491,7 @@ impl ClapInstrument {
         }
         self.gui_created = false;
         self.gui_native_size = None;
+        self.gui_resize_confirmed_unsupported = false;
         self.host_state.timers.clear();
         self.host_state.pending_resize = None;
     }
@@ -1549,6 +1576,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             timer_ext,
             gui_created: false,
             gui_native_size: None,
+            gui_resize_confirmed_unsupported: false,
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             param_ids,
             param_atomics,
