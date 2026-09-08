@@ -11,6 +11,6 @@ mod mixer;
 mod channels;
 mod effects_ui;
 
-pub(crate) use channels::{apply_timeline_pan, apply_timeline_zoom, TimelineView};
+pub(crate) use channels::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
 pub(crate) use file_browser::{FileBrowser, LeftTab};
 pub(crate) use top_bar::FolderPicker;

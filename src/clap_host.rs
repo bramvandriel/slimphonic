@@ -683,7 +683,7 @@ unsafe extern "C" fn out_events_try_push(_list: *const ClapOutputEvents, _event:
 /// events each block rather than written through a raw pointer — the
 /// spec-correct way to change a CLAP parameter during `process()`.
 pub struct ClapEffect {
-    _library: Arc<libloading::Library>,
+    _library: Arc<LeakedLibrary>,
     _host: Box<ClapHost>,
     _host_strings: ClapHostStrings,
     // `ClapHost::host_data` points into this for the plugin's whole
@@ -848,7 +848,7 @@ impl Effect for ClapEffect {
 /// (rather than a tuple) so field names stay meaningful when both callers
 /// destructure it into their own final type.
 struct LoadedClapPlugin {
-    library: Arc<libloading::Library>,
+    library: Arc<LeakedLibrary>,
     host: Box<ClapHost>,
     host_strings: ClapHostStrings,
     host_state: Box<ClapHostState>,
@@ -856,8 +856,66 @@ struct LoadedClapPlugin {
     plugin_ptr: *const ClapPlugin,
 }
 
+/// Wraps a loaded plugin `.so`/`.clap` so it's never actually unloaded.
+/// `libloading::Library`'s own `Drop` calls `dlclose()`, which is well
+/// known not to be safe on Linux for a library that pulls in a
+/// proprietary GPU driver mid-process — confirmed here by a real crash:
+/// a segfault deep inside `libnvidia-gpucomp.so`'s own static
+/// destructors, running as part of `dlclose`-ing a synth plugin (Vital)
+/// whose GPU-accelerated GUI had loaded it. NVIDIA's driver libraries
+/// are documented (informally, across many other projects that have hit
+/// this) to assume they're only ever torn down at actual process exit,
+/// not via an explicit mid-session unload. `ManuallyDrop` makes this
+/// structural rather than a "please remember not to drop this" rule —
+/// there is no code path left that can trigger the real `Drop` here.
+/// The cost is a few MB of leaked address space per *distinct* plugin
+/// file ever loaded this session (see `load_library_cached`, which also
+/// keeps that to one mapping per file rather than one per instance) —
+/// trivial next to a crash.
+struct LeakedLibrary(std::mem::ManuallyDrop<libloading::Library>);
+
+impl LeakedLibrary {
+    fn new(lib: libloading::Library) -> Self {
+        Self(std::mem::ManuallyDrop::new(lib))
+    }
+}
+
+impl std::ops::Deref for LeakedLibrary {
+    type Target = libloading::Library;
+    fn deref(&self) -> &libloading::Library {
+        &self.0
+    }
+}
+
+/// Every plugin `.so`/`.clap` file loaded so far this session, keyed by
+/// the exact path it was loaded from — so opening several instances of
+/// the same plugin (ten Vital instances, say) only ever `dlopen`s the
+/// underlying file once instead of once per instance, each entry then
+/// shared via a cloned `Arc`. Combined with `LeakedLibrary` never
+/// actually unloading anything, this also means there's at most one
+/// mapped copy of any given plugin file's code for the whole process,
+/// however many instances of it get added/removed over the session.
+fn library_cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<LeakedLibrary>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<LeakedLibrary>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Loads `path` via `library_cache`, `dlopen`-ing it only the first time
+/// any plugin instance asks for this exact path this session.
+/// `[main-thread]` — same as every other plugin-instantiation entry
+/// point that calls this.
+unsafe fn load_library_cached(path: &std::path::Path) -> Result<Arc<LeakedLibrary>, String> {
+    let mut cache = library_cache().lock().unwrap();
+    if let Some(lib) = cache.get(path) {
+        return Ok(lib.clone());
+    }
+    let lib = Arc::new(LeakedLibrary::new(libloading::Library::new(path).map_err(|e| e.to_string())?));
+    cache.insert(path.to_path_buf(), lib.clone());
+    Ok(lib)
+}
+
 unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str, sample_rate: u32, max_block: usize) -> Result<LoadedClapPlugin, String> {
-    let lib = Arc::new(libloading::Library::new(path).map_err(|e| e.to_string())?);
+    let lib = load_library_cached(path)?;
     let entry_ptr: *const ClapPluginEntry = {
         let sym: libloading::Symbol<*const ClapPluginEntry> = lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
         *sym
@@ -1032,7 +1090,7 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
 /// directly, so a channel's instrument slot never needs to know it's
 /// plugin-hosted.
 pub struct ClapInstrument {
-    _library: Arc<libloading::Library>,
+    _library: Arc<LeakedLibrary>,
     _host: Box<ClapHost>,
     _host_strings: ClapHostStrings,
     /// `ClapHost::host_data` points into this — see `gui_*` below for the
@@ -1401,6 +1459,48 @@ impl ClapInstrument {
         unsafe {
             let gui = &*gui_ext;
             (gui.set_parent)(self.plugin_ptr, &window) && (gui.show)(self.plugin_ptr)
+        }
+    }
+
+    /// Re-shows a GUI previously hidden via `gui_hide` (without having
+    /// been destroyed) — the counterpart to it. Safe to call every frame
+    /// regardless of whether it's already shown (CLAP's `show()` is
+    /// spec'd idempotent, same trust `gui_create`/`gui_set_size` already
+    /// place in `create()`/`set_size()`), or if the GUI was never created
+    /// at all (a no-op then). `[main-thread]`.
+    pub fn gui_show(&mut self) {
+        if !self.gui_created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                let _ = (gui.show)(self.plugin_ptr);
+            }
+        }
+    }
+
+    /// Hides the plugin's GUI *without* releasing its resources — the
+    /// deliberately soft close used by every "get this out of the way for
+    /// now" gesture (the editor window's own close button, opening a
+    /// different channel's editor, the main window regaining focus):
+    /// reopening is then just `gui_show`, cheap and immediate, rather
+    /// than a full destroy/recreate cycle. That distinction matters
+    /// concretely, not just for speed — a fast close-then-reopen through
+    /// `gui_destroy` + `gui_create` was observed crashing Vital's own
+    /// EGL/BGFX surface setup outright ("Failed to create surface",
+    /// `abort()`), almost certainly because its teardown from the
+    /// previous `destroy()` hadn't actually finished settling yet. Safe
+    /// to call even if the GUI was never created. `[main-thread]`.
+    pub fn gui_hide(&mut self) {
+        if !self.gui_created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                let _ = (gui.hide)(self.plugin_ptr);
+            }
         }
     }
 

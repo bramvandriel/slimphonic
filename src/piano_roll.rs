@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use crate::ui::{apply_timeline_pan, apply_timeline_zoom, TimelineView};
+use crate::ui::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
 use crate::{grid_option_label, GRID_OPTIONS};
 
 /// One note within a `MidiClip`, in beats *relative to the clip's own
@@ -92,6 +92,31 @@ pub struct MidiClip {
     /// project file, cloned, etc.) — an *existing* empty clip a user
     /// opens and closes without editing should never vanish on them.
     pub discard_if_closed_empty: bool,
+    /// Explicit override for which channel's instrument this clip's
+    /// editor plays through (note-entry "ring", Space/Ctrl+Space preview)
+    /// — set via the piano roll's own instrument dropdown. `None` means
+    /// "auto": whichever channel places this clip first, scanning top to
+    /// bottom (see `MinimalDawApp::resolved_preview_channel_id`). Purely
+    /// an editing convenience, not persisted with the project.
+    pub preview_channel_id: Option<u64>,
+    /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
+    pub show_shortcuts_help: bool,
+    /// Set once this clip has ever had its name explicitly confirmed —
+    /// either through the MIDI tab's own rename gesture, or by resolving
+    /// the first-close naming prompt below. Gates that prompt so it only
+    /// ever appears once per clip, not on every close.
+    pub named_once: bool,
+    /// True while the first-close naming prompt is up, blocking the
+    /// piano roll's own OS window from actually closing yet — see
+    /// `MinimalDawApp::draw_piano_roll_windows`.
+    pub closing: bool,
+    /// Live text field content for the naming prompt above, seeded from
+    /// the clip's current (auto-generated) name and pre-selected so
+    /// typing immediately replaces it.
+    pub close_name_buffer: String,
+    /// Requests focus (and select-all) on the first frame the naming
+    /// prompt's text field exists.
+    pub close_name_needs_focus: bool,
 }
 
 impl MidiClip {
@@ -117,6 +142,12 @@ impl MidiClip {
             show_ghost_notes: true,
             loop_point: 0.0,
             discard_if_closed_empty: false,
+            preview_channel_id: None,
+            show_shortcuts_help: false,
+            named_once: false,
+            closing: false,
+            close_name_buffer: String::new(),
+            close_name_needs_focus: false,
         }
     }
 
@@ -129,6 +160,117 @@ impl MidiClip {
         let beats_per_bar = beats_per_bar.max(1.0);
         let last_end = self.notes.iter().map(|n| n.start_beat + n.length_beats).fold(0.0f32, f32::max);
         (last_end / beats_per_bar).ceil().max(1.0) * beats_per_bar
+    }
+}
+
+/// Every piano-roll keyboard shortcut, grouped for the F1 help window —
+/// the single source of truth for both that in-app dialog and
+/// `help/PianoRollShortcuts.md` (kept in sync by hand whenever this
+/// changes; see that file's own header comment). Add a new shortcut here
+/// *and* to that file together.
+pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Navigation",
+        &[
+            ("Ctrl + Scroll", "Zoom the timeline around the cursor"),
+            ("Middle-drag", "Pan the timeline (both directions)"),
+            ("Up / Down / Ctrl + Up / Down", "Scrolls the view just enough to keep a moved note visible"),
+        ],
+    ),
+    (
+        "Selecting notes",
+        &[
+            ("Click", "Select a note, clearing any other selection"),
+            ("Shift + Click", "Toggle one note into/out of the selection"),
+            ("Drag empty space", "Box-select every note whose start falls inside"),
+            ("Ctrl + A", "Select all notes"),
+        ],
+    ),
+    (
+        "Copy & paste",
+        &[
+            ("Ctrl + C", "Copy the selected notes"),
+            ("Ctrl + X", "Cut the selected notes"),
+            ("Ctrl + V", "Paste at their original position, selecting the pasted notes"),
+            ("Ctrl + D", "Duplicate the selection into the bar right after it"),
+        ],
+    ),
+    (
+        "Editing",
+        &[
+            ("Up / Down", "Move the selection one semitone"),
+            ("Left / Right", "Move the selection one grid step"),
+            ("Ctrl + Up / Down", "Move the selection one octave"),
+            ("Alt + Q", "Quantize selected notes' start to the grid"),
+            ("Ctrl + G", "Glue touching/overlapping selected notes"),
+            ("Ctrl + L", "Quick legato: stretch to meet the next selected note"),
+            ("Ctrl + U", "Quick chop: split by the grid"),
+            ("Alt + V", "Toggle ghost notes"),
+            ("Right-click / Right-drag", "Delete whatever note(s) it touches, and clears the selection"),
+            ("Delete / Backspace", "Delete the whole selection"),
+        ],
+    ),
+    (
+        "Undo & history",
+        &[("Ctrl + Z", "Undo"), ("Ctrl + Shift + Z / Ctrl + Y", "Redo")],
+    ),
+    (
+        "Playback",
+        &[
+            ("Space", "Play/stop just this clip, through its own instrument"),
+            ("Ctrl + Space", "Play the song from this clip's first placement on its instrument"),
+        ],
+    ),
+    ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
+];
+
+/// Draws the F1 shortcut-help overlay from `SHORTCUTS` — closes itself on
+/// Esc as well as the window's own close button/F1-again.
+fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
+    // Whether this dialog was *already* open as of last frame — read
+    // before this frame's own value is stored for next time. Gates the
+    // click-outside check below: without it, the very click that just
+    // toggled `open` true this frame (the toolbar's "⌨" button, sitting
+    // well outside where the dialog is about to appear) would also read
+    // as "clicked outside", closing it again in the same frame it opened
+    // — every one of Esc/F1-again/click-outside must *close* the dialog,
+    // never leave it in some in-between not-quite-open state.
+    let state_id = egui::Id::new("piano_roll_shortcuts_open_last_frame");
+    let was_open_last_frame: bool = ctx.data(|d| d.get_temp(state_id)).unwrap_or(false);
+    ctx.data_mut(|d| d.insert_temp(state_id, *open));
+
+    if !*open {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *open = false;
+        return;
+    }
+    let response = egui::Window::new("Piano Roll Shortcuts").open(open).collapsible(false).resizable(true).default_width(420.0).show(ctx, |ui| {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (group, rows) in SHORTCUTS {
+                ui.label(egui::RichText::new(*group).strong());
+                egui::Grid::new(("piano_roll_shortcut_group", *group)).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    for (keys, desc) in *rows {
+                        ui.label(egui::RichText::new(*keys).monospace());
+                        ui.label(*desc);
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        });
+    });
+    // Also dismiss (close, not just visually hide) on a click anywhere
+    // outside the window itself — but only once it's actually been open
+    // for at least one prior frame; see the comment above.
+    if was_open_last_frame {
+        if let Some(response) = response {
+            let clicked_outside = ctx.input(|i| i.pointer.any_click()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| !response.response.rect.contains(pos));
+            if clicked_outside {
+                *open = false;
+            }
+        }
     }
 }
 
@@ -170,14 +312,182 @@ fn push_undo(notes: &[MidiNote], undo_stack: &mut Vec<Vec<MidiNote>>, redo_stack
     redo_stack.clear();
 }
 
+/// Scrolls the piano roll's vertical view by the minimum amount needed
+/// to bring `note`'s row back into the visible window, if it isn't
+/// already there — a no-op otherwise. `viewport_h` is (approximately)
+/// the scroll area's own visible height — `ui.available_height()`,
+/// captured before it's actually built. Used after an arrow-key move
+/// (semitone or octave) carries the moved note(s) off-screen.
+fn scroll_to_reveal(ui: &egui::Ui, note: u8, viewport_h: f32) {
+    let scroll_id = ui.make_persistent_id("piano_roll_scroll");
+    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
+        let row_top = (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
+        if row_top < state.offset.y {
+            state.offset.y = row_top;
+            state.store(ui.ctx(), scroll_id);
+        } else if row_top + ROW_H > state.offset.y + viewport_h {
+            state.offset.y = row_top + ROW_H - viewport_h;
+            state.store(ui.ctx(), scroll_id);
+        }
+    }
+}
+
+/// Replaces whatever's currently "auditioning" (`sounding`) with
+/// `pitches` — releasing anything no longer in the new set and sounding
+/// anything newly in it — but only when the set actually changed, so a
+/// steady drag doesn't retrigger every single frame. Free function
+/// rather than a closure so each of `draw_panel`'s several call sites
+/// only borrows `on`/`off` for its own call, not for the rest of the
+/// function's scope.
+fn apply_preview(pitches: &[u8], velocity: u8, sounding: &mut Vec<u8>, on: &mut impl FnMut(u8, u8), off: &mut impl FnMut(u8)) {
+    if pitches == sounding.as_slice() {
+        return;
+    }
+    for &p in sounding.iter() {
+        off(p);
+    }
+    sounding.clear();
+    for &p in pitches {
+        on(p, velocity);
+        sounding.push(p);
+    }
+}
+
+/// Alt+Q: snaps every selected note's start to the nearest grid line,
+/// leaving its length and pitch alone.
+fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid_division: u32) {
+    for n in notes.iter_mut() {
+        if selected.contains(&n.id) {
+            n.start_beat = snap(n.start_beat, grid_division);
+        }
+    }
+}
+
+/// Ctrl+G: within the selection, merges chains of touching/overlapping
+/// notes *of the same pitch* into one — chords (different pitches at the
+/// same time) are untouched, since there's no single pitch to merge them
+/// into. Each merged note keeps the id/velocity of the earliest note in
+/// its chain; untouched notes keep their own id.
+fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
+    let mut by_pitch: std::collections::BTreeMap<u8, Vec<MidiNote>> = std::collections::BTreeMap::new();
+    let mut kept: Vec<MidiNote> = Vec::new();
+    for n in notes.drain(..) {
+        if selected.contains(&n.id) {
+            by_pitch.entry(n.note).or_default().push(n);
+        } else {
+            kept.push(n);
+        }
+    }
+    let mut new_selected = HashSet::new();
+    for (_, mut group) in by_pitch {
+        group.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        let mut merged: Vec<MidiNote> = Vec::new();
+        for n in group.drain(..) {
+            if let Some(last) = merged.last_mut() {
+                if n.start_beat <= last.start_beat + last.length_beats + 1e-4 {
+                    let new_end = (last.start_beat + last.length_beats).max(n.start_beat + n.length_beats);
+                    last.length_beats = new_end - last.start_beat;
+                    continue;
+                }
+            }
+            merged.push(n);
+        }
+        new_selected.extend(merged.iter().map(|n| n.id));
+        kept.extend(merged);
+    }
+    *notes = kept;
+    *selected = new_selected;
+}
+
+/// Ctrl+L: stretches each selected note so it ends exactly where the next
+/// *distinct start time within the selection* begins — notes that share a
+/// start (a chord) stretch together to the same target. The
+/// latest-starting note(s) in the selection have nothing after them to
+/// reach, so they're left alone.
+fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
+    let mut starts: Vec<f32> = notes.iter().filter(|n| selected.contains(&n.id)).map(|n| n.start_beat).collect();
+    starts.sort_by(f32::total_cmp);
+    starts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    for n in notes.iter_mut() {
+        if !selected.contains(&n.id) {
+            continue;
+        }
+        if let Some(&next_start) = starts.iter().find(|&&s| s > n.start_beat + 1e-4) {
+            n.length_beats = (next_start - n.start_beat).max(1e-3);
+        }
+    }
+}
+
+/// Ctrl+U: splits each selected note into grid-length pieces (a note
+/// spanning 3 grid steps becomes 3 notes); the last piece absorbs
+/// whatever remainder doesn't divide evenly so the total length is
+/// preserved exactly. A note already at or under one grid step is left
+/// alone. New pieces get fresh ids and become the new selection.
+fn chop_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, grid_division: u32, next_note_id: &mut u64) {
+    let step = 1.0 / grid_division as f32;
+    let mut kept: Vec<MidiNote> = Vec::new();
+    let mut new_selected = HashSet::new();
+    for n in notes.drain(..) {
+        if !selected.contains(&n.id) {
+            kept.push(n);
+            continue;
+        }
+        let pieces = ((n.length_beats / step).round() as i32).max(1);
+        if pieces <= 1 {
+            new_selected.insert(n.id);
+            kept.push(n);
+            continue;
+        }
+        let end = n.start_beat + n.length_beats;
+        let mut start = n.start_beat;
+        for i in 0..pieces {
+            let length = if i == pieces - 1 { end - start } else { step };
+            let id = *next_note_id;
+            *next_note_id += 1;
+            new_selected.insert(id);
+            kept.push(MidiNote { id, note: n.note, start_beat: start, length_beats: length.max(1e-3), velocity: n.velocity });
+            start += step;
+        }
+    }
+    *notes = kept;
+    *selected = new_selected;
+}
+
+/// Ctrl+D: copies the selection into fresh notes starting at the next bar
+/// boundary at or after the selection's own end, preserving each note's
+/// offset from the selection's earliest start, and selects the copies.
+fn duplicate_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, next_note_id: &mut u64, beats_per_bar: f32) {
+    let sel: Vec<MidiNote> = notes.iter().filter(|n| selected.contains(&n.id)).cloned().collect();
+    if sel.is_empty() {
+        return;
+    }
+    let sel_start = sel.iter().map(|n| n.start_beat).fold(f32::INFINITY, f32::min);
+    let sel_end = sel.iter().map(|n| n.start_beat + n.length_beats).fold(0.0f32, f32::max);
+    let beats_per_bar = beats_per_bar.max(1.0);
+    let target = ((sel_end - 1e-4) / beats_per_bar).ceil() * beats_per_bar;
+    let offset = target - sel_start;
+    let mut new_selected = HashSet::new();
+    for n in sel {
+        let id = *next_note_id;
+        *next_note_id += 1;
+        new_selected.insert(id);
+        notes.push(MidiNote { id, note: n.note, start_beat: n.start_beat + offset, length_beats: n.length_beats, velocity: n.velocity });
+    }
+    *selected = new_selected;
+}
+
 #[derive(Clone)]
 enum DragState {
     /// Moving one or more notes together (a multi-note drag when the
     /// grabbed note was already part of a bigger selection, otherwise
     /// just that one note) — each carries its own original position so
     /// the delta can be applied uniformly regardless of how many there
-    /// are.
-    Move { notes: Vec<(u64, f32, u8)> },
+    /// are. `anchor_id` is whichever note was actually grabbed to start
+    /// the drag — the *only* one that "rings" while dragging a big
+    /// selection (see the preview call at its use site): previewing
+    /// every note in a large chord/selection at once is just noise, not
+    /// useful feedback.
+    Move { notes: Vec<(u64, f32, u8)>, anchor_id: u64 },
     /// Resizing a single note's right edge. Never multi — resizing a
     /// whole selection at once isn't supported (same as most DAWs' basic
     /// piano rolls).
@@ -212,7 +522,22 @@ enum DragState {
 ///   pointer's time position (there can be several, stacked at different
 ///   pitches); with a selection active, it only ever affects selected
 ///   notes, so overlapping notes can be edited independently.
-pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, ghost_clips: &[GhostClip], is_note_active: impl Fn(u8) -> bool) {
+///
+/// `preview_note_on`/`preview_note_off` let a note-entry/edit action
+/// "ring" through whatever instrument the caller has resolved for this
+/// clip (see `MinimalDawApp::resolved_preview_channel_id`) — this module
+/// stays decoupled from `Channel`/`TrackHandle` by only ever calling
+/// these, never reaching for audio state itself.
+pub fn draw_panel(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    time_sig_num: u32,
+    ghost_clips: &[GhostClip],
+    playhead_beat: Option<f32>,
+    is_note_active: impl Fn(u8) -> bool,
+    mut preview_note_on: impl FnMut(u8, u8),
+    mut preview_note_off: impl FnMut(u8),
+) {
     let MidiClip {
         notes,
         default_length,
@@ -227,6 +552,7 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
         selected_notes,
         show_ghost_notes,
         loop_point,
+        show_shortcuts_help,
         ..
     } = clip;
 
@@ -252,7 +578,32 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
         }
     }
 
+    // A short, timed-release "audition" for whatever pitches an edit just
+    // touched — retriggered (old pitches released, new ones sounded) only
+    // when the set of pitches actually changes, so a steady drag doesn't
+    // spam note-on every single frame. Cleared automatically after
+    // `PREVIEW_HOLD_SECS`, or immediately once a move drag lets go.
+    const PREVIEW_HOLD_SECS: f64 = 0.35;
+    // A keyboard move has no single "grabbed" note the way a mouse drag
+    // does (see `DragState::Move::anchor_id`), but previewing an entire
+    // big selection at once is still just noise — cap it to a handful of
+    // pitches so a chord still reads as a chord without turning "select
+    // all, nudge" into a wall of sound.
+    const MAX_KEYBOARD_PREVIEW_NOTES: usize = 4;
+    let preview_id = ui.id().with("piano_roll_note_preview");
+    let now = ui.input(|i| i.time);
+    let mut sounding: Vec<u8> = ui.memory(|m| m.data.get_temp::<Vec<u8>>(preview_id)).unwrap_or_default();
+    let mut release_at: f64 = ui.memory(|m| m.data.get_temp::<f64>(preview_id.with("release"))).unwrap_or(0.0);
+    if !sounding.is_empty() && now >= release_at {
+        for p in sounding.drain(..) {
+            preview_note_off(p);
+        }
+    }
     ui.horizontal(|ui| {
+        if ui.button("⌨").on_hover_text("Keyboard shortcuts (F1)").clicked() {
+            *show_shortcuts_help = !*show_shortcuts_help;
+        }
+        ui.separator();
         ui.label("Grid");
         egui::ComboBox::from_id_salt("piano_roll_grid").selected_text(grid_option_label(*grid_division)).show_ui(ui, |ui| {
             for division in GRID_OPTIONS {
@@ -278,16 +629,185 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
         ui.separator();
         ui.toggle_value(show_ghost_notes, "👻 Ghost notes")
             .on_hover_text("Show other channels' MIDI clips that play at the same time, for reference");
-        ui.separator();
-        if selected_notes.is_empty() {
-            ui.weak(format!("{} notes", notes.len()));
-        } else {
-            ui.weak(format!("{} notes ({} selected)", notes.len(), selected_notes.len()));
-        }
     });
     ui.separator();
 
+    if ui.input(|i| i.key_pressed(egui::Key::F1)) {
+        *show_shortcuts_help = !*show_shortcuts_help;
+    }
+    draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
+
     let beats_per_bar_f = time_sig_num.max(1) as f32;
+
+    // The rest of the shortcut table (F1/Ctrl+Z/Y and Alt+V's toggle are
+    // handled above/via the toolbar already). None of these touch text
+    // input, and this window has no text field of its own to steal focus
+    // from, so — same as the undo/redo check above — there's no
+    // `wants_keyboard_input()` guard needed here.
+    let (select_all, copy_pressed, cut_pressed, paste_pressed, duplicate_pressed, quantize_pressed, glue_pressed, legato_pressed, chop_pressed, ghost_toggle, delete_pressed) = ui.input(|i| {
+        let ctrl = i.modifiers.command;
+        let alt = i.modifiers.alt;
+        (
+            ctrl && i.key_pressed(egui::Key::A),
+            ctrl && i.key_pressed(egui::Key::C),
+            ctrl && i.key_pressed(egui::Key::X),
+            ctrl && i.key_pressed(egui::Key::V),
+            ctrl && i.key_pressed(egui::Key::D),
+            alt && i.key_pressed(egui::Key::Q),
+            ctrl && i.key_pressed(egui::Key::G),
+            ctrl && i.key_pressed(egui::Key::L),
+            ctrl && i.key_pressed(egui::Key::U),
+            alt && i.key_pressed(egui::Key::V),
+            i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+        )
+    });
+    let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down) = ui.input(|i| {
+        let ctrl = i.modifiers.command;
+        (
+            !ctrl && i.key_pressed(egui::Key::ArrowUp),
+            !ctrl && i.key_pressed(egui::Key::ArrowDown),
+            i.key_pressed(egui::Key::ArrowLeft),
+            i.key_pressed(egui::Key::ArrowRight),
+            ctrl && i.key_pressed(egui::Key::ArrowUp),
+            ctrl && i.key_pressed(egui::Key::ArrowDown),
+        )
+    });
+
+    if ghost_toggle {
+        *show_ghost_notes = !*show_ghost_notes;
+    }
+    if select_all {
+        selected_notes.clear();
+        selected_notes.extend(notes.iter().map(|n| n.id));
+    }
+    if delete_pressed && !selected_notes.is_empty() {
+        push_undo(notes, undo_stack, redo_stack);
+        let doomed = selected_notes.clone();
+        notes.retain(|n| !doomed.contains(&n.id));
+        selected_notes.clear();
+    }
+    if copy_pressed || cut_pressed {
+        let copied: Vec<MidiNote> = notes.iter().filter(|n| selected_notes.contains(&n.id)).cloned().collect();
+        if !copied.is_empty() {
+            ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::new("piano_roll_clipboard"), copied));
+        }
+        if cut_pressed && !selected_notes.is_empty() {
+            push_undo(notes, undo_stack, redo_stack);
+            let doomed = selected_notes.clone();
+            notes.retain(|n| !doomed.contains(&n.id));
+            selected_notes.clear();
+        }
+    }
+    if paste_pressed {
+        let clipboard: Vec<MidiNote> = ui.ctx().memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard"))).unwrap_or_default();
+        if !clipboard.is_empty() {
+            push_undo(notes, undo_stack, redo_stack);
+            selected_notes.clear();
+            for n in clipboard {
+                let id = *next_note_id;
+                *next_note_id += 1;
+                selected_notes.insert(id);
+                notes.push(MidiNote { id, note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity });
+            }
+        }
+    }
+    if duplicate_pressed && !selected_notes.is_empty() {
+        push_undo(notes, undo_stack, redo_stack);
+        duplicate_notes(notes, selected_notes, next_note_id, beats_per_bar_f);
+    }
+    if quantize_pressed && !selected_notes.is_empty() {
+        push_undo(notes, undo_stack, redo_stack);
+        quantize_notes(notes, selected_notes, *grid_division);
+    }
+    if glue_pressed && !selected_notes.is_empty() {
+        push_undo(notes, undo_stack, redo_stack);
+        glue_notes(notes, selected_notes);
+    }
+    if legato_pressed && !selected_notes.is_empty() {
+        push_undo(notes, undo_stack, redo_stack);
+        legato_notes(notes, selected_notes);
+    }
+    if chop_pressed && !selected_notes.is_empty() {
+        push_undo(notes, undo_stack, redo_stack);
+        chop_notes(notes, selected_notes, *grid_division, next_note_id);
+    }
+
+    // Arrow-key nudges: whole-selection, all-or-nothing (a move that
+    // would push any single selected note out of range/off the left edge
+    // is skipped entirely rather than partially applied) — see the
+    // shortcut table's own wording. Each one also rings the moved
+    // pitch(es) through the resolved instrument, same as a mouse drag.
+    // Both blocks below, after moving, scroll the view by the minimum
+    // amount needed to keep the moved selection's leading edge (in the
+    // direction of the move) visible — not a fixed jump, just "follow it
+    // if it would otherwise go off-screen". `ui.available_height()` here
+    // approximates the scroll area's own eventual viewport height (it
+    // isn't built yet at this point).
+    let viewport_h = ui.available_height();
+    if (up_pressed || down_pressed) && !selected_notes.is_empty() {
+        let delta: i32 = if up_pressed { 1 } else { -1 };
+        let fits = notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| {
+            let moved = n.note as i32 + delta;
+            moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+        });
+        if fits {
+            push_undo(notes, undo_stack, redo_stack);
+            let mut pitches = Vec::new();
+            for n in notes.iter_mut() {
+                if selected_notes.contains(&n.id) {
+                    n.note = (n.note as i32 + delta) as u8;
+                    pitches.push(n.note);
+                }
+            }
+            pitches.sort_unstable();
+            pitches.dedup();
+            if let Some(&edge) = if up_pressed { pitches.last() } else { pitches.first() } {
+                scroll_to_reveal(ui, edge, viewport_h);
+            }
+            pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
+            apply_preview(&pitches, *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+            release_at = now + PREVIEW_HOLD_SECS;
+        }
+    }
+    if (octave_up || octave_down) && !selected_notes.is_empty() {
+        let delta: i32 = if octave_up { 12 } else { -12 };
+        let fits = notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| {
+            let moved = n.note as i32 + delta;
+            moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+        });
+        if fits {
+            push_undo(notes, undo_stack, redo_stack);
+            let mut pitches = Vec::new();
+            for n in notes.iter_mut() {
+                if selected_notes.contains(&n.id) {
+                    n.note = (n.note as i32 + delta) as u8;
+                    pitches.push(n.note);
+                }
+            }
+            pitches.sort_unstable();
+            pitches.dedup();
+            if let Some(&edge) = if octave_up { pitches.last() } else { pitches.first() } {
+                scroll_to_reveal(ui, edge, viewport_h);
+            }
+            pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
+            apply_preview(&pitches, *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+            release_at = now + PREVIEW_HOLD_SECS;
+        }
+    }
+    if (left_pressed || right_pressed) && !selected_notes.is_empty() {
+        let step = 1.0 / *grid_division as f32;
+        let delta_beats = if right_pressed { step } else { -step };
+        let fits = if left_pressed { notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| n.start_beat + delta_beats >= -1e-4) } else { true };
+        if fits {
+            push_undo(notes, undo_stack, redo_stack);
+            for n in notes.iter_mut() {
+                if selected_notes.contains(&n.id) {
+                    n.start_beat = (n.start_beat + delta_beats).max(0.0);
+                }
+            }
+        }
+    }
+
     let total_bars = crate::audio::TIMELINE_BARS as f32;
     // Captured once so the note grid (inside the vertical scroll area) and
     // the velocity lane (outside it, below) always agree on exactly the
@@ -386,6 +906,23 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
     let note_area_rect = egui::Rect::from_min_max(ruler_grid_rect.min, egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()));
     apply_timeline_zoom(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, 0.5, visible_bars, scroll_beats);
     apply_timeline_pan(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
+    // `apply_timeline_pan` only ever moves `scroll_beats` (the time axis)
+    // — right, for the channel lanes it's shared with, which have no
+    // vertical scroll at all, but the piano roll's note grid very much
+    // does (pitch). Nudge that scroll area's own stored offset directly
+    // (same technique as Ctrl+Up/Down's octave nudge below) so a
+    // middle-drag pans both axes at once here, not just time.
+    let hovering_note_area = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| note_area_rect.contains(pos));
+    if hovering_note_area && ui.ctx().input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
+        let delta_y = ui.ctx().input(|i| i.pointer.delta().y);
+        if delta_y != 0.0 {
+            let scroll_id = ui.make_persistent_id("piano_roll_scroll");
+            if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
+                state.offset.y = (state.offset.y - delta_y).max(0.0);
+                state.store(ui.ctx(), scroll_id);
+            }
+        }
+    }
 
     scroll_area.show(ui, |ui| {
         let content_height = (HIGH_NOTE - LOW_NOTE + 1) as f32 * ROW_H;
@@ -520,8 +1057,8 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                 accent
             };
             grid_painter.rect_filled(r, 2.0, fill);
-            let (stroke_w, stroke_color) = if selected { (2.0_f32, egui::Color32::WHITE) } else { (1.0_f32, visuals.extreme_bg_color) };
-            grid_painter.rect_stroke(r, 2.0, egui::Stroke::new(stroke_w, stroke_color));
+            let stroke_color = if selected { egui::Color32::WHITE } else { visuals.extreme_bg_color };
+            grid_painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
         }
 
         let response = ui.interact(full_rect, ui.id().with("piano_roll_grid"), egui::Sense::click_and_drag());
@@ -538,6 +1075,14 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
         let loop_x = view.beat_to_x(grid_rect, *loop_point);
         if loop_x >= grid_rect.left() && loop_x <= grid_rect.right() {
             grid_painter.line_segment([egui::pos2(loop_x, grid_rect.top()), egui::pos2(loop_x, grid_rect.bottom())], egui::Stroke::new(1.5_f32, loop_color));
+        }
+
+        // The Space-bar "preview just this clip" playhead — same visual
+        // as the channel lanes' own moving line (`draw_playhead`), just
+        // scoped to this clip's own local-beat coordinates rather than
+        // the song's.
+        if let Some(beat) = playhead_beat {
+            draw_playhead(&grid_painter, grid_rect, beat, view, true);
         }
 
         // Resize-arrow cursor whenever the pointer is near a note's right
@@ -578,7 +1123,7 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                             } else {
                                 vec![(n.id, n.start_beat, n.note)]
                             };
-                            DragState::Move { notes: move_set }
+                            DragState::Move { notes: move_set, anchor_id: n.id }
                         };
                         ui.memory_mut(|m| {
                             m.data.insert_temp(drag_id, Some(state));
@@ -620,7 +1165,7 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                         // just one. Applied identically to every note in
                         // the set, so a multi-selection moves as one rigid
                         // block either way.
-                        DragState::Move { notes: move_set } => {
+                        DragState::Move { notes: move_set, anchor_id } => {
                             if delta.length() > 4.0 {
                                 let ax = delta.x.abs();
                                 let ay = delta.y.abs();
@@ -637,6 +1182,18 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                                     if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
                                         n.start_beat = if move_x { snap((*orig_start + delta_beats).max(0.0), *grid_division) } else { *orig_start };
                                         n.note = if move_y { (*orig_note as i32 - delta_rows).clamp(LOW_NOTE as i32, HIGH_NOTE as i32) as u8 } else { *orig_note };
+                                    }
+                                }
+                                // Ring only the note actually grabbed to
+                                // start this drag — only while the drag is
+                                // actually changing pitch, not a pure
+                                // time-axis move. Previewing *every* note
+                                // in a big selection/chord at once is just
+                                // noise, not useful feedback.
+                                if move_y {
+                                    if let Some(anchor_pitch) = notes.iter().find(|n| n.id == anchor_id).map(|n| n.note) {
+                                        apply_preview(&[anchor_pitch], *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+                                        release_at = now + PREVIEW_HOLD_SECS;
                                     }
                                 }
                             }
@@ -662,6 +1219,9 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                     *default_length = n.length_beats;
                 }
             }
+            // Letting go always silences the preview immediately, rather
+            // than waiting out the rest of `PREVIEW_HOLD_SECS`.
+            apply_preview(&[], *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
             if let Some(Some(anchor)) = ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id)) {
                 if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
                     let box_rect = egui::Rect::from_two_pos(anchor, cur);
@@ -712,25 +1272,42 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                         push_undo(notes, undo_stack, redo_stack);
                         let id = *next_note_id;
                         *next_note_id += 1;
-                        // A newly placed note is *not* selected — it just
-                        // appears in its plain (unselected) color, and
-                        // whatever was already selected stays selected.
+                        // A newly placed note is *not* selected either —
+                        // and clicking empty space to place it clears
+                        // whatever selection there was, same as clicking
+                        // any other unselected note does above.
+                        selected_notes.clear();
                         notes.push(MidiNote { id, note, start_beat: beat, length_beats: *default_length, velocity: *default_velocity });
+                        apply_preview(&[note], *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+                        release_at = now + PREVIEW_HOLD_SECS;
                     }
                 }
             }
         }
 
-        if response.secondary_clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(idx) = hit_test(pos, notes) {
-                    let id = notes[idx].id;
-                    push_undo(notes, undo_stack, redo_stack);
-                    if selected_notes.contains(&id) && selected_notes.len() > 1 {
-                        let doomed = selected_notes.clone();
-                        notes.retain(|n| !doomed.contains(&n.id));
+        // Right button: an "eraser" — press-and-drag deletes every note
+        // it touches along the way, not just whatever was under the
+        // initial click. Pressing it also always clears the selection
+        // (regardless of whether it's over a note at all), same as a
+        // plain empty-space left-click.
+        let secondary_pressed_now = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+        let secondary_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+        if secondary_down {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if full_rect.contains(pos) {
+                    let hit_idx = hit_test(pos, notes);
+                    if secondary_pressed_now {
+                        // Only actually push an undo step if this press
+                        // will change something — a right-click on truly
+                        // empty space with nothing selected shouldn't
+                        // burn an undo slot doing nothing.
+                        if !selected_notes.is_empty() || hit_idx.is_some() {
+                            push_undo(notes, undo_stack, redo_stack);
+                        }
                         selected_notes.clear();
-                    } else {
+                    }
+                    if let Some(idx) = hit_idx {
+                        let id = notes[idx].id;
                         notes.remove(idx);
                         selected_notes.remove(&id);
                     }
@@ -812,5 +1389,151 @@ pub fn draw_panel(ui: &mut egui::Ui, clip: &mut MidiClip, time_sig_num: u32, gho
                 }
             }
         }
+    }
+
+    ui.memory_mut(|m| {
+        m.data.insert_temp(preview_id, sounding);
+        m.data.insert_temp(preview_id.with("release"), release_at);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
+        MidiNote { id, note, start_beat: start, length_beats: len, velocity: 100 }
+    }
+
+    #[test]
+    fn quantize_snaps_only_selected_notes() {
+        let mut notes = vec![note(1, 60, 0.37, 1.0), note(2, 62, 1.4, 1.0)];
+        let selected: HashSet<u64> = [1].into_iter().collect();
+        quantize_notes(&mut notes, &selected, 2); // 1/2-beat grid
+        assert_eq!(notes[0].start_beat, 0.5);
+        assert_eq!(notes[1].start_beat, 1.4); // untouched — not selected
+    }
+
+    #[test]
+    fn glue_merges_touching_same_pitch_notes_but_not_a_chord() {
+        // Notes 1,2 touch at the same pitch (60): 0..1 then 1..2 -> one 0..2 note.
+        // Note 3 is a different pitch (64) starting at the same time as 1 — a
+        // chord, so it must NOT get folded into the merge.
+        let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 60, 1.0, 1.0), note(3, 64, 0.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        glue_notes(&mut notes, &mut selected);
+        assert_eq!(notes.len(), 2);
+        let merged = notes.iter().find(|n| n.note == 60).unwrap();
+        assert_eq!(merged.id, 1); // keeps the earliest note's id
+        assert_eq!(merged.start_beat, 0.0);
+        assert_eq!(merged.length_beats, 2.0);
+        let chord = notes.iter().find(|n| n.note == 64).unwrap();
+        assert_eq!(chord.length_beats, 1.0); // untouched
+        assert_eq!(selected, notes.iter().map(|n| n.id).collect());
+    }
+
+    #[test]
+    fn glue_leaves_non_touching_notes_of_the_same_pitch_separate() {
+        let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 60, 5.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        glue_notes(&mut notes, &mut selected);
+        assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn legato_stretches_to_the_next_selected_start_and_leaves_the_last_alone() {
+        let mut notes = vec![note(1, 60, 0.0, 0.25), note(2, 62, 2.0, 0.25), note(3, 64, 4.0, 0.25)];
+        let selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        legato_notes(&mut notes, &selected);
+        assert_eq!(notes[0].length_beats, 2.0);
+        assert_eq!(notes[1].length_beats, 2.0);
+        assert_eq!(notes[2].length_beats, 0.25); // last note: nothing after it
+    }
+
+    #[test]
+    fn legato_stretches_a_chord_together_to_the_same_target() {
+        let mut notes = vec![note(1, 60, 0.0, 0.25), note(2, 64, 0.0, 0.25), note(3, 67, 2.0, 0.25)];
+        let selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        legato_notes(&mut notes, &selected);
+        assert_eq!(notes[0].length_beats, 2.0);
+        assert_eq!(notes[1].length_beats, 2.0);
+    }
+
+    #[test]
+    fn chop_splits_into_exact_grid_pieces_preserving_total_length() {
+        let mut notes = vec![note(1, 60, 1.0, 1.5)]; // 3 grid steps at 1/2 division
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        chop_notes(&mut notes, &mut selected, 2, &mut next_id);
+        assert_eq!(notes.len(), 3);
+        let mut starts: Vec<f32> = notes.iter().map(|n| n.start_beat).collect();
+        starts.sort_by(f32::total_cmp);
+        assert_eq!(starts, vec![1.0, 1.5, 2.0]);
+        let total: f32 = notes.iter().map(|n| n.length_beats).sum();
+        assert!((total - 1.5).abs() < 1e-4);
+        assert_eq!(selected, notes.iter().map(|n| n.id).collect());
+    }
+
+    #[test]
+    fn chop_leaves_a_note_at_or_under_one_grid_step_alone() {
+        let mut notes = vec![note(1, 60, 0.0, 0.5)];
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        chop_notes(&mut notes, &mut selected, 2, &mut next_id);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, 1); // id preserved — nothing was actually split
+    }
+
+    #[test]
+    fn duplicate_copies_selection_to_the_next_bar_after_it() {
+        // 4/4-style bar of 4 beats; selection ends at beat 5 (a chord at
+        // beats 4-5) -> next bar boundary at or after 5.0 is 8.0.
+        let mut notes = vec![note(1, 60, 3.0, 1.0), note(2, 64, 4.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        let mut next_id = 3;
+        duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0);
+        assert_eq!(notes.len(), 4);
+        // offset = 8.0 (target) - 3.0 (selection start) = 5.0
+        let mut new_starts: Vec<f32> = notes.iter().filter(|n| n.id >= 3).map(|n| n.start_beat).collect();
+        new_starts.sort_by(f32::total_cmp);
+        assert_eq!(new_starts, vec![8.0, 9.0]);
+        assert_eq!(selected, [3, 4].into_iter().collect());
+    }
+
+    #[test]
+    fn duplicate_on_a_note_already_ending_exactly_on_a_bar_starts_right_there() {
+        let mut notes = vec![note(1, 60, 0.0, 4.0)]; // ends exactly at beat 4
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0);
+        assert_eq!(notes[1].start_beat, 4.0);
+    }
+
+    #[test]
+    fn apply_preview_only_retriggers_on_an_actual_pitch_change() {
+        use std::cell::RefCell;
+        let mut sounding = Vec::new();
+        let on_calls = RefCell::new(Vec::new());
+        let off_calls = RefCell::new(Vec::new());
+        let mut on = |p: u8, _v: u8| on_calls.borrow_mut().push(p);
+        let mut off = |p: u8| off_calls.borrow_mut().push(p);
+
+        apply_preview(&[60], 100, &mut sounding, &mut on, &mut off);
+        assert_eq!(*on_calls.borrow(), vec![60]);
+        assert!(off_calls.borrow().is_empty());
+
+        // Same pitch again — no retrigger.
+        apply_preview(&[60], 100, &mut sounding, &mut on, &mut off);
+        assert_eq!(*on_calls.borrow(), vec![60]);
+
+        // Different pitch — releases the old one, sounds the new one.
+        apply_preview(&[64], 100, &mut sounding, &mut on, &mut off);
+        assert_eq!(*on_calls.borrow(), vec![60, 64]);
+        assert_eq!(*off_calls.borrow(), vec![60]);
+
+        // Empty set — releases everything, sounds nothing.
+        apply_preview(&[], 100, &mut sounding, &mut on, &mut off);
+        assert_eq!(*off_calls.borrow(), vec![60, 64]);
+        assert!(sounding.is_empty());
     }
 }

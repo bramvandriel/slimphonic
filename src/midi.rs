@@ -19,6 +19,22 @@ pub struct MidiManager {
     /// other way to reach the GUI — can ask for a repaint the instant a
     /// note arrives, rather than waiting for whatever next redraws the app.
     ctx: egui::Context,
+    /// Every port name seen on the last `poll_hotplug` pass — compared
+    /// against the current list each poll to notice what changed since.
+    /// `None` until the very first poll, so that one never reads every
+    /// already-present port as "just connected".
+    last_seen_ports: Option<Vec<String>>,
+    /// This session's connection history, oldest first — a literal stack:
+    /// `select_port` pushes the newly selected device (no consecutive
+    /// duplicates); losing the currently-connected device pops back down
+    /// to whichever entry is both still on the stack *and* still actually
+    /// present, skipping over anything else that's also since vanished.
+    /// See `poll_hotplug`.
+    connect_stack: Vec<String>,
+    /// `ctx.input(|i| i.time)` as of the last hotplug poll — throttles how
+    /// often `available_ports()` (not free — see its own doc) gets called
+    /// for this, independent of the UI's own on-demand calls to it.
+    last_poll_time: f64,
 }
 
 impl MidiManager {
@@ -29,6 +45,9 @@ impl MidiManager {
             connected_port_name: None,
             last_event: Arc::new(Mutex::new(None)),
             ctx,
+            last_seen_ports: None,
+            connect_stack: Vec::new(),
+            last_poll_time: 0.0,
         }
     }
 
@@ -55,7 +74,74 @@ impl MidiManager {
             .or_else(|| ports.first())
             .cloned();
         if let Some(name) = best {
-            let _ = self.connect(&name);
+            let _ = self.select_port(&name);
+        }
+    }
+
+    /// Connects to `port_name` and records it in the connection-history
+    /// stack (skipping a push if it's already the top entry, so
+    /// re-selecting the same device twice in a row doesn't pile up
+    /// duplicates) — the entry point every real "the user picked this
+    /// device" path should go through, whether that's the top bar's own
+    /// dropdown or hotplug auto-selection (`poll_hotplug`). Falling back
+    /// to a *previous* selection after a disconnect deliberately calls
+    /// the plain `connect` below instead — restoring history isn't the
+    /// same event as creating new history.
+    pub fn select_port(&mut self, port_name: &str) -> Result<(), String> {
+        self.connect(port_name)?;
+        if self.connect_stack.last().map(String::as_str) != Some(port_name) {
+            self.connect_stack.push(port_name.to_string());
+        }
+        Ok(())
+    }
+
+    /// Call once a frame (cheap no-op most of the time — throttled
+    /// internally) to notice MIDI devices connecting/disconnecting during
+    /// the session: a newly-appeared port is auto-selected (the last one,
+    /// if several showed up between polls) on the assumption that if the
+    /// user just plugged something in, that's what they want to play
+    /// with; losing the currently-connected port falls back to whichever
+    /// device was selected before it, per `connect_stack`.
+    pub fn poll_hotplug(&mut self, now: f64) {
+        const POLL_INTERVAL_SECS: f64 = 1.0;
+        if now - self.last_poll_time < POLL_INTERVAL_SECS {
+            return;
+        }
+        // Otherwise this would only ever notice a hotplug on whatever
+        // frame happens to run next — which, with no other activity
+        // (mouse/keyboard idle), might not be for a long while, since
+        // egui doesn't redraw continuously on its own. Scheduling the
+        // next wake-up explicitly keeps the poll interval actually
+        // meaningful without asking for a *continuous* repaint (which
+        // would needlessly redraw the whole UI every frame forever just
+        // for this).
+        self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL_SECS));
+        self.last_poll_time = now;
+        let current = self.available_ports();
+
+        if let Some(previous) = &self.last_seen_ports {
+            if let Some(newest) = current.iter().find(|p| !previous.contains(p)) {
+                let _ = self.select_port(newest);
+            }
+            let current_vanished = self.connected_port_name.as_deref().is_some_and(|c| !current.contains(&c.to_string()));
+            if current_vanished {
+                self.fall_back_from_disconnect(&current);
+            }
+        }
+
+        self.last_seen_ports = Some(current);
+    }
+
+    /// The currently-connected port just vanished — pop the connection-
+    /// history stack down to whichever entry is both still on it *and*
+    /// still actually present in `current_ports` (skipping over any
+    /// other stale entries along the way), and connect to that. Ends up
+    /// fully disconnected only if nothing usable is left in the history.
+    fn fall_back_from_disconnect(&mut self, current_ports: &[String]) {
+        self.connection = None;
+        self.connected_port_name = None;
+        if let Some(candidate) = pop_to_available(&mut self.connect_stack, current_ports) {
+            let _ = self.connect(&candidate);
         }
     }
 
@@ -104,6 +190,74 @@ impl MidiManager {
         self.connection = Some(connection);
         self.connected_port_name = Some(port_name.to_string());
         Ok(())
+    }
+}
+
+/// Pops `stack` down to (and returns) the first entry that's still
+/// present in `current_ports`, discarding every stale entry above it
+/// along the way. `None` (with the stack left empty) if nothing on it is
+/// still available. A free function, not a method, purely so the
+/// fallback logic itself is unit-testable without a real MIDI backend.
+fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option<String> {
+    while let Some(candidate) = stack.pop() {
+        if current_ports.contains(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn falls_back_to_the_immediately_previous_entry() {
+        let mut stack = s(&["Keyboard A", "Keyboard B"]);
+        // "Keyboard B" (the current top/connected device) just vanished
+        // — both it and "Keyboard A" are still on the stack, but only A
+        // is in `current_ports` now.
+        let current = s(&["Keyboard A"]);
+        assert_eq!(pop_to_available(&mut stack, &current), Some("Keyboard A".to_string()));
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn skips_past_stale_entries_that_are_also_gone() {
+        // A, then B, then C were selected in turn; B and C are both now
+        // gone at once (e.g. a hub unplugged) — falls all the way back
+        // to A, not just one level down to the also-vanished B.
+        let mut stack = s(&["A", "B", "C"]);
+        let current = s(&["A"]);
+        assert_eq!(pop_to_available(&mut stack, &current), Some("A".to_string()));
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn empty_when_nothing_in_history_is_still_available() {
+        let mut stack = s(&["A", "B"]);
+        let current: Vec<String> = Vec::new();
+        assert_eq!(pop_to_available(&mut stack, &current), None);
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn duplicate_non_consecutive_history_entries_dont_confuse_it() {
+        // Selected A, then B, then A again (dedup only ever applies to
+        // *consecutive* pushes — see `select_port`) — B vanishes; should
+        // fall back to the most recent A, not get stuck comparing the
+        // stale earlier A entry.
+        let mut stack = s(&["A", "B", "A"]);
+        let current = s(&["A"]);
+        assert_eq!(pop_to_available(&mut stack, &current), Some("A".to_string()));
+        // Only the top "A" got popped-and-returned; "B" beneath it was
+        // never even inspected (the top entry was available, so the loop
+        // stopped there) and is still on the stack.
+        assert_eq!(stack, s(&["A", "B"]));
     }
 }
 

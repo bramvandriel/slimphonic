@@ -534,11 +534,11 @@ impl MinimalDawApp {
                     }
 
                     LeftTab::Midi => {
-                        if ui.button("+ New MIDI").on_hover_text("Creates an empty MIDI clip and opens its piano roll").clicked() {
-                            self.create_midi_clip(None);
-                        }
-                        ui.separator();
-
+                        // No "+ New MIDI" button here on purpose — MIDI is
+                        // always created in the context of a channel (double
+                        // -click an empty lane, see `channels.rs`), never
+                        // floating with no instrument to belong to. This tab
+                        // is purely for browsing/reusing what already exists.
                         let mut library_entries: Vec<(u64, String)> = self.midi_library.iter().map(|c| (c.id, c.name.clone())).collect();
                         library_entries.sort_by_key(|(_, name)| name.to_lowercase());
                         let library_empty = library_entries.is_empty();

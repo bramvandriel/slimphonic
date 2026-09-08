@@ -194,7 +194,7 @@ impl MinimalDawApp {
                     for port in ports {
                         let is_selected = self.midi.connected_port_name() == Some(port.as_str());
                         if ui.selectable_label(is_selected, &port).clicked() {
-                            if let Err(e) = self.midi.connect(&port) {
+                            if let Err(e) = self.midi.select_port(&port) {
                                 self.status_message = Some(format!("MIDI connect failed: {e}"));
                             }
                         }

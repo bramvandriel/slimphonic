@@ -209,6 +209,28 @@ fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     make_unique_name(base, &taken).unwrap_or_else(|| format!("{base} (copy)"))
 }
 
+/// A piano roll's standalone "audition just this clip" playback — see
+/// `MinimalDawApp::step_clip_preview`. Never touches the song transport;
+/// just fires `note_on`/`note_off` directly on `channel_id`'s track on a
+/// wall-clock timer, looping every `clip.length_beats(...)`.
+struct ClipPreview {
+    clip_id: u64,
+    channel_id: u64,
+    /// `MinimalDawApp::ui_time` when the current loop iteration's beat 0
+    /// last occurred.
+    loop_start_time: f64,
+    /// Where the last frame's step left off, in beats since the current
+    /// loop iteration's start — compared against this frame's position to
+    /// find which notes' onsets/releases just got crossed. Starts at a
+    /// tiny negative sentinel so a note sitting exactly at beat 0 still
+    /// fires on the very first step.
+    cursor_beat: f32,
+    /// Pitches currently sounding because of this preview, each with the
+    /// in-loop beat at which to release it — released early (and
+    /// cleared) on a loop wrap or when the preview stops.
+    sounding: Vec<(u8, f32)>,
+}
+
 /// One placement of a library MIDI clip (`piano_roll::MidiClip`,
 /// referenced by `midi_id`) on a channel's lane. The same clip can be
 /// placed several times — on one channel or several — each instance with
@@ -356,6 +378,12 @@ const BUNDLED_SYNTH_ID: &str = "com.minimaldaw.additive_synth";
 #[derive(Clone, Copy, PartialEq)]
 enum InstrumentKind {
     Sampler,
+    // The "+Add"/"Change Instrument" menus reach the bundled Additive
+    // Synth through the generic discovered-plugin path now (it's just
+    // another `available_plugins` entry, same as Vital) rather than
+    // constructing this variant directly — kept for `bundled_path_and_id`
+    // /`label`'s own match arms and exercised directly by tests.
+    #[allow(dead_code)]
     AdditiveSynth,
     Bus,
 }
@@ -632,6 +660,13 @@ struct Channel {
     /// live only while the `Native` tab is showing and the editor window
     /// is open. See `embedded_gui::EmbeddedPluginGui`.
     embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
+    /// `MinimalDawApp::ui_time` this channel's instrument GUI was last
+    /// *hidden* (soft-closed via `hide_editor`, not destroyed) — `None`
+    /// while it's actually shown, or once it's been destroyed for real.
+    /// Checked once a frame by `MinimalDawApp::destroy_long_hidden_
+    /// editors`, which actually destroys a GUI that's stayed hidden long
+    /// enough to reclaim its resources — see that method's own doc.
+    gui_hidden_since: Option<f64>,
     /// Ballistics for the mixer's own VU-meter-style fill behind this
     /// channel's volume knob (`ui/mixer.rs`) — persistent per-channel so
     /// its hold/decay carries smoothly across frames instead of jumping
@@ -661,47 +696,62 @@ impl Channel {
             test_note_held: false,
             wrapper_tab: None,
             embedded_gui: None,
+            gui_hidden_since: None,
             vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             midi_instances: Vec::new(),
         }
     }
 
-    /// Closes this channel's instrument editor — every path that stops
-    /// showing it *for good* (its own window's close button, opening a
-    /// different channel's editor instead) must go through this rather
-    /// than setting `show_editor = false` directly, or a plugin's native
-    /// GUI (`embedded_gui`, a companion window entirely independent of
-    /// the egui viewport `show_editor` gates — see `embedded_gui.rs`)
-    /// keeps running, visible and receiving input, with no wrapper left
-    /// to close it from.
+    /// *Really* closes this channel's instrument editor — destroys the
+    /// plugin's native GUI resources for good, not just hides them. Only
+    /// call this where the GUI genuinely isn't coming back for this
+    /// instance: Change Instrument (the old one's being replaced),
+    /// removing the channel, app exit — or `destroy_long_hidden_editors`,
+    /// reclaiming one that's been merely hidden for a good while. Every
+    /// "get this out of the way for now, might well come back to it"
+    /// gesture should go through `hide_editor` instead — seem below for
+    /// why that distinction is a real one, not just a naming nicety.
     fn close_editor(&mut self) {
         if self.embedded_gui.is_some() {
             self.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
         }
         self.embedded_gui = None;
         self.show_editor = false;
+        self.gui_hidden_since = None;
     }
 
-    /// Closes this channel's instrument editor *window* without tearing
-    /// down the plugin's native GUI resources — used for the "clicking
-    /// back on the main window hides any open instrument editors"
-    /// behavior, which fires on every single focus transition back to
-    /// the main window (extremely frequent during normal use, unlike an
-    /// explicit close). A plugin's `clap.gui` `create`/`destroy` pair is
-    /// spec'd as safe to call repeatedly, but in practice at least one
-    /// real-world plugin (Vital) doesn't reliably come back
-    /// input-responsive after a second `create()` within the same
-    /// session — it renders but stops reacting to clicks. Only actually
-    /// unmapping the companion window (`EmbeddedPluginGui::hide`, already
-    /// used for the Native/Generic tab switch within a single open
-    /// editor) sidesteps that: the plugin's GUI instance stays alive the
-    /// whole time, so reopening just remaps and resyncs the *same*
-    /// instance rather than recreating it.
-    fn hide_editor(&mut self) {
+    /// Closes this channel's instrument editor *window* without
+    /// destroying the plugin's native GUI resources — reopening (`show_
+    /// editor = true` again) is then just a re-show, not a rebuild. Used
+    /// by every "close this editor for now" gesture: the editor window's
+    /// own close button, opening a different channel's editor instead,
+    /// and the main window regaining focus (which fires on every single
+    /// focus transition back to it — extremely frequent during normal
+    /// use, unlike an explicit close).
+    ///
+    /// This isn't just an optimization. A full `gui_destroy` +
+    /// `gui_create` round trip on a fast close-then-reopen was observed
+    /// crashing Vital's own EGL/BGFX surface setup outright ("Failed to
+    /// create surface", `abort()`) — its own teardown from the previous
+    /// `destroy()` most likely hadn't actually settled yet. Calling
+    /// `gui_hide`/`gui_show` instead (CLAP's own dedicated pair for
+    /// exactly this, distinct from `create`/`destroy` — see their own
+    /// doc comments) sidesteps that architecturally: nothing is ever
+    /// torn down or rebuilt for a plain show/hide, so there's no
+    /// destroy/recreate race left to lose. The GUI does eventually get
+    /// destroyed for real if it stays hidden long enough without being
+    /// reopened — see `MinimalDawApp::destroy_long_hidden_editors` — so
+    /// this doesn't just leak every instrument's GUI forever, it only
+    /// defers reclaiming it.
+    fn hide_editor(&mut self, now: f64) {
         if let Some(win) = self.embedded_gui.as_mut() {
             win.hide();
         }
+        self.track.with_clap_instrument_mut(|inst| inst.gui_hide());
         self.show_editor = false;
+        if self.embedded_gui.is_some() {
+            self.gui_hidden_since = Some(now);
+        }
     }
 }
 
@@ -775,6 +825,39 @@ struct MinimalDawApp {
 
     channels: Vec<Channel>,
     next_channel_id: u64,
+    /// Set by `remove_channel` when the channel being removed still has
+    /// its own instrument editor window open — holds that channel's id
+    /// until the *next* frame, when `update` actually finishes the
+    /// removal via `finish_remove_channel`. See `remove_channel`'s doc
+    /// comment for why this one-frame gap matters.
+    pending_channel_removal: Option<u64>,
+    /// `ctx.input(|i| i.time)`, refreshed once at the very top of
+    /// `update` — cached here so methods that don't already have `ctx`
+    /// in scope (`start_clip_preview`, `step_clip_preview`) can still
+    /// timestamp against "now" without threading it through everywhere.
+    ui_time: f64,
+    /// A piano roll's Space bar, toggled on/off — "audition just this
+    /// clip, alone, through its own resolved instrument" (see
+    /// `resolved_preview_channel_id`), looping at the clip's length,
+    /// entirely independent of the song transport. `None` when nothing's
+    /// previewing. See `step_clip_preview`.
+    clip_preview: Option<ClipPreview>,
+    /// `ui_time` any instrument's native GUI was last actually destroyed
+    /// (`Channel::close_editor`'s real `gui_destroy`, from *any* channel
+    /// — not just the one about to reopen) — read by `ui/effects_ui.rs`'s
+    /// recreate-cooldown guard before letting a fresh `gui_create` run.
+    /// Deliberately global rather than per-channel: a create on one
+    /// plugin instance racing a destroy on a *different* one is just as
+    /// plausible a way to repeat the destroy-then-recreate crash
+    /// `hide_editor` mostly sidesteps as racing against its own — CLAP
+    /// plugin libraries commonly share process-wide rendering/driver
+    /// state (confirmed here: Vital's crash backtrace bottoms out in
+    /// `libnvidia-gpucomp.so`, a *driver* library, not anything scoped to
+    /// one instance) — so there's no reason to assume destroys and
+    /// creates on two different instances can't contend with each other
+    /// too. `None` when nothing's been destroyed (yet), or once the
+    /// cooldown's comfortably elapsed.
+    any_gui_destroyed_at: Option<f64>,
     /// Every named MIDI clip in the project's shared library — see the
     /// `MidiClipInstance` doc comment for how a channel places one on its
     /// lane. Alphabetically listed in the MIDI tab.
@@ -941,6 +1024,10 @@ impl MinimalDawApp {
             playhead_beats: 0.0,
             channels: Vec::new(),
             next_channel_id: 0,
+            pending_channel_removal: None,
+            ui_time: 0.0,
+            clip_preview: None,
+            any_gui_destroyed_at: None,
             midi_library: Vec::new(),
             next_midi_clip_id: 0,
             next_midi_instance_id: 0,
@@ -1095,6 +1182,11 @@ impl MinimalDawApp {
     /// (see `create_midi_clip`) gets discarded instead of lingering as a
     /// stray, empty, never-used clip in the library.
     fn close_piano_roll(&mut self, midi_id: u64) {
+        // A closed window can't keep auditioning through it — see
+        // `ClipPreview`.
+        if self.clip_preview.as_ref().is_some_and(|p| p.clip_id == midi_id) {
+            self.stop_clip_preview();
+        }
         let discard = if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.show_piano_roll = false;
             clip.discard_if_closed_empty && clip.notes.is_empty()
@@ -1112,6 +1204,154 @@ impl MinimalDawApp {
         }
     }
 
+    /// Which channel's instrument a piano roll's Space/Ctrl+Space preview
+    /// and note-entry "ring" resolve to — the clip's own explicit
+    /// dropdown override (`MidiClip::preview_channel_id`) if it's still
+    /// valid (that channel still exists and still actually places this
+    /// clip), else whichever channel places it first, scanning top to
+    /// bottom. `None` only when the clip isn't placed anywhere yet.
+    fn resolved_preview_channel_id(&self, clip_id: u64) -> Option<u64> {
+        let explicit = self.midi_library.iter().find(|c| c.id == clip_id).and_then(|c| c.preview_channel_id);
+        if let Some(id) = explicit {
+            if self.channels.iter().any(|c| c.id == id && c.midi_instances.iter().any(|i| i.midi_id == clip_id)) {
+                return Some(id);
+            }
+        }
+        self.channels.iter().find(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id)).map(|c| c.id)
+    }
+
+    /// Starts (or restarts, if already previewing a different clip)
+    /// `ClipPreview` for `clip_id` — a no-op if it isn't placed on any
+    /// channel yet (nothing to audition through). See `ClipPreview`.
+    fn start_clip_preview(&mut self, clip_id: u64) {
+        self.stop_clip_preview();
+        let Some(channel_id) = self.resolved_preview_channel_id(clip_id) else { return };
+        self.clip_preview = Some(ClipPreview { clip_id, channel_id, loop_start_time: self.ui_time, cursor_beat: -0.001, sounding: Vec::new() });
+    }
+
+    /// Releases every currently-sounding preview note and clears
+    /// `clip_preview`, if any is active. Safe to call unconditionally.
+    fn stop_clip_preview(&mut self) {
+        if let Some(preview) = self.clip_preview.take() {
+            if let Some(channel) = self.channels.iter().find(|c| c.id == preview.channel_id) {
+                for &(pitch, _) in &preview.sounding {
+                    channel.track.note_off(pitch);
+                }
+            }
+        }
+    }
+
+    /// Space, while a piano roll window has focus: start previewing this
+    /// clip alone if nothing (or a different clip) is currently
+    /// previewing, otherwise stop.
+    fn toggle_clip_preview(&mut self, clip_id: u64) {
+        if self.clip_preview.as_ref().is_some_and(|p| p.clip_id == clip_id) {
+            self.stop_clip_preview();
+        } else {
+            self.start_clip_preview(clip_id);
+        }
+    }
+
+    /// Ctrl+Space, while a piano roll window has focus: jump the *song*
+    /// transport to this clip's first placement on its resolved
+    /// instrument-channel and make sure it's playing — same "instrument"
+    /// resolution as the dropdown/plain-Space preview, just seeking the
+    /// real transport instead of auditioning standalone. Falls back to
+    /// the plain-Space behavior (`start_clip_preview`) when that specific
+    /// combination isn't placed anywhere, per the user's own spec.
+    fn ctrl_space_seek_to_clip(&mut self, clip_id: u64) {
+        self.stop_clip_preview();
+        let target = self.resolved_preview_channel_id(clip_id).and_then(|channel_id| {
+            self.channels
+                .iter()
+                .find(|c| c.id == channel_id)
+                .and_then(|c| c.midi_instances.iter().filter(|inst| inst.midi_id == clip_id).min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)))
+                .map(|inst| inst.start_beat)
+        });
+        match target {
+            Some(start_beat) => {
+                if let Some(audio) = &self.audio {
+                    audio.seek(start_beat);
+                    self.playhead_beats = start_beat;
+                    if !self.playing {
+                        audio.set_playing(true);
+                        self.playing = true;
+                    }
+                }
+            }
+            None => self.start_clip_preview(clip_id),
+        }
+    }
+
+    /// Steps `clip_preview` (if any) by however much wall-clock time has
+    /// passed since last frame, firing `note_on`/`note_off` on the
+    /// resolved channel's track for whatever the clip's own notes cross
+    /// this frame, looping at the clip's length. Entirely independent of
+    /// the song transport (`audio::AudioEngine`) — it never touches the
+    /// real playhead or `set_midi_notes`, so it can never conflict with
+    /// normal playback of the very same channel; `toggle_playback` and
+    /// `ctrl_space_seek_to_clip` both stop this first specifically so the
+    /// two mechanisms never run at once on the same notes.
+    fn step_clip_preview(&mut self, ctx: &egui::Context) {
+        let Some(mut preview) = self.clip_preview.take() else { return };
+        let (Some(clip), Some(channel)) = (self.midi_library.iter().find(|c| c.id == preview.clip_id), self.channels.iter().find(|c| c.id == preview.channel_id)) else {
+            self.clip_preview = None;
+            return;
+        };
+        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        // Only actually loop if the clip has an explicit loop point set
+        // (the same marker used to repeat a motif when this clip's block
+        // is stretched on a channel's lane) — otherwise this is a single
+        // play-through: reaching the end just stops, it doesn't repeat.
+        let looping = clip.loop_point > 0.0;
+        let loop_len = if looping { clip.loop_point.max(0.05) } else { clip.length_beats(beats_per_bar).max(0.25) };
+        let bps = self.tempo_bpm.max(1.0) / 60.0;
+        let elapsed = (self.ui_time - preview.loop_start_time) as f32 * bps;
+        let cur_beat = elapsed.rem_euclid(loop_len);
+        let wrapped = cur_beat < preview.cursor_beat;
+
+        if wrapped && !looping {
+            // Reached the end with no loop point to repeat — stop
+            // cleanly rather than wrapping back to the start.
+            for &(pitch, _) in &preview.sounding {
+                channel.track.note_off(pitch);
+            }
+            self.clip_preview = None;
+            return;
+        }
+
+        if wrapped {
+            for n in &clip.notes {
+                if n.start_beat > preview.cursor_beat && n.start_beat <= loop_len {
+                    channel.track.note_on(n.note, n.velocity);
+                    preview.sounding.push((n.note, n.start_beat + n.length_beats));
+                }
+            }
+            for &(pitch, _) in &preview.sounding {
+                channel.track.note_off(pitch);
+            }
+            preview.sounding.clear();
+        } else {
+            preview.sounding.retain(|&(pitch, off_beat)| {
+                let done = off_beat <= cur_beat;
+                if done {
+                    channel.track.note_off(pitch);
+                }
+                !done
+            });
+        }
+        for n in &clip.notes {
+            let onset = if wrapped { n.start_beat <= cur_beat } else { n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat };
+            if onset {
+                channel.track.note_on(n.note, n.velocity);
+                preview.sounding.push((n.note, n.start_beat + n.length_beats));
+            }
+        }
+        preview.cursor_beat = cur_beat;
+        self.clip_preview = Some(preview);
+        ctx.request_repaint();
+    }
+
     /// Renames a library clip, auto-suffixing on a collision (see
     /// `make_unique_name`). Returns `Err` (leaving the name unchanged) if
     /// even the auto-suffixed variants are all taken — the caller should
@@ -1125,6 +1365,10 @@ impl MinimalDawApp {
         self.push_app_undo();
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.name = unique;
+            // An explicit rename (whichever gesture triggered it) counts
+            // as the clip having been named — the first-close naming
+            // prompt (`draw_piano_roll_windows`) never needs to ask again.
+            clip.named_once = true;
         }
         Ok(())
     }
@@ -1244,6 +1488,35 @@ impl MinimalDawApp {
         }
     }
 
+    /// Removes one *placement* of a library clip from a channel's lane —
+    /// the clip itself (and any other placement of it, on this channel or
+    /// any other) is completely untouched. The right-click counterpart to
+    /// `create_midi_instance`: adding one is a single click, so removing
+    /// one should be too.
+    fn remove_midi_instance(&mut self, channel_idx: usize, instance_id: u64) {
+        self.push_app_undo();
+        if let Some(channel) = self.channels.get_mut(channel_idx) {
+            channel.midi_instances.retain(|inst| inst.id != instance_id);
+        }
+    }
+
+    /// Finishes a Ctrl+drag duplicate started in `channels.rs`'s row
+    /// loop: `dup` is a full clone of the original instance (same clip,
+    /// position, trim, length) with `new_id` already predicted — via a
+    /// plain read of `next_midi_instance_id` — *before* the loop that
+    /// borrows `self.channels` even started, so `self.dragging` could
+    /// reference it from the very first frame of the drag. This just
+    /// makes that id real: bumps the counter past it and actually inserts
+    /// the clone.
+    fn finish_duplicate_midi_instance(&mut self, channel_idx: usize, new_id: u64, mut dup: MidiClipInstance) {
+        self.push_app_undo();
+        dup.id = new_id;
+        self.next_midi_instance_id = self.next_midi_instance_id.max(new_id + 1);
+        if let Some(channel) = self.channels.get_mut(channel_idx) {
+            channel.midi_instances.push(dup);
+        }
+    }
+
     /// Drops a WAV file onto a channel: feeds it into whatever's
     /// currently loaded there via `clap.state` if it accepts one (the
     /// bundled Sampler does) — or, if the channel is empty, loads a fresh
@@ -1338,6 +1611,23 @@ impl MinimalDawApp {
                     sample_path: Mutex::new(sample_path.clone()),
                 });
                 if let Some(channel) = self.channels.get_mut(idx) {
+                    // Whatever instrument used to live here (if any) is
+                    // about to be dropped by `set_instrument` below — its
+                    // own `Drop` tears its GUI down for real (`gui_
+                    // destroy`, if it had one open) — but that leaves
+                    // `embedded_gui` (our own companion window, wrapping
+                    // *that* now-destroyed GUI) dangling: nothing above
+                    // ever clears it when the instrument being replaced
+                    // is the reason it's going away, only when the
+                    // editor itself is closed first. Left stale, the new
+                    // instrument's own first-ever embed would wrongly
+                    // skip straight to reusing it instead of creating
+                    // its own from scratch.
+                    if channel.embedded_gui.is_some() {
+                        self.any_gui_destroyed_at = Some(self.ui_time);
+                    }
+                    channel.embedded_gui = None;
+                    channel.gui_hidden_since = None;
                     channel.track.set_instrument(Some(instrument));
                     channel.slot = InstrumentSlot::Clap(handle);
                     // Loading a real instrument here means this channel
@@ -1585,6 +1875,7 @@ impl MinimalDawApp {
             let current = self.snapshot_channels();
             self.app_redo_stack.push(current);
             self.restore_snapshot(snapshot);
+            self.pending_channel_removal = None;
             self.status_message = Some("Undo".to_string());
         }
     }
@@ -1594,17 +1885,48 @@ impl MinimalDawApp {
             let current = self.snapshot_channels();
             self.app_undo_stack.push(current);
             self.restore_snapshot(snapshot);
+            self.pending_channel_removal = None;
             self.status_message = Some("Redo".to_string());
         }
     }
 
     /// Removes a channel entirely — both its instrument and its audio
     /// track — used by the right-click "Remove Instrument and Track" menu.
+    ///
+    /// If that channel's own instrument editor window is currently open,
+    /// the removal is deferred by one frame (see `pending_channel_removal`,
+    /// processed at the top of `update`): this frame just closes the
+    /// editor (`Channel::close_editor`), which lets its OS viewport tear
+    /// down on its own, uneventful "no longer requested" pass while the
+    /// `Channel` — and the live `channel.name` its window title is
+    /// rebuilt from every frame in `draw_instrument_windows` — is still
+    /// intact. Only once that's resolved does the channel struct itself,
+    /// and the viewport id tied to it, actually disappear. Removing both
+    /// in the same tick was observed to trigger a `BadWindow` panic deep
+    /// in `winit`'s X11 backend (a viewport command queued against that
+    /// window replayed after it was already destroyed) — see
+    /// `ClaudeMakesMusic.md`, "Session 2" for the original repro.
     fn remove_channel(&mut self, idx: usize) {
         if idx >= self.channels.len() {
             return;
         }
         self.push_app_undo();
+        if self.channels[idx].show_editor {
+            self.channels[idx].close_editor();
+            self.any_gui_destroyed_at = Some(self.ui_time);
+            self.pending_channel_removal = Some(self.channels[idx].id);
+            self.status_message = Some("Removing instrument…".to_string());
+            return;
+        }
+        self.finish_remove_channel(idx);
+    }
+
+    /// The actual channel/track teardown — see `remove_channel` for why
+    /// this can run either immediately or one frame later.
+    fn finish_remove_channel(&mut self, idx: usize) {
+        if idx >= self.channels.len() {
+            return;
+        }
         let channel = self.channels.remove(idx);
         if let Some(audio) = &self.audio {
             audio.remove_track(&channel.track);
@@ -1627,6 +1949,99 @@ impl MinimalDawApp {
             Some(sel) if sel > idx => self.selected_channel = Some(sel - 1),
             _ => {}
         }
+    }
+
+    /// Winds down every loaded instrument in three distinct, paced
+    /// phases — stop making sound, stop running, terminate — rather than
+    /// letting every plugin instance tear itself down back-to-back in
+    /// the very same instant, which is what ordinary `Drop` (dropping
+    /// `self.channels` all at once, as part of the app itself going
+    /// away) would otherwise do. Called from `on_exit`, before that
+    /// happens.
+    ///
+    /// Prompted by a hard system freeze (GPU driver wedged, needed a
+    /// reboot) traced to a segfault inside a "Render Thread" — almost
+    /// certainly Vital's own internal GUI-rendering thread, not
+    /// anything in this crate — at the moment ten-ish open Vital
+    /// instances were all closed by exiting the app at once. Auditing
+    /// the actual shutdown *ordering* (`ClapInstrument`'s `Drop`, the
+    /// `channels`/`audio` field-drop order, `cpal::Stream::drop`'s own
+    /// join-before-return behavior) didn't turn up an actual thread-
+    /// safety bug — every `[main-thread]`-only CLAP call already lands
+    /// on the main thread, and the audio callback thread is always
+    /// fully joined before any instance's real teardown runs. What
+    /// ordinary `Drop` *doesn't* do is pace multiple instances' teardown
+    /// apart from each other at all — if a plugin's own GUI/audio
+    /// teardown isn't quite as synchronous as CLAP's spec asks for (very
+    /// plausible for a JUCE-based synth with its own internal render
+    /// thread and likely-shared static state across instances of the
+    /// same loaded library), tearing down ten of them in the same
+    /// instant is exactly the kind of thing that would stress that. This
+    /// is a cheap, safe hedge against that specific possibility — not a
+    /// confirmed fix, since Vital is closed-source and the crash itself
+    /// couldn't be pinned to an exact line.
+    fn graceful_shutdown_plugins(&mut self) {
+        // Phase 1 — stop making sound: release every voice on every
+        // channel at once. Near-instant and low-risk regardless of
+        // ordering (no GUI/thread/library teardown involved), so there's
+        // no need to pace this part.
+        for channel in &self.channels {
+            channel.track.reset_instrument();
+        }
+        // Phases 2 and 3 — stop running, then terminate: one instance at
+        // a time, with a short pause between each. `close_editor` first
+        // (own companion window + CLAP's own `gui.destroy()` — see its
+        // doc comment for why skipping it leaves a native GUI window
+        // running with nothing left to close it) so "stop running" (GUI
+        // teardown) is a clearly separate step from "terminate" (pulling
+        // the track out of the live audio graph and dropping it, which
+        // is what actually triggers `ClapInstrument`'s own
+        // stop_processing/deactivate/destroy/dlclose sequence, right
+        // then, on this — the main — thread).
+        while let Some(mut channel) = self.channels.pop() {
+            channel.close_editor();
+            if let Some(audio) = &self.audio {
+                audio.remove_track(&channel.track);
+            }
+            drop(channel);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Checked once a frame from `update`: actually destroys any
+    /// channel's instrument GUI that's been merely *hidden* (via
+    /// `Channel::hide_editor`, not destroyed) for at least
+    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` — reclaiming its resources once
+    /// it's been long enough that the user probably isn't coming right
+    /// back to it, without paying the destroy-then-recreate crash risk
+    /// `hide_editor` exists to avoid on every single close.
+    ///
+    /// Set to 2 seconds for now, deliberately low so this path (and the
+    /// recreate-cooldown guard in `ui/effects_ui.rs` that protects it)
+    /// gets exercised and can be watched for trouble during testing —
+    /// the real value this is meant to ship at is 4 minutes
+    /// (`4.0 * 60.0`).
+    ///
+    /// Destroys at most *one* channel's editor per call — with several
+    /// instruments closed around the same time (opening/closing a
+    /// handful of Vital instances in a row, say), their hidden-since
+    /// timers can easily all cross the threshold within the same frame;
+    /// destroying every one of them right then, back to back with no
+    /// gap at all, is exactly the "closing several plugins in one go"
+    /// pattern `graceful_shutdown_plugins` (used at actual app exit)
+    /// already paces deliberately for the same reason. This path can't
+    /// use a blocking sleep the way that one does — it runs on every
+    /// ordinary frame, not just on the way out — so it self-paces
+    /// instead: doing one and letting the rest wait for a later frame
+    /// costs at most a handful of milliseconds per instrument, which is
+    /// imperceptible next to a multi-second hidden timer anyway.
+    fn destroy_long_hidden_editors(&mut self, now: f64) {
+        const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 2.0;
+        let Some(channel) = self.channels.iter_mut().find(|c| c.gui_hidden_since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)) else {
+            return;
+        };
+        channel.close_editor();
+        self.any_gui_destroyed_at = Some(now);
     }
 
     /// Moves the channel at `from` to sit at `to` (dragged via the
@@ -1777,6 +2192,11 @@ impl MinimalDawApp {
                 Ok((notes, _tempo)) => {
                     let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
+                    // Loaded from a saved project — already has a real,
+                    // presumably user-chosen name; never prompt for one
+                    // just because this is the first time *this session*
+                    // closes its piano roll.
+                    clip.named_once = true;
                     clip.notes = notes
                         .into_iter()
                         .enumerate()
@@ -1952,6 +2372,9 @@ impl MinimalDawApp {
     /// Space-bar shortcut (each is a separate OS window, so each gets its
     /// own key events — see `draw_instrument_windows` and friends).
     fn toggle_playback(&mut self) {
+        // The real transport and a standalone clip preview must never
+        // run at once on the same channel — see `step_clip_preview`.
+        self.stop_clip_preview();
         if let Some(audio) = &self.audio {
             if self.playing {
                 // Stop hard-resets every instrument (release tails
@@ -2506,6 +2929,20 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
 
 impl eframe::App for MinimalDawApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Finish a channel removal that was deferred last frame because
+        // its instrument editor was still open — see `remove_channel`.
+        // By now that editor's viewport went a full frame without being
+        // requested (closing normally), so it's safe to drop the channel
+        // itself.
+        if let Some(id) = self.pending_channel_removal.take() {
+            if let Some(idx) = self.channels.iter().position(|c| c.id == id) {
+                self.finish_remove_channel(idx);
+            }
+        }
+        self.ui_time = ctx.input(|i| i.time);
+        self.step_clip_preview(ctx);
+        self.midi.poll_hotplug(self.ui_time);
+        self.destroy_long_hidden_editors(self.ui_time);
         if let Some(audio) = &self.audio {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
@@ -2544,8 +2981,9 @@ impl eframe::App for MinimalDawApp {
         // frame).
         let main_focused_now = ctx.input(|i| i.focused);
         if main_focused_now && !self.main_window_was_focused {
+            let now = self.ui_time;
             for channel in &mut self.channels {
-                channel.hide_editor();
+                channel.hide_editor(now);
             }
             let open_ids: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| c.id).collect();
             for id in open_ids {
@@ -2657,6 +3095,13 @@ impl eframe::App for MinimalDawApp {
             channel.track.set_route_targets(route_targets);
             channel.track.set_midi_notes(channel.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
         }
+
+        // A channel removal was deferred to next frame this frame (see
+        // `remove_channel`) — force that next frame to run promptly
+        // rather than waiting on the next input event.
+        if self.pending_channel_removal.is_some() {
+            ctx.request_repaint();
+        }
     }
 
     /// Called once on shutdown, before the app itself (and every loaded
@@ -2671,6 +3116,7 @@ impl eframe::App for MinimalDawApp {
         if let Some(audio) = &self.audio {
             audio.stop();
         }
+        self.graceful_shutdown_plugins();
     }
 }
 
@@ -2805,6 +3251,19 @@ fn first_instance_of(channels: &[Channel], clip_id: u64) -> Option<&MidiClipInst
     None
 }
 
+/// Every channel (by id, display order, deduped) that currently places
+/// `clip_id` somewhere on its lane — feeds the piano roll's own
+/// instrument-picker dropdown (`draw_piano_roll_windows`).
+pub(crate) fn channels_placing(channels: &[Channel], clip_id: u64) -> Vec<(u64, String)> {
+    let mut seen = std::collections::HashSet::new();
+    channels
+        .iter()
+        .filter(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id))
+        .filter(|c| seen.insert(c.id))
+        .map(|c| (c.id, c.name.clone()))
+        .collect()
+}
+
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
@@ -2884,6 +3343,133 @@ mod app_instrument_flow_tests {
 
         let idx2 = app.add_channel(InstrumentKind::AdditiveSynth);
         assert!(matches!(app.channels[idx2].slot, InstrumentSlot::Clap(_)), "expected the Additive Synth to load into a Clap slot too");
+    }
+}
+
+#[cfg(test)]
+mod midi_instance_placement_tests {
+    use super::*;
+
+    #[test]
+    fn removing_one_instance_leaves_the_library_clip_and_other_placements_alone() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+        app.create_midi_instance(idx, midi_id, 0.0);
+        app.create_midi_instance(idx, midi_id, 4.0);
+        assert_eq!(app.channels[idx].midi_instances.len(), 2);
+
+        let doomed_id = app.channels[idx].midi_instances[0].id;
+        let survivor_id = app.channels[idx].midi_instances[1].id;
+        app.remove_midi_instance(idx, doomed_id);
+
+        assert_eq!(app.channels[idx].midi_instances.len(), 1, "expected only the targeted placement to be removed");
+        assert_eq!(app.channels[idx].midi_instances[0].id, survivor_id);
+        assert!(app.midi_library.iter().any(|c| c.id == midi_id), "the library clip itself must survive removing one of its placements");
+    }
+
+    #[test]
+    fn removing_an_instance_on_one_channel_does_not_touch_another_channels_placement() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx_a = app.add_channel(InstrumentKind::Sampler);
+        let idx_b = app.add_channel(InstrumentKind::AdditiveSynth);
+        let midi_id = app.create_midi_clip(Some(idx_a));
+        app.create_midi_instance(idx_a, midi_id, 0.0);
+        app.create_midi_instance(idx_b, midi_id, 0.0);
+
+        let id_on_a = app.channels[idx_a].midi_instances[0].id;
+        app.remove_midi_instance(idx_a, id_on_a);
+
+        assert!(app.channels[idx_a].midi_instances.is_empty());
+        assert_eq!(app.channels[idx_b].midi_instances.len(), 1, "the other channel's own placement of the same clip must be untouched");
+    }
+
+    #[test]
+    fn duplicating_an_instance_copies_its_position_and_trim_without_removing_the_original() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+        app.create_midi_instance(idx, midi_id, 2.0);
+        let original = app.channels[idx].midi_instances[0].clone();
+
+        let mut dup = original.clone();
+        dup.trim_start = 0.5; // as if the user had trimmed it before Ctrl+dragging a copy
+        let new_id = app.next_midi_instance_id;
+        app.finish_duplicate_midi_instance(idx, new_id, dup);
+
+        assert_eq!(app.channels[idx].midi_instances.len(), 2, "expected the original to stay in place alongside the new copy");
+        assert!(app.channels[idx].midi_instances.iter().any(|i| i.id == original.id), "the original instance must be untouched");
+        let copy = app.channels[idx].midi_instances.iter().find(|i| i.id == new_id).expect("expected the duplicate at the predicted id");
+        assert_eq!(copy.midi_id, original.midi_id);
+        assert_eq!(copy.start_beat, original.start_beat);
+        assert_eq!(copy.trim_start, 0.5);
+        assert!(app.next_midi_instance_id > new_id, "the id counter must have moved past the predicted id");
+    }
+}
+
+#[cfg(test)]
+mod instrument_editor_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn destroy_long_hidden_editors_waits_out_the_cooldown() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        app.channels[idx].gui_hidden_since = Some(100.0);
+
+        app.destroy_long_hidden_editors(101.0); // 1s elapsed — below the 2s threshold
+        assert!(app.channels[idx].gui_hidden_since.is_some(), "shouldn't be destroyed yet");
+        assert!(app.any_gui_destroyed_at.is_none());
+
+        app.destroy_long_hidden_editors(103.0); // 3s elapsed — past it
+        assert!(app.channels[idx].gui_hidden_since.is_none(), "close_editor clears this");
+        assert_eq!(app.any_gui_destroyed_at, Some(103.0), "so the recreate-cooldown guard has something to check");
+    }
+
+    #[test]
+    fn destroy_long_hidden_editors_only_destroys_one_per_call() {
+        // Several instruments crossing the hidden-timer threshold in the
+        // very same frame (closing a handful of editors around the same
+        // time) must not all get torn down back to back in one go — see
+        // the method's own doc for why.
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx_a = app.add_channel(InstrumentKind::Sampler);
+        let idx_b = app.add_channel(InstrumentKind::AdditiveSynth);
+        app.channels[idx_a].gui_hidden_since = Some(100.0);
+        app.channels[idx_b].gui_hidden_since = Some(100.0);
+
+        app.destroy_long_hidden_editors(103.0);
+        let still_pending = [app.channels[idx_a].gui_hidden_since.is_some(), app.channels[idx_b].gui_hidden_since.is_some()];
+        assert_eq!(still_pending.iter().filter(|&&pending| pending).count(), 1, "expected exactly one of the two still waiting its turn, not zero or both handled at once");
+    }
+
+    #[test]
+    fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        assert!(app.channels[idx].gui_hidden_since.is_none());
+
+        app.destroy_long_hidden_editors(1000.0);
+        assert!(app.any_gui_destroyed_at.is_none(), "nothing was ever hidden, so nothing should get destroyed");
+    }
+
+    #[test]
+    fn hide_editor_is_a_no_op_when_there_was_never_a_native_gui_to_hide() {
+        // The bundled Sampler has no `clap.gui` extension at all — hiding
+        // its (nonexistent) editor must not panic or otherwise misbehave,
+        // and shouldn't start the destroy timer either (there being
+        // nothing there to destroy).
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_channel(InstrumentKind::Sampler);
+        app.channels[idx].hide_editor(42.0);
+        assert!(app.channels[idx].gui_hidden_since.is_none());
     }
 }
 

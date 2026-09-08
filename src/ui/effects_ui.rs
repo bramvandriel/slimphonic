@@ -521,6 +521,22 @@ fn draw_effect_chain_ui(
     result
 }
 
+/// Fills `rect` with a plain top-to-bottom gradient between two colors —
+/// `egui::Painter::rect_filled` only ever does a flat fill, so this is a
+/// tiny 4-vertex/2-triangle mesh instead (the same general technique as
+/// the mixer's own tapered routing cables, just far simpler: no curve,
+/// no taper, only the vertex colors vary).
+fn vertical_gradient_rect(painter: &egui::Painter, rect: egui::Rect, top: egui::Color32, bottom: egui::Color32) {
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 impl MinimalDawApp {
     /// The Filters & Effects pane: the selected channel's (or Master's)
     /// effect chain, plus a read-only summary of who currently feeds it
@@ -559,25 +575,51 @@ impl MinimalDawApp {
         // color) — Master gets no tint at all (a deliberate exception:
         // it has no name-derived color of its own, and a fixed stand-in
         // accent here read as an arbitrary color choice rather than a
-        // meaningful highlight).
+        // meaningful highlight). Painted behind just the header row
+        // below (not the whole panel) — the effect-slots area underneath
+        // stays the standard panel background regardless of which
+        // channel/Master is selected.
         let panel_bg =
             if self.master_selected { None } else { self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, channel_color(c), 0.15)) };
-        let frame = match panel_bg {
-            Some(bg) => egui::Frame::side_top_panel(&ctx.style()).fill(bg),
-            None => egui::Frame::side_top_panel(&ctx.style()),
-        };
 
-        // Tall enough for the one-line header above, plus one row of
-        // fixed-size effect slots (`EFFECT_SLOT_HEIGHT`) below — every
-        // slot is the same size regardless of what it's showing, so this
-        // never has to grow or shrink as effects are added/removed.
-        const PANEL_HEIGHT: f32 = 4.0 + 18.0 + 10.0 + EFFECT_SLOT_HEIGHT + 6.0;
+        // The one-line header's own allotted height (top space + text
+        // line + space before the effect slots) — kept as its own
+        // constant so the header-tint rect below and `PANEL_HEIGHT` stay
+        // in exact agreement rather than repeating the same three
+        // numbers twice.
+        const HEADER_HEIGHT: f32 = 4.0 + 18.0 + 10.0;
+        // Tall enough for the header above, plus one row of fixed-size
+        // effect slots (`EFFECT_SLOT_HEIGHT`) below — every slot is the
+        // same size regardless of what it's showing, so this never has
+        // to grow or shrink as effects are added/removed.
+        const PANEL_HEIGHT: f32 = HEADER_HEIGHT + EFFECT_SLOT_HEIGHT + 6.0;
+
+        let panel_frame = egui::Frame::side_top_panel(&ctx.style());
+        // The frame's own inner margin insets `ui.max_rect()`/
+        // `available_width()` on every side — reversing it out here is
+        // what lets the tint below actually reach the pane's true outer
+        // edges (left/right) instead of stopping short by that margin.
+        let panel_margin = panel_frame.inner_margin;
 
         egui::TopBottomPanel::bottom("bottom_panel")
-            .frame(frame)
+            .frame(panel_frame)
             .resizable(false)
             .exact_height(PANEL_HEIGHT)
             .show(ctx, |ui| {
+                if let Some(bg) = panel_bg {
+                    // Top-to-bottom gradient (the channel's own tint
+                    // fading to the pane's standard background) rather
+                    // than a flat fill cut off at a fixed height — it
+                    // never needs to line up with the separator below
+                    // `Filters & Effects`, since by the bottom of this
+                    // rect it's already indistinguishable from the plain
+                    // background either way.
+                    let header_rect = egui::Rect::from_min_size(
+                        ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
+                        egui::vec2(ui.available_width() + panel_margin.left + panel_margin.right, HEADER_HEIGHT + panel_margin.top),
+                    );
+                    vertical_gradient_rect(ui.painter(), header_rect, bg, ctx.style().visuals.panel_fill);
+                }
                 ui.add_space(4.0);
                 if self.master_selected {
                     let inputs: Vec<String> = self
@@ -702,8 +744,30 @@ impl MinimalDawApp {
     /// from changing the UI's shape later.
     pub(crate) fn draw_instrument_windows(&mut self, ctx: &egui::Context) {
         let mut space_toggled = false;
+        // Read once, outside the loop — every channel's own recreate-
+        // cooldown guard checks the *same* global timestamp; see its own
+        // doc comment on `any_gui_destroyed_at` for why this is
+        // deliberately not per-channel.
+        let any_gui_destroyed_at = self.any_gui_destroyed_at;
         for channel in self.channels.iter_mut() {
-            if !channel.show_editor {
+            // Keep the wrapper's own OS window alive — just invisible —
+            // for as long as its plugin's native GUI is too, rather than
+            // fully tearing it down and recreating it on every hide/show
+            // cycle: *not* calling `show_viewport_immediate` for a given
+            // id is what closes a viewport for good (see
+            // `MinimalDawApp::remove_channel`'s own doc comment on
+            // that — it hit basically this same class of bug, just via
+            // channel removal instead of a hide/show cycle), so
+            // doing that on every `hide_editor` would still destroy the
+            // wrapper each time even though `embedded_gui` itself now
+            // survives one. That mismatch — the companion window still
+            // alive, trying to reparent itself against a wrapper that's
+            // mid-teardown/recreate — was observed producing a
+            // `BadWindow` panic in winit's own `XResizeWindow`. The
+            // wrapper only actually gets to close once `embedded_gui` is
+            // `None` too (a real `close_editor`, not just `hide_editor`).
+            let editor_visible_now = channel.show_editor;
+            if !editor_visible_now && channel.embedded_gui.is_none() {
                 continue;
             }
             let slot_label = match &channel.slot {
@@ -719,11 +783,33 @@ impl MinimalDawApp {
             let effective_tab = channel.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
             let viewport_id = instrument_viewport_id(channel.id);
-            let default_size = if gui_supported {
-                // A reasonable starting guess for a real synth GUI —
-                // corrected to the plugin's own exact preferred size in a
-                // one-time `InnerSize` command right after it's actually
-                // created, below (its true size isn't known until then).
+            // `gui_create` doesn't need a window to call into — CLAP's
+            // `create()` only takes the API name and a floating/embedded
+            // flag, no window handle (that comes later, via `set_parent`
+            // — see `gui_embed`) — so it's safe to call here, before the
+            // viewport (and hence the window whose size we're deciding)
+            // even exists yet, purely to learn the plugin's own preferred
+            // size ahead of time. It's already established elsewhere as
+            // cheap/idempotent to call repeatedly (a no-op past the very
+            // first time, on this or any later reopen — `hide_editor`
+            // never invalidates it), so calling it a little earlier here
+            // costs nothing. Knowing the real size up front means the
+            // viewport can open *already* correctly sized instead of
+            // opening at a rough guess and snapping to the real size a
+            // frame or two later — that snap was the actual source of
+            // the little "resize hop" that made the wrapper visibly lag
+            // behind Vital's own (instantly-sized, since its companion
+            // window is never WM-animated at all) content appearing.
+            let native_size_hint = if gui_supported { channel.track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
+            let default_size = if let Some(native_size) = native_size_hint {
+                let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
+                [v.x, v.y]
+            } else if gui_supported {
+                // The plugin declined to report a size up front (or
+                // `gui_create` itself failed) — fall back to the same
+                // reasonable guess as before; the per-frame `gui_set_
+                // size`/sync logic in the viewport below still corrects
+                // it once it can, same as it always has.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
             } else {
                 // Wide enough for the Additive Synth's three oscillator
@@ -733,16 +819,31 @@ impl MinimalDawApp {
                 // the wrapper bar reserved above it.
                 [460.0, 400.0 + WRAPPER_BAR_HEIGHT]
             };
-            let builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", channel.name, slot_label)).with_inner_size(default_size);
+            let builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", channel.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now);
 
             let slot = &channel.slot;
             let track = &channel.track;
             let test_note_held = &mut channel.test_note_held;
             let wrapper_tab = &mut channel.wrapper_tab;
             let embedded_gui = &mut channel.embedded_gui;
+            let gui_hidden_since = &mut channel.gui_hidden_since;
             let mut close_requested = false;
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                // `with_visible` above only sets the *initial* state —
+                // keep it in sync on every later frame too (a plain
+                // `Visible` toggle, not a rebuild, so nothing here races
+                // the companion window the way tearing the whole
+                // viewport down would).
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
+                if !editor_visible_now {
+                    // Hidden but kept alive (see the loop's own comment
+                    // above) — nothing else to do this frame. In
+                    // particular: no `gui_show`/`sync_rect`/repaint-
+                    // request churn for a plugin GUI that's deliberately
+                    // not being shown right now either.
+                    return;
+                }
                 // A wrapper around the instrument's own content — its
                 // top bar reserved for plugin settings/management (a
                 // sidechain-source picker, etc. — placeholder for now)
@@ -773,7 +874,30 @@ impl MinimalDawApp {
                             let content_rect = ui.available_rect_before_wrap();
                             ui.allocate_rect(content_rect, egui::Sense::hover());
 
-                            if embedded_gui.is_none() {
+                            // A plain reopen (`hide_editor` was used to
+                            // close it) never hits this branch at all —
+                            // `embedded_gui` stays `Some` the whole time,
+                            // so this only runs for a genuinely fresh
+                            // embed. The one case it still has to guard
+                            // against: reopening in the narrow window
+                            // right as `destroy_long_hidden_editors`'s
+                            // timer *just* destroyed it — recreating
+                            // immediately would repeat the exact
+                            // destroy-then-recreate race that used to
+                            // crash Vital's own EGL surface setup, just
+                            // triggered by the timer instead of a manual
+                            // close. A short cooldown after any such
+                            // destroy is enough breathing room for that
+                            // teardown to actually settle first; the
+                            // reserved space above already keeps layout
+                            // stable while this waits it out, and
+                            // `ctx.request_repaint()` below means it
+                            // retries again almost immediately.
+                            const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
+                            let now = ctx.input(|i| i.time);
+                            let cooldown_elapsed = any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
+
+                            if embedded_gui.is_none() && cooldown_elapsed {
                                 let created = track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
                                 if let Some(native_size) = created {
                                     if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
@@ -848,9 +972,23 @@ impl MinimalDawApp {
                             if plugin_closed_its_gui {
                                 track.with_clap_instrument_mut(|inst| inst.gui_destroy());
                                 *embedded_gui = None;
+                                *gui_hidden_since = None;
                             }
 
                             if let Some(win) = embedded_gui.as_mut() {
+                                // We're actively showing it this frame —
+                                // tell the plugin so (idempotent, same
+                                // trust already placed in calling
+                                // `gui_create`/`gui_set_size` every frame
+                                // below regardless of whether anything
+                                // actually changed), and clear any
+                                // hidden-since timestamp so
+                                // `destroy_long_hidden_editors` doesn't
+                                // destroy an editor that's plainly open
+                                // right now.
+                                track.with_clap_instrument_mut(|inst| inst.gui_show());
+                                *gui_hidden_since = None;
+
                                 // Drain a plugin-initiated resize (e.g. a
                                 // size preset picked inside its own GUI)
                                 // *before* computing this frame's target
@@ -948,8 +1086,19 @@ impl MinimalDawApp {
                                 draw_generic_instrument_panel(ui, handle, track, test_note_held);
                             }
                         } else {
-                            if let Some(win) = embedded_gui.as_mut() {
-                                win.hide();
+                            // Switched away from the Native tab (or this
+                            // plugin never had one) while it was
+                            // embedded — same "not showing it right now,
+                            // might well come back" situation as closing
+                            // the whole editor, so it gets the same
+                            // treatment: hide, don't destroy, and start
+                            // the same reclaim-it-eventually clock.
+                            if embedded_gui.is_some() {
+                                if let Some(win) = embedded_gui.as_mut() {
+                                    win.hide();
+                                }
+                                track.with_clap_instrument_mut(|inst| inst.gui_hide());
+                                *gui_hidden_since = Some(ctx.input(|i| i.time));
                             }
                             draw_generic_instrument_panel(ui, handle, track, test_note_held);
                         }
@@ -969,7 +1118,10 @@ impl MinimalDawApp {
             });
 
             if close_requested {
-                channel.close_editor();
+                // The window's own [X] button — a plain "not right now",
+                // same as any other close-this-editor gesture; see
+                // `Channel::hide_editor`.
+                channel.hide_editor(self.ui_time);
             }
         }
         if space_toggled {

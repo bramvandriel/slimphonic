@@ -164,18 +164,66 @@ fn point_near_rope(pos: egui::Pos2, from: egui::Pos2, to: egui::Pos2, pluck_offs
     points.windows(2).any(|w| distance_point_to_segment(pos, w[0], w[1]) <= HIT_THRESHOLD)
 }
 
+/// Builds a tapered "ribbon" mesh along a cubic Bezier — thick at `pts[0]`
+/// (`from`, the source end), narrowing to a single pixel right at
+/// `pts[3]` (`to`, the receiving connector) — so the cable itself reads
+/// as a stretched arrowhead pointing at whatever it feeds. `egui`'s own
+/// `Stroke` is always a constant width along a shape, so this walks the
+/// same sampled points `point_near_rope`'s hit-testing already uses
+/// (`sample_cubic_bezier`), offsetting each one left/right of the curve's
+/// local tangent by half of however wide the ribbon should be at that
+/// point, and fills the resulting strip as a plain triangle mesh — the
+/// standard technique for a variable-width stroke, and well within what
+/// `egui::epaint::Mesh` is for (it doesn't require convexity the way
+/// `Shape::convex_polygon` would, which a sagging, tapering ribbon isn't
+/// guaranteed to have).
+fn tapered_ribbon_mesh(pts: [egui::Pos2; 4], color: egui::Color32) -> egui::epaint::Mesh {
+    const SEGMENTS: usize = 24;
+    const START_WIDTH: f32 = 3.0;
+    const END_WIDTH: f32 = 2.0; // a subtle taper, not a sharp point, at the receiving connector
+
+    let samples = sample_cubic_bezier(pts, SEGMENTS);
+    let n = samples.len();
+    let mut mesh = egui::epaint::Mesh::default();
+    for (i, &p) in samples.iter().enumerate() {
+        let t = i as f32 / (n - 1) as f32;
+        // Central difference for the tangent (forward/backward at the
+        // very ends, where there's only one neighbor) — plenty smooth at
+        // this sampling density without needing the curve's analytic
+        // derivative.
+        let tangent = if i == 0 {
+            samples[1] - p
+        } else if i == n - 1 {
+            p - samples[i - 1]
+        } else {
+            samples[i + 1] - samples[i - 1]
+        };
+        let normal = if tangent.length_sq() > 0.0 { egui::vec2(-tangent.y, tangent.x).normalized() } else { egui::vec2(0.0, 1.0) };
+        let half_width = (START_WIDTH + (END_WIDTH - START_WIDTH) * t) * 0.5;
+        mesh.colored_vertex(p + normal * half_width, color);
+        mesh.colored_vertex(p - normal * half_width, color);
+    }
+    for i in 0..n.saturating_sub(1) {
+        let a = (i * 2) as u32;
+        let (b, c, d) = (a + 1, a + 2, a + 3);
+        mesh.add_triangle(a, b, c);
+        mesh.add_triangle(b, d, c);
+    }
+    mesh
+}
+
 /// Draws a "cable" between two routing endpoints on an unclipped
 /// foreground layer (so it can cross the mixer's ScrollArea boundary and
 /// bulge past the panel's own edge), and returns the screen position of
 /// its belly (the point a click-and-drag "pluck" handle should sit at).
-/// Rendered as a true cubic Bezier `Shape` — egui tessellates that into
-/// its own smooth curve — rather than a hand-sampled polyline; an
-/// earlier version added a small per-segment sine wobble for a
-/// "hand-drawn" look, but it read as jittery rather than rope-like, so
-/// the curve is now left clean.
+/// Rendered as a tapered ribbon (`tapered_ribbon_mesh`) along the same
+/// cubic Bezier curve the rope has always sagged along — an earlier
+/// version added a small per-segment sine wobble on top of that curve for
+/// a "hand-drawn" look, but it read as jittery rather than rope-like, so
+/// the curve itself is left clean.
 fn draw_rope(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: egui::Color32, pluck_offset: f32) -> egui::Pos2 {
     let pts = rope_bezier(from, to, pluck_offset);
-    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(pts, false, egui::Color32::TRANSPARENT, egui::Stroke::new(2.5_f32, color)));
+    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(pts, color)));
 
     // A small "plug" nub at each end so the rope reads as plugged into
     // the knob rather than just stopping near it — small enough not to
@@ -708,6 +756,7 @@ fn draw_master_loudness_chart(
 
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(90)));
 
     let db_to_y = |db: f32| -> f32 {
         let t = ((db - MASTER_CHART_DB_FLOOR) / (MASTER_CHART_DB_CEIL - MASTER_CHART_DB_FLOOR)).clamp(0.0, 1.0);

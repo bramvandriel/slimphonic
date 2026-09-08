@@ -7,8 +7,8 @@ use eframe::egui;
 
 use crate::ui::LeftTab;
 use crate::{
-    audio, blend_color, first_instance_of, instance_notes, instrument_viewport_id, knob_ui, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
-    truncate_label, AnyPluginInfo, Channel, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
+    audio, blend_color, channels_placing, first_instance_of, instance_notes, instrument_viewport_id, knob_ui, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
+    theme, truncate_label, AnyPluginInfo, Channel, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
     NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_HEIGHT, RULER_HEIGHT,
 };
 
@@ -99,7 +99,7 @@ pub(crate) fn apply_timeline_pan(ctx: &egui::Context, area: egui::Rect, total_ba
 /// motion cue an animated effect would otherwise give, without actually
 /// animating anything: a handful of thin strokes in the playhead's own
 /// color, each a little more transparent than the last.
-fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f32, color: egui::Color32) {
+pub(crate) fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f32, color: egui::Color32) {
     const FADE_WIDTH: f32 = 14.0;
     const STEPS: i32 = 10;
     for i in 0..STEPS {
@@ -113,7 +113,7 @@ fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f32, color: 
     }
 }
 
-fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_beats: f32, view: TimelineView, playing: bool) {
+pub(crate) fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_beats: f32, view: TimelineView, playing: bool) {
     let x = view.beat_to_x(rect, playhead_beats);
     let color = theme::palette().playhead;
     if playing {
@@ -249,24 +249,38 @@ fn is_valid_channel_name(s: &str) -> bool {
     s.chars().count() >= 2 && s.chars().all(|c| c.is_alphanumeric())
 }
 
-/// The categorized instrument picker: today just one "Basic" category with
-/// the two built-in modules. Shared between the add-channel slot's menu and
-/// a channel's right-click "Change Instrument" submenu so both stay in
-/// sync automatically as modules are added later.
-fn instrument_picker_ui(ui: &mut egui::Ui, mut on_pick: impl FnMut(InstrumentKind)) {
-    ui.set_min_width(140.0);
-    ui.label(egui::RichText::new("Basic").weak());
-    if ui.button("Sampler").clicked() {
-        on_pick(InstrumentKind::Sampler);
-        ui.close_menu();
-    }
-    if ui.button("Additive Synth").clicked() {
-        on_pick(InstrumentKind::AdditiveSynth);
-        ui.close_menu();
-    }
+/// What `instrument_picker_ui` handed back — either quick-add a Bus, or a
+/// specific discovered CLAP instrument plugin (which the two bundled
+/// modules are just ordinary entries of, same as Vital or anything else
+/// found on disk).
+enum PickedInstrument {
+    Bus,
+    Clap { path: std::path::PathBuf, plugin_id: String, name: String },
+}
+
+/// The instrument picker: a Bus quick-add up top, then every discovered
+/// instrument plugin — in *exactly* the same order as the Insts tab's own
+/// "Discovered" list, because both read `available_plugins` directly
+/// rather than keeping their own separate copies of what's addable. That
+/// used to drift (this menu only ever offered the two bundled modules,
+/// missing Vital and anything else on disk, in a fixed order unrelated to
+/// the tab's) — reading the same slice the same way is what keeps them
+/// from drifting apart again. Shared between the add-channel slot's menu
+/// and a channel's right-click "Change Instrument" submenu.
+fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], mut on_pick: impl FnMut(PickedInstrument)) {
+    ui.set_min_width(160.0);
     if ui.button(InstrumentKind::Bus.label()).clicked() {
-        on_pick(InstrumentKind::Bus);
+        on_pick(PickedInstrument::Bus);
         ui.close_menu();
+    }
+    ui.separator();
+    for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
+        if let AnyPluginInfo::Clap(info) = plugin {
+            if ui.button(&info.name).clicked() {
+                on_pick(PickedInstrument::Clap { path: info.path.clone(), plugin_id: info.plugin_id.clone(), name: info.name.clone() });
+                ui.close_menu();
+            }
+        }
     }
 }
 
@@ -451,8 +465,26 @@ impl MinimalDawApp {
         let time_sig_num = self.time_sig_num;
         let channels = &self.channels;
         let ghost_map = self.compute_ghost_clips();
-        let mut space_toggled = false;
+        // Precomputed per open clip (can't call `self.resolved_preview_
+        // channel_id`/borrow `self.channels` from inside the loop below,
+        // once it's holding `self.midi_library.iter_mut()`) — which
+        // channel's instrument its note-entry "ring" and Space/Ctrl+Space
+        // preview resolve to, and every channel that places it at all
+        // (for the dropdown).
+        let resolved_map: std::collections::HashMap<u64, Option<u64>> =
+            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, self.resolved_preview_channel_id(c.id))).collect();
+        let placements_map: std::collections::HashMap<u64, Vec<(u64, String)>> =
+            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, channels_placing(channels, c.id))).collect();
+
+        // Which clip (if any) the standalone Space-preview is currently
+        // playing, and where — drives the moving playhead line below, the
+        // same visual as the channel lanes' own (`draw_playhead`).
+        let preview_beat_for = self.clip_preview.as_ref().map(|p| (p.clip_id, p.cursor_beat));
+
         let mut closed_ids: Vec<u64> = Vec::new();
+        let mut space_pressed_for: Option<u64> = None;
+        let mut ctrl_space_pressed_for: Option<u64> = None;
+        let mut confirmed_naming: Option<(u64, String)> = None;
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
@@ -469,27 +501,130 @@ impl MinimalDawApp {
             // scroll (panning the view) instead of a zoom, until some
             // other action (like placing a note, an ordinary click)
             // happened to grant the window focus.
-            let builder = egui::ViewportBuilder::default().with_title(format!("MIDI — {}", clip.name)).with_inner_size([700.0, 520.0]).with_active(true);
+            let builder = egui::ViewportBuilder::default().with_title(format!("MIDI — {}", clip.name)).with_inner_size([700.0, 560.0]).with_active(true);
 
             let mut close_requested = false;
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
+            let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
+            let resolved_id = resolved_map.get(&midi_id).copied().flatten();
+            let preview_track = resolved_id.and_then(|id| channels.iter().find(|c| c.id == id)).map(|c| c.track.clone());
+            let playhead_beat = preview_beat_for.filter(|(id, _)| *id == midi_id).map(|(_, beat)| beat);
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
                 // Keep redrawing while open so notes lighting up from
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    piano_roll::draw_panel(ui, clip, time_sig_num, &ghosts, |note| {
-                        channels.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note))
-                    });
+                    // Which channel's instrument this clip's editor plays
+                    // through — see `resolved_preview_channel_id`. Only
+                    // shown once the clip is actually placed somewhere;
+                    // an unplaced, just-created clip has nothing to pick
+                    // from yet.
+                    if !placements.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label("Instrument:");
+                            let current_label = resolved_id.and_then(|id| placements.iter().find(|(pid, _)| *pid == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| "—".to_string());
+                            egui::ComboBox::from_id_salt(("piano_roll_instrument_picker", midi_id)).selected_text(current_label).show_ui(ui, |ui| {
+                                if ui.selectable_label(clip.preview_channel_id.is_none(), "Auto (first placement)").clicked() {
+                                    clip.preview_channel_id = None;
+                                }
+                                for (id, name) in &placements {
+                                    if ui.selectable_label(clip.preview_channel_id == Some(*id), name).clicked() {
+                                        clip.preview_channel_id = Some(*id);
+                                    }
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
+                    let preview_track_on = preview_track.clone();
+                    let preview_track_off = preview_track.clone();
+                    piano_roll::draw_panel(
+                        ui,
+                        clip,
+                        time_sig_num,
+                        &ghosts,
+                        playhead_beat,
+                        |note| channels.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
+                        move |pitch, vel| {
+                            if let Some(t) = &preview_track_on {
+                                t.note_on(pitch, vel);
+                            }
+                        },
+                        move |pitch| {
+                            if let Some(t) = &preview_track_off {
+                                t.note_off(pitch);
+                            }
+                        },
+                    );
                 });
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    close_requested = true;
+                // A close request on a clip that already has content and
+                // has never been named before opens a one-time naming
+                // prompt instead of actually closing yet — the window
+                // stays open (and `clip.closing` persists across frames,
+                // unlike this raw event) until that prompt resolves.
+                if ctx.input(|i| i.viewport().close_requested()) && !clip.closing {
+                    if clip.notes.is_empty() || clip.named_once {
+                        close_requested = true;
+                    } else {
+                        clip.closing = true;
+                        clip.close_name_buffer = clip.name.clone();
+                        clip.close_name_needs_focus = true;
+                    }
+                }
+                if clip.closing {
+                    let mut confirmed: Option<String> = None;
+                    let window_response = egui::Window::new("Name this MIDI clip").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                        ui.label("This clip has notes now — give it a name (or keep the suggestion below):");
+                        let mut output = egui::TextEdit::singleline(&mut clip.close_name_buffer).desired_width(240.0).show(ui);
+                        if clip.close_name_needs_focus {
+                            output.response.request_focus();
+                            let end = clip.close_name_buffer.chars().count();
+                            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
+                            output.state.store(ctx, output.response.id);
+                            clip.close_name_needs_focus = false;
+                        }
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if output.response.lost_focus() && enter {
+                            confirmed = Some(clip.close_name_buffer.clone());
+                        }
+                        if ui.button("OK").clicked() {
+                            confirmed = Some(clip.close_name_buffer.clone());
+                        }
+                    });
+                    // Clicking outside the dialog confirms too (with
+                    // whatever's currently in the box — the prefilled
+                    // suggestion, unless it was changed).
+                    if let Some(window_response) = window_response {
+                        let clicked_outside = ctx.input(|i| i.pointer.any_click()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| !window_response.response.rect.contains(pos));
+                        if clicked_outside && confirmed.is_none() {
+                            confirmed = Some(clip.close_name_buffer.clone());
+                        }
+                    }
+                    if let Some(name) = confirmed {
+                        clip.closing = false;
+                        confirmed_naming = Some((midi_id, name));
+                    }
                 }
                 // Its own OS window — the main window's own Space-bar
-                // check never sees a key press that landed here.
-                if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-                    space_toggled = true;
+                // check never sees a key press that landed here. Plain
+                // Space previews just this clip alone (see
+                // `MinimalDawApp::toggle_clip_preview`); Ctrl+Space seeks
+                // the real song transport to this clip's own placement
+                // instead (`ctrl_space_seek_to_clip`) — neither one is
+                // the main transport's own Play/Stop toggle anymore, so a
+                // piano roll's Space bar no longer starts/stops the whole
+                // song.
+                if !ctx.wants_keyboard_input() {
+                    ctx.input(|i| {
+                        if i.key_pressed(egui::Key::Space) {
+                            if i.modifiers.command {
+                                ctrl_space_pressed_for = Some(midi_id);
+                            } else {
+                                space_pressed_for = Some(midi_id);
+                            }
+                        }
+                    });
                 }
             });
 
@@ -497,11 +632,26 @@ impl MinimalDawApp {
                 closed_ids.push(midi_id);
             }
         }
+        // Applying the confirmed name (if any) before the actual close —
+        // `rename_midi_clip` also marks the clip `named_once` on success,
+        // and this unconditionally marks it regardless so a rename that
+        // failed (e.g. an emptied-out name, or every unique variant
+        // already taken) still can't leave the prompt re-appearing on
+        // every future close.
+        if let Some((id, name)) = confirmed_naming {
+            let _ = self.rename_midi_clip(id, &name);
+            if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
+                clip.named_once = true;
+            }
+            closed_ids.push(id);
+        }
         for id in closed_ids {
             self.close_piano_roll(id);
         }
-        if space_toggled {
-            self.toggle_playback();
+        if let Some(id) = ctrl_space_pressed_for {
+            self.ctrl_space_seek_to_clip(id);
+        } else if let Some(id) = space_pressed_for {
+            self.toggle_clip_preview(id);
         }
     }
 
@@ -560,13 +710,23 @@ impl MinimalDawApp {
 
             let mut seek_to = None;
             let mut drop_target: Option<(usize, egui::Rect)> = None;
-            let mut new_channel_slot: Option<InstrumentKind> = None;
+            let mut new_channel_slot: Option<PickedInstrument> = None;
             let mut drop_on_add_slot = false;
             let mut open_and_focus: Option<usize> = None;
             let mut select_channel_idx: Option<usize> = None;
             let mut open_piano_roll_for: Option<u64> = None;
             let mut place_new_midi_at: Option<(usize, f32)> = None;
-            let mut change_instrument_action: Option<(usize, InstrumentKind)> = None;
+            let mut remove_midi_instance: Option<(usize, u64)> = None;
+            // Ctrl+drag off an instance's body: a duplicate is created
+            // (right where the original sits) and *that* copy is what
+            // actually gets dragged — the id is predicted here (a plain
+            // read of `self.next_midi_instance_id`, disjoint from the
+            // `self.channels` borrow the row loop is already holding) so
+            // `self.dragging` can reference it starting this same frame;
+            // the instance itself is only actually inserted afterward,
+            // once the loop's `&mut Channel` borrows are done with.
+            let mut duplicate_to_create: Option<(usize, u64, MidiClipInstance)> = None;
+            let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
             let mut remove_channel_idx: Option<usize> = None;
             let mut reorder_target: Option<(usize, usize)> = None;
             // Set inside the row loop (which already holds a mutable
@@ -622,14 +782,22 @@ impl MinimalDawApp {
                         // knob/name/mute prefix without redoing the
                         // layout math.
                         let mut lane_rect_for_row: Option<egui::Rect> = None;
+                        // The same full-row rect that gets a faded wash of
+                        // the channel's own highlight color once selected
+                        // (below) is *always* a click target for selecting
+                        // it — registered before the row's real content, so
+                        // knobs/name/mute/lane (drawn after, inside the
+                        // closure below) still win hit-testing at their own
+                        // more specific position; this only ever catches
+                        // whatever's left over, e.g. the gaps between them,
+                        // so it no longer matters if a click lands just
+                        // outside the name button specifically.
+                        let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
+                        let bg_response = ui.interact(bg_rect, ui.id().with(("channel_row_bg", i)), egui::Sense::click());
+                        if bg_response.clicked() {
+                            select_channel_idx = Some(i);
+                        }
                         if selected == Some(i) {
-                            // A faded wash of the channel's own highlight
-                            // color across the whole row — painted before
-                            // the row's real content, so knobs/name/mute/
-                            // lane (drawn after, inside the closure below)
-                            // naturally sit on top of it rather than
-                            // being covered.
-                            let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
                             let tint = channel_color(channel);
                             let blended = blend_color(ui.visuals().panel_fill, tint, 0.15);
                             ui.painter().rect_filled(bg_rect, 0.0, blended);
@@ -743,7 +911,7 @@ impl MinimalDawApp {
                                         ui.close_menu();
                                     }
                                     ui.menu_button("Change Instrument", |ui| {
-                                        instrument_picker_ui(ui, |slot| change_instrument_action = Some((i, slot)));
+                                        instrument_picker_ui(ui, &self.available_plugins, |slot| change_instrument_action = Some((i, slot)));
                                     });
                                     if ui.button("Remove Instrument and Track").clicked() {
                                         remove_channel_idx = Some(i);
@@ -858,6 +1026,21 @@ impl MinimalDawApp {
                                     }
                                 }
                             }
+                            // Right-click an instance: remove just this
+                            // *placement* from this channel's lane — the
+                            // library clip itself (and any other
+                            // placement of it, here or on another
+                            // channel) is completely untouched. Adding a
+                            // MIDI instance is a single click, so removing
+                            // one should be too.
+                            if lane_response.secondary_clicked() {
+                                if let Some(pos) = lane_response.interact_pointer_pos() {
+                                    let beat = view.x_to_beat(lane_rect, pos.x);
+                                    if let Some(instance_id) = hit_test_midi_instance(&channel.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                        remove_midi_instance = Some((i, instance_id));
+                                    }
+                                }
+                            }
                             // Drag off an instance's body: pick it up for
                             // a cross-channel move (reuses the same
                             // `self.dragging` machinery as file/instrument
@@ -897,7 +1080,23 @@ impl MinimalDawApp {
                                             .zip(channel.midi_instances.iter().find(|c| c.id == id))
                                             .map(|(press_beat, inst)| press_beat - inst.start_beat)
                                             .unwrap_or(0.0);
-                                        self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: id, grab_offset_beats });
+                                        // Ctrl+drag: leave the original
+                                        // exactly where it is and drag a
+                                        // fresh copy of it instead — the
+                                        // quick way to lay down several
+                                        // repeats of the same clip in a
+                                        // row. Same drag machinery either
+                                        // way; only *which* instance id
+                                        // ends up referenced differs.
+                                        if ui.input(|inp| inp.modifiers.command) {
+                                            if let Some(original) = channel.midi_instances.iter().find(|c| c.id == id).cloned() {
+                                                let new_id = self.next_midi_instance_id;
+                                                duplicate_to_create = Some((i, new_id, original));
+                                                self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: new_id, grab_offset_beats });
+                                            }
+                                        } else {
+                                            self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: id, grab_offset_beats });
+                                        }
                                         None
                                     }
                                     Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => channel.midi_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
@@ -1076,7 +1275,7 @@ impl MinimalDawApp {
                         ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
 
                         ui.menu_button("+ Add", |ui| {
-                            instrument_picker_ui(ui, |slot| new_channel_slot = Some(slot));
+                            instrument_picker_ui(ui, &self.available_plugins, |slot| new_channel_slot = Some(slot));
                         });
 
                         ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
@@ -1151,7 +1350,14 @@ impl MinimalDawApp {
                 }
             }
             if let Some(slot) = new_channel_slot {
-                self.add_channel(slot);
+                match slot {
+                    PickedInstrument::Bus => {
+                        self.add_channel(InstrumentKind::Bus);
+                    }
+                    PickedInstrument::Clap { path, plugin_id, name } => {
+                        self.add_channel_with_clap_plugin(&path, &plugin_id, &name);
+                    }
+                }
             }
             if drop_on_add_slot {
                 match self.dragging.take() {
@@ -1185,7 +1391,14 @@ impl MinimalDawApp {
                 }
             }
             if let Some((idx, slot)) = change_instrument_action {
-                self.change_instrument(idx, slot);
+                match slot {
+                    PickedInstrument::Bus => {
+                        self.change_instrument(idx, InstrumentKind::Bus);
+                    }
+                    PickedInstrument::Clap { path, plugin_id, name } => {
+                        self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
+                    }
+                }
             }
             if let Some(idx) = remove_channel_idx {
                 self.remove_channel(idx);
@@ -1203,6 +1416,7 @@ impl MinimalDawApp {
             }
             if let Some(idx) = open_and_focus {
                 self.select_channel(idx);
+                let now = self.ui_time;
                 for (j, c) in self.channels.iter_mut().enumerate() {
                     let want_open = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
                     if want_open {
@@ -1210,10 +1424,15 @@ impl MinimalDawApp {
                     } else if c.show_editor {
                         // Only one instrument editor open at a time —
                         // closing every other one this way (not just
-                        // `show_editor = false`) also tears down its
-                        // plugin's native GUI companion window, if it had
-                        // one open; see `Channel::close_editor`.
-                        c.close_editor();
+                        // `show_editor = false`) hides its plugin's
+                        // native GUI companion window rather than tearing
+                        // it down — reopening it soon is a completely
+                        // ordinary thing to do here (switching back and
+                        // forth between two channels' editors), so this
+                        // should be exactly as cheap/safe as any other
+                        // "close it for now" gesture; see
+                        // `Channel::hide_editor`.
+                        c.hide_editor(now);
                     }
                 }
                 if let Some(c) = self.channels.get(idx) {
@@ -1249,6 +1468,12 @@ impl MinimalDawApp {
             }
             if switch_to_midi_tab {
                 self.left_tab = LeftTab::Midi;
+            }
+            if let Some((channel_idx, instance_id)) = remove_midi_instance {
+                self.remove_midi_instance(channel_idx, instance_id);
+            }
+            if let Some((channel_idx, new_id, dup)) = duplicate_to_create {
+                self.finish_duplicate_midi_instance(channel_idx, new_id, dup);
             }
         });
 

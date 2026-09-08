@@ -596,6 +596,7 @@ fn build_stream(
     // real filter state that must persist frame to frame.
     let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels).map(|_| crate::metering::AWeighting::new(sample_rate as f32)).collect();
     let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels).map(|_| crate::metering::KWeighting::new(sample_rate as f32)).collect();
+    let mut last_base_sample: Option<i64> = None;
 
     let stream = device
         .build_output_stream(
@@ -621,6 +622,7 @@ fn build_stream(
                     &mut track_scratch,
                     &mut master_a_weighting,
                     &mut master_k_weighting,
+                    &mut last_base_sample,
                 );
             },
             |err| eprintln!("audio stream error: {err}"),
@@ -651,6 +653,7 @@ fn mix_callback(
     track_scratch: &mut Vec<f32>,
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
+    last_base_sample: &mut Option<i64>,
 ) {
     output.fill(0.0);
     if out_channels == 0 {
@@ -660,6 +663,18 @@ fn mix_callback(
     let frame_count = output.len() / out_channels;
     let is_playing = playing.load(Ordering::Relaxed);
     let base_sample = playhead_samples.load(Ordering::Relaxed);
+    // Whether this block picks up where the last one naturally left off
+    // (ordinary forward playback) or is a discontinuity — the transport
+    // just started, or the playhead was seeked elsewhere (a ruler click,
+    // Ctrl+Space in a piano roll, ...). Only meaningful while playing;
+    // stopped always resets it, so starting again always counts as one.
+    // On a discontinuity, the note-scheduling below also catches up any
+    // note that's already mid-flight at the new position — otherwise a
+    // note whose *start* now lies in the past is never triggered at all,
+    // since the ordinary scan below only fires on a note's exact onset
+    // block.
+    let discontinuity = if is_playing { last_base_sample.is_none_or(|prev| (base_sample as i64 - prev).abs() > 1) } else { true };
+    *last_base_sample = if is_playing { Some(base_sample as i64 + frame_count as i64) } else { None };
     let tempo = load_f32(tempo_bpm_bits).max(1.0);
     let master = load_f32(master_volume_bits) / 100.0;
     let sr = sample_rate as f32;
@@ -783,7 +798,14 @@ fn mix_callback(
                             for note in notes.iter() {
                                 let start_sample = (note.start_beat / tempo * 60.0 * sr) as i64;
                                 let end_sample = ((note.start_beat + note.length_beats) / tempo * 60.0 * sr) as i64;
-                                if start_sample >= block_start && start_sample < block_end {
+                                let ordinary_onset = start_sample >= block_start && start_sample < block_end;
+                                // Playback just started (or jumped) with
+                                // this note already partway through —
+                                // its own onset block is in the past, so
+                                // the check above alone would silently
+                                // never trigger it at all.
+                                let catch_up_onset = discontinuity && start_sample < block_start && end_sample > block_start;
+                                if ordinary_onset || catch_up_onset {
                                     track.mark_note_on(note.note);
                                     instrument.note_on(note.note, note.velocity);
                                 }
@@ -1124,6 +1146,24 @@ mod bus_routing_tests {
         }
     }
 
+    /// Records every `note_on` pitch it receives — used to verify
+    /// `mix_callback`'s onset scheduling (including the mid-note
+    /// catch-up path) without needing a real CLAP plugin.
+    struct NoteTrackingInstrument {
+        on: Arc<Mutex<Vec<u8>>>,
+    }
+    impl Instrument for NoteTrackingInstrument {
+        fn note_on(&mut self, note: u8, _velocity: u8) {
+            self.on.lock().unwrap().push(note);
+        }
+        fn note_off(&mut self, _note: u8) {}
+        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn reset(&mut self) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
     /// One callback's worth of shared mixer state, fabricated directly
     /// rather than via a real `AudioEngine`/cpal stream.
     struct MixHarness {
@@ -1139,6 +1179,7 @@ mod bus_routing_tests {
         master_level_lufs_bits: AtomicU32,
         master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
+        last_base_sample: Mutex<Option<i64>>,
     }
 
     impl MixHarness {
@@ -1156,6 +1197,7 @@ mod bus_routing_tests {
                 master_level_lufs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_level_dba_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_effects: EffectChain::new(),
+                last_base_sample: Mutex::new(None),
             }
         }
 
@@ -1184,6 +1226,7 @@ mod bus_routing_tests {
                 &mut track_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
+                &mut self.last_base_sample.lock().unwrap(),
             );
             output
         }
@@ -1247,6 +1290,60 @@ mod bus_routing_tests {
 
         let combined = energy(&MixHarness::new(vec![source, bus]).render_block());
         assert!(combined > direct_only, "expected the bus's contribution to add on top of the direct-to-master path, got {combined} (direct alone was {direct_only})");
+    }
+
+    /// Starting (or seeking) playback with the playhead already partway
+    /// through a placed note used to leave it silent — the schedule only
+    /// ever checked whether a note's *start* fell inside the block being
+    /// rendered, so a start in the past (relative to a fresh/jumped
+    /// playhead) was never caught by anything. `mix_callback`'s
+    /// discontinuity check exists specifically to catch this.
+    #[test]
+    fn starting_playback_mid_note_still_triggers_it() {
+        let on = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new();
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone() })));
+        track.set_input_gain(100.0);
+        track.set_output_gain(100.0);
+        track.set_pan(50.0);
+        // At the harness's 120bpm, one beat is 24000 samples @ 48kHz — a
+        // 4-beat-long note spans samples [0, 96000).
+        track.set_midi_notes(vec![PlacedMidiNote { note: 60, velocity: 100, start_beat: 0.0, length_beats: 4.0 }]);
+
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        // Squarely inside the note, nowhere near its start sample.
+        harness.playhead_samples.store(10_000, Ordering::Relaxed);
+        harness.render_block();
+
+        assert_eq!(*on.lock().unwrap(), vec![60], "expected the in-progress note to be triggered on the first block after the playhead jumped into the middle of it");
+    }
+
+    /// The catch-up path must fire only on the block right after a jump —
+    /// not keep retriggering the same in-progress note on every
+    /// subsequent block of ordinary, continuous playback.
+    #[test]
+    fn mid_note_catch_up_does_not_repeat_on_later_blocks() {
+        let on = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new();
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone() })));
+        track.set_input_gain(100.0);
+        track.set_output_gain(100.0);
+        track.set_pan(50.0);
+        track.set_midi_notes(vec![PlacedMidiNote { note: 60, velocity: 100, start_beat: 0.0, length_beats: 4.0 }]);
+
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.playhead_samples.store(10_000, Ordering::Relaxed);
+        harness.render_block();
+        // A second, immediately-following block (the harness doesn't
+        // actually advance `playhead_samples` itself — a real stream
+        // would, via the engine's own playhead-advancing logic — so bump
+        // it here by exactly one block's worth to simulate that).
+        harness.playhead_samples.store(10_000 + 256, Ordering::Relaxed);
+        harness.render_block();
+
+        assert_eq!(*on.lock().unwrap(), vec![60], "expected exactly one note_on total, not a retrigger on the following continuous block");
     }
 
     #[test]
