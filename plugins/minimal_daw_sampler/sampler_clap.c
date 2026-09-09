@@ -55,6 +55,15 @@ typedef struct {
     /* Param storage — connect_port-style: the host writes directly into
      * these via CLAP_EVENT_PARAM_VALUE, we just read the latest value. */
     double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
+    /* Fraction (0..1) of the loaded sample's own length that the *next*
+     * note-on should start playback from — set by the host right before
+     * a note-on event for a sample clip that's trimmed and/or being
+     * caught up on mid-playback (see minimal_daw's `audio.rs`, which
+     * sets this via `ClapInstrument::set_param_by_name("Start Offset",
+     * ...)`), left at 0 for an ordinary note-on. Read once, at the
+     * moment of note-on, into that voice's own phase — later changes
+     * don't retroactively move a voice already playing. */
+    double start_offset;
 } SamplerPlugin;
 
 enum {
@@ -66,6 +75,14 @@ enum {
     PARAM_SUSTAIN,
     PARAM_RELEASE,
     PARAM_RELEASE_TENSION,
+    /* Appended at the end deliberately — every param's `id` is just its
+     * index (see `params_get_info`), so inserting anywhere earlier would
+     * renumber every param after it. minimal_daw itself round-trips
+     * saved projects by param *name*, not id, so this host in particular
+     * wouldn't break either way — but keeping ids stable is still the
+     * generally-expected CLAP convention (a real host might automate by
+     * id), and it costs nothing to just append here. */
+    PARAM_START_OFFSET,
     PARAM_COUNT,
 };
 
@@ -193,6 +210,12 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             info->max_value = 1.0;
             info->default_value = 0.0;
             return true;
+        case PARAM_START_OFFSET:
+            strncpy(info->name, "Start Offset", CLAP_NAME_SIZE);
+            info->min_value = 0.0;
+            info->max_value = 1.0;
+            info->default_value = 0.0;
+            return true;
         default:
             return false;
     }
@@ -208,6 +231,7 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
         case PARAM_SUSTAIN: *out = s->sustain_v; return true;
         case PARAM_RELEASE: *out = s->release_ms; return true;
         case PARAM_RELEASE_TENSION: *out = s->release_tension; return true;
+        case PARAM_START_OFFSET: *out = s->start_offset; return true;
         default: return false;
     }
 }
@@ -233,6 +257,7 @@ static void apply_param(SamplerPlugin *s, clap_id id, double value) {
         case PARAM_SUSTAIN: s->sustain_v = value; break;
         case PARAM_RELEASE: s->release_ms = value; break;
         case PARAM_RELEASE_TENSION: s->release_tension = value; break;
+        case PARAM_START_OFFSET: s->start_offset = value; break;
     }
 }
 static void params_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
@@ -348,7 +373,16 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
             Voice *voice = &s->voices[idx];
             voice->note = (uint8_t)ev->key;
             voice->velocity = (float)ev->velocity;
-            voice->phase = 0.0;
+            /* `start_offset` (0..1, see its own field comment) lets a
+             * sample-clip playback trigger start partway into the
+             * sample instead of always at frame 0 — the host sets it via
+             * a param-value event immediately before this note-on and
+             * resets it to 0 for an ordinary trigger. Clamped defensively
+             * even though the host's own param range is already 0..1. */
+            double off = s->start_offset;
+            if (off < 0.0) off = 0.0;
+            if (off > 1.0) off = 1.0;
+            voice->phase = off * (double)s->sample_frames;
             voice->rate = note_to_rate(ev->key, ROOT_NOTE);
             env_trigger(&voice->env);
         } else if (h->type == CLAP_EVENT_NOTE_OFF) {
@@ -451,6 +485,7 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
     s->sustain_v = 0.7;
     s->release_ms = 200.0;
     s->release_tension = 0.0;
+    s->start_offset = 0.0; /* `calloc` above already zeroes this; explicit for clarity */
     return &s->plugin;
 }
 static const clap_plugin_factory_t plugin_factory = {

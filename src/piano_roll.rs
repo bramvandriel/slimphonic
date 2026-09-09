@@ -1152,12 +1152,41 @@ pub fn draw_panel(
                         let state = if (pos.x - edge_x).abs() <= 6.0 {
                             DragState::Resize { id: n.id, orig_length_beats: n.length_beats }
                         } else {
-                            let move_set: Vec<(u64, f32, u8)> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
-                                notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| (nn.id, nn.start_beat, nn.note)).collect()
+                            let mut move_ids: Vec<u64> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
+                                notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| nn.id).collect()
                             } else {
-                                vec![(n.id, n.start_beat, n.note)]
+                                vec![n.id]
                             };
-                            DragState::Move { notes: move_set, anchor_id: n.id }
+                            // Ctrl+drag: leave the originals exactly where
+                            // they are and drag fresh copies instead — same
+                            // idea as a Track lane's Ctrl+drag-duplicate on
+                            // a clip instance (`ui/tracks.rs`), just with
+                            // real note structs to clone here instead of a
+                            // separate library/instance split. The copies
+                            // become the new selection (and what actually
+                            // moves) so letting go leaves them selected in
+                            // their dragged spot, originals untouched.
+                            let mut anchor_id = n.id;
+                            if ui.input(|i| i.modifiers.command) {
+                                let mut new_ids = Vec::with_capacity(move_ids.len());
+                                for old_id in &move_ids {
+                                    if let Some(mut copy) = notes.iter().find(|nn| nn.id == *old_id).cloned() {
+                                        let new_id = *next_note_id;
+                                        *next_note_id += 1;
+                                        copy.id = new_id;
+                                        notes.push(copy);
+                                        new_ids.push(new_id);
+                                        if *old_id == n.id {
+                                            anchor_id = new_id;
+                                        }
+                                    }
+                                }
+                                selected_notes.clear();
+                                selected_notes.extend(&new_ids);
+                                move_ids = new_ids;
+                            }
+                            let move_set: Vec<(u64, f32, u8)> = move_ids.iter().filter_map(|id| notes.iter().find(|nn| nn.id == *id).map(|nn| (nn.id, nn.start_beat, nn.note))).collect();
+                            DragState::Move { notes: move_set, anchor_id }
                         };
                         ui.memory_mut(|m| {
                             m.data.insert_temp(drag_id, Some(state));
@@ -1179,12 +1208,21 @@ pub fn draw_panel(
             if let Some(Some(state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
                 if let (Some(press), Some(cur)) = (ui.input(|i| i.pointer.press_origin()), ui.input(|i| i.pointer.interact_pos())) {
                     let delta = cur - press;
+                    // Alt disables grid snapping for the duration of the
+                    // drag — read fresh every frame so pressing/releasing
+                    // it mid-drag toggles snapping live (see the matching
+                    // comment in `ui/tracks.rs`'s own drag handling, which
+                    // also covers why this app doesn't try to suppress the
+                    // Linux window manager's own Alt+LMB-drag-the-window
+                    // gesture).
+                    let alt_held = ui.input(|i| i.modifiers.alt);
+                    let snap_or_raw = |beat: f32| if alt_held { beat } else { snap(beat, *grid_division) };
                     match state {
                         DragState::Resize { id, orig_length_beats } => {
                             if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
                                 let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
                                 let min_len = 1.0 / *grid_division as f32;
-                                n.length_beats = snap(orig_length_beats + delta_beats, *grid_division).max(min_len);
+                                n.length_beats = snap_or_raw(orig_length_beats + delta_beats).max(min_len);
                             }
                         }
                         // Leans toward a clean horizontal (time) or
@@ -1214,7 +1252,7 @@ pub fn draw_panel(
                                 let delta_rows = (delta.y / ROW_H).round() as i32;
                                 for (id, orig_start, orig_note) in &move_set {
                                     if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-                                        n.start_beat = if move_x { snap((*orig_start + delta_beats).max(0.0), *grid_division) } else { *orig_start };
+                                        n.start_beat = if move_x { snap_or_raw((*orig_start + delta_beats).max(0.0)) } else { *orig_start };
                                         n.note = if move_y { (*orig_note as i32 - delta_rows).clamp(LOW_NOTE as i32, HIGH_NOTE as i32) as u8 } else { *orig_note };
                                     }
                                 }

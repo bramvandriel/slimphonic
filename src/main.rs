@@ -301,17 +301,31 @@ struct SampleLibraryClip {
     path: PathBuf,
     /// The sample's own real playback duration in beats, at the tempo it
     /// was first dropped at — fixed for the life of this library entry.
-    /// The ceiling any instance's `length_beats` (minus `trim_start`) can
-    /// never be resized past.
+    /// A placed instance can be resized past this freely (see
+    /// `resize_right_result`'s own call site in `ui/tracks.rs`) — it just
+    /// plays silence past the point playback reaches the sample's last
+    /// frame, same as a MIDI instance stretched past its clip's notes.
     natural_length_beats: f32,
+    /// A cached, coarse (min, max) waveform overview — see
+    /// `audio::compute_waveform_peaks` — computed once when this entry
+    /// is first created, drawn by `ui/tracks.rs`'s `draw_lane` inside
+    /// every placed instance's own box, stretched/cropped to whatever
+    /// portion of the sample that particular instance's `trim_start`/
+    /// `length_beats` window actually covers.
+    waveform_peaks: Vec<(f32, f32)>,
 }
 
 /// One placement of a library sample (`SampleLibraryClip`, referenced by
 /// `sample_id`) on a `TrackKind::Sample` track's lane — same shape as
-/// `MidiClipInstance`, right down to `trim_start` (not wired into
-/// playback yet — no audio engine trimming exists for a sample clip yet
-/// — but kept so the drag/resize code stays genuinely shared with
-/// `MidiClipInstance` rather than a second, parallel implementation).
+/// `MidiClipInstance`, right down to `trim_start`, kept so the
+/// drag/resize code stays genuinely shared with `MidiClipInstance`
+/// rather than a second, parallel implementation (see `hit_test_edges_
+/// generic` in `ui/tracks.rs`). Played back through the track's own
+/// hidden Sampler CLAP instance (see `Track::loaded_sample_id` and
+/// `desired_sample_for_track`) exactly the way a MIDI instance is played
+/// through the track's real instrument — `trim_start` becomes the
+/// Sampler's own "Start Offset" param, set right before the note-on that
+/// triggers this instance (see `audio::mix_callback`'s sample-note scan).
 /// Right-click removes one placement; the library entry (and any other
 /// placement of it) is untouched, same as a MIDI instance's own
 /// right-click.
@@ -792,10 +806,18 @@ struct Track {
     /// `MinimalDawApp::midi_library` by id, not owning any notes itself.
     midi_instances: Vec<MidiClipInstance>,
     /// Samples dropped on this track's lane — only ever non-empty on a
-    /// `TrackKind::Sample` track. See `SampleClipInstance`'s own doc
-    /// comment for why these aren't placements of a shared library entry
-    /// the way `midi_instances` are.
+    /// `TrackKind::Sample` track. Placements of a shared `SampleLibraryClip`
+    /// library entry, same relationship `midi_instances` has to
+    /// `MinimalDawApp::midi_library` — see `SampleClipInstance`'s own doc
+    /// comment.
     sample_instances: Vec<SampleClipInstance>,
+    /// Which `SampleLibraryClip` (by id) is currently loaded into this
+    /// `TrackKind::Sample` track's own hidden Sampler — `None` until the
+    /// first reload. Compared each frame against whatever `desired_
+    /// sample_for_track` says should be loaded so the (relatively
+    /// expensive, disk-decoding) reload only actually happens on a real
+    /// change, not every frame. Meaningless for any other track kind.
+    loaded_sample_id: Option<u64>,
 }
 
 impl Track {
@@ -819,6 +841,7 @@ impl Track {
             vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
+            loaded_sample_id: None,
         }
     }
 
@@ -1222,12 +1245,6 @@ impl MinimalDawApp {
         }
     }
 
-    /// Rounds `beat` to the nearest grid line when snapping is on;
-    /// returns it unchanged otherwise.
-    fn snap_beat(&self, beat: f32) -> f32 {
-        snap_beat(beat, self.grid_division, self.snap_enabled)
-    }
-
     /// Rounds `beat` *down* to the start of whichever bar it falls in —
     /// unlike `snap_beat`, always applied regardless of the fine
     /// snap-grid setting. Used for placing a brand-new MIDI clip (see
@@ -1244,6 +1261,14 @@ impl MinimalDawApp {
     fn select_track(&mut self, idx: usize) {
         self.selected_track = Some(idx);
         self.master_selected = false;
+        // A Sample track only ever takes samples — jump the Browser to
+        // where those live the moment one's activated, the sample-track
+        // counterpart to how clicking an Instrument track's empty lane
+        // switches the Browser to Clips (`switch_to_midi_tab` in
+        // `ui/tracks.rs`).
+        if self.tracks.get(idx).is_some_and(|t| t.kind == TrackKind::Sample) {
+            self.left_tab = ui::LeftTab::Samples;
+        }
     }
 
     /// Picks a name unique among current tracks: the instrument's plain
@@ -1678,6 +1703,54 @@ impl MinimalDawApp {
         }
     }
 
+    /// Decodes `sample_id`'s file and feeds it into `track_idx`'s (a
+    /// `TrackKind::Sample` track) hidden Sampler, recording it in
+    /// `loaded_sample_id` on success — the one place that actually does
+    /// this (disk-decoding) work, shared by the playhead-driven auto-
+    /// preload (`update`'s own per-frame track loop, which only collects
+    /// *which* tracks need this rather than doing it inline, to avoid
+    /// holding `self.tracks` borrowed two ways at once) and by forcing a
+    /// specific clip's sample to be current when its editor is about to
+    /// open (`set_sample_editor_target`). A no-op if `sample_id` is
+    /// already loaded. Returns whether it ends up loaded, either just
+    /// now or already.
+    fn reload_sample_track_instrument(&mut self, track_idx: usize, sample_id: u64) -> bool {
+        if self.tracks.get(track_idx).map(|t| t.loaded_sample_id) == Some(Some(sample_id)) {
+            return true;
+        }
+        let Some(lib_clip) = self.sample_library.iter().find(|c| c.id == sample_id) else { return false };
+        let path = lib_clip.path.clone();
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        match audio::load_audio_file_resampled(&path, sample_rate) {
+            Ok(buffer) => {
+                let Some(track) = self.tracks.get_mut(track_idx) else { return false };
+                if track.track.instrument_load_sample(buffer) {
+                    track.loaded_sample_id = Some(sample_id);
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(e) => {
+                self.status_message = Some(format!("Failed to load {}: {e}", path.display()));
+                false
+            }
+        }
+    }
+
+    /// Forces `sample_id` to be what's loaded in `track_idx`'s hidden
+    /// Sampler, overriding whatever the playhead-driven auto-preload
+    /// would otherwise have chosen — used right before opening a Sample
+    /// track's editor by clicking a specific placed clip (`ui/tracks.
+    /// rs`), so the editor that opens actually shows/plays the clip the
+    /// user just clicked rather than whatever happens to be under the
+    /// playhead. The per-frame auto-preload itself then leaves this
+    /// alone for as long as the editor stays open — see its own comment
+    /// in `update`.
+    fn set_sample_editor_target(&mut self, track_idx: usize, sample_id: u64) {
+        self.reload_sample_track_instrument(track_idx, sample_id);
+    }
+
     /// Finds an existing library entry for `path` by canonicalized path
     /// (so the same file dropped again reuses the same entry — and its
     /// name, however it's been renamed since — rather than creating an
@@ -1698,7 +1771,8 @@ impl MinimalDawApp {
         let name = make_unique_name(&desired, |n| self.sample_library.iter().any(|c| c.name == n)).unwrap_or(desired);
         let id = self.next_sample_clip_id;
         self.next_sample_clip_id += 1;
-        self.sample_library.push(SampleLibraryClip { id, name, path: path.to_path_buf(), natural_length_beats });
+        let waveform_peaks = audio::compute_waveform_peaks(&buffer, audio::WAVEFORM_PEAK_POINTS);
+        self.sample_library.push(SampleLibraryClip { id, name, path: path.to_path_buf(), natural_length_beats, waveform_peaks });
         Ok(id)
     }
 
@@ -1745,6 +1819,34 @@ impl MinimalDawApp {
         let _ = self.set_sample_clip_name(sample_id, desired);
     }
 
+    /// Swaps a placed sample clip's own referenced content, without
+    /// touching its position or size on the lane — used when a sample
+    /// from the Browser is dropped directly onto an already-placed clip
+    /// instead of empty lane space (which instead creates a new one via
+    /// `create_sample_instance`). `trim_start` resets to 0 (whatever
+    /// offset it held was into the *old* sample's content, meaningless
+    /// for the new one); `length_beats` is left exactly as the user sized
+    /// it, which may now run past the new sample's own natural length —
+    /// harmless, same "stays silent past the content" behavior any
+    /// stretched sample clip already has.
+    fn replace_sample_instance_content(&mut self, track_idx: usize, instance_id: u64, path: &std::path::Path) {
+        self.push_app_undo();
+        let sample_id = match self.find_or_create_sample_clip(path) {
+            Ok(id) => id,
+            Err(e) => {
+                self.status_message = Some(e);
+                self.app_undo_stack.pop(); // nothing actually changed
+                return;
+            }
+        };
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == instance_id) {
+                inst.sample_id = sample_id;
+                inst.trim_start = 0.0;
+            }
+        }
+    }
+
     /// Right-click removal of one placed sample clip — same gesture as
     /// `remove_midi_instance`.
     fn remove_sample_instance(&mut self, track_idx: usize, instance_id: u64) {
@@ -1754,12 +1856,13 @@ impl MinimalDawApp {
         }
     }
 
-    /// Repositions a sample clip (snapped to the grid), moving it to a
-    /// different track's `sample_instances` list if dropped there — same
-    /// shape as `move_midi_instance`.
-    fn move_sample_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32) {
+    /// Repositions a sample clip (snapped to the grid unless `snap` is
+    /// `false` — Alt held down, see `ui/tracks.rs`'s own drag handling),
+    /// moving it to a different track's `sample_instances` list if
+    /// dropped there — same shape as `move_midi_instance`.
+    fn move_sample_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32, snap: bool) {
         self.push_app_undo();
-        let new_start_beat = self.snap_beat(new_start_beat.max(0.0));
+        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
                 if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == instance_id) {
@@ -1793,14 +1896,15 @@ impl MinimalDawApp {
         }
     }
 
-    /// Repositions an instance (snapped to the grid), moving it to a
-    /// different track's `midi_instances` list if dropped there — an
-    /// instance isn't bound to any particular track by identity, so
-    /// moving it to another track simply means that track's
-    /// instrument plays the referenced clip from now on.
-    fn move_midi_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32) {
+    /// Repositions an instance (snapped to the grid unless `snap` is
+    /// `false` — Alt held down), moving it to a different track's
+    /// `midi_instances` list if dropped there — an instance isn't bound
+    /// to any particular track by identity, so moving it to another
+    /// track simply means that track's instrument plays the referenced
+    /// clip from now on.
+    fn move_midi_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32, snap: bool) {
         self.push_app_undo();
-        let new_start_beat = self.snap_beat(new_start_beat.max(0.0));
+        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
                 if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == instance_id) {
@@ -1896,7 +2000,7 @@ impl MinimalDawApp {
 
         if is_empty {
             let (bundled_path, bundled_id) = InstrumentKind::Sampler.bundled_path_and_id();
-            self.load_clap_instrument_onto_track(idx, Path::new(bundled_path), bundled_id, InstrumentKind::Sampler.label(), &[], &None);
+            self.load_clap_instrument_onto_track(idx, Path::new(bundled_path), bundled_id, InstrumentKind::Sampler.label(), &[], &None, true);
         }
 
         let Some(track) = self.tracks.get(idx) else { return };
@@ -1932,7 +2036,17 @@ impl MinimalDawApp {
     /// restore (both of which have real `params`/`sample_path` to
     /// reapply). A failure surfaces as the usual status message and
     /// leaves the track's previous slot untouched.
-    fn load_clap_instrument_onto_track(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str, params: &[(String, f32)], sample_path: &Option<PathBuf>) {
+    /// `force_instrument_kind`: whether loading this plugin should also
+    /// stamp the track as `TrackKind::Instrument` — true for every
+    /// ordinary case (dropping/picking a real instrument plugin onto a
+    /// track, repurposing a Bus/Sample track along the way), but `false`
+    /// for the one case that isn't repurposing anything: a `TrackKind::
+    /// Sample` track's own hidden Sampler instance (see
+    /// `MinimalDawApp::add_track`'s Sample branch and `change_instrument`'s),
+    /// which must stay a Sample track despite genuinely hosting a Clap
+    /// instrument under the hood.
+    #[allow(clippy::too_many_arguments)]
+    fn load_clap_instrument_onto_track(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str, params: &[(String, f32)], sample_path: &Option<PathBuf>, force_instrument_kind: bool) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let info = clap_host::ClapPluginInfo {
             path: plugin_path.to_path_buf(),
@@ -1987,7 +2101,11 @@ impl MinimalDawApp {
                     // came from (add, "Change Instrument", a WAV/plugin
                     // drop) — same rule uniformly instead of every
                     // caller having to remember to clear it themselves.
-                    track.kind = TrackKind::Instrument;
+                    // Skipped for a Sample track's own hidden Sampler —
+                    // see `force_instrument_kind`'s own doc comment.
+                    if force_instrument_kind {
+                        track.kind = TrackKind::Instrument;
+                    }
                 }
             }
             Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
@@ -2055,10 +2173,32 @@ impl MinimalDawApp {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.kind = TrackKind::Sample;
             }
+            // A Sample track's own hidden Sampler — see `SampleClipInstance`'s
+            // own doc comment and `force_instrument_kind`'s. Loaded up
+            // front (not lazily on first clip drop) so a freshly-created
+            // Sample track is always immediately ready to play whatever
+            // gets placed on it.
+            let (sampler_path, sampler_id) = InstrumentKind::Sampler.bundled_path_and_id();
+            self.load_clap_instrument_onto_track(idx, Path::new(sampler_path), sampler_id, InstrumentKind::Sampler.label(), &[], &None, false);
         } else {
             let (path, id) = kind.bundled_path_and_id();
-            self.load_clap_instrument_onto_track(idx, Path::new(path), id, kind.label(), &[], &None);
+            self.load_clap_instrument_onto_track(idx, Path::new(path), id, kind.label(), &[], &None, true);
         }
+        self.select_track(idx);
+        idx
+    }
+
+    /// Creates a bare Instrument track with no plugin loaded, named
+    /// literally "(empty)" — not run through `unique_instrument_name`,
+    /// since it isn't standing in for any real instrument's identity the
+    /// way an auto-generated "Vital 2" would be. Used by the add-track
+    /// slot's "Add instrument track" option; the user then picks a
+    /// specific plugin from the new track's own name button, which opens
+    /// the instrument list one level deeper (see the name-click handling
+    /// in `ui/tracks.rs`).
+    fn add_empty_instrument_track(&mut self) -> usize {
+        self.push_app_undo();
+        let idx = self.add_track_with_name("(empty)".to_string());
         self.select_track(idx);
         idx
     }
@@ -2085,20 +2225,36 @@ impl MinimalDawApp {
     fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
         self.push_app_undo();
         let name = self.unique_instrument_name(kind.track_name());
-        if kind == InstrumentKind::Bus || kind == InstrumentKind::Sample {
-            // Neither a bus nor a sample track holds a generator — clear
-            // whatever instrument was there rather than leaving it
-            // running silently underneath the new label.
+        if kind == InstrumentKind::Bus {
+            // A bus holds no generator at all — clear whatever instrument
+            // was there rather than leaving it running silently underneath
+            // the new label.
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.track.set_instrument(None);
                 track.slot = InstrumentSlot::Empty;
-                track.kind = if kind == InstrumentKind::Bus { TrackKind::Bus } else { TrackKind::Sample };
+                track.kind = TrackKind::Bus;
+                track.name = name;
+            }
+            return;
+        }
+        if kind == InstrumentKind::Sample {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.kind = TrackKind::Sample;
+            }
+            // See `add_track`'s own Sample branch — every Sample track
+            // gets its own hidden Sampler, whatever instrument (if any)
+            // used to be here. Clearing first isn't needed: `load_clap_
+            // instrument_onto_track` already replaces `track.slot`
+            // wholesale, dropping the old instrument along with it.
+            let (sampler_path, sampler_id) = InstrumentKind::Sampler.bundled_path_and_id();
+            self.load_clap_instrument_onto_track(idx, Path::new(sampler_path), sampler_id, InstrumentKind::Sampler.label(), &[], &None, false);
+            if let Some(track) = self.tracks.get_mut(idx) {
                 track.name = name;
             }
             return;
         }
         let (path, id) = kind.bundled_path_and_id();
-        self.load_clap_instrument_onto_track(idx, Path::new(path), id, kind.label(), &[], &None);
+        self.load_clap_instrument_onto_track(idx, Path::new(path), id, kind.label(), &[], &None, true);
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
@@ -2111,7 +2267,7 @@ impl MinimalDawApp {
         self.push_app_undo();
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
-        self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None);
+        self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None, true);
         self.select_track(idx);
         idx
     }
@@ -2121,7 +2277,7 @@ impl MinimalDawApp {
     fn change_instrument_to_clap_plugin(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str) {
         self.push_app_undo();
         let name = self.unique_instrument_name(display_name);
-        self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None);
+        self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None, true);
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
@@ -2208,7 +2364,7 @@ impl MinimalDawApp {
             let idx = self.tracks.len() - 1;
 
             if let SlotSnap::Clap { plugin_path, plugin_id, display_name, params, sample_path } = cs.slot {
-                self.load_clap_instrument_onto_track(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path);
+                self.load_clap_instrument_onto_track(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path, cs.kind != TrackKind::Sample);
             }
         }
         self.next_track_id = max_id;
@@ -2580,9 +2736,17 @@ impl MinimalDawApp {
         self.next_midi_clip_id = max_clip_id;
 
         let mut max_sample_clip_id = self.next_sample_clip_id;
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         for sld in project_file.sample_library {
             max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
-            self.sample_library.push(SampleLibraryClip { id: sld.id, name: sld.name, path: dir.join(sld.path), natural_length_beats: sld.natural_length_beats });
+            let abs_path = dir.join(sld.path);
+            // Not persisted in the project file (it's a derived cache,
+            // not real project state — see its own doc comment), so a
+            // reopened project recomputes it here, same one-time decode
+            // `find_or_create_sample_clip` does when a sample is first
+            // dropped.
+            let waveform_peaks = audio::load_audio_file_resampled(&abs_path, sample_rate).map(|b| audio::compute_waveform_peaks(&b, audio::WAVEFORM_PEAK_POINTS)).unwrap_or_default();
+            self.sample_library.push(SampleLibraryClip { id: sld.id, name: sld.name, path: abs_path, natural_length_beats: sld.natural_length_beats, waveform_peaks });
         }
         self.next_sample_clip_id = max_sample_clip_id;
 
@@ -2591,7 +2755,7 @@ impl MinimalDawApp {
             if let project::InstrumentData::Clap { plugin_path, plugin_id, display_name, params, sample_path } = cd.instrument {
                 let params: Vec<(String, f32)> = params.into_iter().collect();
                 let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs);
+                self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs, TrackKind::from_project_str(&cd.kind) != TrackKind::Sample);
             }
             let Some(track) = self.tracks.get_mut(idx) else { continue };
             track.input_volume = cd.input_volume;
@@ -3015,7 +3179,22 @@ impl eframe::App for MinimalDawApp {
         // track's route target doesn't need a second borrow of
         // `self.tracks` while the loop already holds one.
         let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self.tracks.iter().map(|c| (c.id, c.track.clone())).collect();
-        for track in &self.tracks {
+        // Read once, ahead of the loop below (which needs `&mut self.
+        // tracks` for `loaded_sample_id` bookkeeping — see its own
+        // comment) rather than through `self.` field access inside it,
+        // so this doesn't fight the borrow checker over two different
+        // fields of `self` at once.
+        let sample_library = &self.sample_library;
+        let playhead_beats = self.playhead_beats;
+        // Which tracks actually need a reload this frame — collected
+        // here (cheap: just indices/ids) rather than reloaded inline,
+        // since the actual reload goes through `reload_sample_track_
+        // instrument` (a `&mut self` method, shared with the explicit
+        // click-to-open-Sampler path in `ui/tracks.rs`) and this loop
+        // already holds `self.tracks` mutably borrowed for its other,
+        // per-track bookkeeping.
+        let mut sample_reloads_needed: Vec<(usize, u64)> = Vec::new();
+        for (track_idx, track) in self.tracks.iter_mut().enumerate() {
             track.track.set_input_gain(track.input_volume);
             track.track.set_output_gain(track.output_volume);
             track.track.set_pan(track.pan);
@@ -3033,6 +3212,41 @@ impl eframe::App for MinimalDawApp {
             track.track.set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
             track.track.set_route_targets(route_targets);
             track.track.set_midi_notes(track.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
+
+            if track.kind == TrackKind::Sample {
+                // Keep the hidden Sampler loaded with whatever it should
+                // be playing right now (or about to play next) — see
+                // `desired_sample_for_track`'s own doc comment — so
+                // playback started anywhere, including mid-clip, always
+                // has the right content ready. Skipped while the user
+                // has this track's Sampler editor open: they clicked a
+                // specific placed clip to look at (see `open_and_focus`'s
+                // handling in `ui/tracks.rs`), and playhead-driven
+                // auto-swapping out from under that would just fight
+                // them — see `set_sample_editor_target`.
+                if !track.show_editor {
+                    if let Some(desired_id) = desired_sample_for_track(&track.sample_instances, playhead_beats) {
+                        if track.loaded_sample_id != Some(desired_id) {
+                            sample_reloads_needed.push((track_idx, desired_id));
+                        }
+                    }
+                }
+                track.track.set_sample_notes(
+                    track
+                        .sample_instances
+                        .iter()
+                        .map(|inst| audio::PlacedSampleNote {
+                            start_beat: inst.start_beat,
+                            length_beats: inst.length_beats,
+                            trim_start_beats: inst.trim_start,
+                            natural_length_beats: sample_library.iter().find(|c| c.id == inst.sample_id).map(|c| c.natural_length_beats).unwrap_or(0.0),
+                        })
+                        .collect(),
+                );
+            }
+        }
+        for (track_idx, sample_id) in sample_reloads_needed {
+            self.reload_sample_track_instrument(track_idx, sample_id);
         }
 
         // A track removal was deferred to next frame this frame (see
@@ -3131,6 +3345,34 @@ fn instance_notes(instance: &MidiClipInstance, midi_library: &[piano_roll::MidiC
     }
 }
 
+/// Which library sample (by id) a Sample track's hidden Sampler should
+/// have loaded right now: the placed instance whose span contains
+/// `playhead_beats` (so playback started right where the cursor already
+/// sits picks up the correct content immediately), or — if none does —
+/// the earliest instance starting at or after it (so it's ready ahead of
+/// its own onset instead of only being noticed once already inside it).
+/// `None` if nothing on this track starts at or after `playhead_beats`
+/// at all, in which case whatever's currently loaded is simply left
+/// alone (there's nothing upcoming to prepare for).
+///
+/// Deliberately unaware of two different-sample clips overlapping in
+/// time on the same track — the hidden Sampler is one instance with one
+/// loaded sample, so only one of an overlapping pair can ever be
+/// "current" here; that's a known, narrow limitation of triggering
+/// sample-clip playback through a single per-track Sampler rather than
+/// one per placed clip, not something this function tries to paper
+/// over.
+fn desired_sample_for_track(sample_instances: &[SampleClipInstance], playhead_beats: f32) -> Option<u64> {
+    if let Some(inst) = sample_instances.iter().find(|inst| playhead_beats >= inst.start_beat && playhead_beats < inst.start_beat + inst.length_beats) {
+        return Some(inst.sample_id);
+    }
+    sample_instances
+        .iter()
+        .filter(|inst| inst.start_beat >= playhead_beats)
+        .min_by(|a, b| a.start_beat.partial_cmp(&b.start_beat).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|inst| inst.sample_id)
+}
+
 /// Regression coverage for the "cut short, don't drop" trim behavior —
 /// added alongside the fix (a note straddling `trim_start` used to
 /// vanish entirely rather than just losing its already-past portion).
@@ -3173,6 +3415,41 @@ mod instance_notes_tests {
         assert_eq!(notes.len(), 1, "expected the same cut-short treatment inside a looped motif");
         assert_eq!(notes[0].start_beat, 10.0);
         assert_eq!(notes[0].length_beats, 2.0);
+    }
+}
+
+#[cfg(test)]
+mod desired_sample_for_track_tests {
+    use super::*;
+
+    fn inst(id: u64, sample_id: u64, start_beat: f32, length_beats: f32) -> SampleClipInstance {
+        SampleClipInstance { id, sample_id, start_beat, trim_start: 0.0, length_beats }
+    }
+
+    #[test]
+    fn picks_the_clip_the_playhead_is_currently_inside() {
+        let instances = vec![inst(1, 100, 0.0, 4.0), inst(2, 200, 4.0, 4.0)];
+        assert_eq!(desired_sample_for_track(&instances, 5.0), Some(200));
+    }
+
+    #[test]
+    fn falls_back_to_the_earliest_upcoming_clip_when_playhead_is_in_a_gap() {
+        let instances = vec![inst(1, 100, 0.0, 2.0), inst(2, 200, 10.0, 2.0), inst(3, 300, 6.0, 2.0)];
+        // Playhead at 3.0 is inside no clip (first ends at 2.0, next
+        // starts at 6.0) — the nearer-upcoming one (id 300 at beat 6.0)
+        // should win, not whichever happens to come first in the list.
+        assert_eq!(desired_sample_for_track(&instances, 3.0), Some(300));
+    }
+
+    #[test]
+    fn none_when_nothing_is_placed_at_or_after_the_playhead() {
+        let instances = vec![inst(1, 100, 0.0, 2.0)];
+        assert_eq!(desired_sample_for_track(&instances, 5.0), None, "nothing upcoming to prepare for — leave whatever's loaded alone");
+    }
+
+    #[test]
+    fn none_on_an_empty_track() {
+        assert_eq!(desired_sample_for_track(&[], 0.0), None);
     }
 }
 
@@ -3315,6 +3592,24 @@ mod track_kind_tests {
     }
 
     #[test]
+    fn selecting_a_sample_track_switches_the_browser_to_the_samples_tab() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let instrument_idx = app.add_track(InstrumentKind::Sampler);
+        let sample_idx = app.add_track(InstrumentKind::Sample);
+
+        app.left_tab = ui::LeftTab::Clips;
+        app.select_track(sample_idx);
+        assert_eq!(app.left_tab, ui::LeftTab::Samples, "activating a Sample track must jump the Browser to Samples");
+
+        // An Instrument track's own selection must not force any tab —
+        // only a Sample track's does.
+        app.left_tab = ui::LeftTab::Clips;
+        app.select_track(instrument_idx);
+        assert_eq!(app.left_tab, ui::LeftTab::Clips, "selecting an Instrument track must not disturb an unrelated tab choice");
+    }
+
+    #[test]
     fn loading_a_real_instrument_resets_kind_to_instrument() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
@@ -3355,13 +3650,17 @@ mod track_kind_tests {
     }
 
     #[test]
-    fn adding_a_sample_track_sets_sample_kind_and_no_instrument() {
+    fn adding_a_sample_track_sets_sample_kind_with_a_hidden_sampler() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
-        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
-        assert_eq!(app.tracks[idx].name, "Sample");
+        // Sample-clip playback goes through a real Sampler CLAP instance
+        // under the hood (see `add_track`'s Sample branch) — same
+        // `InstrumentSlot::Clap` shape an Instrument track's own plugin
+        // uses, just not user-swappable through the instrument picker.
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)), "expected a Sample track to have its own hidden Sampler loaded");
+        assert_eq!(app.tracks[idx].name, "Sample", "the track's own name must stay independent of the hidden Sampler's plugin display name");
     }
 
     #[test]
@@ -3377,7 +3676,7 @@ mod track_kind_tests {
     }
 
     #[test]
-    fn changing_an_instrument_track_to_sample_clears_its_instrument() {
+    fn changing_an_instrument_track_to_sample_swaps_in_a_hidden_sampler() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
@@ -3386,7 +3685,7 @@ mod track_kind_tests {
         app.change_instrument(idx, InstrumentKind::Sample);
 
         assert!(app.tracks[idx].kind == TrackKind::Sample);
-        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)), "expected the old instrument to be replaced by the Sample track's own hidden Sampler, not cleared to Empty");
     }
 
     #[test]
@@ -3503,7 +3802,7 @@ mod sample_clip_instance_tests {
         app.create_sample_instance(idx, &path, 0.0);
         let id = app.tracks[idx].sample_instances[0].id;
 
-        app.move_sample_instance(idx, id, idx, 8.0);
+        app.move_sample_instance(idx, id, idx, 8.0, true);
 
         assert_eq!(app.tracks[idx].sample_instances.len(), 1, "moving within the same track must not duplicate it");
         assert_eq!(app.tracks[idx].sample_instances[0].start_beat, 8.0);
@@ -3521,7 +3820,7 @@ mod sample_clip_instance_tests {
         app.create_sample_instance(idx_a, &path, 0.0);
         let id = app.tracks[idx_a].sample_instances[0].id;
 
-        app.move_sample_instance(idx_a, id, idx_b, 4.0);
+        app.move_sample_instance(idx_a, id, idx_b, 4.0, true);
 
         assert!(app.tracks[idx_a].sample_instances.is_empty(), "the source track must no longer have it");
         assert_eq!(app.tracks[idx_b].sample_instances.len(), 1);
@@ -3529,6 +3828,35 @@ mod sample_clip_instance_tests {
         assert_eq!(app.tracks[idx_b].sample_instances[0].start_beat, 4.0);
 
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn replacing_a_sample_clips_content_keeps_its_position_and_length_but_swaps_the_sample() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path_a = temp_wav("replace_a", 44100, 4410);
+        let path_b = temp_wav("replace_b", 44100, 8820);
+        app.create_sample_instance(idx, &path_a, 3.0);
+        let id = app.tracks[idx].sample_instances[0].id;
+        let original_sample_id = app.tracks[idx].sample_instances[0].sample_id;
+        // Resize it away from its natural length first, so the test can
+        // confirm the replace genuinely leaves placement/size alone.
+        app.tracks[idx].sample_instances[0].length_beats = 1.5;
+        app.tracks[idx].sample_instances[0].trim_start = 0.5;
+
+        app.replace_sample_instance_content(idx, id, &path_b);
+
+        let inst = &app.tracks[idx].sample_instances[0];
+        assert_eq!(inst.id, id, "replacing content must not change the placement's own identity");
+        assert_eq!(inst.start_beat, 3.0, "position on the lane must be untouched");
+        assert_eq!(inst.length_beats, 1.5, "the user's own resize must be untouched");
+        assert_eq!(inst.trim_start, 0.0, "trim was an offset into the old sample's content — meaningless for the new one");
+        assert_ne!(inst.sample_id, original_sample_id, "expected the referenced library sample to actually change");
+        assert_eq!(app.sample_library.iter().find(|c| c.id == inst.sample_id).unwrap().path, path_b);
+
+        std::fs::remove_file(&path_a).ok();
+        std::fs::remove_file(&path_b).ok();
     }
 
     #[test]

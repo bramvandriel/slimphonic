@@ -112,6 +112,23 @@ pub fn scale_lightness(base_color: Color32, t: f32) -> Color32 {
     Color32::from_rgb(out.red, out.green, out.blue)
 }
 
+/// Moves `base_color`'s OKLCH lightness *up* toward white by `t` (`0.0`
+/// = unchanged, `1.0` = pure white) — hue and chroma stay as `base_
+/// color`'s, same idea as `scale_lightness` but toward the opposite end
+/// of the lightness range. Used for a sample clip's waveform
+/// (`ui/tracks.rs`'s `draw_lane`): the same hue as its border
+/// (`color_for_name`), lightened partway toward white rather than
+/// either the saturated border color itself or a flat, unrelated grey.
+pub fn lighten_toward_white(base_color: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let srgb = Srgb::new(base_color.r() as f32 / 255.0, base_color.g() as f32 / 255.0, base_color.b() as f32 / 255.0);
+    let oklch: Oklch = srgb.into_color();
+    let lightened = Oklch::new(oklch.l + (1.0 - oklch.l) * t, oklch.chroma, oklch.hue);
+    let out: Srgb = lightened.into_color();
+    let out = out.into_format::<u8>();
+    Color32::from_rgb(out.red, out.green, out.blue)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +211,38 @@ mod tests {
         let half = scale_lightness(base, 0.5);
         assert_ne!(half, Color32::BLACK);
         assert_ne!(half, base);
+    }
+
+    #[test]
+    fn lighten_toward_white_of_zero_is_unchanged() {
+        let base = color_for_name("Vital");
+        let lightened = lighten_toward_white(base, 0.0);
+        for (a, b) in [(base.r(), lightened.r()), (base.g(), lightened.g()), (base.b(), lightened.b())] {
+            assert!((a as i16 - b as i16).abs() <= 1, "expected t=0.0 to leave the color essentially unchanged, got {base:?} -> {lightened:?}");
+        }
+    }
+
+    #[test]
+    fn lighten_toward_white_of_one_is_essentially_white() {
+        // Not bit-for-bit pure white: L=1 with nonzero chroma is
+        // technically out-of-gamut, so the OKLCH round-trip back to
+        // sRGB can leave one channel short of 255 — same "essentially,
+        // not exactly" caveat as `scale_lightness_of_zero_is_
+        // essentially_black`, just at the opposite end.
+        let base = color_for_name("Vital");
+        let lightened = lighten_toward_white(base, 1.0);
+        assert!(lightened.r() >= 200 && lightened.g() >= 200 && lightened.b() >= 200, "expected a near-white color, got {lightened:?}");
+    }
+
+    #[test]
+    fn lighten_toward_white_in_between_is_brighter_but_keeps_the_hue_recognizable() {
+        let base = color_for_name("Vital");
+        let half = lighten_toward_white(base, 0.55);
+        assert_ne!(half, Color32::WHITE);
+        assert_ne!(half, base);
+        // Brighter than the base color in every channel that wasn't
+        // already maxed out — lightening should never make a channel
+        // darker.
+        assert!(half.r() >= base.r() && half.g() >= base.g() && half.b() >= base.b());
     }
 }

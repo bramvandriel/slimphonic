@@ -1129,6 +1129,14 @@ pub struct ClapInstrument {
     out_bufs: Vec<Vec<f32>>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
+    /// Parallel to `param_ids`/`param_atomics` — kept on this (audio-side)
+    /// struct too, not just the GUI-facing `EffectControl` list, so
+    /// `set_param_by_name` can look a param up without needing any
+    /// GUI-side state at all. Used today only by the sample-clip
+    /// playback scheduler (`audio.rs`) to set the bundled Sampler's
+    /// "Start Offset" param right before a note-on, from the audio
+    /// thread — see `set_param_by_name`'s own doc comment.
+    param_names: Vec<String>,
     last_values: Vec<f32>,
     /// Notes queued by `note_on`/`note_off` (called from whatever thread
     /// drives live input) since the last `render` call (audio thread) —
@@ -1203,6 +1211,40 @@ impl crate::instrument::Instrument for ClapInstrument {
         };
 
         let mut events = EventList::default();
+        // Params pushed *before* note on/off/choke below — deliberately:
+        // every event here still carries `time: 0` (this host is block-
+        // granular, not sample-accurate, throughout), so array order is
+        // all that decides which a plugin sees "first" within one block.
+        // A param change queued from the same call site as a note trigger
+        // (see the Sampler's "Start Offset" param, set right before
+        // `note_on` by the sample-clip playback scheduler in `audio.rs`)
+        // needs to already be applied by the time that note-on is
+        // processed, not the other way around — and for every other,
+        // ordinary param (a knob turned while a note happens to land in
+        // the same block) applying it slightly earlier is, if anything,
+        // more correct, never less.
+        for i in 0..self.param_ids.len() {
+            let current = self.param_atomics[i].get();
+            if (current - self.last_values[i]).abs() > f32::EPSILON {
+                events.push(ClapEventParamValue {
+                    header: ClapEventHeader {
+                        size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        event_type: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: self.param_ids[i],
+                    cookie: std::ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: current as f64,
+                });
+                self.last_values[i] = current;
+            }
+        }
         for (note, velocity, is_on) in self.pending_notes.drain(..) {
             events.push(ClapEventNote {
                 header: ClapEventHeader {
@@ -1238,28 +1280,6 @@ impl crate::instrument::Instrument for ClapInstrument {
                 key: -1,
                 velocity: 0.0,
             });
-        }
-        for i in 0..self.param_ids.len() {
-            let current = self.param_atomics[i].get();
-            if (current - self.last_values[i]).abs() > f32::EPSILON {
-                events.push(ClapEventParamValue {
-                    header: ClapEventHeader {
-                        size: std::mem::size_of::<ClapEventParamValue>() as u32,
-                        time: 0,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        event_type: CLAP_EVENT_PARAM_VALUE,
-                        flags: 0,
-                    },
-                    param_id: self.param_ids[i],
-                    cookie: std::ptr::null_mut(),
-                    note_id: -1,
-                    port_index: -1,
-                    channel: -1,
-                    key: -1,
-                    value: current as f64,
-                });
-                self.last_values[i] = current;
-            }
         }
 
         let in_events = ClapInputEvents { ctx: &events as *const EventList as *mut c_void, size: events_size, get: events_get };
@@ -1404,6 +1424,27 @@ impl ClapInstrument {
         unsafe {
             let state = &*state_ext;
             (state.load)(self.plugin_ptr, &istream)
+        }
+    }
+
+    /// Sets a param by its display name — real-time-safe (just an atomic
+    /// store, same as a GUI knob's own `EffectControl::value.set` would
+    /// do, since both are the exact same `Arc<AtomicF32>`), unlike
+    /// `load_sample`. `false` (no-op) if this plugin has no param by that
+    /// name; used by the sample-clip playback scheduler (`audio.rs`) to
+    /// set the bundled Sampler's "Start Offset" param immediately before
+    /// triggering a note-on for a placed sample clip, from the audio
+    /// thread, where there's no `ClapInstrumentHandle`/GUI-side control
+    /// list at hand — only this `ClapInstrument` (reached via
+    /// `Instrument::as_any_mut`'s downcast) is. Relies on `render`'s own
+    /// params-before-notes event ordering (see its comment) so the
+    /// plugin actually applies this before the note-on that follows.
+    pub fn set_param_by_name(&mut self, name: &str, value: f32) -> bool {
+        if let Some(idx) = self.param_names.iter().position(|n| n == name) {
+            self.param_atomics[idx].set(value);
+            true
+        } else {
+            false
         }
     }
 
@@ -1638,6 +1679,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         }
 
         let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
+        let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
 
         let state_ext = {
             let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_STATE.as_ptr() as *const c_char) as *const ClapPluginState;
@@ -1680,6 +1722,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             param_ids,
             param_atomics,
+            param_names,
             last_values,
             pending_notes: Vec::new(),
             pending_choke: false,

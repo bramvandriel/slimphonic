@@ -185,7 +185,7 @@ fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
     Samples,
     Instruments,

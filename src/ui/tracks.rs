@@ -27,21 +27,41 @@ fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Opti
 
 /// Same idea as `hit_test_instance_edges`, for a Sample track's lane —
 /// no library lookup needed since a `SampleClipInstance` already carries
-/// its own current `length_beats` directly.
+/// its own current `length_beats` directly. Both funnel through
+/// `hit_test_edges_generic`, which is the one place the actual
+/// edge/body hit-testing math lives — a MIDI instance's "length" just
+/// costs an extra library lookup (`effective_length`) to arrive at
+/// before it gets there.
 fn hit_test_sample_instance_edges(instances: &[SampleClipInstance], view: TimelineView, rect: egui::Rect, pos: egui::Pos2) -> Option<InstanceHit> {
+    hit_test_edges_generic(instances.iter().map(|inst| (inst.id, inst.start_beat, inst.length_beats)), view, rect, pos)
+}
+
+/// The shared edge/body hit-test core behind both
+/// `hit_test_instance_edges` (MIDI) and `hit_test_sample_instance_edges`
+/// (Sample) — each just adapts its own instance list into plain
+/// `(id, start_beat, length)` triples first, since that's genuinely all
+/// this math needs regardless of which kind of clip it's testing.
+fn hit_test_edges_generic(items: impl Iterator<Item = (u64, f32, f32)>, view: TimelineView, rect: egui::Rect, pos: egui::Pos2) -> Option<InstanceHit> {
     const EDGE_PX: f32 = 6.0;
-    for inst in instances {
-        let left_x = view.beat_to_x(rect, inst.start_beat);
-        let right_x = view.beat_to_x(rect, inst.start_beat + inst.length_beats);
+    let items: Vec<(u64, f32, f32)> = items.collect();
+    // Edges first, checked directly in pixel space across every instance
+    // — the exact right edge is precisely where "is `beat` inside
+    // `[start, start+length)`" (a half-open range) says *no*, so gating
+    // edge detection behind that containment check the way the body-hit
+    // fallback below does would make the edge itself the one place a
+    // resize drag could never actually start from.
+    for &(id, start, length) in &items {
+        let left_x = view.beat_to_x(rect, start);
+        let right_x = view.beat_to_x(rect, start + length);
         if (pos.x - right_x).abs() <= EDGE_PX {
-            return Some(InstanceHit::RightEdge(inst.id));
+            return Some(InstanceHit::RightEdge(id));
         }
         if (pos.x - left_x).abs() <= EDGE_PX {
-            return Some(InstanceHit::LeftEdge(inst.id));
+            return Some(InstanceHit::LeftEdge(id));
         }
     }
     let beat = view.x_to_beat(rect, pos.x);
-    hit_test_sample_instance(instances, beat).map(InstanceHit::Body)
+    items.into_iter().find(|&(_, start, length)| beat >= start && beat < start + length).map(|(id, _, _)| InstanceHit::Body(id))
 }
 
 /// What part of an instance the pointer landed on — decides whether a
@@ -56,27 +76,7 @@ enum InstanceHit {
 /// around each instance's edges so a resize drag is easy to grab —
 /// mirrors the piano roll's own note-edge tolerance.
 fn hit_test_instance_edges(instances: &[MidiClipInstance], view: TimelineView, rect: egui::Rect, pos: egui::Pos2, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Option<InstanceHit> {
-    const EDGE_PX: f32 = 6.0;
-    // Edges first, checked directly in pixel space across every instance
-    // — the exact right edge is precisely where "is `beat` inside
-    // `[start, start+length)`" (a half-open range) says *no*, so gating
-    // edge detection behind that containment check the way the body-hit
-    // fallback below does would make the edge itself the one place a
-    // resize drag could never actually start from.
-    for inst in instances {
-        let length = inst.effective_length(midi_library, beats_per_bar);
-        let left_x = view.beat_to_x(rect, inst.start_beat);
-        let right_x = view.beat_to_x(rect, inst.start_beat + length);
-        if (pos.x - right_x).abs() <= EDGE_PX {
-            return Some(InstanceHit::RightEdge(inst.id));
-        }
-        if (pos.x - left_x).abs() <= EDGE_PX {
-            return Some(InstanceHit::LeftEdge(inst.id));
-        }
-    }
-    let beat = view.x_to_beat(rect, pos.x);
-    let inst = instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.effective_length(midi_library, beats_per_bar))?;
-    Some(InstanceHit::Body(inst.id))
+    hit_test_edges_generic(instances.iter().map(|inst| (inst.id, inst.start_beat, inst.effective_length(midi_library, beats_per_bar))), view, rect, pos)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -154,31 +154,42 @@ fn is_valid_track_name(s: &str) -> bool {
 enum PickedInstrument {
     Bus,
     Sample,
+    /// A bare Instrument track with no plugin loaded, named "(empty)" —
+    /// the add-track slot's own way of adding an instrument now, instead
+    /// of flattening every discovered plugin into that first menu. The
+    /// user then picks a specific plugin from the empty track's own name
+    /// button, which opens the same instrument list one level deeper
+    /// (see the name-click handling in `draw_tracks_view`).
+    EmptyInstrument,
     Clap { path: std::path::PathBuf, plugin_id: String, name: String },
 }
 
-/// The instrument picker: Bus and Sample track quick-adds up top (neither
-/// one takes an instrument, so both come before the instrument list
-/// itself), then every discovered instrument plugin — in *exactly* the
-/// same order as the Insts tab's own "Discovered" list, because both read
-/// `available_plugins` directly rather than keeping their own separate
-/// copies of what's addable. That used to drift (this menu only ever
-/// offered the two bundled modules, missing Vital and anything else on
-/// disk, in a fixed order unrelated to the tab's) — reading the same
-/// slice the same way is what keeps them from drifting apart again.
-/// Shared between the add-track slot's menu and a track's right-click
-/// "Change Instrument" submenu.
-fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], mut on_pick: impl FnMut(PickedInstrument)) {
+/// The one instrument-picker menu — Bus and Sample track quick-adds up
+/// top when `show_bus_and_sample` is true, then every discovered
+/// instrument plugin, in *exactly* the same order as the Insts tab's own
+/// "Discovered" list (both read `available_plugins` directly rather than
+/// keeping separate copies of what's addable, which is what keeps them
+/// from drifting apart). Shared, not reimplemented, by both call sites
+/// that need it: a track's right-click "Change Instrument" submenu
+/// (`show_bus_and_sample: true` — repurposing a track wholesale is a
+/// legitimate reason to reach for Bus/Sample from there) and an empty
+/// Instrument track's own name button (`false` — an Instrument track
+/// stays an Instrument track from that gesture; Bus/Sample tracks are
+/// added and removed through other routes, per the add-track slot's own
+/// "+ Add" menu below).
+fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], show_bus_and_sample: bool, mut on_pick: impl FnMut(PickedInstrument)) {
     ui.set_min_width(160.0);
-    if ui.button(InstrumentKind::Bus.label()).clicked() {
-        on_pick(PickedInstrument::Bus);
-        ui.close_menu();
+    if show_bus_and_sample {
+        if ui.button(InstrumentKind::Bus.label()).clicked() {
+            on_pick(PickedInstrument::Bus);
+            ui.close_menu();
+        }
+        if ui.button(InstrumentKind::Sample.label()).clicked() {
+            on_pick(PickedInstrument::Sample);
+            ui.close_menu();
+        }
+        ui.separator();
     }
-    if ui.button(InstrumentKind::Sample.label()).clicked() {
-        on_pick(PickedInstrument::Sample);
-        ui.close_menu();
-    }
-    ui.separator();
     for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
         if let AnyPluginInfo::Clap(info) = plugin {
             if ui.button(&info.name).clicked() {
@@ -219,6 +230,11 @@ fn draw_lane(
     midi_library: &[piano_roll::MidiClip],
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
+    // The track's own hue (`track_color`) — used, dimmed, as a placed
+    // sample clip's background instead of the sample-name-based `fill`
+    // color a MIDI clip's box uses, so the box's *border* can carry that
+    // name color instead (see the sample-instance loop below).
+    track_bg_color: egui::Color32,
     visuals: &egui::Visuals,
 ) {
     let painter = painter.with_clip_rect(rect);
@@ -321,20 +337,60 @@ fn draw_lane(
         }
     }
 
-    // Placed sample clips — a plain colored box for now, no waveform yet
-    // (see `SampleClipInstance`'s own doc comment). Colored by the clip's
-    // own name, same convention as a MIDI clip's box, so the same sample
-    // file dropped more than once reads as the same color everywhere.
+    // Placed sample clips: a transparent, track-hued background (unlike
+    // a MIDI clip's opaque box) with the sample-name color moved to the
+    // border instead, and that same color, lightened toward white, drawn
+    // as the overview waveform on top — see `draw_lane`'s own
+    // `track_bg_color` doc comment and `SampleLibraryClip::
+    // waveform_peaks`'s.
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(rect, inst.start_beat + inst.length_beats);
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
         }
-        let name = sample_library.iter().find(|c| c.id == inst.sample_id).map(|c| c.name.as_str()).unwrap_or("?");
-        let fill = name_color::color_for_name(name);
+        let lib_clip = sample_library.iter().find(|c| c.id == inst.sample_id);
+        let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
+        let border = name_color::color_for_name(name);
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
-        painter.rect_filled(clip_rect, 2.0, fill);
+        painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
+
+        // The portion of the sample's own overview waveform this
+        // instance's `[trim_start, trim_start + length_beats)` window
+        // actually plays — cropped short of `natural_length_beats` if
+        // the instance has been stretched past the sample's own content,
+        // leaving that stretch visibly bare (just the dimmed background)
+        // rather than implying there's real audio there.
+        if let Some(lib_clip) = lib_clip {
+            let n = lib_clip.waveform_peaks.len();
+            if n > 0 && lib_clip.natural_length_beats > 0.0 {
+                let content_end_beats = lib_clip.natural_length_beats.min(inst.trim_start + inst.length_beats);
+                if content_end_beats > inst.trim_start {
+                    // The border's own hue, lightened partway toward
+                    // white — reads as "this clip's own color, brightened
+                    // to draw on top of it", not a flat, unrelated grey
+                    // or (too harsh) plain white.
+                    let wave_color = name_color::lighten_toward_white(border, 0.55);
+                    let mid_y = clip_rect.center().y;
+                    let half_h = (clip_rect.height() * 0.5 - 2.0).max(1.0);
+                    let start_idx = ((inst.trim_start / lib_clip.natural_length_beats) * n as f32).floor().max(0.0) as usize;
+                    let end_idx = ((content_end_beats / lib_clip.natural_length_beats) * n as f32).ceil().min(n as f32) as usize;
+                    for i in start_idx..end_idx.max(start_idx) {
+                        let (lo, hi) = lib_clip.waveform_peaks[i];
+                        let peak_beat = (i as f32 / n as f32) * lib_clip.natural_length_beats;
+                        let x = view.beat_to_x(rect, inst.start_beat + (peak_beat - inst.trim_start));
+                        if x < clip_rect.left() || x > clip_rect.right() {
+                            continue;
+                        }
+                        let y0 = mid_y - hi.clamp(-1.0, 1.0) * half_h;
+                        let y1 = (mid_y - lo.clamp(-1.0, 1.0) * half_h).max(y0 + 0.5);
+                        painter.line_segment([egui::pos2(x, y0), egui::pos2(x, y1)], egui::Stroke::new(1.0_f32, wave_color));
+                    }
+                }
+            }
+        }
+
+        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
         if clip_rect.width() > 24.0 {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
@@ -593,6 +649,23 @@ impl MinimalDawApp {
             ui.strong("Tracks");
             ui.separator();
 
+            // Alt disables grid snapping for the duration of a move/resize
+            // drag — read fresh every frame (not just once at drag-start)
+            // so pressing/releasing Alt mid-drag toggles snapping live, per
+            // the user's own spec. Deliberately *not* attempting to also
+            // suppress the Linux window manager's own Alt+LMB-drag-the-
+            // window gesture (GNOME/Mutter's `mouse-button-modifier`
+            // setting, default `<Alt>`): that grab happens at the X server/
+            // compositor level, before a normal client app's event loop
+            // ever sees the click, so there's no supported, portable way
+            // for this app to conditionally suppress it per-click. If it
+            // conflicts in practice, the standard fix is changing that
+            // desktop setting (e.g. `gsettings set
+            // org.gnome.desktop.wm.preferences mouse-button-modifier
+            // '<Super>'`), not something this app can do from userspace.
+            let alt_held = ui.input(|inp| inp.modifiers.alt);
+            let effective_snap = self.snap_enabled && !alt_held;
+
             // Ctrl+scroll zooms the timeline (in/out around the beat under
             // the cursor), middle-drag pans it — both scoped to hovering
             // this panel so they don't fire while the mouse is elsewhere.
@@ -623,6 +696,12 @@ impl MinimalDawApp {
             let mut place_new_midi_at: Option<(usize, f32)> = None;
             let mut remove_midi_instance: Option<(usize, u64)> = None;
             let mut remove_sample_instance: Option<(usize, u64)> = None;
+            // A placed sample clip was clicked (not shift-clicked — that's
+            // `start_rename_clip` — and not a resize-edge drag): open that
+            // track's Sampler editor with this specific clip's sample
+            // forced current — see `MinimalDawApp::set_sample_editor_
+            // target`. `(track_idx, sample_id)`.
+            let mut open_sampler_for: Option<(usize, u64)> = None;
             // Shift-click a placed clip instance (MIDI or sample): start
             // renaming its *library* entry, same gesture as shift-
             // clicking a track's own name — see `MinimalDawApp::
@@ -749,12 +828,15 @@ impl MinimalDawApp {
                                 select_track_idx = Some(i);
                             }
 
-                            if track.kind == crate::TrackKind::Bus {
-                                // A bus has no instrument to trim the
-                                // input of — reserve the same width so
-                                // the name/mute/lane columns still line
-                                // up with every other row, but there's no
-                                // knob to draw or interact with here.
+                            if track.kind == crate::TrackKind::Bus || track.kind == crate::TrackKind::Sample {
+                                // Neither a Bus nor a Sample track has an
+                                // instrument to trim the input of (a
+                                // Sample track just plays its placed
+                                // clips at their own recorded level) —
+                                // reserve the same width so the name/
+                                // mute/lane columns still line up with
+                                // every other row, but there's no knob to
+                                // draw or interact with here.
                                 let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
                                 if resp.clicked() {
                                     select_track_idx = Some(i);
@@ -796,7 +878,15 @@ impl MinimalDawApp {
                                 // the colored-button look that would imply
                                 // there's an editor behind it).
                                 let name_response = if track.kind == crate::TrackKind::Instrument {
-                                    let highlight = track_color(track);
+                                    // An empty slot has no instrument to
+                                    // actually be "the active one lit up
+                                    // in its own color" — a plain neutral
+                                    // grey (the same one the Mute button
+                                    // sits at by default) rather than a
+                                    // real per-name hue, so it doesn't
+                                    // look like a loaded, nameable
+                                    // instrument until it actually is one.
+                                    let highlight = if matches!(track.slot, InstrumentSlot::Empty) { ui.visuals().widgets.inactive.bg_fill } else { track_color(track) };
                                     ui.scope(|ui| {
                                         ui.visuals_mut().selection.bg_fill = highlight;
                                         ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
@@ -812,12 +902,27 @@ impl MinimalDawApp {
                                         egui::Label::new(truncate_label(&track.name, NAME_MAX_CHARS)).sense(egui::Sense::click()),
                                     )
                                 };
+                                // An Instrument track with nothing loaded
+                                // yet has no editor to open and nothing
+                                // to rename meaningfully — its name
+                                // button's whole job is picking a plugin,
+                                // via the same popup pattern a combo box
+                                // uses (`egui::popup::popup_below_widget`,
+                                // opened/closed with `Memory::toggle_
+                                // popup`/`open_popup`).
+                                let is_empty_instrument = track.kind == crate::TrackKind::Instrument && matches!(track.slot, InstrumentSlot::Empty);
+                                let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
                                 let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
                                 if shift_clicked {
                                     self.renaming_track = Some(i);
                                     self.rename_buffer = track.name.clone();
                                     self.rename_needs_focus = true;
                                     select_track_idx = Some(i);
+                                } else if is_empty_instrument {
+                                    if name_response.clicked() || name_response.double_clicked() {
+                                        select_track_idx = Some(i);
+                                        ui.memory_mut(|m| m.open_popup(instrument_popup_id));
+                                    }
                                 } else if name_response.double_clicked() {
                                     // Double-click is the shortcut to
                                     // activate-and-open regardless of
@@ -837,6 +942,11 @@ impl MinimalDawApp {
                                         select_track_idx = Some(i);
                                     }
                                 }
+                                if is_empty_instrument {
+                                    egui::popup::popup_below_widget(ui, instrument_popup_id, &name_response, egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
+                                        instrument_picker_ui(ui, &self.available_plugins, false, |slot| change_instrument_action = Some((i, slot)));
+                                    });
+                                }
                                 name_response.context_menu(|ui| {
                                     if ui.button("Rename").clicked() {
                                         self.renaming_track = Some(i);
@@ -845,7 +955,7 @@ impl MinimalDawApp {
                                         ui.close_menu();
                                     }
                                     ui.menu_button("Change Instrument", |ui| {
-                                        instrument_picker_ui(ui, &self.available_plugins, |slot| change_instrument_action = Some((i, slot)));
+                                        instrument_picker_ui(ui, &self.available_plugins, true, |slot| change_instrument_action = Some((i, slot)));
                                     });
                                     if ui.button("Remove Instrument and Track").clicked() {
                                         remove_track_idx = Some(i);
@@ -962,6 +1072,21 @@ impl MinimalDawApp {
                                                 let name = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.name.clone()).unwrap_or_default();
                                                 start_rename_clip = Some((ClipRef::Sample(sample_id), name));
                                             }
+                                        }
+                                        (false, Some(instance_id)) => {
+                                            // Same idea as a MIDI instance's
+                                            // click-to-open-the-piano-roll —
+                                            // opens this track's Sampler
+                                            // editor, forced to show/play
+                                            // the clip actually clicked
+                                            // rather than whatever the
+                                            // playhead-driven auto-preload
+                                            // would otherwise have picked.
+                                            if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
+                                                open_sampler_for = Some((i, sample_id));
+                                            }
+                                            select_track_idx = Some(i);
+                                            open_and_focus = Some(i);
                                         }
                                         _ => select_track_idx = Some(i),
                                     }
@@ -1135,7 +1260,7 @@ impl MinimalDawApp {
                                         if is_sample_track {
                                             match state.kind {
                                                 InstanceDragKind::ResizeLeft => {
-                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
+                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, effective_snap);
                                                     if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                         inst.start_beat = new_start;
                                                         inst.trim_start = new_trim_start;
@@ -1143,22 +1268,17 @@ impl MinimalDawApp {
                                                     }
                                                 }
                                                 InstanceDragKind::ResizeRight => {
-                                                    // Unlike a MIDI instance, a sample
-                                                    // clip's own audio genuinely runs out
-                                                    // — there's no playback wired up yet
-                                                    // to loop or extend it, so capping the
-                                                    // stretch at the sample's own real
-                                                    // remaining length (past `trim_start`)
-                                                    // keeps the box honest about what it'll
-                                                    // eventually actually play.
-                                                    let natural_length_beats = track
-                                                        .sample_instances
-                                                        .iter()
-                                                        .find(|c| c.id == state.instance_id)
-                                                        .and_then(|inst| self.sample_library.iter().find(|c| c.id == inst.sample_id))
-                                                        .map(|c| c.natural_length_beats);
-                                                    let max_length = natural_length_beats.map(|n| n - state.orig_trim_start).unwrap_or(state.orig_length);
-                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, max_length);
+                                                    // Free to stretch past the sample's own
+                                                    // recorded length, same as a MIDI
+                                                    // instance stretching past its clip's
+                                                    // note content — playback (see
+                                                    // `audio::mix_callback`'s sample-note
+                                                    // scan) just goes silent once it runs
+                                                    // out of frames, same as the Sampler's
+                                                    // own per-voice cutoff already does for
+                                                    // an ordinary one-shot, so there's
+                                                    // nothing left for this cap to protect.
+                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, effective_snap, f32::MAX);
                                                     if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                         inst.length_beats = new_length;
                                                     }
@@ -1167,7 +1287,7 @@ impl MinimalDawApp {
                                         } else {
                                             match state.kind {
                                                 InstanceDragKind::ResizeLeft => {
-                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
+                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, effective_snap);
                                                     if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                         inst.start_beat = new_start;
                                                         inst.trim_start = new_trim_start;
@@ -1185,7 +1305,7 @@ impl MinimalDawApp {
                                                     // silence for the extra space, which is
                                                     // harmless, so capping it never actually
                                                     // protected anything.
-                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, f32::MAX);
+                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, effective_snap, f32::MAX);
                                                     if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                         // Pins the length (see the ResizeLeft
                                                         // arm above) — dragging the right edge,
@@ -1237,6 +1357,7 @@ impl MinimalDawApp {
                                 &self.midi_library,
                                 &lane_sample_instances,
                                 &self.sample_library,
+                                track_color(track),
                                 &visuals,
                             );
 
@@ -1258,7 +1379,7 @@ impl MinimalDawApp {
                                             // cursor instead of the instance's
                                             // left edge always snapping there.
                                             let raw_beat = view.x_to_beat(lane_rect, pos.x) - dragging_grab_offset_beats;
-                                            let snapped = snap_beat(raw_beat.max(0.0), self.grid_division, self.snap_enabled);
+                                            let snapped = snap_beat(raw_beat.max(0.0), self.grid_division, effective_snap);
                                             let x0 = view.beat_to_x(lane_rect, snapped);
                                             let x1 = view.beat_to_x(lane_rect, snapped + len);
                                             let preview_rect =
@@ -1331,7 +1452,27 @@ impl MinimalDawApp {
                         ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
 
                         ui.menu_button("+ Add", |ui| {
-                            instrument_picker_ui(ui, &self.available_plugins, |slot| new_track_slot = Some(slot));
+                            ui.set_min_width(160.0);
+                            // A bare "Add instrument track" here, not the
+                            // full discovered-plugin list — picking a
+                            // specific instrument is now the empty
+                            // track's own name button's job (see
+                            // `PickedInstrument::EmptyInstrument`'s doc
+                            // comment), which keeps this first menu the
+                            // same three-item shape regardless of how
+                            // many plugins are installed.
+                            if ui.button("Add instrument track").clicked() {
+                                new_track_slot = Some(PickedInstrument::EmptyInstrument);
+                                ui.close_menu();
+                            }
+                            if ui.button(InstrumentKind::Bus.label()).clicked() {
+                                new_track_slot = Some(PickedInstrument::Bus);
+                                ui.close_menu();
+                            }
+                            if ui.button(InstrumentKind::Sample.label()).clicked() {
+                                new_track_slot = Some(PickedInstrument::Sample);
+                                ui.close_menu();
+                            }
                         });
 
                         ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
@@ -1365,29 +1506,37 @@ impl MinimalDawApp {
                 match self.dragging.take() {
                     // A Sample track gets a new placed clip at the drop
                     // position instead of an instrument load — see
-                    // `create_sample_instance`'s own doc comment. Any
-                    // other track kind keeps the existing behavior
+                    // `create_sample_instance`'s own doc comment — unless
+                    // it lands directly on an *existing* placed clip,
+                    // which instead replaces that clip's own content in
+                    // place (same position/length box, new sample
+                    // underneath) — see `replace_sample_instance_content`.
+                    // Any other track kind keeps the existing behavior
                     // (`load_wav_as_sampler` itself refuses a Bus).
                     Some(DragPayload::Wav(path)) => {
-                        if self.tracks.get(idx).is_some_and(|t| t.kind == crate::TrackKind::Sample) {
+                        if let Some(track) = self.tracks.get(idx).filter(|t| t.kind == crate::TrackKind::Sample) {
                             let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                            let snapped = self.snap_beat(beat.max(0.0));
-                            self.create_sample_instance(idx, &path, snapped);
+                            if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
+                                self.replace_sample_instance_content(idx, instance_id, &path);
+                            } else {
+                                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                                self.create_sample_instance(idx, &path, snapped);
+                            }
                         } else {
                             self.load_wav_as_sampler(idx, &path);
                         }
                     }
                     Some(DragPayload::MidiInstance { source_track_idx, instance_id, grab_offset_beats }) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        self.move_midi_instance(source_track_idx, instance_id, idx, beat);
+                        self.move_midi_instance(source_track_idx, instance_id, idx, beat, effective_snap);
                     }
                     Some(DragPayload::SampleInstance { source_track_idx, instance_id, grab_offset_beats }) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        self.move_sample_instance(source_track_idx, instance_id, idx, beat);
+                        self.move_sample_instance(source_track_idx, instance_id, idx, beat, effective_snap);
                     }
                     Some(DragPayload::MidiFromLibrary(midi_id)) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                        let snapped = self.snap_beat(beat.max(0.0));
+                        let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
                         self.create_midi_instance(idx, midi_id, snapped);
                     }
                     // An instrument plugin drops onto a track row just
@@ -1428,6 +1577,9 @@ impl MinimalDawApp {
                     }
                     PickedInstrument::Sample => {
                         self.add_track(InstrumentKind::Sample);
+                    }
+                    PickedInstrument::EmptyInstrument => {
+                        self.add_empty_instrument_track();
                     }
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.add_track_with_clap_plugin(&path, &plugin_id, &name);
@@ -1472,6 +1624,14 @@ impl MinimalDawApp {
                     PickedInstrument::Sample => {
                         self.change_instrument(idx, InstrumentKind::Sample);
                     }
+                    // Never actually produced here — `instrument_only_
+                    // picker_ui` (what both the right-click "Change
+                    // Instrument" submenu and the empty-track-name popup
+                    // feed into `change_instrument_action` through) only
+                    // ever emits `Clap`. Kept as a no-op arm rather than
+                    // `unreachable!()` purely so a future caller mis-
+                    // wiring this can't crash the app over it.
+                    PickedInstrument::EmptyInstrument => {}
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
                     }
@@ -1490,6 +1650,9 @@ impl MinimalDawApp {
                 // against its *current* spot, not where it started.
                 self.dragging = Some(DragPayload::TrackReorder { from_idx: to });
                 ctx.request_repaint();
+            }
+            if let Some((idx, sample_id)) = open_sampler_for {
+                self.set_sample_editor_target(idx, sample_id);
             }
             if let Some(idx) = open_and_focus {
                 self.select_track(idx);

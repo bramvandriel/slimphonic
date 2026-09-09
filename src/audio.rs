@@ -40,6 +40,39 @@ pub struct PlacedMidiNote {
     pub velocity: u8,
 }
 
+/// One placed sample clip, mirrored here from the GUI-side
+/// `SampleClipInstance` list every frame — the audio thread's own
+/// counterpart to `PlacedMidiNote`, triggering the track's (bundled
+/// Sampler) instrument the same way, just always at a fixed unpitched
+/// note/velocity instead of whatever a piano-roll note specifies, and
+/// carrying the extra fields the Sampler's "Start Offset" param needs to
+/// start playback partway into the sample rather than always at frame 0
+/// (a trimmed clip's own left edge, or the transport starting/seeking to
+/// somewhere already inside the clip's span — see `mix_callback`'s own
+/// trigger loop for exactly how these combine).
+pub struct PlacedSampleNote {
+    pub start_beat: f32,
+    pub length_beats: f32,
+    /// How far into the referenced sample's own beat-0-relative content
+    /// this instance's playback window begins — `SampleClipInstance::
+    /// trim_start`, carried straight through.
+    pub trim_start_beats: f32,
+    /// The referenced library sample's own full length, in beats — the
+    /// audio thread has no access to `MinimalDawApp::sample_library` to
+    /// look this up itself, so the GUI-side flattening pass includes it
+    /// directly; used purely to normalize a beat offset into the 0..1
+    /// fraction the Sampler's "Start Offset" param expects.
+    pub natural_length_beats: f32,
+}
+
+/// Fixed MIDI note/velocity every `PlacedSampleNote` triggers at — a
+/// sample clip plays its own recorded pitch, not a piano-roll note, so
+/// there's nothing for these to actually vary; `ROOT_NOTE`/full velocity
+/// just keeps the Sampler's own pitch-shift math (rate 1.0 at its own
+/// root note) a no-op. Matches the Sampler C plugin's own `ROOT_NOTE`
+/// (C5/72).
+const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 72;
+
 /// Per-channel state shared between the GUI and the audio callback thread.
 /// Knob values are plain atomics so the callback never blocks on them; the
 /// clip list is a `Mutex` because it only changes when a file is loaded
@@ -54,6 +87,11 @@ pub struct TrackHandle {
     /// every frame (cheap enough at hobby-project note counts) rather than
     /// diffed — read only by the audio thread's own trigger logic.
     pub midi_notes: Mutex<Vec<PlacedMidiNote>>,
+    /// Same idea as `midi_notes`, for a `TrackKind::Sample` track's
+    /// placed sample clips — empty (and never checked) for any other
+    /// kind of track, so this costs nothing beyond one always-empty
+    /// `Vec` for every non-Sample track.
+    pub sample_notes: Mutex<Vec<PlacedSampleNote>>,
     /// The instrument module (sampler, synth, ...) plugged into this
     /// channel's slot, if any. `note_on`/`note_off` are called from
     /// whatever thread drives live input (the MIDI thread, or a GUI test
@@ -113,6 +151,7 @@ impl TrackHandle {
             pan_bits: AtomicU32::new(50f32.to_bits()),
             muted: AtomicBool::new(false),
             midi_notes: Mutex::new(Vec::new()),
+            sample_notes: Mutex::new(Vec::new()),
             instrument: Mutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             effects: EffectChain::new(),
@@ -178,6 +217,10 @@ impl TrackHandle {
 
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
         *self.midi_notes.lock().unwrap() = notes;
+    }
+
+    pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
+        *self.sample_notes.lock().unwrap() = notes;
     }
 
     pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
@@ -815,6 +858,54 @@ fn mix_callback(
                                 }
                             }
                         }
+                        // Sample-clip playback: same onset/offset scan as
+                        // the piano-roll notes just above, triggering a
+                        // fixed unpitched note/velocity instead of
+                        // whatever a MIDI note specifies (see
+                        // `PlacedSampleNote`'s own doc comment) — a
+                        // Sample track's instrument is always the bundled
+                        // Sampler (see `MinimalDawApp::add_track`), so
+                        // this is a genuine no-op, zero-cost pass over an
+                        // always-empty `Vec` for every other track kind.
+                        if let Ok(notes) = track.sample_notes.try_lock() {
+                            let block_start = base_sample as i64;
+                            let block_end = block_start + frame_count as i64;
+                            for note in notes.iter() {
+                                let start_sample = (note.start_beat / tempo * 60.0 * sr) as i64;
+                                let end_sample = ((note.start_beat + note.length_beats) / tempo * 60.0 * sr) as i64;
+                                let ordinary_onset = start_sample >= block_start && start_sample < block_end;
+                                let catch_up_onset = discontinuity && start_sample < block_start && end_sample > block_start;
+                                if ordinary_onset || catch_up_onset {
+                                    // How far into the sample's own content
+                                    // this particular trigger actually
+                                    // begins: the clip's own trim (always),
+                                    // plus, on a catch-up (transport
+                                    // started/seeked to already inside the
+                                    // clip's span), however far past the
+                                    // clip's nominal start this block sits.
+                                    let extra_beats = if catch_up_onset {
+                                        ((block_start as f64 / sr as f64 / 60.0 * tempo as f64) - note.start_beat as f64).max(0.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let offset_beats = note.trim_start_beats as f64 + extra_beats;
+                                    let offset_fraction = if note.natural_length_beats > 0.0 {
+                                        (offset_beats / note.natural_length_beats as f64).clamp(0.0, 1.0) as f32
+                                    } else {
+                                        0.0
+                                    };
+                                    if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
+                                        clap_instrument.set_param_by_name("Start Offset", offset_fraction);
+                                    }
+                                    track.mark_note_on(SAMPLE_CLIP_TRIGGER_NOTE);
+                                    instrument.note_on(SAMPLE_CLIP_TRIGGER_NOTE, 127);
+                                }
+                                if end_sample >= block_start && end_sample < block_end {
+                                    track.mark_note_off(SAMPLE_CLIP_TRIGGER_NOTE);
+                                    instrument.note_off(SAMPLE_CLIP_TRIGGER_NOTE);
+                                }
+                            }
+                        }
                     }
                     instrument.render(track_scratch, out_channels, sample_rate, in_gain, in_gain, &transport);
                 }
@@ -1065,6 +1156,40 @@ pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result
 
     let frames = resampled.len() / 2;
     Ok(Arc::new(AudioBuffer { samples: resampled, frames }))
+}
+
+/// A fixed, moderate resolution for any cached waveform summary — see
+/// `compute_waveform_peaks`. Coarse enough to stay cheap to compute once
+/// and to keep around for the life of a `SampleLibraryClip` entry
+/// (`main.rs`), fine enough to still read as a real waveform shape once
+/// stretched across a placed clip's own box on the timeline.
+pub const WAVEFORM_PEAK_POINTS: usize = 200;
+
+/// Downsamples `buffer` (interleaved stereo) into `num_points` (min, max)
+/// pairs of its mono-summed (L+R)/2 signal, each spanning an equal slice
+/// of the buffer's frames — the standard "waveform overview" shape a
+/// DAW draws inside a clip box, computed once (see `WAVEFORM_PEAK_
+/// POINTS`'s own doc comment for why once, not per-frame) rather than
+/// redecoding/rescanning the full sample every time it's drawn. Empty if
+/// the buffer has no frames.
+pub fn compute_waveform_peaks(buffer: &AudioBuffer, num_points: usize) -> Vec<(f32, f32)> {
+    if buffer.frames == 0 || num_points == 0 {
+        return Vec::new();
+    }
+    let mut peaks = Vec::with_capacity(num_points);
+    for i in 0..num_points {
+        let start = i * buffer.frames / num_points;
+        let end = ((i + 1) * buffer.frames / num_points).max(start + 1).min(buffer.frames);
+        let mut lo = 0.0f32;
+        let mut hi = 0.0f32;
+        for frame in start..end {
+            let mono = (buffer.samples[frame * 2] + buffer.samples[frame * 2 + 1]) * 0.5;
+            lo = lo.min(mono);
+            hi = hi.max(mono);
+        }
+        peaks.push((lo, hi));
+    }
+    peaks
 }
 
 /// Regression coverage for multi-format audio loading — `test_fixtures/`
