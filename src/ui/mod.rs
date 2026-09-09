@@ -1,16 +1,27 @@
 //! The GUI, split by panel: each submodule owns one region of the
 //! four-panel layout (see the crate-level doc in `main.rs`) plus whatever
-//! drawing helpers only that panel needs. Shared model types (`Channel`,
-//! `RouteTarget`, `DragPayload`, ...) and cross-panel widgets (`knob_ui`,
-//! `row_frame`, ...) stay in `main.rs`, visible here without qualification
-//! since every module below is a descendant of the crate root.
+//! drawing helpers only that panel needs. Shared model types (`Track`,
+//! `RouteTarget`, `DragPayload`, ...) and generic layout helpers
+//! (`row_frame`, ...) stay in `main.rs`, visible here without
+//! qualification since every module below is a descendant of the crate
+//! root; the knob widgets (`widgets.rs`) and timeline/ruler/playhead
+//! cluster (`timeline.rs`) get their own files instead, both shared
+//! across several panels (and, for the timeline cluster, `piano_roll.rs`
+//! too) rather than belonging to any one of them.
 
 mod top_bar;
 mod file_browser;
 mod mixer;
-mod channels;
+mod tracks;
 mod effects_ui;
+mod widgets;
+mod timeline;
 
-pub(crate) use channels::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
+pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
 pub(crate) use file_browser::{FileBrowser, LeftTab};
 pub(crate) use top_bar::FolderPicker;
+// Most `widgets` items are reached by sibling `ui` submodules directly
+// (`super::widgets::{...}`) rather than through this re-export — `KnobSize`
+// and `HOST_PERCENT_FORMAT` are the two actually referenced via
+// `crate::ui::...`, alongside `LeftTab` above.
+pub(crate) use widgets::{KnobSize, HOST_PERCENT_FORMAT};

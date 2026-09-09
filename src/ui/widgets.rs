@@ -1,0 +1,683 @@
+//! Cross-panel widgets built from hand-drawn knobs: the knob primitives
+//! themselves (`knob_ui`/`vu_knob_ui`/`nested_knob_ui`/`adaptive_knob_ui`,
+//! all funneling into `knob_at_rect`), the `KnobSize`/`KnobFormat` types
+//! that parameterize them, and the AHDSR knob cluster every bundled/CLAP
+//! instrument editor built from them (`ui/effects_ui.rs`). Isolated here
+//! (rather than living in `main.rs`, where they used to) for the same
+//! reason `ui/timeline.rs` isolates the timeline/ruler/playhead cluster —
+//! a growing pile of self-contained mini-tools deserves its own file
+//! rather than diluting the app struct/domain-model file they don't
+//! belong in.
+
+use std::sync::Arc;
+
+use eframe::egui;
+
+use crate::effects;
+use crate::ClapInstrumentHandle;
+
+/// Named knob diameters, threaded through every knob widget
+/// (`knob_ui`/`vu_knob_ui`/`nested_knob_ui`) in place of a raw pixel
+/// size — a call site declares its intent ("this is a secondary knob")
+/// rather than deriving a magic fraction of `KNOB_SIZE` by hand.
+/// `L` is exactly `KNOB_SIZE`, kept as a separate constant since plenty of
+/// non-knob layout math (row/column widths) still reuses that name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum KnobSize {
+    S,
+    M,
+    L,
+}
+
+impl KnobSize {
+    pub(crate) fn px(self) -> f32 {
+        match self {
+            KnobSize::S => 14.0,
+            KnobSize::M => 20.0,
+            KnobSize::L => crate::KNOB_SIZE,
+        }
+    }
+}
+/// How a knob's value is displayed (in the live drag/scroll popup and the
+/// right-click manual-entry box) and parsed back from typed text — every
+/// knob in the app is one of these two:
+/// - `Percent`: the common case (volume, pan, sustain, tension, level —
+///   whatever "most often a percentage" covers). `hundred_percent_at` is
+///   whatever raw stored value counts as 100%: a volume/pan knob is
+///   already stored directly in percent-like units (0..120, 0..100) so
+///   that's `100.0`; a CLAP plugin param stored `0.0..=1.0` (Sustain,
+///   Tension, oscillator Level) uses its own `max` (`1.0`) instead. The
+///   displayed number is always `value / hundred_percent_at * 100`, and
+///   typed input is the inverse of that, clamped to `[min, max]`.
+/// - `SecondsFromMs`: Attack/Hold/Decay/Release specifically — these are
+///   stored in the plugin's own native milliseconds, displayed/typed in
+///   seconds (`value / 1000.0`, three decimal places).
+#[derive(Clone, Copy)]
+pub(crate) enum KnobFormat {
+    Percent { hundred_percent_at: f32 },
+    SecondsFromMs,
+}
+
+/// Shorthand for every host-native volume/pan-style knob (track input,
+/// mixer output, Master volume/pan) — all already stored directly in
+/// percent-like units where 100.0 means unity/center, so this is what
+/// every one of them passes as its own `KnobFormat`.
+pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent { hundred_percent_at: 100.0 };
+
+impl KnobFormat {
+    /// The live/drag popup's text, unit suffix included.
+    fn display(self, value: f32) -> String {
+        match self {
+            KnobFormat::Percent { hundred_percent_at } => format!("{:.0}%", percent_of(value, hundred_percent_at)),
+            KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
+        }
+    }
+
+    /// The manual-entry box's initial text — same number as `display`,
+    /// no unit suffix (the user types a bare number back).
+    fn editable(self, value: f32) -> String {
+        match self {
+            KnobFormat::Percent { hundred_percent_at } => format!("{:.0}", percent_of(value, hundred_percent_at)),
+            KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
+        }
+    }
+
+    /// Parses manually-typed text (already in this format's own display
+    /// unit) back into the knob's raw stored value, clamped to
+    /// `[min, max]`. Never errors outward for a wild or out-of-range
+    /// number (e.g. typing "1044" against a 0..100 knob) — it's just
+    /// clamped silently, same as a drag past either end already is.
+    /// Unparsable text (`None`) leaves the value untouched.
+    fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
+        let typed: f32 = text.trim().parse().ok()?;
+        let raw = match self {
+            KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
+            KnobFormat::SecondsFromMs => typed * 1000.0,
+        };
+        Some(raw.clamp(min, max))
+    }
+}
+
+#[cfg(test)]
+mod knob_format_tests {
+    use super::*;
+
+    #[test]
+    fn volume_style_percent_shows_the_raw_value_directly() {
+        // hundred_percent_at = 100.0 (a host volume/pan knob, already
+        // stored in percent-like units) -- 120 (max headroom) should
+        // read "120%", not get rescaled against some other range.
+        let format = HOST_PERCENT_FORMAT;
+        assert_eq!(format.display(120.0), "120%");
+        assert_eq!(format.display(100.0), "100%");
+        assert_eq!(format.display(0.0), "0%");
+    }
+
+    #[test]
+    fn zero_to_one_style_percent_scales_up_by_a_hundred() {
+        // A CLAP param stored 0.0..=1.0 (Sustain, oscillator Level) --
+        // its own max (1.0) is what counts as 100%.
+        let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
+        assert_eq!(format.display(0.7), "70%");
+        assert_eq!(format.display(1.0), "100%");
+    }
+
+    #[test]
+    fn symmetric_tension_range_maps_to_signed_percent() {
+        let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
+        assert_eq!(format.display(-0.5), "-50%");
+        assert_eq!(format.display(-1.0), "-100%");
+    }
+
+    #[test]
+    fn seconds_from_ms_converts_and_keeps_three_decimals() {
+        assert_eq!(KnobFormat::SecondsFromMs.display(23000.0), "23.000s");
+        assert_eq!(KnobFormat::SecondsFromMs.display(5.0), "0.005s");
+        assert_eq!(KnobFormat::SecondsFromMs.editable(150.0), "0.150");
+    }
+
+    #[test]
+    fn parsing_percent_clamps_out_of_range_input_instead_of_erroring() {
+        // A volume knob capped at 120 -- typing something wild like
+        // "1044" must not panic/error, just clamp to the real max.
+        let format = HOST_PERCENT_FORMAT;
+        assert_eq!(format.parse("1044", 0.0, 120.0), Some(120.0));
+        assert_eq!(format.parse("-50", 0.0, 120.0), Some(0.0));
+        assert_eq!(format.parse("82", 0.0, 120.0), Some(82.0));
+    }
+
+    #[test]
+    fn parsing_seconds_converts_back_to_milliseconds_and_clamps() {
+        assert_eq!(KnobFormat::SecondsFromMs.parse("2.50", 0.0, 5000.0), Some(2500.0));
+        assert_eq!(KnobFormat::SecondsFromMs.parse("999", 0.0, 5000.0), Some(5000.0));
+    }
+
+    #[test]
+    fn unparsable_text_returns_none() {
+        assert_eq!(HOST_PERCENT_FORMAT.parse("not a number", 0.0, 100.0), None);
+        assert_eq!(KnobFormat::SecondsFromMs.parse("", 0.0, 5000.0), None);
+    }
+
+    #[test]
+    fn a_zero_hundred_percent_reference_does_not_divide_by_zero() {
+        let format = KnobFormat::Percent { hundred_percent_at: 0.0 };
+        assert_eq!(format.display(5.0), "0%");
+    }
+}
+
+fn percent_of(value: f32, hundred_percent_at: f32) -> f32 {
+    if hundred_percent_at == 0.0 {
+        0.0
+    } else {
+        value / hundred_percent_at * 100.0
+    }
+}
+
+/// A hand-drawn knob widget. Drag or scroll to adjust (showing a small
+/// live popup with the current value while doing so); double-click to
+/// reset to `default`; right-click to type an exact value. `size` names
+/// the knob's diameter — `KnobSize::L` for a normal knob, `S`/`M` for a
+/// smaller secondary one.
+pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: KnobSize, default: f32, format: KnobFormat) -> egui::Response {
+    let size = size.px();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    knob_at_rect(ui, rect, id, value, min, max, default, format, ui.visuals().extreme_bg_color)
+}
+
+/// Picks the largest of `KnobSize::L`/`M`/`S` that fits within
+/// `available` points, falling back to `S` even if that alone doesn't
+/// fully fit — never refuses to draw a knob, just shrinks as far as it
+/// can. Pulled out of `adaptive_knob_ui` as a pure function so the size
+/// selection itself can be unit-tested without a live `egui::Ui`.
+#[allow(dead_code)] // groundwork for `adaptive_knob_ui` — see its own doc comment
+fn pick_knob_size(available: f32) -> KnobSize {
+    [KnobSize::L, KnobSize::M, KnobSize::S].into_iter().find(|s| s.px() <= available).unwrap_or(KnobSize::S)
+}
+
+/// Like `knob_ui`, but auto-picks its own size (see `pick_knob_size`)
+/// from the space actually available in `ui` rather than a caller
+/// committing to one fixed `KnobSize` — for a slot whose surrounding
+/// room can shrink (a narrowing effect-chain slot, a resized panel)
+/// without needing its own bespoke layout logic to react to that. No
+/// current call site needs this yet — added now as toolkit groundwork,
+/// same as `TrackKind::Sample` — the first consumer is expected to be a
+/// future effect-slot or clip-inspector layout that can get visually
+/// tight.
+#[allow(dead_code)]
+pub(crate) fn adaptive_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, default: f32, format: KnobFormat) -> egui::Response {
+    let size = pick_knob_size(ui.available_size().min_elem());
+    knob_ui(ui, id, value, min, max, size, default, format)
+}
+
+#[cfg(test)]
+mod knob_size_tests {
+    use super::*;
+
+    #[test]
+    fn picks_large_when_plenty_of_room() {
+        assert_eq!(pick_knob_size(100.0), KnobSize::L);
+    }
+
+    #[test]
+    fn picks_medium_once_large_no_longer_fits() {
+        assert_eq!(pick_knob_size(KnobSize::M.px()), KnobSize::M);
+    }
+
+    #[test]
+    fn picks_small_once_medium_no_longer_fits() {
+        assert_eq!(pick_knob_size(KnobSize::S.px()), KnobSize::S);
+    }
+
+    #[test]
+    fn falls_back_to_small_even_when_nothing_truly_fits() {
+        assert_eq!(pick_knob_size(1.0), KnobSize::S);
+    }
+}
+
+/// How many times per second the clip-warning overlay's *primary* wave
+/// switches between visible and transparent — fast enough to read as an
+/// alarm rather than a slow pulse. The actual on-screen toggle rate ends
+/// up higher and irregular, not a clean multiple of this — see
+/// `vu_clip_flicker_on`.
+const VU_CLIP_FLICKER_HZ: f64 = 17.0;
+/// A second toggle wave, combined with the primary one in
+/// `vu_clip_flicker_on`, at a deliberately non-integer ratio to it (so
+/// the two never re-synchronize on any short, predictable cycle) — this
+/// is what turns a clean metronomic blink into an irregular flicker.
+const VU_CLIP_FLICKER_HZ_2: f64 = VU_CLIP_FLICKER_HZ * 1.37;
+
+/// A stable, per-id phase offset in `[0, 1)` for the clip-warning
+/// flicker, so different knobs don't all toggle in perfect lockstep —
+/// purely a display/dedup concern, so this doesn't need to be a real
+/// random number, just spread out and deterministic per id.
+///
+/// `id.value()` is a near-full-range `u64`; casting that directly to
+/// `f64` before extracting a fraction throws away exactly the low-order
+/// bits the fraction would depend on (an `f64` mantissa is 52 bits), so
+/// two different large ids can silently collapse to the *same* phase.
+/// Fibonacci-hashing it first (multiplying by the odd 64-bit constant
+/// nearest `2^64/φ`, a standard technique for spreading hash bits) and
+/// keeping only the low 53 bits — which convert to `f64` exactly,
+/// losslessly — avoids that collapse.
+fn vu_clip_flicker_phase(id: egui::Id) -> f64 {
+    let mixed = id.value().wrapping_mul(0x9E3779B97F4A7C15);
+    let low53 = mixed & ((1u64 << 53) - 1);
+    low53 as f64 / (1u64 << 53) as f64
+}
+
+/// Whether the clip-warning overlay should be visible at `time` seconds
+/// — not a single clean square wave, but two hard on/off waves (`hz` and
+/// `hz * 1.37`, both offset by `phase` so different knobs stay out of
+/// sync) combined with XOR. Two waves at an incommensurate frequency
+/// ratio never realign on a short, predictable cycle, so the combined
+/// result reads as an irregular, unstable flicker rather than a
+/// metronomic blink — no randomness needed, just a beat pattern between
+/// two deterministic waves. Pulled out of `vu_knob_ui` as a pure
+/// function so the toggling itself can be unit-tested without a live
+/// `egui::Ui`.
+fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
+    let primary = ((time * hz + phase).floor() as i64).rem_euclid(2) == 0;
+    let secondary = ((time * hz * 1.37 + phase * 1.71).floor() as i64).rem_euclid(2) == 0;
+    primary ^ secondary
+}
+
+/// Like `knob_ui`, but with a solid VU-meter-style disc painted behind
+/// it first when `vu_fill` is `Some` — the mixer's own volume knobs only
+/// (see `ui/mixer.rs`), reflecting how loud that track or Master
+/// currently is. `None` draws exactly like a plain `knob_ui`.
+///
+/// `clipping` never changes `vu_fill` itself — the base color always
+/// stays the track's own stable hue, only its lightness tracking
+/// loudness. Instead, a second circle is superimposed on top: plain
+/// white, fully transparent at rest, and while `clipping` is true it
+/// flickers irregularly (see `vu_clip_flicker_on`) — not a smooth fade,
+/// not even a regular blink — so going over 0dBFS reads as an
+/// unmistakable, unstable warning rather than just a different static
+/// color.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: KnobSize, default: f32, format: KnobFormat, vu_fill: Option<egui::Color32>, clipping: bool) -> egui::Response {
+    let size = size.px();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let fill = vu_fill.unwrap_or(ui.visuals().extreme_bg_color);
+    let response = knob_at_rect(ui, rect, id, value, min, max, default, format, fill);
+    if clipping {
+        // Painted *after* the knob itself (on top of its ring/indicator,
+        // not underneath) — a full-knob white flash is meant to be the
+        // loudest thing on screen for a moment, not a subtle background
+        // tint peeking out from behind the ring.
+        let time = ui.input(|i| i.time);
+        if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
+            ui.painter().circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0)));
+    }
+    response
+}
+
+#[cfg(test)]
+mod vu_clip_flicker_tests {
+    use super::*;
+
+    #[test]
+    fn is_deterministic_for_the_same_inputs() {
+        let hz = VU_CLIP_FLICKER_HZ;
+        for t in [0.0, 0.123, 0.5, 1.777] {
+            assert_eq!(vu_clip_flicker_on(t, 0.0, hz), vu_clip_flicker_on(t, 0.0, hz), "the same (time, phase, hz) must always agree with itself");
+        }
+    }
+
+    #[test]
+    fn toggles_more_often_than_the_primary_wave_alone() {
+        // Combining two incommensurate waves (see `vu_clip_flicker_on`'s
+        // own doc comment) should toggle at *least* as often as either
+        // wave alone, not accidentally cancel out into something calmer
+        // than the base rate -- sanity check for "flicker faster", not
+        // an exact rate assertion (that's what the irregularity is for).
+        let hz = VU_CLIP_FLICKER_HZ;
+        let window_seconds = 1.0;
+        let samples = 4000;
+        let mut transitions = 0;
+        let mut prev = vu_clip_flicker_on(0.0, 0.0, hz);
+        for i in 1..samples {
+            let t = window_seconds * i as f64 / samples as f64;
+            let cur = vu_clip_flicker_on(t, 0.0, hz);
+            if cur != prev {
+                transitions += 1;
+            }
+            prev = cur;
+        }
+        assert!(transitions as f64 > hz, "expected more than {hz} transitions/sec from the combined wave, got {transitions}");
+    }
+
+    #[test]
+    fn is_not_perfectly_periodic_at_the_primary_rate() {
+        // A single plain square wave at `hz` repeats identically every
+        // 1/hz seconds. The combined wave shouldn't, since the second
+        // wave's own (incommensurate) period keeps drifting relative to
+        // it -- that drift is exactly what makes the flicker read as
+        // irregular rather than a clean metronome.
+        let hz = VU_CLIP_FLICKER_HZ;
+        let period = 1.0 / hz;
+        let reference = vu_clip_flicker_on(0.01, 0.0, hz);
+        let differs = (1..20).any(|k| vu_clip_flicker_on(0.01 + period * k as f64, 0.0, hz) != reference);
+        assert!(differs, "expected the flicker pattern to eventually drift out of sync with the primary wave's own period");
+    }
+
+    #[test]
+    fn different_phases_disagree_across_a_full_cycle() {
+        // The whole point of a per-id phase offset: two knobs clipping
+        // at the same moment shouldn't blink in perfect lockstep for
+        // the whole cycle -- assert they disagree at *some* point
+        // across one full period, not necessarily at every instant (a
+        // phase offset doesn't guarantee opposite parity at every single
+        // sampled time, only that the two sequences aren't identical).
+        let hz = VU_CLIP_FLICKER_HZ;
+        let disagreement = (0..24).any(|i| {
+            let t = i as f64 / (hz * 2.0);
+            vu_clip_flicker_on(t, 0.0, hz) != vu_clip_flicker_on(t, 0.5, hz)
+        });
+        assert!(disagreement, "a half-cycle phase offset should disagree with zero phase somewhere across a full cycle");
+    }
+
+    #[test]
+    fn phase_is_deterministic_and_spreads_across_distinct_ids() {
+        let p1 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 1)));
+        let p2 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 1)));
+        assert_eq!(p1, p2, "the same id must always produce the same phase");
+
+        let p3 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 2)));
+        assert_ne!(p1, p3, "different ids should (almost always) land on different phases");
+        assert!((0.0..1.0).contains(&p1) && (0.0..1.0).contains(&p3));
+    }
+}
+
+/// Two knobs drawn concentrically in a single layout slot: an outer one
+/// at `outer_size` and a smaller "tension"-style one at `inner_size`
+/// centered on top of it. Both are fully independent controls (their own
+/// drag/scroll/double-click-to-type) — egui resolves the overlap by
+/// giving whichever was interacted-with last (here, the inner one, drawn
+/// second) priority wherever the two hit-boxes overlap, so a drag
+/// starting inside the inner circle only ever moves `inner_value`, and
+/// one starting in the outer ring only ever moves `outer_value`. Keep
+/// `inner_size` enough smaller than `outer_size` that there's a real ring
+/// of outer-only hit area left — too close together and the outer knob
+/// becomes hard to grab.
+#[allow(clippy::too_many_arguments)]
+fn nested_knob_ui(
+    ui: &mut egui::Ui,
+    outer_id: egui::Id,
+    outer_value: &mut f32,
+    outer_min: f32,
+    outer_max: f32,
+    outer_size: KnobSize,
+    outer_default: f32,
+    outer_format: KnobFormat,
+    inner_id: egui::Id,
+    inner_value: &mut f32,
+    inner_min: f32,
+    inner_max: f32,
+    inner_size: KnobSize,
+    inner_default: f32,
+    inner_format: KnobFormat,
+) -> (egui::Response, egui::Response) {
+    let outer_size = outer_size.px();
+    let inner_size = inner_size.px();
+    let fill = ui.visuals().extreme_bg_color;
+    let (outer_rect, _) = ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
+    let outer_response = knob_at_rect(ui, outer_rect, outer_id, outer_value, outer_min, outer_max, outer_default, outer_format, fill);
+    let inner_rect = egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
+    let inner_response = knob_at_rect(ui, inner_rect, inner_id, inner_value, inner_min, inner_max, inner_default, inner_format, fill);
+    (outer_response, inner_response)
+}
+
+/// The interactive/drawing guts of a knob at an already-allocated `rect`
+/// — separated from `knob_ui` so `nested_knob_ui` can place two of these
+/// at different sizes around the same center without a layout slot each.
+///
+/// Drag or scroll to adjust `value` (clamped to `[min, max]`), showing a
+/// small live popup with the current value (formatted per `format`)
+/// right below the knob while doing so — it disappears the moment the
+/// drag/scroll interaction ends. Double-click resets `value` to
+/// `default`. Right-click opens a small text box (also positioned right
+/// below the knob) to type an exact value in the same units `format`
+/// displays; Enter confirms (parsed via `format`, silently clamped to
+/// `[min, max]` rather than erroring on wild input), Escape (or losing
+/// focus without pressing Enter) leaves `value` unchanged. `fill` paints
+/// a solid disc behind the ring before anything else — every knob gets
+/// one now (previously only some did), so a plain, unfilled knob no
+/// longer exists in this app.
+#[allow(clippy::too_many_arguments)]
+fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f32, min: f32, max: f32, default: f32, format: KnobFormat, fill: egui::Color32) -> egui::Response {
+    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let mut show_value_popup = false;
+
+    if response.dragged() {
+        let delta = -response.drag_delta().y;
+        *value = (*value + delta * 0.6 * (max - min) / 100.0).clamp(min, max);
+        response.mark_changed();
+        show_value_popup = true;
+    }
+
+    if response.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll != 0.0 {
+            *value = (*value + scroll * 0.1 * (max - min) / 100.0).clamp(min, max);
+            response.mark_changed();
+            show_value_popup = true;
+        }
+    }
+
+    // Double-click resets to the plugin/host's own default rather than
+    // opening the manual-entry box (that's now on right-click instead —
+    // see the doc comment above).
+    if response.double_clicked() {
+        *value = default.clamp(min, max);
+        response.mark_changed();
+    }
+
+    // `response.secondary_clicked()` doesn't reliably fire for a plain
+    // `Sense::click_and_drag()` interact in this egui version/setup (the
+    // same reason `ui/mixer.rs`'s routing endpoint checks this by hand
+    // rather than trusting it) — check the raw pointer event against
+    // this widget's own rect instead.
+    let right_clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p));
+
+    let editing_id = id.with("editing");
+    let buf_id = id.with("buf");
+    if right_clicked {
+        ui.memory_mut(|m| {
+            m.data.insert_temp(editing_id, true);
+            m.data.insert_temp(buf_id, format.editable(*value));
+        });
+    }
+
+    let editing: bool = ui.memory(|m| m.data.get_temp(editing_id).unwrap_or(false));
+    let just_opened = right_clicked;
+    if editing {
+        let mut buf: String = ui.memory(|m| m.data.get_temp(buf_id).unwrap_or_default());
+        let mut close_editing = false;
+        egui::Area::new(id.with("edit_area"))
+            .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let text_response = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(44.0));
+                    if just_opened {
+                        text_response.request_focus();
+                    }
+                    let confirmed = text_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if confirmed {
+                        if let Some(v) = format.parse(&buf, min, max) {
+                            *value = v;
+                            response.mark_changed();
+                        }
+                        close_editing = true;
+                    } else if cancelled || (text_response.lost_focus() && !confirmed) {
+                        close_editing = true;
+                    }
+                });
+            });
+        ui.memory_mut(|m| {
+            m.data.insert_temp(buf_id, buf);
+            if close_editing {
+                m.data.insert_temp(editing_id, false);
+            }
+        });
+    } else if show_value_popup {
+        // The live value readout while actively dragging/scrolling —
+        // gone the instant that stops (no `editing` state of its own to
+        // persist across frames, unlike the manual-entry box above).
+        egui::Area::new(id.with("value_popup"))
+            .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(format.display(*value));
+                });
+            });
+    }
+
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = rect.width() / 2.0 - 1.5;
+    let color = if response.dragged() || editing {
+        ui.visuals().widgets.active.fg_stroke.color
+    } else if response.hovered() {
+        ui.visuals().widgets.hovered.fg_stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+
+    painter.circle_filled(center, radius, fill);
+    painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
+
+    let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    let start_angle = std::f32::consts::PI * 0.75;
+    let sweep = std::f32::consts::PI * 1.5;
+    let angle = start_angle + t * sweep;
+    let dir = egui::vec2(angle.cos(), angle.sin());
+    painter.line_segment([center, center + dir * radius * 0.85], egui::Stroke::new(2.0_f32, color));
+
+    response
+}
+
+/// Exact param names the two bundled plugins (and, at this host's own
+/// choice, any other CLAP instrument that happens to match) expose for
+/// their ADSR — in this order. A plugin whose params include all six of
+/// these by exact name gets the nicer 4-knob-plus-tension-pair layout
+/// (see `instrument::adsr_controls_ui`, which this mirrors) instead of
+/// plain sliders for that part of its control list. This is purely an
+/// opt-in convenience this host applies by name-matching — not a CLAP
+/// convention of any kind — so a third-party plugin using different
+/// names just gets sliders for everything, same as before.
+pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
+/// Attack, Hold, Decay, Sustain, Release (AHDSR), each its own labeled
+/// knob — Attack, Decay, and Release each carry a smaller "tension" knob
+/// nested right on top of them (shaping that stage's curve), rather than
+/// the tension pair sitting off to the side the way it used to. Hold and
+/// Sustain have no shape to tension (Hold is a flat plateau at full
+/// level, Sustain a flat held level), so they stay plain knobs. Driven by
+/// whichever `EffectControl`s `indices` (into `handle.controls`, in
+/// `ADSR_PARAM_NAMES` order) point at.
+pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize) {
+    let tension_size = KnobSize::S;
+    ui.horizontal(|ui| {
+        nested_knob_control(
+            ui,
+            "Attack",
+            (salt, "atk"),
+            &handle.controls[indices[0]],
+            "Attack Tension",
+            (salt, "atten"),
+            &handle.controls[indices[1]],
+            tension_size,
+        );
+        labeled_knob_control(ui, "Hold", (salt, "hold"), &handle.controls[indices[2]], KnobFormat::SecondsFromMs);
+        nested_knob_control(
+            ui,
+            "Decay",
+            (salt, "dec"),
+            &handle.controls[indices[3]],
+            "Decay Tension",
+            (salt, "dten"),
+            &handle.controls[indices[4]],
+            tension_size,
+        );
+        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[5]], percent_of_control(&handle.controls[indices[5]]));
+        nested_knob_control(
+            ui,
+            "Release",
+            (salt, "rel"),
+            &handle.controls[indices[6]],
+            "Release Tension",
+            (salt, "rten"),
+            &handle.controls[indices[7]],
+            tension_size,
+        );
+    });
+}
+
+/// `KnobFormat::Percent` referenced to `control`'s own declared max —
+/// the right choice for any CLAP plugin param stored `0.0..=1.0` or a
+/// symmetric `-1.0..=1.0` (Sustain, Tension, oscillator Level): the
+/// param's own max already means "100%". See `KnobFormat`'s own doc
+/// comment for why volume/pan-style host knobs use a fixed `100.0`
+/// instead of this.
+pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat {
+    KnobFormat::Percent { hundred_percent_at: control.max }
+}
+
+fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: (usize, &str), control: &effects::EffectControl, format: KnobFormat) {
+    ui.vertical(|ui| {
+        ui.label(label);
+        let mut v = control.value.get();
+        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KnobSize::L, control.default, format);
+        control.value.set(v);
+    });
+}
+
+/// A labeled outer knob with a smaller tension knob nested on top of it
+/// (see `nested_knob_ui`) — the ADSR-stage-plus-curve-shape pairing this
+/// app's plugins all share. The outer knob is always a time stage
+/// (Attack/Decay/Release, stored in ms — `KnobFormat::SecondsFromMs`);
+/// the inner tension knob is always `percent_of_control` off its own
+/// `-1.0..=1.0` range.
+#[allow(clippy::too_many_arguments)]
+fn nested_knob_control(
+    ui: &mut egui::Ui,
+    outer_label: &str,
+    outer_salt: (usize, &str),
+    outer_control: &effects::EffectControl,
+    inner_label: &str,
+    inner_salt: (usize, &str),
+    inner_control: &effects::EffectControl,
+    inner_size: KnobSize,
+) {
+    ui.vertical(|ui| {
+        ui.label(outer_label);
+        let mut outer_v = outer_control.value.get();
+        let mut inner_v = inner_control.value.get();
+        let (outer_resp, inner_resp) = nested_knob_ui(
+            ui,
+            egui::Id::new(outer_salt),
+            &mut outer_v,
+            outer_control.min,
+            outer_control.max,
+            KnobSize::L,
+            outer_control.default,
+            KnobFormat::SecondsFromMs,
+            egui::Id::new(inner_salt),
+            &mut inner_v,
+            inner_control.min,
+            inner_control.max,
+            inner_size,
+            inner_control.default,
+            percent_of_control(inner_control),
+        );
+        outer_resp.on_hover_text(outer_label);
+        inner_resp.on_hover_text(inner_label);
+        outer_control.value.set(outer_v);
+        inner_control.value.set(inner_v);
+    });
+}

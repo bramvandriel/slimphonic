@@ -1,162 +1,47 @@
-//! The central panel: the channel list (knob/name/mute/lane rows) and its
+//! The central panel: the track list (knob/name/mute/lane rows) and its
 //! ruler, the zoomable/scrollable timeline view those rows share with the
 //! piano roll, drag/resize handling for placed MIDI instances, and the
 //! piano-roll pop-out windows.
 
 use eframe::egui;
 
-use crate::ui::LeftTab;
+use crate::ui::{LeftTab, KnobSize};
 use crate::{
-    audio, blend_color, channels_placing, first_instance_of, instance_notes, instrument_viewport_id, knob_ui, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
-    theme, truncate_label, AnyPluginInfo, Channel, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
+    audio, blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
+    truncate_label, AnyPluginInfo, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
+    NAME_COL_WIDTH,
     NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_HEIGHT, RULER_HEIGHT,
 };
-
-/// A horizontally zoomable/scrollable window onto a beat timeline: maps
-/// beats to x pixels within a rect given how many beats are currently
-/// visible and how far scrolled in. Shared by the channel lanes/ruler and
-/// the piano roll so zoom and pan behave identically in both.
-#[derive(Clone, Copy)]
-pub(crate) struct TimelineView {
-    visible_beats: f32,
-    scroll_beats: f32,
-}
-
-impl TimelineView {
-    pub(crate) fn new(visible_bars: f32, scroll_beats: f32, beats_per_bar: f32) -> Self {
-        Self { visible_beats: (visible_bars * beats_per_bar).max(0.01), scroll_beats }
-    }
-    pub(crate) fn beat_to_x(&self, rect: egui::Rect, beat: f32) -> f32 {
-        rect.left() + (beat - self.scroll_beats) / self.visible_beats * rect.width()
-    }
-    pub(crate) fn x_to_beat(&self, rect: egui::Rect, x: f32) -> f32 {
-        (self.scroll_beats + (x - rect.left()) / rect.width().max(1.0) * self.visible_beats).max(0.0)
-    }
-    /// How many beats one pixel-width's worth of drag delta corresponds
-    /// to, at the current zoom level.
-    pub(crate) fn visible_beats(&self) -> f32 {
-        self.visible_beats
-    }
-}
-
-/// Applies a Ctrl+scroll zoom gesture to `(visible_bars, scroll_beats)` if
-/// the pointer is hovering `area` — consuming the scroll delta so whatever
-/// `ScrollArea` contains `area` doesn't also treat it as a vertical
-/// scroll. Zooms around the beat currently under the pointer, so that beat
-/// stays fixed on screen rather than the view recentering underneath you.
-pub(crate) fn apply_timeline_zoom(
-    ctx: &egui::Context,
-    area: egui::Rect,
-    total_bars: f32,
-    beats_per_bar: f32,
-    min_bars: f32,
-    visible_bars: &mut f32,
-    scroll_beats: &mut f32,
-) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    if !area.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
-        return;
-    }
-    let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
-    if scroll_y == 0.0 {
-        return;
-    }
-    ctx.input_mut(|i| i.raw_scroll_delta.y = 0.0);
-
-    let total_beats = total_bars * beats_per_bar;
-    let old_visible_beats = (*visible_bars * beats_per_bar).max(0.01);
-    let frac = ((pos.x - area.left()) / area.width().max(1.0)).clamp(0.0, 1.0);
-    let anchor_beat = *scroll_beats + frac * old_visible_beats;
-
-    let zoom_factor = (scroll_y * 0.003).exp();
-    let new_visible_bars = (*visible_bars / zoom_factor).clamp(min_bars, total_bars);
-    let new_visible_beats = new_visible_bars * beats_per_bar;
-    *scroll_beats = (anchor_beat - frac * new_visible_beats).clamp(0.0, (total_beats - new_visible_beats).max(0.0));
-    *visible_bars = new_visible_bars;
-}
-
-/// Middle-mouse-drag panning: while the pointer is over `area` and the
-/// middle button is held, dragging scrolls the timeline horizontally —
-/// the mouse becomes a "grab the timeline and pull" hand tool.
-pub(crate) fn apply_timeline_pan(ctx: &egui::Context, area: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    if !area.contains(pos) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
-        return;
-    }
-    ctx.set_cursor_icon(egui::CursorIcon::Grab);
-    let delta_x = ctx.input(|i| i.pointer.delta().x);
-    if delta_x == 0.0 {
-        return;
-    }
-    let total_beats = total_bars * beats_per_bar;
-    let visible_beats = (visible_bars * beats_per_bar).max(0.01);
-    let delta_beats = -delta_x / area.width().max(1.0) * visible_beats;
-    *scroll_beats = (*scroll_beats + delta_beats).clamp(0.0, (total_beats - visible_beats).max(0.0));
-}
-
-/// A short, static fade trailing the playhead on its left (the direction
-/// it's coming from) while playing — a plain, minimal stand-in for the
-/// motion cue an animated effect would otherwise give, without actually
-/// animating anything: a handful of thin strokes in the playhead's own
-/// color, each a little more transparent than the last.
-pub(crate) fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f32, color: egui::Color32) {
-    const FADE_WIDTH: f32 = 14.0;
-    const STEPS: i32 = 10;
-    for i in 0..STEPS {
-        let t = i as f32 / STEPS as f32;
-        let fx = x - t * FADE_WIDTH;
-        if fx < rect.left() {
-            break;
-        }
-        let alpha = (1.0 - t) * 0.5;
-        painter.line_segment([egui::pos2(fx, rect.top()), egui::pos2(fx, rect.bottom())], egui::Stroke::new(1.0_f32, color.gamma_multiply(alpha)));
-    }
-}
-
-pub(crate) fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_beats: f32, view: TimelineView, playing: bool) {
-    let x = view.beat_to_x(rect, playhead_beats);
-    let color = theme::palette().playhead;
-    if playing {
-        draw_playhead_fade(painter, rect, x, color);
-    }
-    painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0_f32, color));
-}
-
-/// The ruler above the channel rows: bar numbers plus the playhead. Click
-/// or drag to seek.
-fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32, view: TimelineView, playhead_beats: f32, playing: bool, visuals: &egui::Visuals) -> Option<f32> {
-    let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
-    let mut seek_to = None;
-    if response.clicked() || response.dragged() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            seek_to = Some(view.x_to_beat(rect, pos.x));
-        }
-    }
-
-    let painter = ui.painter().with_clip_rect(rect);
-    let beats_per_bar = time_sig_num.max(1);
-    painter.rect_filled(rect, 2.0, visuals.faint_bg_color);
-    for bar in 0..=audio::TIMELINE_BARS {
-        let beat = (bar * beats_per_bar) as f32;
-        let x = view.beat_to_x(rect, beat);
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, visuals.text_color()));
-        if bar < audio::TIMELINE_BARS {
-            painter.text(
-                egui::pos2(x + 3.0, rect.top() + 2.0),
-                egui::Align2::LEFT_TOP,
-                format!("{}", bar + 1),
-                egui::FontId::proportional(10.0),
-                visuals.text_color(),
-            );
-        }
-    }
-    draw_playhead(&painter, rect, playhead_beats, view, playing);
-    seek_to
-}
+use super::widgets::knob_ui;
+use super::timeline::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, draw_ruler, TimelineView};
 
 /// Which instance (if any) on this lane a beat position falls within.
 fn hit_test_midi_instance(instances: &[MidiClipInstance], beat: f32, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Option<u64> {
     instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.effective_length(midi_library, beats_per_bar)).map(|c| c.id)
+}
+
+/// Same idea as `hit_test_midi_instance`, for a Sample track's lane.
+fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Option<u64> {
+    instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.length_beats).map(|c| c.id)
+}
+
+/// Same idea as `hit_test_instance_edges`, for a Sample track's lane —
+/// no library lookup needed since a `SampleClipInstance` already carries
+/// its own current `length_beats` directly.
+fn hit_test_sample_instance_edges(instances: &[SampleClipInstance], view: TimelineView, rect: egui::Rect, pos: egui::Pos2) -> Option<InstanceHit> {
+    const EDGE_PX: f32 = 6.0;
+    for inst in instances {
+        let left_x = view.beat_to_x(rect, inst.start_beat);
+        let right_x = view.beat_to_x(rect, inst.start_beat + inst.length_beats);
+        if (pos.x - right_x).abs() <= EDGE_PX {
+            return Some(InstanceHit::RightEdge(inst.id));
+        }
+        if (pos.x - left_x).abs() <= EDGE_PX {
+            return Some(InstanceHit::LeftEdge(inst.id));
+        }
+    }
+    let beat = view.x_to_beat(rect, pos.x);
+    hit_test_sample_instance(instances, beat).map(InstanceHit::Body)
 }
 
 /// What part of an instance the pointer landed on — decides whether a
@@ -202,7 +87,7 @@ enum InstanceDragKind {
 
 /// Local (not `self.dragging`-based) drag state for trimming an
 /// instance's edges, stored in `ui.memory()` keyed per-lane — a resize
-/// never crosses channels, so unlike a body-drag move it doesn't need the
+/// never crosses tracks, so unlike a body-drag move it doesn't need the
 /// app-wide pick-up/ghost/drop-zone machinery, just live mutation of the
 /// instance for the duration of the drag.
 #[derive(Clone, Copy)]
@@ -222,7 +107,14 @@ struct InstanceDragState {
 /// handler specifically so it's unit-testable without a live egui
 /// context/pointer — see `resize_tests` below.
 fn resize_left_result(state: &InstanceDragState, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> (f32, f32, f32) {
-    let min_len = 1.0 / grid_division.max(1) as f32;
+    // Capped at `orig_length`, not just floored at 0 — a clip shorter
+    // than one grid division (a sample trimmed down elsewhere, say)
+    // would otherwise make `orig_length - min_len` fall below
+    // `-orig_trim_start` and hand `clamp` a min greater than its max,
+    // which panics rather than clamping. Capping keeps the low/high
+    // pair correctly ordered while still shrinking as far as the clip
+    // actually allows.
+    let min_len = (1.0 / grid_division.max(1) as f32).min(state.orig_length.max(0.0));
     let raw_start = state.orig_start_beat + delta_beats;
     let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
     let applied_delta = (snapped_start - state.orig_start_beat).clamp(-state.orig_trim_start, state.orig_length - min_len);
@@ -236,41 +128,54 @@ fn resize_left_result(state: &InstanceDragState, delta_beats: f32, grid_division
 /// needs the MIDI library lookup; this function only does the
 /// beat/snap/clamp arithmetic. Returns the new `length`.
 fn resize_right_result(state: &InstanceDragState, delta_beats: f32, grid_division: u32, snap_enabled: bool, max_length: f32) -> f32 {
-    let min_len = 1.0 / grid_division.max(1) as f32;
+    // Capped at `max_length`, not just at 0 — a sample clip trimmed
+    // deep enough from the left that its remaining natural content is
+    // shorter than one grid division (`max_length < min_len`) would
+    // otherwise hand `clamp` a min greater than its max and panic. This
+    // pins the length to exactly `max_length` in that case rather than
+    // padding the block out with silence just to hit the grid's minimum.
+    let min_len = (1.0 / grid_division.max(1) as f32).min(max_length.max(0.0));
     let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
     let snapped_end = snap_beat(raw_end, grid_division, snap_enabled);
     (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
 }
 
-/// A channel's name must be alphanumeric and at least 2 characters — the
+/// A track's name must be alphanumeric and at least 2 characters — the
 /// auto-generated defaults (which use ". " and spaces) bypass this since
 /// they're not user input, only a manual rename goes through it.
-fn is_valid_channel_name(s: &str) -> bool {
+fn is_valid_track_name(s: &str) -> bool {
     s.chars().count() >= 2 && s.chars().all(|c| c.is_alphanumeric())
 }
 
-/// What `instrument_picker_ui` handed back — either quick-add a Bus, or a
-/// specific discovered CLAP instrument plugin (which the two bundled
-/// modules are just ordinary entries of, same as Vital or anything else
-/// found on disk).
+/// What `instrument_picker_ui` handed back — quick-add a Bus or a Sample
+/// track (neither takes an instrument), or a specific discovered CLAP
+/// instrument plugin (which the two bundled modules are just ordinary
+/// entries of, same as Vital or anything else found on disk).
 enum PickedInstrument {
     Bus,
+    Sample,
     Clap { path: std::path::PathBuf, plugin_id: String, name: String },
 }
 
-/// The instrument picker: a Bus quick-add up top, then every discovered
-/// instrument plugin — in *exactly* the same order as the Insts tab's own
-/// "Discovered" list, because both read `available_plugins` directly
-/// rather than keeping their own separate copies of what's addable. That
-/// used to drift (this menu only ever offered the two bundled modules,
-/// missing Vital and anything else on disk, in a fixed order unrelated to
-/// the tab's) — reading the same slice the same way is what keeps them
-/// from drifting apart again. Shared between the add-channel slot's menu
-/// and a channel's right-click "Change Instrument" submenu.
+/// The instrument picker: Bus and Sample track quick-adds up top (neither
+/// one takes an instrument, so both come before the instrument list
+/// itself), then every discovered instrument plugin — in *exactly* the
+/// same order as the Insts tab's own "Discovered" list, because both read
+/// `available_plugins` directly rather than keeping their own separate
+/// copies of what's addable. That used to drift (this menu only ever
+/// offered the two bundled modules, missing Vital and anything else on
+/// disk, in a fixed order unrelated to the tab's) — reading the same
+/// slice the same way is what keeps them from drifting apart again.
+/// Shared between the add-track slot's menu and a track's right-click
+/// "Change Instrument" submenu.
 fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], mut on_pick: impl FnMut(PickedInstrument)) {
     ui.set_min_width(160.0);
     if ui.button(InstrumentKind::Bus.label()).clicked() {
         on_pick(PickedInstrument::Bus);
+        ui.close_menu();
+    }
+    if ui.button(InstrumentKind::Sample.label()).clicked() {
+        on_pick(PickedInstrument::Sample);
         ui.close_menu();
     }
     ui.separator();
@@ -284,21 +189,23 @@ fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], 
     }
 }
 
-/// The channel's own color — driven by its name (which, for an
-/// instrument channel, reads as the instrument's name; a Bus's own
+/// The track's own color — driven by its name (which, for an
+/// instrument track, reads as the instrument's name; a Bus's own
 /// user-given name works the same way) via the same `color_for_name`
 /// hash a MIDI clip's color comes from. Deliberately independent of what
-/// clips happen to be placed on the channel: two channels both named
-/// "Vital" (or a channel and a clip named alike) converge on the same
-/// color, but a channel's color no longer drifts based on which clip it
+/// clips happen to be placed on the track: two tracks both named
+/// "Vital" (or a track and a clip named alike) converge on the same
+/// color, but a track's color no longer drifts based on which clip it
 /// happens to play most.
-pub(crate) fn channel_color(channel: &Channel) -> egui::Color32 {
-    name_color::color_for_name(&channel.name)
+pub(crate) fn track_color(track: &Track) -> egui::Color32 {
+    name_color::color_for_name(&track.name)
 }
 
-/// A channel row's timeline lane: a beat/bar grid with finer snap-grid
+/// A track row's timeline lane: a beat/bar grid with finer snap-grid
 /// subdivisions, placed MIDI instances (colored and labeled by their
-/// referenced library clip's name), and the playhead.
+/// referenced library clip's name), placed sample clips (a Sample track
+/// only ever has these, never MIDI instances — see `SampleClipInstance`),
+/// and the playhead.
 #[allow(clippy::too_many_arguments)]
 fn draw_lane(
     painter: &egui::Painter,
@@ -310,6 +217,8 @@ fn draw_lane(
     playing: bool,
     midi_instances: &[MidiClipInstance],
     midi_library: &[piano_roll::MidiClip],
+    sample_instances: &[SampleClipInstance],
+    sample_library: &[SampleLibraryClip],
     visuals: &egui::Visuals,
 ) {
     let painter = painter.with_clip_rect(rect);
@@ -412,13 +321,38 @@ fn draw_lane(
         }
     }
 
+    // Placed sample clips — a plain colored box for now, no waveform yet
+    // (see `SampleClipInstance`'s own doc comment). Colored by the clip's
+    // own name, same convention as a MIDI clip's box, so the same sample
+    // file dropped more than once reads as the same color everywhere.
+    for inst in sample_instances {
+        let x0 = view.beat_to_x(rect, inst.start_beat);
+        let x1 = view.beat_to_x(rect, inst.start_beat + inst.length_beats);
+        if x1 <= rect.left() || x0 >= rect.right() {
+            continue;
+        }
+        let name = sample_library.iter().find(|c| c.id == inst.sample_id).map(|c| c.name.as_str()).unwrap_or("?");
+        let fill = name_color::color_for_name(name);
+        let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
+        painter.rect_filled(clip_rect, 2.0, fill);
+        if clip_rect.width() > 24.0 {
+            painter.text(
+                clip_rect.left_top() + egui::vec2(3.0, 1.0),
+                egui::Align2::LEFT_TOP,
+                name,
+                egui::FontId::proportional(9.0),
+                theme::palette().clip_text,
+            );
+        }
+    }
+
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 
 impl MinimalDawApp {
     /// For every MIDI clip currently open in its own piano-roll window,
     /// works out which *other* clips play in parallel with it — per the
-    /// user's own rule: find this clip's first instance scanning channels
+    /// user's own rule: find this clip's first instance scanning tracks
     /// top to bottom, find every other clip's first instance the same
     /// way, and keep the ones whose time window actually overlaps this
     /// clip's — and how far in time those other clips' notes need to
@@ -431,7 +365,7 @@ impl MinimalDawApp {
             if !clip.show_piano_roll {
                 continue;
             }
-            let Some(our) = first_instance_of(&self.channels, clip.id) else { continue };
+            let Some(our) = first_instance_of(&self.tracks, clip.id) else { continue };
             let our_anchor = our.start_beat - our.trim_start;
             let our_window = (our.start_beat, our.start_beat + our.effective_length(&self.midi_library, beats_per_bar));
 
@@ -440,7 +374,7 @@ impl MinimalDawApp {
                 if other.id == clip.id {
                     continue;
                 }
-                let Some(other_inst) = first_instance_of(&self.channels, other.id) else { continue };
+                let Some(other_inst) = first_instance_of(&self.tracks, other.id) else { continue };
                 let other_window = (other_inst.start_beat, other_inst.start_beat + other_inst.effective_length(&self.midi_library, beats_per_bar));
                 let overlaps = other_window.0 < our_window.1 && our_window.0 < other_window.1;
                 if !overlaps {
@@ -456,41 +390,56 @@ impl MinimalDawApp {
         result
     }
 
-    /// Same pattern as `draw_instrument_windows`: every channel with
+    /// Same pattern as `draw_instrument_windows`: every track with
     /// `show_piano_roll` set gets its own OS window this frame. A clip
-    /// isn't bound to any one channel any more, so its "active note"
-    /// highlighting lights up a note if *any* channel currently placing
+    /// isn't bound to any one track any more, so its "active note"
+    /// highlighting lights up a note if *any* track currently placing
     /// an instance of this clip has that note sounding.
     pub(crate) fn draw_piano_roll_windows(&mut self, ctx: &egui::Context) {
         let time_sig_num = self.time_sig_num;
-        let channels = &self.channels;
+        let tracks = &self.tracks;
         let ghost_map = self.compute_ghost_clips();
         // Precomputed per open clip (can't call `self.resolved_preview_
-        // channel_id`/borrow `self.channels` from inside the loop below,
+        // track_id`/borrow `self.tracks` from inside the loop below,
         // once it's holding `self.midi_library.iter_mut()`) — which
-        // channel's instrument its note-entry "ring" and Space/Ctrl+Space
-        // preview resolve to, and every channel that places it at all
+        // track's instrument its note-entry "ring" and Space/Ctrl+Space
+        // preview resolve to, and every track that places it at all
         // (for the dropdown).
         let resolved_map: std::collections::HashMap<u64, Option<u64>> =
-            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, self.resolved_preview_channel_id(c.id))).collect();
+            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, self.resolved_preview_track_id(c.id))).collect();
         let placements_map: std::collections::HashMap<u64, Vec<(u64, String)>> =
-            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, channels_placing(channels, c.id))).collect();
+            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, tracks_placing(tracks, c.id))).collect();
 
         // Which clip (if any) the standalone Space-preview is currently
         // playing, and where — drives the moving playhead line below, the
-        // same visual as the channel lanes' own (`draw_playhead`).
+        // same visual as the track lanes' own (`draw_playhead`).
         let preview_beat_for = self.clip_preview.as_ref().map(|p| (p.clip_id, p.cursor_beat));
 
+        let now = ctx.input(|i| i.time);
         let mut closed_ids: Vec<u64> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
-        let mut confirmed_naming: Option<(u64, String)> = None;
+        let mut renames: Vec<(u64, String)> = Vec::new();
+        // Every clip whose piano roll (re)opened recently enough to still
+        // be in its focus-retry window — sent *after* the loop below, so
+        // each one's own `show_viewport_immediate` call has already run
+        // this frame (a `Focus` command sent before the viewport exists
+        // this frame is exactly the kind of race `focus_until` exists to
+        // route around). See `MidiClip::focus_until`'s own doc comment.
+        let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
             }
             let midi_id = clip.id;
             let viewport_id = piano_roll_viewport_id(clip.id);
+            if let Some(deadline) = clip.focus_until {
+                if now < deadline {
+                    focus_retries.push(viewport_id);
+                } else {
+                    clip.focus_until = None;
+                }
+            }
             // `with_active(true)`: without it, a freshly opened piano
             // roll window doesn't reliably start with real OS-level
             // keyboard focus on Linux (mouse-wheel events reach it as
@@ -507,7 +456,7 @@ impl MinimalDawApp {
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
             let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
             let resolved_id = resolved_map.get(&midi_id).copied().flatten();
-            let preview_track = resolved_id.and_then(|id| channels.iter().find(|c| c.id == id)).map(|c| c.track.clone());
+            let preview_track = resolved_id.and_then(|id| tracks.iter().find(|c| c.id == id)).map(|c| c.track.clone());
             let playhead_beat = preview_beat_for.filter(|(id, _)| *id == midi_id).map(|(_, beat)| beat);
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
@@ -515,8 +464,8 @@ impl MinimalDawApp {
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    // Which channel's instrument this clip's editor plays
-                    // through — see `resolved_preview_channel_id`. Only
+                    // Which track's instrument this clip's editor plays
+                    // through — see `resolved_preview_track_id`. Only
                     // shown once the clip is actually placed somewhere;
                     // an unplaced, just-created clip has nothing to pick
                     // from yet.
@@ -525,12 +474,12 @@ impl MinimalDawApp {
                             ui.label("Instrument:");
                             let current_label = resolved_id.and_then(|id| placements.iter().find(|(pid, _)| *pid == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| "—".to_string());
                             egui::ComboBox::from_id_salt(("piano_roll_instrument_picker", midi_id)).selected_text(current_label).show_ui(ui, |ui| {
-                                if ui.selectable_label(clip.preview_channel_id.is_none(), "Auto (first placement)").clicked() {
-                                    clip.preview_channel_id = None;
+                                if ui.selectable_label(clip.preview_track_id.is_none(), "Auto (first placement)").clicked() {
+                                    clip.preview_track_id = None;
                                 }
                                 for (id, name) in &placements {
-                                    if ui.selectable_label(clip.preview_channel_id == Some(*id), name).clicked() {
-                                        clip.preview_channel_id = Some(*id);
+                                    if ui.selectable_label(clip.preview_track_id == Some(*id), name).clicked() {
+                                        clip.preview_track_id = Some(*id);
                                     }
                                 }
                             });
@@ -539,13 +488,13 @@ impl MinimalDawApp {
                     }
                     let preview_track_on = preview_track.clone();
                     let preview_track_off = preview_track.clone();
-                    piano_roll::draw_panel(
+                    if let Some(name) = piano_roll::draw_panel(
                         ui,
                         clip,
                         time_sig_num,
                         &ghosts,
                         playhead_beat,
-                        |note| channels.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
+                        |note| tracks.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
                         move |pitch, vel| {
                             if let Some(t) = &preview_track_on {
                                 t.note_on(pitch, vel);
@@ -556,55 +505,12 @@ impl MinimalDawApp {
                                 t.note_off(pitch);
                             }
                         },
-                    );
+                    ) {
+                        renames.push((midi_id, name));
+                    }
                 });
-                // A close request on a clip that already has content and
-                // has never been named before opens a one-time naming
-                // prompt instead of actually closing yet — the window
-                // stays open (and `clip.closing` persists across frames,
-                // unlike this raw event) until that prompt resolves.
-                if ctx.input(|i| i.viewport().close_requested()) && !clip.closing {
-                    if clip.notes.is_empty() || clip.named_once {
-                        close_requested = true;
-                    } else {
-                        clip.closing = true;
-                        clip.close_name_buffer = clip.name.clone();
-                        clip.close_name_needs_focus = true;
-                    }
-                }
-                if clip.closing {
-                    let mut confirmed: Option<String> = None;
-                    let window_response = egui::Window::new("Name this MIDI clip").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
-                        ui.label("This clip has notes now — give it a name (or keep the suggestion below):");
-                        let mut output = egui::TextEdit::singleline(&mut clip.close_name_buffer).desired_width(240.0).show(ui);
-                        if clip.close_name_needs_focus {
-                            output.response.request_focus();
-                            let end = clip.close_name_buffer.chars().count();
-                            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
-                            output.state.store(ctx, output.response.id);
-                            clip.close_name_needs_focus = false;
-                        }
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if output.response.lost_focus() && enter {
-                            confirmed = Some(clip.close_name_buffer.clone());
-                        }
-                        if ui.button("OK").clicked() {
-                            confirmed = Some(clip.close_name_buffer.clone());
-                        }
-                    });
-                    // Clicking outside the dialog confirms too (with
-                    // whatever's currently in the box — the prefilled
-                    // suggestion, unless it was changed).
-                    if let Some(window_response) = window_response {
-                        let clicked_outside = ctx.input(|i| i.pointer.any_click()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| !window_response.response.rect.contains(pos));
-                        if clicked_outside && confirmed.is_none() {
-                            confirmed = Some(clip.close_name_buffer.clone());
-                        }
-                    }
-                    if let Some(name) = confirmed {
-                        clip.closing = false;
-                        confirmed_naming = Some((midi_id, name));
-                    }
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    close_requested = true;
                 }
                 // Its own OS window — the main window's own Space-bar
                 // check never sees a key press that landed here. Plain
@@ -632,18 +538,12 @@ impl MinimalDawApp {
                 closed_ids.push(midi_id);
             }
         }
-        // Applying the confirmed name (if any) before the actual close —
-        // `rename_midi_clip` also marks the clip `named_once` on success,
-        // and this unconditionally marks it regardless so a rename that
-        // failed (e.g. an emptied-out name, or every unique variant
-        // already taken) still can't leave the prompt re-appearing on
-        // every future close.
-        if let Some((id, name)) = confirmed_naming {
-            let _ = self.rename_midi_clip(id, &name);
-            if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
-                clip.named_once = true;
-            }
-            closed_ids.push(id);
+        // Applied after the loop (can't borrow `self.midi_library` mutably
+        // from inside the closure above, which already holds an iterator
+        // over it) — one entry per frame a name field actually changed,
+        // via the no-undo-entry path (see `live_rename_midi_clip`).
+        for (id, name) in renames {
+            self.live_rename_midi_clip(id, &name);
         }
         for id in closed_ids {
             self.close_piano_roll(id);
@@ -653,39 +553,44 @@ impl MinimalDawApp {
         } else if let Some(id) = space_pressed_for {
             self.toggle_clip_preview(id);
         }
+        for id in focus_retries {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        }
     }
 
-    /// The central panel: the channel list. Returns
-    /// `(focus_instrument_viewport, focus_piano_roll_viewport)` — the
-    /// caller sends the focus command after giving the relevant pop-out
-    /// window a chance to exist this frame (see `update`).
-    pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) -> (Option<egui::ViewportId>, Option<egui::ViewportId>) {
+    /// The central panel: the track list. Returns the instrument
+    /// viewport (if any) that should be focused this frame — the caller
+    /// sends that focus command after giving the window a chance to
+    /// exist this frame (see `update`). A newly (re)opened piano roll
+    /// window's own focus is handled separately and more robustly, via
+    /// `MidiClip::focus_until` and `draw_piano_roll_windows`'s own
+    /// multi-frame retry — see that field's doc comment for why.
+    pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) -> Option<egui::ViewportId> {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         let mut focus_viewport: Option<egui::ViewportId> = None;
-        let mut focus_piano_roll_viewport: Option<egui::ViewportId> = None;
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Background click-catcher for the whole Channels box: placed
+            // Background click-catcher for the whole Tracks box: placed
             // before anything else is drawn so every more specific widget
             // added afterward (the heading is a plain, non-interactive
             // label, but every row's knobs/name/mute/lane are real
             // widgets) naturally wins hit-testing at its own position,
             // leaving this to catch only genuinely empty space — the
             // heading, gaps between rows, any margin to the right of a
-            // short channel list. Clicking there has no action of its own
+            // short track list. Clicking there has no action of its own
             // defined, so it just surfaces the MIDI library tab — unlike
-            // clicking empty lane space on a specific channel (below),
-            // there's no channel/instrument at hand here to actually
+            // clicking empty lane space on a specific track (below),
+            // there's no track/instrument at hand here to actually
             // place a new clip on, so it doesn't create one.
             let mut switch_to_midi_tab = false;
             let background_rect = ui.available_rect_before_wrap();
-            if ui.interact(background_rect, ui.id().with("channels_background"), egui::Sense::click()).clicked() {
+            if ui.interact(background_rect, ui.id().with("tracks_background"), egui::Sense::click()).clicked() {
                 switch_to_midi_tab = true;
             }
 
             ui.add_space(4.0);
-            ui.strong("Channels");
+            ui.strong("Tracks");
             ui.separator();
 
             // Ctrl+scroll zooms the timeline (in/out around the beat under
@@ -699,38 +604,48 @@ impl MinimalDawApp {
                 audio::TIMELINE_BARS as f32,
                 beats_per_bar,
                 0.5,
-                &mut self.channels_visible_bars,
-                &mut self.channels_scroll_beats,
+                &mut self.tracks_visible_bars,
+                &mut self.tracks_scroll_beats,
             );
-            apply_timeline_pan(ctx, timeline_area, audio::TIMELINE_BARS as f32, beats_per_bar, self.channels_visible_bars, &mut self.channels_scroll_beats);
+            apply_timeline_pan(ctx, timeline_area, audio::TIMELINE_BARS as f32, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
             let total_beats_val = audio::TIMELINE_BARS as f32 * beats_per_bar;
-            let visible_beats_val = self.channels_visible_bars * beats_per_bar;
-            self.channels_scroll_beats = self.channels_scroll_beats.clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
-            let view = TimelineView::new(self.channels_visible_bars, self.channels_scroll_beats, beats_per_bar);
+            let visible_beats_val = self.tracks_visible_bars * beats_per_bar;
+            self.tracks_scroll_beats = self.tracks_scroll_beats.clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
+            let view = TimelineView::new(self.tracks_visible_bars, self.tracks_scroll_beats, beats_per_bar);
 
             let mut seek_to = None;
             let mut drop_target: Option<(usize, egui::Rect)> = None;
-            let mut new_channel_slot: Option<PickedInstrument> = None;
+            let mut new_track_slot: Option<PickedInstrument> = None;
             let mut drop_on_add_slot = false;
             let mut open_and_focus: Option<usize> = None;
-            let mut select_channel_idx: Option<usize> = None;
+            let mut select_track_idx: Option<usize> = None;
             let mut open_piano_roll_for: Option<u64> = None;
             let mut place_new_midi_at: Option<(usize, f32)> = None;
             let mut remove_midi_instance: Option<(usize, u64)> = None;
+            let mut remove_sample_instance: Option<(usize, u64)> = None;
+            // Shift-click a placed clip instance (MIDI or sample): start
+            // renaming its *library* entry, same gesture as shift-
+            // clicking a track's own name — see `MinimalDawApp::
+            // renaming_clip`. `(ClipRef, current name)` so the rename
+            // buffer can be seeded without a second lookup after the
+            // loop, once `self.midi_library`/`self.sample_library`
+            // aren't borrowed alongside `self.tracks` any more.
+            let mut start_rename_clip: Option<(ClipRef, String)> = None;
             // Ctrl+drag off an instance's body: a duplicate is created
             // (right where the original sits) and *that* copy is what
             // actually gets dragged — the id is predicted here (a plain
             // read of `self.next_midi_instance_id`, disjoint from the
-            // `self.channels` borrow the row loop is already holding) so
+            // `self.tracks` borrow the row loop is already holding) so
             // `self.dragging` can reference it starting this same frame;
             // the instance itself is only actually inserted afterward,
-            // once the loop's `&mut Channel` borrows are done with.
+            // once the loop's `&mut Track` borrows are done with.
             let mut duplicate_to_create: Option<(usize, u64, MidiClipInstance)> = None;
+            let mut duplicate_sample_to_create: Option<(usize, u64, SampleClipInstance)> = None;
             let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
-            let mut remove_channel_idx: Option<usize> = None;
+            let mut remove_track_idx: Option<usize> = None;
             let mut reorder_target: Option<(usize, usize)> = None;
             // Set inside the row loop (which already holds a mutable
-            // borrow of `self.channels` via `iter_mut()`) and applied
+            // borrow of `self.tracks` via `iter_mut()`) and applied
             // after it closes, same reason `reorder_target` itself is
             // deferred — `push_app_undo` needs `&mut self` as a whole,
             // which isn't available while that borrow is live.
@@ -739,16 +654,19 @@ impl MinimalDawApp {
 
             // The dragged instance's (or library clip's, if fresh from the
             // MIDI tab) own length, looked up once before the per-row loop
-            // below (which mutably borrows `self.channels`) — needed so
+            // below (which mutably borrows `self.tracks`) — needed so
             // every row can draw an accurate landing-position preview, not
             // just a generic highlight, while dragging.
             let dragging_clip_len: Option<f32> = match &self.dragging {
-                Some(DragPayload::MidiInstance { source_channel_idx, instance_id, .. }) => self
-                    .channels
-                    .get(*source_channel_idx)
+                Some(DragPayload::MidiInstance { source_track_idx, instance_id, .. }) => self
+                    .tracks
+                    .get(*source_track_idx)
                     .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
                     .map(|inst| inst.effective_length(&self.midi_library, beats_per_bar_val)),
                 Some(DragPayload::MidiFromLibrary(midi_id)) => self.midi_library.iter().find(|c| c.id == *midi_id).map(|c| c.length_beats(beats_per_bar_val)),
+                Some(DragPayload::SampleInstance { source_track_idx, instance_id, .. }) => {
+                    self.tracks.get(*source_track_idx).and_then(|c| c.sample_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.length_beats)
+                }
                 _ => None,
             };
             // How far into the instance it was originally grabbed, so the
@@ -757,11 +675,12 @@ impl MinimalDawApp {
             // "inside" to have grabbed yet.
             let dragging_grab_offset_beats: f32 = match &self.dragging {
                 Some(DragPayload::MidiInstance { grab_offset_beats, .. }) => *grab_offset_beats,
+                Some(DragPayload::SampleInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 _ => 0.0,
             };
 
             let scroll_output = egui::ScrollArea::vertical()
-                .id_salt("channels_scroll")
+                .id_salt("tracks_scroll")
                 .show(ui, |ui| {
                     let visuals = ui.visuals().clone();
 
@@ -774,8 +693,8 @@ impl MinimalDawApp {
                         seek_to = draw_ruler(ui, ruler_rect, self.time_sig_num, view, self.playhead_beats, self.playing, &visuals);
                     });
 
-                    let selected = self.selected_channel;
-                    for (i, channel) in self.channels.iter_mut().enumerate() {
+                    let selected = self.selected_track;
+                    for (i, track) in self.tracks.iter_mut().enumerate() {
                         // Captured from inside the closure below (either
                         // branch) so the whole-row drop check after it
                         // closes can tell the lane apart from the
@@ -783,7 +702,7 @@ impl MinimalDawApp {
                         // layout math.
                         let mut lane_rect_for_row: Option<egui::Rect> = None;
                         // The same full-row rect that gets a faded wash of
-                        // the channel's own highlight color once selected
+                        // the track's own highlight color once selected
                         // (below) is *always* a click target for selecting
                         // it — registered before the row's real content, so
                         // knobs/name/mute/lane (drawn after, inside the
@@ -793,12 +712,12 @@ impl MinimalDawApp {
                         // so it no longer matters if a click lands just
                         // outside the name button specifically.
                         let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
-                        let bg_response = ui.interact(bg_rect, ui.id().with(("channel_row_bg", i)), egui::Sense::click());
+                        let bg_response = ui.interact(bg_rect, ui.id().with(("track_row_bg", i)), egui::Sense::click());
                         if bg_response.clicked() {
-                            select_channel_idx = Some(i);
+                            select_track_idx = Some(i);
                         }
                         if selected == Some(i) {
-                            let tint = channel_color(channel);
+                            let tint = track_color(track);
                             let blended = blend_color(ui.visuals().panel_fill, tint, 0.15);
                             ui.painter().rect_filled(bg_rect, 0.0, blended);
                         }
@@ -818,19 +737,19 @@ impl MinimalDawApp {
                             if handle_response.drag_started() {
                                 // Applied after the row loop closes (see
                                 // `push_undo_for_reorder`) — the drag
-                                // moves channels live as rows are
+                                // moves tracks live as rows are
                                 // crossed, but the whole gesture should
                                 // still undo as a single step back to
                                 // wherever it started, so the snapshot
                                 // has to be taken once, up front.
                                 push_undo_for_reorder = true;
-                                self.dragging = Some(DragPayload::ChannelReorder { from_idx: i });
+                                self.dragging = Some(DragPayload::TrackReorder { from_idx: i });
                             }
                             if handle_response.clicked() {
-                                select_channel_idx = Some(i);
+                                select_track_idx = Some(i);
                             }
 
-                            if channel.is_bus {
+                            if track.kind == crate::TrackKind::Bus {
                                 // A bus has no instrument to trim the
                                 // input of — reserve the same width so
                                 // the name/mute/lane columns still line
@@ -838,17 +757,17 @@ impl MinimalDawApp {
                                 // knob to draw or interact with here.
                                 let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
                                 if resp.clicked() {
-                                    select_channel_idx = Some(i);
+                                    select_track_idx = Some(i);
                                 }
                             } else {
                                 let knob_response =
-                                    knob_ui(ui, egui::Id::new(("channel_vol", i)), &mut channel.input_volume, 0.0, crate::VOLUME_MAX, KNOB_SIZE, crate::DEFAULT_VOLUME, crate::HOST_PERCENT_FORMAT);
+                                    knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT);
                                 if knob_response.clicked() {
-                                    select_channel_idx = Some(i);
+                                    select_track_idx = Some(i);
                                 }
                             }
 
-                            if self.renaming_channel == Some(i) {
+                            if self.renaming_track == Some(i) {
                                 let response =
                                     ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::TextEdit::singleline(&mut self.rename_buffer));
                                 if self.rename_needs_focus {
@@ -859,40 +778,55 @@ impl MinimalDawApp {
                                 let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
                                 if response.lost_focus() && enter {
                                     let candidate = self.rename_buffer.trim().to_string();
-                                    if is_valid_channel_name(&candidate) {
-                                        channel.name = candidate;
+                                    if is_valid_track_name(&candidate) {
+                                        track.name = candidate;
                                     }
-                                    self.renaming_channel = None;
+                                    self.renaming_track = None;
                                 } else if escape || (response.lost_focus() && !enter) {
-                                    self.renaming_channel = None;
+                                    self.renaming_track = None;
                                 }
                             } else {
-                                let highlight = channel_color(channel);
-                                let name_response = ui
-                                    .scope(|ui| {
+                                // Only an Instrument track's name doubles as
+                                // the "this is the active instrument" light
+                                // — a Bus or Sample track has no instrument
+                                // editor for that bright fill to be opening,
+                                // so it stays plain floating text (still
+                                // clickable/selectable/renameable exactly
+                                // like an Instrument track's, just without
+                                // the colored-button look that would imply
+                                // there's an editor behind it).
+                                let name_response = if track.kind == crate::TrackKind::Instrument {
+                                    let highlight = track_color(track);
+                                    ui.scope(|ui| {
                                         ui.visuals_mut().selection.bg_fill = highlight;
                                         ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
                                         ui.add_sized(
                                             [NAME_COL_WIDTH, KNOB_SIZE],
-                                            egui::SelectableLabel::new(selected == Some(i), truncate_label(&channel.name, NAME_MAX_CHARS)),
+                                            egui::SelectableLabel::new(selected == Some(i), truncate_label(&track.name, NAME_MAX_CHARS)),
                                         )
                                     })
-                                    .inner;
+                                    .inner
+                                } else {
+                                    ui.add_sized(
+                                        [NAME_COL_WIDTH, KNOB_SIZE],
+                                        egui::Label::new(truncate_label(&track.name, NAME_MAX_CHARS)).sense(egui::Sense::click()),
+                                    )
+                                };
                                 let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
                                 if shift_clicked {
-                                    self.renaming_channel = Some(i);
-                                    self.rename_buffer = channel.name.clone();
+                                    self.renaming_track = Some(i);
+                                    self.rename_buffer = track.name.clone();
                                     self.rename_needs_focus = true;
-                                    select_channel_idx = Some(i);
+                                    select_track_idx = Some(i);
                                 } else if name_response.double_clicked() {
                                     // Double-click is the shortcut to
                                     // activate-and-open regardless of
                                     // current selection.
-                                    select_channel_idx = Some(i);
+                                    select_track_idx = Some(i);
                                     open_and_focus = Some(i);
                                 } else if name_response.clicked() {
                                     // A single click only opens the
-                                    // instrument editor when this channel
+                                    // instrument editor when this track
                                     // is already the active (bright-color)
                                     // one; otherwise it just activates it,
                                     // matching every other click-to-select
@@ -900,13 +834,13 @@ impl MinimalDawApp {
                                     if selected == Some(i) {
                                         open_and_focus = Some(i);
                                     } else {
-                                        select_channel_idx = Some(i);
+                                        select_track_idx = Some(i);
                                     }
                                 }
                                 name_response.context_menu(|ui| {
                                     if ui.button("Rename").clicked() {
-                                        self.renaming_channel = Some(i);
-                                        self.rename_buffer = channel.name.clone();
+                                        self.renaming_track = Some(i);
+                                        self.rename_buffer = track.name.clone();
                                         self.rename_needs_focus = true;
                                         ui.close_menu();
                                     }
@@ -914,7 +848,7 @@ impl MinimalDawApp {
                                         instrument_picker_ui(ui, &self.available_plugins, |slot| change_instrument_action = Some((i, slot)));
                                     });
                                     if ui.button("Remove Instrument and Track").clicked() {
-                                        remove_channel_idx = Some(i);
+                                        remove_track_idx = Some(i);
                                         ui.close_menu();
                                     }
                                 });
@@ -923,26 +857,26 @@ impl MinimalDawApp {
                                 // long-press.
                                 if name_response.is_pointer_button_down_on() && !name_response.dragged() {
                                     let now = ui.input(|inp| inp.time);
-                                    match self.channel_long_press {
+                                    match self.track_long_press {
                                         Some((idx, start)) if idx == i => {
                                             if now - start >= LONG_PRESS_SECONDS {
-                                                self.renaming_channel = Some(i);
-                                                self.rename_buffer = channel.name.clone();
+                                                self.renaming_track = Some(i);
+                                                self.rename_buffer = track.name.clone();
                                                 self.rename_needs_focus = true;
-                                                self.channel_long_press = None;
+                                                self.track_long_press = None;
                                             }
                                         }
-                                        _ => self.channel_long_press = Some((i, now)),
+                                        _ => self.track_long_press = Some((i, now)),
                                     }
-                                } else if self.channel_long_press.map(|(idx, _)| idx) == Some(i) {
-                                    self.channel_long_press = None;
+                                } else if self.track_long_press.map(|(idx, _)| idx) == Some(i) {
+                                    self.track_long_press = None;
                                 }
                             }
 
                             if ui
                                 .add_sized(
                                     [MUTE_COL_WIDTH, KNOB_SIZE],
-                                    egui::Button::new("M").fill(if channel.muted {
+                                    egui::Button::new("M").fill(if track.muted {
                                         theme::palette().mute_active
                                     } else {
                                         ui.visuals().widgets.inactive.bg_fill
@@ -950,11 +884,11 @@ impl MinimalDawApp {
                                 )
                                 .clicked()
                             {
-                                channel.muted = !channel.muted;
-                                select_channel_idx = Some(i);
+                                track.muted = !track.muted;
+                                select_track_idx = Some(i);
                             }
 
-                            if channel.is_bus {
+                            if track.kind == crate::TrackKind::Bus {
                                 // A bus has no instrument to place MIDI
                                 // on — no grid, no drop target, just a
                                 // plain clickable placeholder so the row
@@ -965,7 +899,7 @@ impl MinimalDawApp {
                                 lane_rect_for_row = Some(lane_rect);
                                 ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
                                 if lane_response.clicked() {
-                                    select_channel_idx = Some(i);
+                                    select_track_idx = Some(i);
                                 }
                                 return;
                             }
@@ -980,73 +914,116 @@ impl MinimalDawApp {
                             // hovering, or for the whole duration of an
                             // active resize drag — same convention as the
                             // piano roll's own note-edge cursor.
+                            let is_sample_track = track.kind == crate::TrackKind::Sample;
                             let resizing_now = lane_response.dragged() && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
                             let near_edge = resizing_now
                                 || lane_response
                                     .hover_pos()
-                                    .map(|pos| matches!(hit_test_instance_edges(&channel.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val), Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_))))
+                                    .map(|pos| {
+                                        let hit = if is_sample_track {
+                                            hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos)
+                                        } else {
+                                            hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val)
+                                        };
+                                        matches!(hit, Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_)))
+                                    })
                                     .unwrap_or(false);
                             if near_edge {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                             }
 
                             // Click an instance: open its clip's editor
-                            // and select this channel (but *not* its own
+                            // and select this track (but *not* its own
                             // instrument editor — that's a separate,
-                            // explicit action via the channel name).
-                            // Click empty lane space on a channel that
+                            // explicit action via the track name).
+                            // Click empty lane space on a track that
                             // actually has an instrument loaded: start a
                             // brand-new MIDI clip, place it right there
                             // (at the clicked beat), and open its piano
-                            // roll. An empty (no-instrument) channel has
+                            // roll. An empty (no-instrument) track has
                             // nothing to play a new clip with, so it just
                             // falls back to the same "no other action
-                            // defined" rule as the Channels box's own
+                            // defined" rule as the Tracks box's own
                             // background: surface the MIDI tab, don't
                             // create anything.
-                            if lane_response.clicked() {
+                            // A Sample track never places/opens a MIDI
+                            // clip — clicking it (empty space or an
+                            // existing sample clip) just selects the
+                            // track; right-click removes a sample clip
+                            // under the pointer, same one-gesture removal
+                            // as a MIDI instance's own right-click below.
+                            if track.kind == crate::TrackKind::Sample {
+                                if lane_response.clicked() {
+                                    let shift_clicked = ui.input(|inp| inp.modifiers.shift);
+                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_sample_instance(&track.sample_instances, view.x_to_beat(lane_rect, pos.x)));
+                                    match (shift_clicked, hit) {
+                                        (true, Some(instance_id)) => {
+                                            if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
+                                                let name = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.name.clone()).unwrap_or_default();
+                                                start_rename_clip = Some((ClipRef::Sample(sample_id), name));
+                                            }
+                                        }
+                                        _ => select_track_idx = Some(i),
+                                    }
+                                }
+                                if lane_response.secondary_clicked() {
+                                    if let Some(pos) = lane_response.interact_pointer_pos() {
+                                        let beat = view.x_to_beat(lane_rect, pos.x);
+                                        if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
+                                            remove_sample_instance = Some((i, instance_id));
+                                        }
+                                    }
+                                }
+                            } else if lane_response.clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
-                                    match hit_test_midi_instance(&channel.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                    let shift_clicked = ui.input(|inp| inp.modifiers.shift);
+                                    match hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                        Some(instance_id) if shift_clicked => {
+                                            if let Some(midi_id) = track.midi_instances.iter().find(|c| c.id == instance_id).map(|c| c.midi_id) {
+                                                let name = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()).unwrap_or_default();
+                                                start_rename_clip = Some((ClipRef::Midi(midi_id), name));
+                                            }
+                                        }
                                         Some(instance_id) => {
-                                            if let Some(inst) = channel.midi_instances.iter().find(|c| c.id == instance_id) {
+                                            if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
                                                 open_piano_roll_for = Some(inst.midi_id);
                                             }
-                                            select_channel_idx = Some(i);
+                                            select_track_idx = Some(i);
                                         }
-                                        None if !matches!(channel.slot, InstrumentSlot::Empty) => {
+                                        None if !matches!(track.slot, InstrumentSlot::Empty) => {
                                             place_new_midi_at = Some((i, beat));
-                                            select_channel_idx = Some(i);
+                                            select_track_idx = Some(i);
                                             switch_to_midi_tab = true;
                                         }
                                         None => {
-                                            select_channel_idx = Some(i);
+                                            select_track_idx = Some(i);
                                             switch_to_midi_tab = true;
                                         }
                                     }
                                 }
                             }
                             // Right-click an instance: remove just this
-                            // *placement* from this channel's lane — the
+                            // *placement* from this track's lane — the
                             // library clip itself (and any other
                             // placement of it, here or on another
-                            // channel) is completely untouched. Adding a
+                            // track) is completely untouched. Adding a
                             // MIDI instance is a single click, so removing
                             // one should be too.
-                            if lane_response.secondary_clicked() {
+                            if track.kind != crate::TrackKind::Sample && lane_response.secondary_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
-                                    if let Some(instance_id) = hit_test_midi_instance(&channel.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                    if let Some(instance_id) = hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
                                         remove_midi_instance = Some((i, instance_id));
                                     }
                                 }
                             }
                             // Drag off an instance's body: pick it up for
-                            // a cross-channel move (reuses the same
+                            // a cross-track move (reuses the same
                             // `self.dragging` machinery as file/instrument
                             // drops). Drag off an edge: trim it in place —
                             // a purely local interaction (never crosses
-                            // channels), so it's tracked in `ui.memory()`
+                            // tracks), so it's tracked in `ui.memory()`
                             // rather than `self.dragging`, and applied
                             // live every frame rather than only on drop.
                             if lane_response.drag_started() {
@@ -1065,8 +1042,42 @@ impl MinimalDawApp {
                                 // ends of the drag consistent with the same
                                 // reference point.
                                 let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
-                                let hit = press_pos.and_then(|pos| hit_test_instance_edges(&channel.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
-                                let resize_state = match hit {
+                                let resize_state = if is_sample_track {
+                                    let hit = press_pos.and_then(|pos| hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos));
+                                    match hit {
+                                        Some(InstanceHit::Body(id)) => {
+                                            let grab_offset_beats = press_pos
+                                                .map(|pos| view.x_to_beat(lane_rect, pos.x))
+                                                .zip(track.sample_instances.iter().find(|c| c.id == id))
+                                                .map(|(press_beat, inst)| press_beat - inst.start_beat)
+                                                .unwrap_or(0.0);
+                                            // Ctrl+drag duplicate — same
+                                            // idea as a MIDI instance's own,
+                                            // see the comment in that arm
+                                            // below.
+                                            if ui.input(|inp| inp.modifiers.command) {
+                                                if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
+                                                    let new_id = self.next_sample_instance_id;
+                                                    duplicate_sample_to_create = Some((i, new_id, original));
+                                                    self.dragging = Some(DragPayload::SampleInstance { source_track_idx: i, instance_id: new_id, grab_offset_beats });
+                                                }
+                                            } else {
+                                                self.dragging = Some(DragPayload::SampleInstance { source_track_idx: i, instance_id: id, grab_offset_beats });
+                                            }
+                                            None
+                                        }
+                                        Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => track.sample_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
+                                            instance_id: id,
+                                            kind: if matches!(hit, Some(InstanceHit::LeftEdge(_))) { InstanceDragKind::ResizeLeft } else { InstanceDragKind::ResizeRight },
+                                            orig_start_beat: inst.start_beat,
+                                            orig_trim_start: inst.trim_start,
+                                            orig_length: inst.length_beats,
+                                        }),
+                                        None => None,
+                                    }
+                                } else {
+                                    let hit = press_pos.and_then(|pos| hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
+                                    match hit {
                                     Some(InstanceHit::Body(id)) => {
                                         // Where within the instance it was
                                         // actually grabbed, so the drag
@@ -1077,7 +1088,7 @@ impl MinimalDawApp {
                                         // edge there.
                                         let grab_offset_beats = press_pos
                                             .map(|pos| view.x_to_beat(lane_rect, pos.x))
-                                            .zip(channel.midi_instances.iter().find(|c| c.id == id))
+                                            .zip(track.midi_instances.iter().find(|c| c.id == id))
                                             .map(|(press_beat, inst)| press_beat - inst.start_beat)
                                             .unwrap_or(0.0);
                                         // Ctrl+drag: leave the original
@@ -1089,17 +1100,17 @@ impl MinimalDawApp {
                                         // way; only *which* instance id
                                         // ends up referenced differs.
                                         if ui.input(|inp| inp.modifiers.command) {
-                                            if let Some(original) = channel.midi_instances.iter().find(|c| c.id == id).cloned() {
+                                            if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
                                                 let new_id = self.next_midi_instance_id;
                                                 duplicate_to_create = Some((i, new_id, original));
-                                                self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: new_id, grab_offset_beats });
+                                                self.dragging = Some(DragPayload::MidiInstance { source_track_idx: i, instance_id: new_id, grab_offset_beats });
                                             }
                                         } else {
-                                            self.dragging = Some(DragPayload::MidiInstance { source_channel_idx: i, instance_id: id, grab_offset_beats });
+                                            self.dragging = Some(DragPayload::MidiInstance { source_track_idx: i, instance_id: id, grab_offset_beats });
                                         }
                                         None
                                     }
-                                    Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => channel.midi_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
+                                    Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => track.midi_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
                                         instance_id: id,
                                         kind: if matches!(hit, Some(InstanceHit::LeftEdge(_))) { InstanceDragKind::ResizeLeft } else { InstanceDragKind::ResizeRight },
                                         orig_start_beat: inst.start_beat,
@@ -1107,6 +1118,7 @@ impl MinimalDawApp {
                                         orig_length: inst.effective_length(&self.midi_library, beats_per_bar_val),
                                     }),
                                     None => None,
+                                    }
                                 };
                                 // Always write — `None` included — so a
                                 // drag that starts on empty space (or on a
@@ -1120,33 +1132,67 @@ impl MinimalDawApp {
                                 if let Some(state) = ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten() {
                                     if let (Some(press), Some(cur)) = (ui.input(|inp| inp.pointer.press_origin()), ui.input(|inp| inp.pointer.interact_pos())) {
                                         let delta_beats = (cur.x - press.x) / lane_rect.width() * view.visible_beats();
-                                        match state.kind {
-                                            InstanceDragKind::ResizeLeft => {
-                                                let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
-                                                if let Some(inst) = channel.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                    inst.start_beat = new_start;
-                                                    inst.trim_start = new_trim_start;
-                                                    // Trimming an edge is the explicit
-                                                    // resize that pins the length —
-                                                    // it stops auto-growing with the
-                                                    // clip's own notes from here on.
-                                                    inst.length = Some(new_length);
+                                        if is_sample_track {
+                                            match state.kind {
+                                                InstanceDragKind::ResizeLeft => {
+                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
+                                                    if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
+                                                        inst.start_beat = new_start;
+                                                        inst.trim_start = new_trim_start;
+                                                        inst.length_beats = new_length;
+                                                    }
+                                                }
+                                                InstanceDragKind::ResizeRight => {
+                                                    // Unlike a MIDI instance, a sample
+                                                    // clip's own audio genuinely runs out
+                                                    // — there's no playback wired up yet
+                                                    // to loop or extend it, so capping the
+                                                    // stretch at the sample's own real
+                                                    // remaining length (past `trim_start`)
+                                                    // keeps the box honest about what it'll
+                                                    // eventually actually play.
+                                                    let natural_length_beats = track
+                                                        .sample_instances
+                                                        .iter()
+                                                        .find(|c| c.id == state.instance_id)
+                                                        .and_then(|inst| self.sample_library.iter().find(|c| c.id == inst.sample_id))
+                                                        .map(|c| c.natural_length_beats);
+                                                    let max_length = natural_length_beats.map(|n| n - state.orig_trim_start).unwrap_or(state.orig_length);
+                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, max_length);
+                                                    if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
+                                                        inst.length_beats = new_length;
+                                                    }
                                                 }
                                             }
-                                            InstanceDragKind::ResizeRight => {
-                                                // Always free to stretch further, loop
-                                                // point or not — a block extending past
-                                                // the clip's own note content just plays
-                                                // silence for the extra space, which is
-                                                // harmless, so capping it never actually
-                                                // protected anything.
-                                                let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, f32::MAX);
-                                                if let Some(inst) = channel.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                    // Pins the length (see the ResizeLeft
-                                                    // arm above) — dragging the right edge,
-                                                    // even to extend it, is an explicit
-                                                    // choice that overrides auto-growth.
-                                                    inst.length = Some(new_length);
+                                        } else {
+                                            match state.kind {
+                                                InstanceDragKind::ResizeLeft => {
+                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, self.snap_enabled);
+                                                    if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
+                                                        inst.start_beat = new_start;
+                                                        inst.trim_start = new_trim_start;
+                                                        // Trimming an edge is the explicit
+                                                        // resize that pins the length —
+                                                        // it stops auto-growing with the
+                                                        // clip's own notes from here on.
+                                                        inst.length = Some(new_length);
+                                                    }
+                                                }
+                                                InstanceDragKind::ResizeRight => {
+                                                    // Always free to stretch further, loop
+                                                    // point or not — a block extending past
+                                                    // the clip's own note content just plays
+                                                    // silence for the extra space, which is
+                                                    // harmless, so capping it never actually
+                                                    // protected anything.
+                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, self.snap_enabled, f32::MAX);
+                                                    if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
+                                                        // Pins the length (see the ResizeLeft
+                                                        // arm above) — dragging the right edge,
+                                                        // even to extend it, is an explicit
+                                                        // choice that overrides auto-growth.
+                                                        inst.length = Some(new_length);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1155,7 +1201,7 @@ impl MinimalDawApp {
                             }
 
                             // While an instance is being dragged (possibly
-                            // to another channel entirely), hide it in its
+                            // to another track entirely), hide it in its
                             // old spot rather than leaving a stale copy
                             // visible there for the whole drag — the
                             // landing-position preview drawn below (over
@@ -1164,12 +1210,20 @@ impl MinimalDawApp {
                             // matching how the piano roll moves a note
                             // live instead of leaving the original behind.
                             let dragging_this_instance = match &self.dragging {
-                                Some(DragPayload::MidiInstance { source_channel_idx, instance_id, .. }) if *source_channel_idx == i => Some(*instance_id),
+                                Some(DragPayload::MidiInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
                                 _ => None,
                             };
                             let lane_instances: std::borrow::Cow<[MidiClipInstance]> = match dragging_this_instance {
-                                Some(hide_id) => std::borrow::Cow::Owned(channel.midi_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
-                                None => std::borrow::Cow::Borrowed(&channel.midi_instances),
+                                Some(hide_id) => std::borrow::Cow::Owned(track.midi_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
+                                None => std::borrow::Cow::Borrowed(&track.midi_instances),
+                            };
+                            let dragging_this_sample = match &self.dragging {
+                                Some(DragPayload::SampleInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
+                                _ => None,
+                            };
+                            let lane_sample_instances: std::borrow::Cow<[SampleClipInstance]> = match dragging_this_sample {
+                                Some(hide_id) => std::borrow::Cow::Owned(track.sample_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
+                                None => std::borrow::Cow::Borrowed(&track.sample_instances),
                             };
                             draw_lane(
                                 ui.painter(),
@@ -1181,6 +1235,8 @@ impl MinimalDawApp {
                                 self.playing,
                                 &lane_instances,
                                 &self.midi_library,
+                                &lane_sample_instances,
+                                &self.sample_library,
                                 &visuals,
                             );
 
@@ -1223,12 +1279,12 @@ impl MinimalDawApp {
                         // need a beat position the way a MIDI drag does,
                         // so it lands anywhere on the row — not just the
                         // lane specifically, which is easy to miss when
-                        // the natural target is the channel's own name.
+                        // the natural target is the track's own name.
                         // Only the knob/name/mute prefix needs handling
                         // here; a drop already inside the lane itself is
                         // covered by the lane's own check above.
                         if let Some(payload) = &self.dragging {
-                            let wants_whole_row = matches!(payload, DragPayload::Wav(_) | DragPayload::Instrument(_) | DragPayload::Plugin(_));
+                            let wants_whole_row = matches!(payload, DragPayload::Wav(_) | DragPayload::Plugin(_));
                             if wants_whole_row {
                                 if let Some(pos) = pointer_pos {
                                     let in_lane = lane_rect_for_row.is_some_and(|r| r.contains(pos));
@@ -1242,13 +1298,13 @@ impl MinimalDawApp {
                             }
                         }
 
-                        // Channel reordering: applied live, the instant
+                        // Track reordering: applied live, the instant
                         // the drag crosses into another row, rather than
                         // only on release — so the list already shows
                         // exactly the order letting go right now would
                         // produce, the same way the rest of the app
                         // previews a drop before it happens.
-                        if let Some(DragPayload::ChannelReorder { from_idx }) = &self.dragging {
+                        if let Some(DragPayload::TrackReorder { from_idx }) = &self.dragging {
                             if let Some(pos) = pointer_pos {
                                 if row_rect.contains(pos) {
                                     ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
@@ -1262,20 +1318,20 @@ impl MinimalDawApp {
                         ui.separator();
                     }
 
-                    // The "add channel" slot always sits right after the
-                    // last channel, in the middle of where the next one
-                    // will appear, laid out exactly like a real channel row
+                    // The "add track" slot always sits right after the
+                    // last track, in the middle of where the next one
+                    // will appear, laid out exactly like a real track row
                     // (knob/name/mute columns, then a lane) so it reads as
                     // a preview of that shape rather than a generic button.
                     // The "+" sits specifically in the name column — where
-                    // the new channel's instrument name will appear — to
+                    // the new track's instrument name will appear — to
                     // make clear what clicking it is for.
                     let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                         ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::hover());
                         ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
 
                         ui.menu_button("+ Add", |ui| {
-                            instrument_picker_ui(ui, &self.available_plugins, |slot| new_channel_slot = Some(slot));
+                            instrument_picker_ui(ui, &self.available_plugins, |slot| new_track_slot = Some(slot));
                         });
 
                         ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
@@ -1297,7 +1353,7 @@ impl MinimalDawApp {
                         }
                     }
                 });
-            self.channels_scroll_y = scroll_output.state.offset.y;
+            self.tracks_scroll_y = scroll_output.state.offset.y;
 
             if let Some(beats) = seek_to {
                 self.playhead_beats = beats;
@@ -1307,23 +1363,39 @@ impl MinimalDawApp {
             }
             if let Some((idx, drop_lane_rect)) = drop_target {
                 match self.dragging.take() {
-                    Some(DragPayload::Wav(path)) => self.load_wav_as_sampler(idx, &path),
-                    Some(DragPayload::Instrument(kind)) => self.change_instrument(idx, kind),
-                    Some(DragPayload::MidiInstance { source_channel_idx, instance_id, grab_offset_beats }) => {
+                    // A Sample track gets a new placed clip at the drop
+                    // position instead of an instrument load — see
+                    // `create_sample_instance`'s own doc comment. Any
+                    // other track kind keeps the existing behavior
+                    // (`load_wav_as_sampler` itself refuses a Bus).
+                    Some(DragPayload::Wav(path)) => {
+                        if self.tracks.get(idx).is_some_and(|t| t.kind == crate::TrackKind::Sample) {
+                            let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
+                            let snapped = self.snap_beat(beat.max(0.0));
+                            self.create_sample_instance(idx, &path, snapped);
+                        } else {
+                            self.load_wav_as_sampler(idx, &path);
+                        }
+                    }
+                    Some(DragPayload::MidiInstance { source_track_idx, instance_id, grab_offset_beats }) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        self.move_midi_instance(source_channel_idx, instance_id, idx, beat);
+                        self.move_midi_instance(source_track_idx, instance_id, idx, beat);
+                    }
+                    Some(DragPayload::SampleInstance { source_track_idx, instance_id, grab_offset_beats }) => {
+                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
+                        self.move_sample_instance(source_track_idx, instance_id, idx, beat);
                     }
                     Some(DragPayload::MidiFromLibrary(midi_id)) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
                         let snapped = self.snap_beat(beat.max(0.0));
                         self.create_midi_instance(idx, midi_id, snapped);
                     }
-                    // An instrument plugin drops onto a channel row just
+                    // An instrument plugin drops onto a track row just
                     // like the bundled Sampler/Additive Synth. An effect
                     // (LADSPA, or a non-instrument CLAP plugin) has no
-                    // audio input so it can't become a channel's
+                    // audio input so it can't become a track's
                     // instrument — dropped here instead of on the bottom
-                    // panel's own chain widget, it selects this channel
+                    // panel's own chain widget, it selects this track
                     // (so its chain becomes visible) and appends straight
                     // onto the end of its chain, combining what would
                     // otherwise be a select-then-drag-again into one drag.
@@ -1332,61 +1404,63 @@ impl MinimalDawApp {
                             self.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
                         }
                         _ => {
-                            self.select_channel(idx);
-                            if let Some(track) = self.channels.get(idx).map(|c| c.track.clone()) {
+                            self.select_track(idx);
+                            if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
                                 self.add_effect_to_chain(&track.effects, &plugin);
                             }
                         }
                     },
                     // A routing connection only means anything dropped on
                     // a mixer dot (handled separately, after the mixer
-                    // panel below) — dropped on a channel's timeline lane
+                    // panel below) — dropped on a track's timeline lane
                     // instead, it's just discarded.
                     Some(DragPayload::RouteConnection { .. }) => {}
                     // Applied separately, right after each row is drawn
                     // (see `reorder_target`) — nothing left to do here.
-                    Some(DragPayload::ChannelReorder { .. }) => {}
+                    Some(DragPayload::TrackReorder { .. }) => {}
                     None => {}
                 }
             }
-            if let Some(slot) = new_channel_slot {
+            if let Some(slot) = new_track_slot {
                 match slot {
                     PickedInstrument::Bus => {
-                        self.add_channel(InstrumentKind::Bus);
+                        self.add_track(InstrumentKind::Bus);
+                    }
+                    PickedInstrument::Sample => {
+                        self.add_track(InstrumentKind::Sample);
                     }
                     PickedInstrument::Clap { path, plugin_id, name } => {
-                        self.add_channel_with_clap_plugin(&path, &plugin_id, &name);
+                        self.add_track_with_clap_plugin(&path, &plugin_id, &name);
                     }
                 }
             }
             if drop_on_add_slot {
                 match self.dragging.take() {
                     Some(DragPayload::Wav(path)) => {
-                        let idx = self.add_channel(InstrumentKind::Sampler);
+                        let idx = self.add_track(InstrumentKind::Sampler);
                         self.load_wav_as_sampler(idx, &path);
                     }
-                    Some(DragPayload::Instrument(kind)) => {
-                        self.add_channel(kind);
-                    }
-                    // Dropping a MIDI instance or a fresh library clip on
-                    // the add-slot isn't a supported move — there's no
-                    // channel there yet to receive it, so it simply stays
-                    // (or, for an instance, isn't removed from its source
-                    // until `move_midi_instance` runs).
+                    // Dropping a MIDI/sample instance or a fresh library
+                    // clip on the add-slot isn't a supported move —
+                    // there's no track there yet to receive it, so it
+                    // simply stays (or, for an instance, isn't removed
+                    // from its source until `move_midi_instance`/
+                    // `move_sample_instance` runs).
                     Some(DragPayload::MidiInstance { .. }) => {}
+                    Some(DragPayload::SampleInstance { .. }) => {}
                     Some(DragPayload::MidiFromLibrary(_)) => {}
-                    // An instrument plugin creates a brand-new channel,
+                    // An instrument plugin creates a brand-new track,
                     // same as dragging Sampler/Additive Synth here; an
                     // effect plugin still has nowhere to go on this slot.
                     Some(DragPayload::Plugin(plugin)) => {
                         if let AnyPluginInfo::Clap(info) = &plugin {
                             if info.is_instrument {
-                                self.add_channel_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                                self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                             }
                         }
                     }
                     Some(DragPayload::RouteConnection { .. }) => {}
-                    Some(DragPayload::ChannelReorder { .. }) => {}
+                    Some(DragPayload::TrackReorder { .. }) => {}
                     None => {}
                 }
             }
@@ -1395,29 +1469,32 @@ impl MinimalDawApp {
                     PickedInstrument::Bus => {
                         self.change_instrument(idx, InstrumentKind::Bus);
                     }
+                    PickedInstrument::Sample => {
+                        self.change_instrument(idx, InstrumentKind::Sample);
+                    }
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
                     }
                 }
             }
-            if let Some(idx) = remove_channel_idx {
-                self.remove_channel(idx);
+            if let Some(idx) = remove_track_idx {
+                self.remove_track(idx);
             }
             if push_undo_for_reorder {
                 self.push_app_undo();
             }
             if let Some((from, to)) = reorder_target {
-                self.move_channel(from, to);
-                // The dragged channel now sits at `to` — keep tracking
+                self.move_track(from, to);
+                // The dragged track now sits at `to` — keep tracking
                 // it from there so the next row crossed is compared
                 // against its *current* spot, not where it started.
-                self.dragging = Some(DragPayload::ChannelReorder { from_idx: to });
+                self.dragging = Some(DragPayload::TrackReorder { from_idx: to });
                 ctx.request_repaint();
             }
             if let Some(idx) = open_and_focus {
-                self.select_channel(idx);
+                self.select_track(idx);
                 let now = self.ui_time;
-                for (j, c) in self.channels.iter_mut().enumerate() {
+                for (j, c) in self.tracks.iter_mut().enumerate() {
                     let want_open = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
                     if want_open {
                         c.show_editor = true;
@@ -1428,21 +1505,21 @@ impl MinimalDawApp {
                         // native GUI companion window rather than tearing
                         // it down — reopening it soon is a completely
                         // ordinary thing to do here (switching back and
-                        // forth between two channels' editors), so this
+                        // forth between two tracks' editors), so this
                         // should be exactly as cheap/safe as any other
                         // "close it for now" gesture; see
-                        // `Channel::hide_editor`.
+                        // `Track::hide_editor`.
                         c.hide_editor(now);
                     }
                 }
-                if let Some(c) = self.channels.get(idx) {
+                if let Some(c) = self.tracks.get(idx) {
                     if !matches!(c.slot, InstrumentSlot::Empty) {
                         focus_viewport = Some(instrument_viewport_id(c.id));
                     }
                 }
             }
-            if let Some(idx) = select_channel_idx {
-                self.select_channel(idx);
+            if let Some(idx) = select_track_idx {
+                self.select_track(idx);
             }
             if let Some((idx, beat)) = place_new_midi_at {
                 let new_id = self.create_midi_clip(Some(idx));
@@ -1463,25 +1540,87 @@ impl MinimalDawApp {
                 if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
                     c.show_piano_roll = true;
                     c.needs_scroll_reset = true;
+                    c.name_edit = c.name.clone();
+                    c.focus_until = Some(self.ui_time + crate::PIANO_ROLL_FOCUS_RETRY_SECS);
                 }
-                focus_piano_roll_viewport = Some(piano_roll_viewport_id(midi_id));
             }
             if switch_to_midi_tab {
-                self.left_tab = LeftTab::Midi;
+                self.left_tab = LeftTab::Clips;
             }
-            if let Some((channel_idx, instance_id)) = remove_midi_instance {
-                self.remove_midi_instance(channel_idx, instance_id);
+            if let Some((track_idx, instance_id)) = remove_midi_instance {
+                self.remove_midi_instance(track_idx, instance_id);
             }
-            if let Some((channel_idx, new_id, dup)) = duplicate_to_create {
-                self.finish_duplicate_midi_instance(channel_idx, new_id, dup);
+            if let Some((track_idx, instance_id)) = remove_sample_instance {
+                self.remove_sample_instance(track_idx, instance_id);
+            }
+            if let Some((track_idx, new_id, dup)) = duplicate_to_create {
+                self.finish_duplicate_midi_instance(track_idx, new_id, dup);
+            }
+            if let Some((track_idx, new_id, dup)) = duplicate_sample_to_create {
+                self.finish_duplicate_sample_instance(track_idx, new_id, dup);
+            }
+            if let Some((clip_ref, name)) = start_rename_clip {
+                self.renaming_clip = Some(clip_ref);
+                self.clip_rename_buffer = name;
+                self.clip_rename_needs_focus = true;
             }
         });
 
-        (focus_viewport, focus_piano_roll_viewport)
+        self.draw_clip_rename_popup(ctx);
+
+        focus_viewport
+    }
+
+    /// The small floating dialog for `renaming_clip` — a shift-click on
+    /// any placed instance of a library clip (MIDI or sample) on a
+    /// track's lane. Same commit-on-Enter/cancel-on-Escape-or-click-away
+    /// shape as every other in-place rename here (`renaming_track`'s own
+    /// `TextEdit` above is the one to compare against); the only real
+    /// difference is that a lane instance has no fixed on-screen slot to
+    /// edit in place the way a track's own name row does — it can sit
+    /// anywhere along a scrollable, zoomable timeline, and the same
+    /// library clip can be placed more than once at once. A small
+    /// floating window sidesteps both: it doesn't need to track *which*
+    /// placement was clicked (the rename is a library-level operation
+    /// that shows up on every placement anyway — see `ClipRef`'s own doc
+    /// comment), and it isn't tied to any particular instance's rect.
+    fn draw_clip_rename_popup(&mut self, ctx: &egui::Context) {
+        let Some(clip_ref) = self.renaming_clip else { return };
+        let mut still_open = true;
+        egui::Window::new("Rename Clip").id(egui::Id::new("clip_rename_popup")).collapsible(false).resizable(false).open(&mut still_open).show(ctx, |ui| {
+            let response = ui.add_sized([200.0, 20.0], egui::TextEdit::singleline(&mut self.clip_rename_buffer));
+            if self.clip_rename_needs_focus {
+                response.request_focus();
+                // Select-all, same as the piano roll's own first-close
+                // naming prompt — typing immediately replaces the
+                // current name instead of the user having to clear it
+                // first.
+                if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(self.clip_rename_buffer.chars().count()))));
+                    egui::TextEdit::store_state(ctx, response.id, state);
+                }
+                self.clip_rename_needs_focus = false;
+            }
+            let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+            let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+            if response.lost_focus() && enter {
+                let desired = self.clip_rename_buffer.clone();
+                let _ = match clip_ref {
+                    ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
+                    ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
+                };
+                self.renaming_clip = None;
+            } else if escape || (response.lost_focus() && !enter) {
+                self.renaming_clip = None;
+            }
+        });
+        if !still_open {
+            self.renaming_clip = None;
+        }
     }
 }
 
-/// Regression coverage for the channel-lane MIDI instance interactions
+/// Regression coverage for the track-lane MIDI instance interactions
 /// (position/grow/shrink via drag) — added alongside the bugs they
 /// caught rather than after the fact, so this file is the record of
 /// "what already broke once" as the app grows. New drag/resize bugs
@@ -1613,6 +1752,26 @@ mod midi_instance_drag_tests {
         assert_eq!(new_start, 3.0);
         assert_eq!(new_trim_start, 1.0);
         assert_eq!(new_length, 3.0, "the end must stay put: length shrinks by exactly the start's delta");
+    }
+
+    #[test]
+    fn resize_right_does_not_panic_when_max_length_is_below_a_grid_division() {
+        // Reproduces a real crash: a sample clip trimmed from the left
+        // deep enough that its remaining natural content (`max_length`,
+        // computed by the caller from `natural_length_beats -
+        // orig_trim_start`) is shorter than one grid division's minimum
+        // length. `clamp(min_len, max_length)` with `min_len > max_length`
+        // panics ("min > max") rather than clamping.
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 0.0, orig_trim_start: 0.0, orig_length: 0.5 };
+        let new_length = resize_right_result(&state, 5.0, 2, true, 0.4027_9168);
+        assert_eq!(new_length, 0.4027_9168, "pinned to the clip's real remaining content, not padded out to the grid minimum");
+    }
+
+    #[test]
+    fn resize_left_does_not_panic_when_orig_length_is_below_a_grid_division() {
+        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeLeft, orig_start_beat: 2.0, orig_trim_start: 0.0, orig_length: 0.3 };
+        let (_, _, new_length) = resize_left_result(&state, -5.0, 2, true);
+        assert!(new_length <= 0.3, "cannot grow past the clip's own already-short length");
     }
 
     #[test]

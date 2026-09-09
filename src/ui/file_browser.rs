@@ -1,11 +1,11 @@
-//! The left navigation panel — Files/Insts/Effects/Midi tabs — plus the
+//! The left navigation panel — Samples/Insts/Effects/Clips tabs — plus the
 //! directory-browsing state and plugin-discovery helpers it's built on.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::{clap_host, ladspa, name_color, piano_roll_viewport_id, truncate_label, AnyPluginInfo, DragPayload, InstrumentKind, MinimalDawApp, LONG_PRESS_SECONDS};
+use crate::{clap_host, ladspa, name_color, truncate_label, AnyPluginInfo, DragPayload, MinimalDawApp, LONG_PRESS_SECONDS};
 
 /// Filters `items` down to those whose `name_of` contains `query`
 /// (case-insensitive), ranked prefix matches first: everything matching
@@ -190,7 +190,11 @@ pub(crate) enum LeftTab {
     Samples,
     Instruments,
     Effects,
-    Midi,
+    /// "Clips" — anything that can be dropped on a track: MIDI clips
+    /// today, grouped under their own "MIDI" heading (see `draw_left_
+    /// panel`) since more clip kinds (automation, and later others) are
+    /// coming and will each get their own group in this same tab.
+    Clips,
 }
 
 /// One draggable plugin row — shared by the Plugins tab's fixed system-path
@@ -198,7 +202,7 @@ pub(crate) enum LeftTab {
 /// and behave identically regardless of format or where it came from.
 /// One row in the Insts or Effects tab (or the effect chain's own "+"
 /// picker): draggable everywhere, and clickable — the caller decides what
-/// a click means (add a channel for an instrument, add to the current
+/// a click means (add a track for an instrument, add to the current
 /// chain for an effect) since that differs by which tab it's in. Returns
 /// whether it was clicked this frame.
 fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, dragging: &mut Option<DragPayload>) -> bool {
@@ -259,7 +263,7 @@ impl MinimalDawApp {
                 if plugin_row_ui(ui, &plugin, &mut self.dragging) {
                     match &plugin {
                         AnyPluginInfo::Clap(info) if info.is_instrument => {
-                            self.add_channel_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                            self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                         }
                         _ => self.add_effect_to_current_chain(&plugin),
                     }
@@ -311,14 +315,14 @@ impl MinimalDawApp {
         });
     }
 
-    /// The left panel: Files/Insts/Effects/Midi tabs. Returns the piano
-    /// roll viewport (if any) that should be focused this frame — set from
-    /// the Midi tab's "click to open" action, applied by the caller after
-    /// every panel this frame has had a chance to set one (the central
-    /// panel's own MIDI actions can also set it, and win if both fire).
-    pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) -> Option<egui::ViewportId> {
+    /// The left panel: Files/Insts/Effects/Midi tabs. A newly (re)opened
+    /// piano roll window's own focus is handled separately, via
+    /// `MidiClip::focus_until` and `draw_piano_roll_windows`'s own
+    /// multi-frame retry — see that field's doc comment for why a single
+    /// one-shot request (this function used to return one) isn't
+    /// reliable enough on its own.
+    pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) {
         let side_panel_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
-        let mut focus_piano_roll_viewport: Option<egui::ViewportId> = None;
 
         egui::SidePanel::left("file_browser")
             .resizable(true)
@@ -331,7 +335,7 @@ impl MinimalDawApp {
                     ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Instruments, "Insts");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Midi, "Midi");
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Clips, "Clips");
                 });
                 // One shared filter box for whichever tab is active (see
                 // `filter_and_rank`) — grabs keyboard focus the instant a
@@ -349,7 +353,7 @@ impl MinimalDawApp {
                     LeftTab::Samples => {
                         if let Some(dir) = self.project_dir.clone() {
                             ui.add(egui::Label::new(dir.display().to_string()).truncate()).on_hover_text(dir.display().to_string());
-                            if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no channel references anymore").clicked() {
+                            if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no track references anymore").clicked() {
                                 let removed = self.cleanup_unused_samples();
                                 self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
                             }
@@ -417,16 +421,16 @@ impl MinimalDawApp {
                                 let label = format!("🎵 {}", truncate_label(&name, 22));
                                 let response = ui
                                     .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
-                                    .on_hover_text("Click or drag onto a channel: load into its sampler. Long-press, shift-click, or right-click: rename.");
+                                    .on_hover_text("Click or drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.");
                                 if response.drag_started() {
                                     self.dragging = Some(DragPayload::Wav(wav.clone()));
                                 }
                                 let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
                                 if response.clicked() && !shift_clicked {
-                                    if self.channels.is_empty() {
-                                        self.status_message = Some("Add a channel first".to_string());
+                                    if self.tracks.is_empty() {
+                                        self.status_message = Some("Add a track first".to_string());
                                     } else {
-                                        let idx = self.selected_channel.unwrap_or(0).min(self.channels.len() - 1);
+                                        let idx = self.selected_track.unwrap_or(0).min(self.tracks.len() - 1);
                                         self.load_wav_as_sampler(idx, wav);
                                     }
                                 }
@@ -468,23 +472,13 @@ impl MinimalDawApp {
                     }
 
                     LeftTab::Instruments => {
-                        // Bus has no backing plugin file, so it can never
-                        // show up in "Discovered" the way the bundled
-                        // Sampler/Additive Synth already do (their own
-                        // directories are in the scan path) — it stays a
-                        // standalone quick-add up top instead of grouped
-                        // under a "Basic" heading with them.
-                        let response = ui
-                            .add(egui::Label::new(InstrumentKind::Bus.label()).sense(egui::Sense::click_and_drag()).selectable(false))
-                            .on_hover_text("Click: add as a new channel. Drag onto a channel: change its instrument. Drag onto the + slot: add a new channel.");
-                        if response.drag_started() {
-                            self.dragging = Some(DragPayload::Instrument(InstrumentKind::Bus));
-                        }
-                        if response.clicked() {
-                            self.add_channel(InstrumentKind::Bus);
-                        }
-
-                        ui.separator();
+                        // Bus/Sample-track quick-adds don't belong here —
+                        // this tab is specifically for *instruments*
+                        // (things with sound to generate), and a Bus/
+                        // Sample track deliberately has none; both are
+                        // still reachable via the track row's own "+ Add"
+                        // menu and right-click "Change Instrument", which
+                        // aren't instrument-only in the same way.
                         ui.label(egui::RichText::new("Discovered").weak());
                         let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().collect();
                         let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
@@ -495,7 +489,7 @@ impl MinimalDawApp {
                                 for plugin in discovered {
                                     if plugin_row_ui(ui, &plugin, &mut self.dragging) {
                                         if let AnyPluginInfo::Clap(info) = &plugin {
-                                            self.add_channel_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                                            self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                                         }
                                     }
                                 }
@@ -533,10 +527,20 @@ impl MinimalDawApp {
                         self.draw_plugin_browser(ui, false);
                     }
 
-                    LeftTab::Midi => {
+                    LeftTab::Clips => {
+                        // Grouped by clip type — MIDI always first, since
+                        // it's the only kind that actually exists today.
+                        // "Automation" and "Other" (per the project's own
+                        // naming doc: LFOs may land under "Other" later)
+                        // are structurally-ready empty sections below, so
+                        // a future clip kind has an obvious place to
+                        // register itself rather than needing a second
+                        // pass through this tab's layout.
+                        ui.strong("MIDI");
+
                         // No "+ New MIDI" button here on purpose — MIDI is
-                        // always created in the context of a channel (double
-                        // -click an empty lane, see `channels.rs`), never
+                        // always created in the context of a track (double
+                        // -click an empty lane, see `tracks.rs`), never
                         // floating with no instrument to belong to. This tab
                         // is purely for browsing/reusing what already exists.
                         let mut library_entries: Vec<(u64, String)> = self.midi_library.iter().map(|c| (c.id, c.name.clone())).collect();
@@ -586,7 +590,7 @@ impl MinimalDawApp {
 
                                     let response = ui
                                         .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
-                                        .on_hover_text("Click: open its piano roll. Drag onto a channel: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
+                                        .on_hover_text("Click: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
 
                                     if response.drag_started() {
                                         self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
@@ -653,8 +657,9 @@ impl MinimalDawApp {
                             if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
                                 c.show_piano_roll = true;
                                 c.needs_scroll_reset = true;
+                                c.name_edit = c.name.clone();
+                                c.focus_until = Some(self.ui_time + crate::PIANO_ROLL_FOCUS_RETRY_SECS);
                             }
-                            focus_piano_roll_viewport = Some(piano_roll_viewport_id(id));
                         }
                         if let Some(id) = clone_id {
                             self.clone_midi_clip(id);
@@ -666,10 +671,18 @@ impl MinimalDawApp {
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
                         self.draw_midi_file_browser(ui);
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.strong("Automation");
+                        ui.weak("Coming soon.");
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.strong("Other");
+                        ui.weak("Coming soon.");
                     }
                 }
             });
-
-        focus_piano_roll_viewport
     }
 }

@@ -26,7 +26,7 @@ pub struct MidiNote {
 /// One other library clip's notes, time-shifted into the clip currently
 /// being edited's own local-beat coordinate space, so they can be drawn
 /// as "ghost notes" in perfect alignment with what's actually playing at
-/// the same moment on another channel. See
+/// the same moment on another track. See
 /// `MinimalDawApp::compute_ghost_clips`.
 #[derive(Clone)]
 pub struct GhostClip {
@@ -35,10 +35,10 @@ pub struct GhostClip {
 }
 
 /// A named, reusable region of MIDI notes living in the project's shared
-/// MIDI library — independent of any particular channel or instrument.
-/// Placing it on a channel's lane creates a `MidiClipInstance` (see
+/// MIDI library — independent of any particular track or instrument.
+/// Placing it on a track's lane creates a `MidiClipInstance` (see
 /// `main.rs`) that references this clip by id rather than copying its
-/// notes, so the same clip can be dropped on several channels (or several
+/// notes, so the same clip can be dropped on several tracks (or several
 /// times on one) and editing its notes once updates every instance.
 /// Carries its own piano-roll window state (grid, zoom/pan, selection,
 /// ...) so its editor remembers its own view independent of every other
@@ -72,7 +72,7 @@ pub struct MidiClip {
     /// persisted (purely transient editing state), and safe to contain
     /// stale ids (a deleted note's id just never matches anything).
     pub selected_notes: HashSet<u64>,
-    /// Whether other channels' parallel-playing clips are shown as faint
+    /// Whether other tracks' parallel-playing clips are shown as faint
     /// reference outlines. Defaults on; the menu bar's own toggle is for
     /// users who'd rather not see them.
     pub show_ghost_notes: bool,
@@ -81,7 +81,7 @@ pub struct MidiClip {
     /// instance can't be stretched past the clip's own note content.
     /// Dragged right, it marks off a `[0, loop_point)` motif that a
     /// stretched instance repeats to fill however long it's been resized
-    /// to on the channel's lane — see
+    /// to on the track's lane — see
     /// `MinimalDawApp::instance_notes`/`MidiClipInstance::effective_length`.
     pub loop_point: f32,
     /// Set only by `MinimalDawApp::create_midi_clip` — if this clip is
@@ -92,43 +92,53 @@ pub struct MidiClip {
     /// project file, cloned, etc.) — an *existing* empty clip a user
     /// opens and closes without editing should never vanish on them.
     pub discard_if_closed_empty: bool,
-    /// Explicit override for which channel's instrument this clip's
+    /// Explicit override for which track's instrument this clip's
     /// editor plays through (note-entry "ring", Space/Ctrl+Space preview)
     /// — set via the piano roll's own instrument dropdown. `None` means
-    /// "auto": whichever channel places this clip first, scanning top to
-    /// bottom (see `MinimalDawApp::resolved_preview_channel_id`). Purely
+    /// "auto": whichever track places this clip first, scanning top to
+    /// bottom (see `MinimalDawApp::resolved_preview_track_id`). Purely
     /// an editing convenience, not persisted with the project.
-    pub preview_channel_id: Option<u64>,
+    pub preview_track_id: Option<u64>,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
     pub show_shortcuts_help: bool,
-    /// Set once this clip has ever had its name explicitly confirmed —
-    /// either through the MIDI tab's own rename gesture, or by resolving
-    /// the first-close naming prompt below. Gates that prompt so it only
-    /// ever appears once per clip, not on every close.
-    pub named_once: bool,
-    /// True while the first-close naming prompt is up, blocking the
-    /// piano roll's own OS window from actually closing yet — see
-    /// `MinimalDawApp::draw_piano_roll_windows`.
-    pub closing: bool,
-    /// Live text field content for the naming prompt above, seeded from
-    /// the clip's current (auto-generated) name and pre-selected so
-    /// typing immediately replaces it.
-    pub close_name_buffer: String,
-    /// Requests focus (and select-all) on the first frame the naming
-    /// prompt's text field exists.
-    pub close_name_needs_focus: bool,
+    /// Backing store for the name field in the piano roll's own toolbar
+    /// (`draw_panel`) — deliberately a separate copy of `name` rather than
+    /// editing `name` in place, so that clearing the field to empty/
+    /// whitespace can still fall back to the last real name (`name` itself
+    /// stays untouched until `MinimalDawApp::rename_midi_clip` commits a
+    /// new value into it, which also resyncs this field). Reset to
+    /// `name`'s current value whenever the piano roll (re)opens, so a
+    /// rename made elsewhere (the MIDI tab) while it was closed is picked
+    /// up fresh.
+    pub name_edit: String,
+    /// Requests focus (and select-all) on the first frame the toolbar name
+    /// field exists for a freshly created or imported clip — see
+    /// `MinimalDawApp::create_midi_clip`/`import_midi_file`.
+    pub name_needs_focus: bool,
+    /// While `Some(deadline)`, `MinimalDawApp::draw_piano_roll_windows`
+    /// keeps re-sending `ViewportCommand::Focus` to this clip's OS window
+    /// every frame until `deadline` passes, instead of just once on the
+    /// frame it (re)opens. A single request can silently lose the race
+    /// against the window manager actually mapping the freshly created
+    /// window (or, for a window that already exists, against it
+    /// registering as a distinct, focusable top-level again) — sending it
+    /// isn't enough by itself, so it's retried for a short window
+    /// instead. Set whenever `show_piano_roll` transitions to true,
+    /// whichever call site does that.
+    pub focus_until: Option<f64>,
 }
 
 impl MidiClip {
     pub fn new(id: u64, name: String) -> Self {
         Self {
             id,
+            name_edit: name.clone(),
             name,
             notes: Vec::new(),
             show_piano_roll: true,
             default_length: 1.0,
             default_velocity: 100,
-            grid_division: 2, // "1/2" — same default as the channel view's own grid
+            grid_division: 2, // "1/2" — same default as the track view's own grid
             needs_scroll_reset: true,
             // Opens 3x more zoomed in than the full song length — the
             // full `TIMELINE_BARS` span used to be the default, which
@@ -142,12 +152,10 @@ impl MidiClip {
             show_ghost_notes: true,
             loop_point: 0.0,
             discard_if_closed_empty: false,
-            preview_channel_id: None,
+            preview_track_id: None,
             show_shortcuts_help: false,
-            named_once: false,
-            closing: false,
-            close_name_buffer: String::new(),
-            close_name_needs_focus: false,
+            name_needs_focus: false,
+            focus_until: None,
         }
     }
 
@@ -497,7 +505,7 @@ enum DragState {
 /// Draws the piano roll: pitch on rows (one per MIDI note, high at top),
 /// time on columns (beats over the song's usual bar count), with its own
 /// snap-grid resolution independent of the main window's, a velocity lane
-/// underneath, and reference "ghost notes" from other channels' clips
+/// underneath, and reference "ghost notes" from other tracks' clips
 /// playing at the same time.
 ///
 /// - Click empty space: add a note at the snapped position (selecting it),
@@ -525,9 +533,14 @@ enum DragState {
 ///
 /// `preview_note_on`/`preview_note_off` let a note-entry/edit action
 /// "ring" through whatever instrument the caller has resolved for this
-/// clip (see `MinimalDawApp::resolved_preview_channel_id`) — this module
-/// stays decoupled from `Channel`/`TrackHandle` by only ever calling
+/// clip (see `MinimalDawApp::resolved_preview_track_id`) — this module
+/// stays decoupled from `Track`/`TrackHandle` by only ever calling
 /// these, never reaching for audio state itself.
+///
+/// Returns `Some(name)` on any frame the toolbar's name field wants that
+/// text committed as the clip's real name — the caller (which alone has
+/// the whole MIDI library to dedupe against) should run it through
+/// `MinimalDawApp::rename_midi_clip`.
 pub fn draw_panel(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
@@ -537,7 +550,7 @@ pub fn draw_panel(
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),
-) {
+) -> Option<String> {
     let MidiClip {
         notes,
         default_length,
@@ -553,12 +566,15 @@ pub fn draw_panel(
         show_ghost_notes,
         loop_point,
         show_shortcuts_help,
+        name_edit,
+        name_needs_focus,
         ..
     } = clip;
+    let mut name_committed: Option<String> = None;
 
     // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo/redo note edits, scoped to
     // this clip's own history only — doesn't touch any other clip's
-    // undo stack or the app-level one for channel/instrument/clip moves.
+    // undo stack or the app-level one for track/instrument/clip moves.
     let (undo_pressed, redo_pressed) = ui.input(|i| {
         let ctrl = i.modifiers.command;
         (
@@ -600,6 +616,24 @@ pub fn draw_panel(
         }
     }
     ui.horizontal(|ui| {
+        ui.label("Name");
+        let mut output = egui::TextEdit::singleline(name_edit).desired_width(160.0).show(ui);
+        if *name_needs_focus {
+            output.response.request_focus();
+            let end = name_edit.chars().count();
+            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
+            output.state.store(ui.ctx(), output.response.id);
+            *name_needs_focus = false;
+        }
+        // Live-commits on every edit, not just Enter/focus-loss — the
+        // caller's `rename_midi_clip` dedupes (and, on empty/whitespace,
+        // falls back to the clip's last real name) every time, so typing
+        // a passing collision with another clip's name just gets silently
+        // suffixed rather than blocked.
+        if output.response.changed() {
+            name_committed = Some(name_edit.clone());
+        }
+        ui.separator();
         if ui.button("⌨").on_hover_text("Keyboard shortcuts (F1)").clicked() {
             *show_shortcuts_help = !*show_shortcuts_help;
         }
@@ -628,7 +662,7 @@ pub fn draw_panel(
         });
         ui.separator();
         ui.toggle_value(show_ghost_notes, "👻 Ghost notes")
-            .on_hover_text("Show other channels' MIDI clips that play at the same time, for reference");
+            .on_hover_text("Show other tracks' MIDI clips that play at the same time, for reference");
     });
     ui.separator();
 
@@ -877,9 +911,9 @@ pub fn draw_panel(
             painter.circle_stroke(handle_center, handle_radius, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)));
         }
         loop_response.on_hover_text(if *loop_point > 0.0 {
-            format!("Loop point: {:.2} beats — stretching this clip's block in the Channels view repeats [0, {:.2}) to fill it", loop_point, loop_point)
+            format!("Loop point: {:.2} beats — stretching this clip's block in the Tracks view repeats [0, {:.2}) to fill it", loop_point, loop_point)
         } else {
-            "Drag right to mark a loop point — stretching this clip's block in the Channels view will then repeat [0, loop point) to fill it".to_string()
+            "Drag right to mark a loop point — stretching this clip's block in the Tracks view will then repeat [0, loop point) to fill it".to_string()
         });
         // "loop point" label — only once it's actually been moved off
         // its default (t=0, meaning "no loop"); at 0 the hover text above
@@ -891,7 +925,7 @@ pub fn draw_panel(
     }
 
     // Ctrl+scroll zooms the timeline (around the beat under the cursor),
-    // middle-drag pans it — same behavior as the channel view's lanes.
+    // middle-drag pans it — same behavior as the track view's lanes.
     // Deliberately called *before* `scroll_area.show` (which internally
     // consumes scroll-wheel input for its own vertical scrolling as part
     // of setting itself up) rather than inside its content closure —
@@ -907,7 +941,7 @@ pub fn draw_panel(
     apply_timeline_zoom(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, 0.5, visible_bars, scroll_beats);
     apply_timeline_pan(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
     // `apply_timeline_pan` only ever moves `scroll_beats` (the time axis)
-    // — right, for the channel lanes it's shared with, which have no
+    // — right, for the track lanes it's shared with, which have no
     // vertical scroll at all, but the piano roll's note grid very much
     // does (pitch). Nudge that scroll area's own stored offset directly
     // (same technique as Ctrl+Up/Down's octave nudge below) so a
@@ -990,7 +1024,7 @@ pub fn draw_panel(
         // Beat/bar grid lines, plus the fine snap-grid subdivisions this
         // panel's own Grid setting controls — drawn first (and fainter)
         // so the beat/bar lines on top stay the visually dominant ones,
-        // same as the channel view's lanes.
+        // same as the track view's lanes.
         if *grid_division > 1 {
             let sub_color = visuals.widgets.noninteractive.bg_stroke.color.gamma_multiply(0.5);
             for beat in 0..total_lines {
@@ -1078,7 +1112,7 @@ pub fn draw_panel(
         }
 
         // The Space-bar "preview just this clip" playhead — same visual
-        // as the channel lanes' own moving line (`draw_playhead`), just
+        // as the track lanes' own moving line (`draw_playhead`), just
         // scoped to this clip's own local-beat coordinates rather than
         // the song's.
         if let Some(beat) = playhead_beat {
@@ -1395,6 +1429,7 @@ pub fn draw_panel(
         m.data.insert_temp(preview_id, sounding);
         m.data.insert_temp(preview_id.with("release"), release_at);
     });
+    name_committed
 }
 
 #[cfg(test)]

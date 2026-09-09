@@ -1,0 +1,72 @@
+# Piano Roll Shortcuts
+
+One of the project's `help/` files — in-app help content mirrored here as
+plain Markdown so it's easy to read/diff outside the app too.
+
+This file is the source the F1 in-app help dialog is meant to mirror.
+It's mirrored by hand, not generated — the single source of truth is
+`SHORTCUTS` in `src/piano_roll.rs`. Whenever a shortcut is added, changed,
+or removed there, update this file to match in the same change.
+
+## Navigation
+
+| Shortcut | Function |
+| -------- | -------- |
+| Ctrl + Scroll | Zoom the timeline |
+| Middle-drag | Pan the timeline |
+
+## Selecting notes
+
+| Shortcut | Function |
+| -------- | -------- |
+| Click | Select a note, clearing any other selection |
+| Shift + Click | Toggle into / out of selection |
+| Drag empty space | Box-select notes |
+| Ctrl + A | Select all notes |
+
+## Copy & paste
+
+| Shortcut | Function |
+| -------- | -------- |
+| Ctrl + C | Copy the selected notes |
+| Ctrl + X | Cut the selected notes |
+| Ctrl + V | Paste at their original position |
+| Ctrl + D | Duplicate the selection (to the right) |
+
+## Editing
+
+| Shortcut | Function |
+| -------- | -------- |
+| Up / Down | Move the selection one semitone |
+| Left / Right | Move the selection one grid step |
+| Ctrl + Up / Down | Move the selection one octave |
+| Alt + Q | Quantize selected notes' start to the grid |
+| Ctrl + G | Glue touching/overlapping selected notes |
+| Ctrl + L | Quick legato: stretch to the next selected (!) note |
+| Ctrl + U | Quick chop: split notes by the grid |
+| Alt + V | Toggle ghost notes |
+| Right-click / Right-drag | Delete note(s), clear selection |
+| Delete / Backspace | Delete the whole selection |
+
+## Undo & history
+
+| Shortcut | Function |
+| -------- | -------- |
+| Ctrl + Z | Undo |
+| Ctrl + Shift + Z | Redo |
+| Ctrl + Y | Redo |
+
+## Playback
+
+| Shortcut | Function |
+| -------- | -------- |
+| Space | Play notes in this clip |
+| Ctrl + Space | Play the song from this clip's first placement |
+
+## Help
+
+| Shortcut | Function |
+| -------- | -------- |
+| F1 | Show / hide shortcut lists |
+| Esc | Close |
+

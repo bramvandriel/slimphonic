@@ -26,6 +26,12 @@ pub struct ProjectFile {
     /// Every named MIDI clip in the project's shared library, independent
     /// of which channel(s) place an instance of it — see `MidiLibraryData`.
     pub midi_library: Vec<MidiLibraryData>,
+    /// Every named sample in the project's shared library, independent
+    /// of which channel(s) place an instance of it — see
+    /// `SampleLibraryData`. Defaulted for a project saved before sample
+    /// tracks existed.
+    #[serde(default)]
+    pub sample_library: Vec<SampleLibraryData>,
     pub channels: Vec<ChannelData>,
 }
 
@@ -36,10 +42,47 @@ pub struct ChannelData {
     pub output_volume: f32,
     pub pan: f32,
     pub muted: bool,
+    /// `"instrument"`, `"bus"`, or `"sample"` — a plain string tag rather
+    /// than an enum with `#[serde(tag = ...)]` so a project saved before
+    /// this field existed still parses (falls back to `"instrument"`,
+    /// its only possible kind at the time).
+    #[serde(default = "default_kind")]
+    pub kind: String,
     /// Placements of library MIDI clips on this channel's lane — see
     /// `MidiInstanceData`.
     pub midi_instances: Vec<MidiInstanceData>,
+    /// Samples placed on this channel's lane — only ever non-empty for a
+    /// `"sample"`-kind channel. See `SampleInstanceData`. Defaulted for
+    /// the same backward-compatibility reason as `kind`.
+    #[serde(default)]
+    pub sample_instances: Vec<SampleInstanceData>,
     pub instrument: InstrumentData,
+}
+
+fn default_kind() -> String {
+    "instrument".to_string()
+}
+
+/// A named sample in the project's shared library — see
+/// `SampleLibraryClip` on the Rust-side model this mirrors.
+#[derive(Serialize, Deserialize)]
+pub struct SampleLibraryData {
+    pub id: u64,
+    pub name: String,
+    /// Relative path (e.g. "samples/kick.wav") into the project folder,
+    /// same convention as a Sampler instrument's own `sample_path`.
+    pub path: String,
+    pub natural_length_beats: f32,
+}
+
+/// One placement of a library sample (`sample_id`) on a channel's lane —
+/// see `SampleClipInstance` on the Rust-side model this mirrors.
+#[derive(Serialize, Deserialize)]
+pub struct SampleInstanceData {
+    pub sample_id: u64,
+    pub start_beat: f32,
+    pub trim_start: f32,
+    pub length_beats: f32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,13 +242,16 @@ mod tests {
             master_volume: 90.0,
             master_pan: 55.0,
             midi_library: vec![MidiLibraryData { id: 1, name: "Bass Loop".to_string(), midi_file: "midi/Bass Loop.mid".to_string() }],
+            sample_library: vec![SampleLibraryData { id: 1, name: "Kick".to_string(), path: "samples/kick.wav".to_string(), natural_length_beats: 2.0 }],
             channels: vec![ChannelData {
                 name: "0. Sampler".to_string(),
                 input_volume: 80.0,
                 output_volume: 75.0,
                 pan: 40.0,
                 muted: true,
+                kind: "instrument".to_string(),
                 midi_instances: vec![MidiInstanceData { midi_id: 1, start_beat: 0.0, trim_start: 0.0, length: Some(4.0) }],
+                sample_instances: vec![SampleInstanceData { sample_id: 1, start_beat: 8.0, trim_start: 0.0, length_beats: 2.0 }],
                 instrument: InstrumentData::Clap {
                     plugin_path: "/opt/plugins/sampler.clap".to_string(),
                     plugin_id: "com.minimaldaw.sampler".to_string(),
@@ -226,8 +272,15 @@ mod tests {
         assert_eq!(read_back.time_sig_num, 3);
         assert_eq!(read_back.midi_library.len(), 1);
         assert_eq!(read_back.midi_library[0].name, "Bass Loop");
+        assert_eq!(read_back.sample_library.len(), 1);
+        assert_eq!(read_back.sample_library[0].name, "Kick");
+        assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
         assert_eq!(read_back.channels.len(), 1);
         assert_eq!(read_back.channels[0].name, "0. Sampler");
+        assert_eq!(read_back.channels[0].kind, "instrument");
+        assert_eq!(read_back.channels[0].sample_instances.len(), 1);
+        assert_eq!(read_back.channels[0].sample_instances[0].sample_id, 1);
+        assert_eq!(read_back.channels[0].sample_instances[0].start_beat, 8.0);
         assert!(read_back.channels[0].muted);
         assert_eq!(read_back.channels[0].midi_instances.len(), 1);
         assert_eq!(read_back.channels[0].midi_instances[0].midi_id, 1);
@@ -242,6 +295,27 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A project saved before `ChannelData::kind`/`sample_instances`
+    /// existed has neither field in its JSON at all — must still parse,
+    /// defaulting `kind` to `"instrument"` (the only kind that existed
+    /// back then) and `sample_instances` to empty, not fail the whole
+    /// project load.
+    #[test]
+    fn channel_data_without_kind_or_sample_instances_defaults_cleanly() {
+        let json = r#"{
+            "name": "Old Track",
+            "input_volume": 100.0,
+            "output_volume": 100.0,
+            "pan": 50.0,
+            "muted": false,
+            "midi_instances": [],
+            "instrument": {"kind": "Empty"}
+        }"#;
+        let channel: ChannelData = serde_json::from_str(json).expect("old-format channel data must still parse");
+        assert_eq!(channel.kind, "instrument");
+        assert!(channel.sample_instances.is_empty());
     }
 
     #[test]

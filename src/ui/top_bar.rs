@@ -66,7 +66,7 @@ impl MinimalDawApp {
 
                 ui.separator();
 
-                // App-level undo/redo (channel/instrument/MIDI-clip
+                // App-level undo/redo (track/instrument/MIDI-clip
                 // structural actions — see `AppSnapshot`). Ctrl+Z / Ctrl+Y
                 // do the same thing; each open piano roll has its own,
                 // separate undo history for note edits.
@@ -216,7 +216,7 @@ impl MinimalDawApp {
 
         // A slim row for transient feedback (load/connect failures, drag
         // status) — kept separate from the bottom panel, which now holds
-        // only filters/routing for the selected channel.
+        // only filters/routing for the selected track.
         egui::TopBottomPanel::top("feedback_row").exact_height(22.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(msg) = &self.status_message {
@@ -224,17 +224,17 @@ impl MinimalDawApp {
                 } else if let Some(payload) = &self.dragging {
                     let what = match payload {
                         DragPayload::Wav(wav) => wav.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                        DragPayload::Instrument(kind) => kind.label().to_string(),
                         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
+                        DragPayload::SampleInstance { .. } => "sample clip".to_string(),
                         DragPayload::Plugin(plugin) => plugin.name().to_string(),
                         DragPayload::RouteConnection { .. } => "connection".to_string(),
-                        DragPayload::ChannelReorder { .. } => "channel".to_string(),
+                        DragPayload::TrackReorder { .. } => "track".to_string(),
                     };
                     let hint = match payload {
-                        DragPayload::Plugin(p) if !p.is_instrument() => "drop on the selected channel or Master's effect chain",
-                        DragPayload::RouteConnection { .. } => "drop on Master's dot or a bus channel's dot",
-                        DragPayload::ChannelReorder { .. } => "drop on another channel row to move it there",
-                        _ => "drop on a channel row or the + slot",
+                        DragPayload::Plugin(p) if !p.is_instrument() => "drop on the selected track or Master's effect chain",
+                        DragPayload::RouteConnection { .. } => "drop on Master's dot or a bus track's dot",
+                        DragPayload::TrackReorder { .. } => "drop on another track row to move it there",
+                        _ => "drop on a track row or the + slot",
                     };
                     ui.weak(format!("Dragging {what} — {hint}"));
                 }

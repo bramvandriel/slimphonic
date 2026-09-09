@@ -1,35 +1,23 @@
-//! The Filters & Effects pane (the selected channel's or Master's effect
+//! The Filters & Effects pane (the selected track's or Master's effect
 //! chain, plus a read-only summary of its current inputs/outputs — actual
 //! routing *management*, pulling and dropping cables, is the Mixer pane's
-//! job, not this one's), the effect-chain widget itself, every
-//! instrument/effect editor pop-out window, and the knob-cluster helpers
-//! those editors are built from.
+//! job, not this one's), the effect-chain widget itself, and every
+//! instrument/effect editor pop-out window. The knob-cluster helpers those
+//! editors are built from live in `ui/widgets.rs`.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{
-    blend_color, effects, instrument_viewport_id, knob_ui, nested_knob_ui, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, KnobFormat, MinimalDawApp,
-    RouteTarget, KNOB_SIZE,
-};
-use super::channels::channel_color;
+use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, MinimalDawApp, RouteTarget};
+use super::tracks::track_color;
+use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, KnobSize, ADSR_PARAM_NAMES};
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 
-/// Exact param names the two bundled plugins (and, at this host's own
-/// choice, any other CLAP instrument that happens to match) expose for
-/// their ADSR — in this order. A plugin whose params include all six of
-/// these by exact name gets the nicer 4-knob-plus-tension-pair layout
-/// (see `instrument::adsr_controls_ui`, which this mirrors) instead of
-/// plain sliders for that part of its control list. This is purely an
-/// opt-in convenience this host applies by name-matching — not a CLAP
-/// convention of any kind — so a third-party plugin using different
-/// names just gets sliders for everything, same as before.
-const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
 /// Root note every bundled instrument plugin uses for its "Test Note"
 /// button — C5, the same "C4 = middle C = 60" convention the old
 /// hardcoded Sampler used.
@@ -209,118 +197,8 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
             }
         });
         let mut lvl = level_control.value.get();
-        knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KNOB_SIZE, level_control.default, percent_of_control(level_control)).on_hover_text("Level");
+        knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KnobSize::L, level_control.default, percent_of_control(level_control)).on_hover_text("Level");
         level_control.value.set(lvl);
-    });
-}
-
-/// Attack, Hold, Decay, Sustain, Release (AHDSR), each its own labeled
-/// knob — Attack, Decay, and Release each carry a smaller "tension" knob
-/// nested right on top of them (shaping that stage's curve), rather than
-/// the tension pair sitting off to the side the way it used to. Hold and
-/// Sustain have no shape to tension (Hold is a flat plateau at full
-/// level, Sustain a flat held level), so they stay plain knobs. Driven by
-/// whichever `EffectControl`s `indices` (into `handle.controls`, in
-/// `ADSR_PARAM_NAMES` order) point at.
-fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize) {
-    let tension_size = KNOB_SIZE * 0.5;
-    ui.horizontal(|ui| {
-        nested_knob_control(
-            ui,
-            "Attack",
-            (salt, "atk"),
-            &handle.controls[indices[0]],
-            "Attack Tension",
-            (salt, "atten"),
-            &handle.controls[indices[1]],
-            tension_size,
-        );
-        labeled_knob_control(ui, "Hold", (salt, "hold"), &handle.controls[indices[2]], KnobFormat::SecondsFromMs);
-        nested_knob_control(
-            ui,
-            "Decay",
-            (salt, "dec"),
-            &handle.controls[indices[3]],
-            "Decay Tension",
-            (salt, "dten"),
-            &handle.controls[indices[4]],
-            tension_size,
-        );
-        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[5]], percent_of_control(&handle.controls[indices[5]]));
-        nested_knob_control(
-            ui,
-            "Release",
-            (salt, "rel"),
-            &handle.controls[indices[6]],
-            "Release Tension",
-            (salt, "rten"),
-            &handle.controls[indices[7]],
-            tension_size,
-        );
-    });
-}
-
-/// `KnobFormat::Percent` referenced to `control`'s own declared max —
-/// the right choice for any CLAP plugin param stored `0.0..=1.0` or a
-/// symmetric `-1.0..=1.0` (Sustain, Tension, oscillator Level): the
-/// param's own max already means "100%". See `KnobFormat`'s own doc
-/// comment for why volume/pan-style host knobs use a fixed `100.0`
-/// instead of this.
-fn percent_of_control(control: &effects::EffectControl) -> KnobFormat {
-    KnobFormat::Percent { hundred_percent_at: control.max }
-}
-
-fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: (usize, &str), control: &effects::EffectControl, format: KnobFormat) {
-    ui.vertical(|ui| {
-        ui.label(label);
-        let mut v = control.value.get();
-        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KNOB_SIZE, control.default, format);
-        control.value.set(v);
-    });
-}
-
-/// A labeled outer knob with a smaller tension knob nested on top of it
-/// (see `nested_knob_ui`) — the ADSR-stage-plus-curve-shape pairing this
-/// app's plugins all share. The outer knob is always a time stage
-/// (Attack/Decay/Release, stored in ms — `KnobFormat::SecondsFromMs`);
-/// the inner tension knob is always `percent_of_control` off its own
-/// `-1.0..=1.0` range.
-#[allow(clippy::too_many_arguments)]
-fn nested_knob_control(
-    ui: &mut egui::Ui,
-    outer_label: &str,
-    outer_salt: (usize, &str),
-    outer_control: &effects::EffectControl,
-    inner_label: &str,
-    inner_salt: (usize, &str),
-    inner_control: &effects::EffectControl,
-    inner_size: f32,
-) {
-    ui.vertical(|ui| {
-        ui.label(outer_label);
-        let mut outer_v = outer_control.value.get();
-        let mut inner_v = inner_control.value.get();
-        let (outer_resp, inner_resp) = nested_knob_ui(
-            ui,
-            egui::Id::new(outer_salt),
-            &mut outer_v,
-            outer_control.min,
-            outer_control.max,
-            KNOB_SIZE,
-            outer_control.default,
-            KnobFormat::SecondsFromMs,
-            egui::Id::new(inner_salt),
-            &mut inner_v,
-            inner_control.min,
-            inner_control.max,
-            inner_size,
-            inner_control.default,
-            percent_of_control(inner_control),
-        );
-        outer_resp.on_hover_text(outer_label);
-        inner_resp.on_hover_text(inner_label);
-        outer_control.value.set(outer_v);
-        inner_control.value.set(inner_v);
     });
 }
 
@@ -370,7 +248,7 @@ fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot
     space_toggled
 }
 
-/// Draws one effect chain (a channel's or Master's — the chain doesn't
+/// Draws one effect chain (a track's or Master's — the chain doesn't
 /// distinguish) as a horizontal row of loaded slots plus a trailing
 /// add-effect zone, up to `effects::MAX_CHAIN_LEN`. That zone is both a
 /// drop target for a dragged effect plugin (highlights and accepts one
@@ -392,7 +270,7 @@ fn draw_effect_chain_ui(
     let mut result = None;
     // The whole row — not just the small "+" square — accepts a dropped
     // effect, same forgiving, generous drop target a MIDI clip or sample
-    // gets when dropped onto a channel's full-width lane, rather than
+    // gets when dropped onto a track's full-width lane, rather than
     // requiring a pixel-precise drop on one small icon.
     let row_rect = ui.available_rect_before_wrap();
     // Drag-to-reorder state: which slot index (if any) is currently being
@@ -538,7 +416,7 @@ fn vertical_gradient_rect(painter: &egui::Painter, rect: egui::Rect, top: egui::
 }
 
 impl MinimalDawApp {
-    /// The Filters & Effects pane: the selected channel's (or Master's)
+    /// The Filters & Effects pane: the selected track's (or Master's)
     /// effect chain, plus a read-only summary of who currently feeds it
     /// and where it currently goes. Actual routing *management* — pulling
     /// or dropping a cable — lives entirely in the Mixer pane; this is
@@ -548,19 +426,19 @@ impl MinimalDawApp {
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
         // Which chain the bottom panel shows this frame — Master's or the
-        // selected channel's own — captured before the panel closure so
+        // selected track's own — captured before the panel closure so
         // it doesn't need to re-borrow `self` inside (an `Arc<TrackHandle>`
-        // clone for a channel, `AudioEngine`'s own `Arc<EffectChain>` for
+        // clone for a track, `AudioEngine`'s own `Arc<EffectChain>` for
         // Master; both cheap, both keep the chain alive without holding
         // `self` borrowed).
         enum ChainOwner {
             Master,
-            Channel(Arc<crate::audio::TrackHandle>),
+            Track(Arc<crate::audio::TrackHandle>),
         }
         let chain_owner = if self.master_selected {
             Some(ChainOwner::Master)
         } else {
-            self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| ChainOwner::Channel(c.track.clone()))
+            self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| ChainOwner::Track(c.track.clone()))
         };
         let master_chain = self.audio.as_ref().map(|a| a.master_effects.clone());
         let dragging_effect = match &self.dragging {
@@ -570,17 +448,17 @@ impl MinimalDawApp {
         let available_effects: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().collect();
         let mut picked_effect: Option<AnyPluginInfo> = None;
 
-        // Matches the selected channel row's own highlight (`ui/
-        // channels.rs`: 85% panel background + 15% the channel's own
+        // Matches the selected track row's own highlight (`ui/
+        // tracks.rs`: 85% panel background + 15% the track's own
         // color) — Master gets no tint at all (a deliberate exception:
         // it has no name-derived color of its own, and a fixed stand-in
         // accent here read as an arbitrary color choice rather than a
         // meaningful highlight). Painted behind just the header row
         // below (not the whole panel) — the effect-slots area underneath
         // stays the standard panel background regardless of which
-        // channel/Master is selected.
+        // track/Master is selected.
         let panel_bg =
-            if self.master_selected { None } else { self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, channel_color(c), 0.15)) };
+            if self.master_selected { None } else { self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15)) };
 
         // The one-line header's own allotted height (top space + text
         // line + space before the effect slots) — kept as its own
@@ -607,7 +485,7 @@ impl MinimalDawApp {
             .exact_height(PANEL_HEIGHT)
             .show(ctx, |ui| {
                 if let Some(bg) = panel_bg {
-                    // Top-to-bottom gradient (the channel's own tint
+                    // Top-to-bottom gradient (the track's own tint
                     // fading to the pane's standard background) rather
                     // than a flat fill cut off at a fixed height — it
                     // never needs to line up with the separator below
@@ -623,7 +501,7 @@ impl MinimalDawApp {
                 ui.add_space(4.0);
                 if self.master_selected {
                     let inputs: Vec<String> = self
-                        .channels
+                        .tracks
                         .iter()
                         .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Master).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
                         .collect();
@@ -638,28 +516,28 @@ impl MinimalDawApp {
                         ui.label("Out: Speakers");
                     });
                 } else {
-                    match self.selected_channel.and_then(|i| self.channels.get(i)) {
-                        Some(channel) => {
+                    match self.selected_track.and_then(|i| self.tracks.get(i)) {
+                        Some(track) => {
                             let inputs: Vec<String> = self
-                                .channels
+                                .tracks
                                 .iter()
-                                .filter(|c| c.id != channel.id)
-                                .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Channel(channel.id)).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
+                                .filter(|c| c.id != track.id)
+                                .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Track(track.id)).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
                                 .collect();
                             let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
-                            let outputs: Vec<String> = channel
+                            let outputs: Vec<String> = track
                                 .route_targets
                                 .iter()
                                 .map(|edge| {
                                     let name = match edge.target {
                                         RouteTarget::Master => "Master".to_string(),
-                                        RouteTarget::Channel(id) => self.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| "?".to_string()),
+                                        RouteTarget::Track(id) => self.tracks.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| "?".to_string()),
                                     };
                                     format!("{name} ({:.0}%)", edge.gain)
                                 })
                                 .collect();
                             let outputs = if outputs.is_empty() { "(none)".to_string() } else { outputs.join(", ") };
-                            let name = channel.name.clone();
+                            let name = track.name.clone();
                             ui.horizontal(|ui| {
                                 ui.strong("Filters & Effects");
                                 ui.separator();
@@ -671,7 +549,7 @@ impl MinimalDawApp {
                             });
                         }
                         None => {
-                            ui.weak("Select a channel to view its filters and effects.");
+                            ui.weak("Select a track to view its filters and effects.");
                         }
                     }
                 }
@@ -685,7 +563,7 @@ impl MinimalDawApp {
                             ui.weak("No audio device — effects unavailable.");
                         }
                     },
-                    Some(ChainOwner::Channel(track)) => {
+                    Some(ChainOwner::Track(track)) => {
                         picked_effect = draw_effect_chain_ui(ui, &track.effects, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
                     }
                     None => {}
@@ -698,7 +576,7 @@ impl MinimalDawApp {
                         self.add_effect_to_chain(chain, &plugin);
                     }
                 }
-                Some(ChainOwner::Channel(track)) => {
+                Some(ChainOwner::Track(track)) => {
                     self.add_effect_to_chain(&track.effects, &plugin);
                 }
                 None => {}
@@ -706,7 +584,7 @@ impl MinimalDawApp {
         }
     }
 
-    /// Opens an OS window for every effect slot (across every channel's
+    /// Opens an OS window for every effect slot (across every track's
     /// chain and Master's) currently flagged `show_editor` — same
     /// every-frame pattern as `draw_instrument_windows`/
     /// `draw_piano_roll_windows`, just driven by an atomic instead of a
@@ -716,8 +594,8 @@ impl MinimalDawApp {
     /// since this method itself only needs `&self`.
     pub(crate) fn draw_effect_windows(&self, ctx: &egui::Context) -> bool {
         let mut space_toggled = false;
-        for channel in &self.channels {
-            let slots: Vec<Arc<effects::EffectSlot>> = channel.track.effects.slots.lock().unwrap().clone();
+        for track in &self.tracks {
+            let slots: Vec<Arc<effects::EffectSlot>> = track.track.effects.slots.lock().unwrap().clone();
             for slot in &slots {
                 if draw_effect_editor_window(ctx, slot) {
                     space_toggled = true;
@@ -735,7 +613,7 @@ impl MinimalDawApp {
         space_toggled
     }
 
-    /// Every channel with `show_editor` set gets its own real OS window
+    /// Every track with `show_editor` set gets its own real OS window
     /// this frame, via egui's multi-viewport support. Built-in modules
     /// render their own egui UI into it today; when CLAP/VST3 hosting
     /// lands, a plugin's own editor is the one thing that *can't* render
@@ -744,20 +622,31 @@ impl MinimalDawApp {
     /// from changing the UI's shape later.
     pub(crate) fn draw_instrument_windows(&mut self, ctx: &egui::Context) {
         let mut space_toggled = false;
-        // Read once, outside the loop — every channel's own recreate-
+        // Read once, outside the loop — every track's own recreate-
         // cooldown guard checks the *same* global timestamp; see its own
         // doc comment on `any_gui_destroyed_at` for why this is
-        // deliberately not per-channel.
+        // deliberately not per-track.
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
-        for channel in self.channels.iter_mut() {
+        // The main window's own outer rect, captured once here (this
+        // function runs directly from `update`, so `ctx` is still the
+        // root viewport's context — one level up from the
+        // `show_viewport_immediate` closure below, which gets a child
+        // viewport's `ctx` instead). Used to give every newly-opened
+        // instrument window an explicit starting position instead of
+        // leaving it to the window manager's own placement heuristic,
+        // which was landing new windows wherever the WM guessed (e.g.
+        // cascaded off whatever unrelated window last had focus) rather
+        // than anywhere near this app.
+        let main_window_rect = ctx.input(|i| i.viewport().outer_rect);
+        for (track_index, track) in self.tracks.iter_mut().enumerate() {
             // Keep the wrapper's own OS window alive — just invisible —
             // for as long as its plugin's native GUI is too, rather than
             // fully tearing it down and recreating it on every hide/show
             // cycle: *not* calling `show_viewport_immediate` for a given
             // id is what closes a viewport for good (see
-            // `MinimalDawApp::remove_channel`'s own doc comment on
+            // `MinimalDawApp::remove_track`'s own doc comment on
             // that — it hit basically this same class of bug, just via
-            // channel removal instead of a hide/show cycle), so
+            // track removal instead of a hide/show cycle), so
             // doing that on every `hide_editor` would still destroy the
             // wrapper each time even though `embedded_gui` itself now
             // survives one. That mismatch — the companion window still
@@ -766,11 +655,11 @@ impl MinimalDawApp {
             // `BadWindow` panic in winit's own `XResizeWindow`. The
             // wrapper only actually gets to close once `embedded_gui` is
             // `None` too (a real `close_editor`, not just `hide_editor`).
-            let editor_visible_now = channel.show_editor;
-            if !editor_visible_now && channel.embedded_gui.is_none() {
+            let editor_visible_now = track.show_editor;
+            if !editor_visible_now && track.embedded_gui.is_none() {
                 continue;
             }
-            let slot_label = match &channel.slot {
+            let slot_label = match &track.slot {
                 InstrumentSlot::Empty => "Empty".to_string(),
                 InstrumentSlot::Clap(handle) => handle.display_name.clone(),
             };
@@ -779,10 +668,10 @@ impl MinimalDawApp {
             // bar's tab strip (or lack of one) can be decided before the
             // viewport even opens. `None`/no-Clap-slot both read as
             // unsupported.
-            let gui_supported = channel.track.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false);
-            let effective_tab = channel.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
+            let gui_supported = track.track.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false);
+            let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
-            let viewport_id = instrument_viewport_id(channel.id);
+            let viewport_id = instrument_viewport_id(track.id);
             // `gui_create` doesn't need a window to call into — CLAP's
             // `create()` only takes the API name and a floating/embedded
             // flag, no window handle (that comes later, via `set_parent`
@@ -800,7 +689,7 @@ impl MinimalDawApp {
             // the little "resize hop" that made the wrapper visibly lag
             // behind Vital's own (instantly-sized, since its companion
             // window is never WM-animated at all) content appearing.
-            let native_size_hint = if gui_supported { channel.track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
+            let native_size_hint = if gui_supported { track.track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
             let default_size = if let Some(native_size) = native_size_hint {
                 let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
                 [v.x, v.y]
@@ -819,14 +708,30 @@ impl MinimalDawApp {
                 // the wrapper bar reserved above it.
                 [460.0, 400.0 + WRAPPER_BAR_HEIGHT]
             };
-            let builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", channel.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now);
+            let mut builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", track.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now);
+            if let Some(main_rect) = main_window_rect {
+                // Centered on the main window, with a small per-track
+                // cascade so several instrument windows opened at once
+                // don't land in an identical, fully-overlapping stack —
+                // this is only ever the *initial* position (see
+                // `ViewportBuilder::with_position`'s own doc comment), so
+                // it never fights a window the user has since dragged
+                // elsewhere.
+                let cascade = egui::vec2((track_index % 6) as f32 * 24.0, (track_index % 6) as f32 * 24.0);
+                let top_left = main_rect.center() - egui::vec2(default_size[0], default_size[1]) / 2.0 + cascade;
+                builder = builder.with_position(top_left);
+            }
 
-            let slot = &channel.slot;
-            let track = &channel.track;
-            let test_note_held = &mut channel.test_note_held;
-            let wrapper_tab = &mut channel.wrapper_tab;
-            let embedded_gui = &mut channel.embedded_gui;
-            let gui_hidden_since = &mut channel.gui_hidden_since;
+            let slot = &track.slot;
+            let test_note_held = &mut track.test_note_held;
+            let wrapper_tab = &mut track.wrapper_tab;
+            let embedded_gui = &mut track.embedded_gui;
+            let gui_hidden_since = &mut track.gui_hidden_since;
+            // The audio engine's own handle for this track — named
+            // distinctly from `track` itself (the GUI-side struct, whose
+            // own `hide_editor` is still needed after this closure runs,
+            // see below) to avoid shadowing it.
+            let track_handle = &track.track;
             let mut close_requested = false;
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
@@ -898,10 +803,10 @@ impl MinimalDawApp {
                             let cooldown_elapsed = any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
 
                             if embedded_gui.is_none() && cooldown_elapsed {
-                                let created = track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
+                                let created = track_handle.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
                                 if let Some(native_size) = created {
                                     if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
-                                        let ok = track.with_clap_instrument_mut(|inst| inst.gui_embed(win.window_id())).unwrap_or(false);
+                                        let ok = track_handle.with_clap_instrument_mut(|inst| inst.gui_embed(win.window_id())).unwrap_or(false);
                                         if ok {
                                             *embedded_gui = Some(win);
                                             // Snap to the plugin's own
@@ -968,9 +873,9 @@ impl MinimalDawApp {
                             // floating GUI like ours, but a plugin is
                             // free to do it anyway) tears down the same
                             // way the wrapper window's own close would.
-                            let plugin_closed_its_gui = embedded_gui.is_some() && track.with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false);
+                            let plugin_closed_its_gui = embedded_gui.is_some() && track_handle.with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false);
                             if plugin_closed_its_gui {
-                                track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+                                track_handle.with_clap_instrument_mut(|inst| inst.gui_destroy());
                                 *embedded_gui = None;
                                 *gui_hidden_since = None;
                             }
@@ -986,7 +891,7 @@ impl MinimalDawApp {
                                 // `destroy_long_hidden_editors` doesn't
                                 // destroy an editor that's plainly open
                                 // right now.
-                                track.with_clap_instrument_mut(|inst| inst.gui_show());
+                                track_handle.with_clap_instrument_mut(|inst| inst.gui_show());
                                 *gui_hidden_since = None;
 
                                 // Drain a plugin-initiated resize (e.g. a
@@ -999,7 +904,7 @@ impl MinimalDawApp {
                                 // applies it, rather than this frame's
                                 // still-stale `content_rect` immediately
                                 // fighting the plugin's own request.
-                                if let Some((w, h)) = track.with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten() {
+                                if let Some((w, h)) = track_handle.with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten() {
                                     let ppp = ctx.pixels_per_point();
                                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
                                 }
@@ -1027,12 +932,12 @@ impl MinimalDawApp {
                                 // stray black rectangle hanging past the
                                 // wrapper's edges instead of shrinking
                                 // with it.
-                                let native_size = track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
+                                let native_size = track_handle.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
                                 if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
                                     let ppp = ctx.pixels_per_point();
                                     let content_w = (content_rect.width() * ppp).round() as u32;
                                     let content_h = (content_rect.height() * ppp).round() as u32;
-                                    let honored = track.with_clap_instrument_mut(|inst| inst.gui_set_size(content_w.max(1), content_h.max(1))).unwrap_or(false);
+                                    let honored = track_handle.with_clap_instrument_mut(|inst| inst.gui_set_size(content_w.max(1), content_h.max(1))).unwrap_or(false);
                                     let (mut target_w, mut target_h) = if honored { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
                                     target_w = target_w.min(content_w.max(1));
                                     target_h = target_h.min(content_h.max(1));
@@ -1072,7 +977,7 @@ impl MinimalDawApp {
                                     }
                                 }
                                 win.pump();
-                                track.with_clap_instrument_mut(|inst| inst.gui_pump());
+                                track_handle.with_clap_instrument_mut(|inst| inst.gui_pump());
                                 // Keep repainting continuously while a
                                 // native GUI is open, so its
                                 // `clap.timer-support` heartbeat (what a
@@ -1083,7 +988,7 @@ impl MinimalDawApp {
                                 // repaint.
                                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                             } else {
-                                draw_generic_instrument_panel(ui, handle, track, test_note_held);
+                                draw_generic_instrument_panel(ui, handle, track_handle, test_note_held);
                             }
                         } else {
                             // Switched away from the Native tab (or this
@@ -1097,10 +1002,10 @@ impl MinimalDawApp {
                                 if let Some(win) = embedded_gui.as_mut() {
                                     win.hide();
                                 }
-                                track.with_clap_instrument_mut(|inst| inst.gui_hide());
+                                track_handle.with_clap_instrument_mut(|inst| inst.gui_hide());
                                 *gui_hidden_since = Some(ctx.input(|i| i.time));
                             }
-                            draw_generic_instrument_panel(ui, handle, track, test_note_held);
+                            draw_generic_instrument_panel(ui, handle, track_handle, test_note_held);
                         }
                     }
                     InstrumentSlot::Empty => {
@@ -1120,8 +1025,8 @@ impl MinimalDawApp {
             if close_requested {
                 // The window's own [X] button — a plain "not right now",
                 // same as any other close-this-editor gesture; see
-                // `Channel::hide_editor`.
-                channel.hide_editor(self.ui_time);
+                // `Track::hide_editor`.
+                track.hide_editor(self.ui_time);
             }
         }
         if space_toggled {

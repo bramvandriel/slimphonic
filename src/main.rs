@@ -20,21 +20,22 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use serde::Serialize;
 
-/// Shared row height for the main panel's channel rows and the mixer's
-/// channel rows, so the two stay vertically aligned as channels are
+/// Shared row height for the main panel's track rows and the mixer's
+/// track rows, so the two stay vertically aligned as tracks are
 /// added/removed.
-const ROW_HEIGHT: f32 = 48.0;
+const ROW_HEIGHT: f32 = 38.0;
 pub(crate) const KNOB_SIZE: f32 = 28.0;
-/// Fixed width of the channel-name column. Fixed (rather than
+
+/// Fixed width of the track-name column. Fixed (rather than
 /// content-driven) so every row's timeline lane starts at the same x
 /// position, and so the ruler can reserve the identical amount of space.
 const NAME_COL_WIDTH: f32 = 92.0;
 const NAME_MAX_CHARS: usize = 11;
 const MUTE_COL_WIDTH: f32 = 24.0;
-/// Width of the channel-reorder drag-handle column, leftmost in every
-/// channel row (before the input-volume knob).
+/// Width of the track-reorder drag-handle column, leftmost in every
+/// track row (before the input-volume knob).
 const REORDER_HANDLE_WIDTH: f32 = 16.0;
-/// Height of the timing ruler shown above the channel rows. The mixer
+/// Height of the timing ruler shown above the track rows. The mixer
 /// panel reserves the same amount of empty space above its rows so the
 /// two panels' rows line up.
 const RULER_HEIGHT: f32 = 20.0;
@@ -42,7 +43,7 @@ const RULER_HEIGHT: f32 = 20.0;
 /// weight (bold), not by a larger size.
 const UI_FONT_SIZE: f32 = 13.0;
 
-/// Every volume knob in the DAW (channel input, mixer output, Master,
+/// Every volume knob in the DAW (track input, mixer output, Master,
 /// and per-connection routing gain) shares this same default and range:
 /// 0..120%, unity gain (no change) at 100%, with headroom above that to
 /// amplify a signal a little rather than only ever attenuate it.
@@ -67,6 +68,11 @@ const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [None, Some(64), Some(128), Some(2
 /// How long a press-and-hold on a MIDI tab entry takes to trigger a
 /// rename, in seconds.
 const LONG_PRESS_SECONDS: f64 = 0.5;
+/// How long `draw_piano_roll_windows` keeps re-sending
+/// `ViewportCommand::Focus` to a piano roll that just (re)opened — see
+/// `piano_roll::MidiClip::focus_until`'s own doc comment for why a single
+/// request isn't reliable enough on its own.
+const PIANO_ROLL_FOCUS_RETRY_SECS: f64 = 0.5;
 
 pub(crate) fn grid_option_label(division: u32) -> String {
     format!("1/{division}")
@@ -75,7 +81,7 @@ pub(crate) fn grid_option_label(division: u32) -> String {
 /// Rounds `beat` to the nearest grid line when snapping is on; returns it
 /// unchanged otherwise. A free function (not a `&self` method) so it can
 /// be called from inside closures that already hold a mutable borrow of
-/// `self.channels` — `MinimalDawApp::snap_beat` just delegates here.
+/// `self.tracks` — `MinimalDawApp::snap_beat` just delegates here.
 fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
     if !snap_enabled {
         return beat;
@@ -85,7 +91,7 @@ fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
 }
 
 /// Suffix characters tried, in order, when a MIDI clip name collides —
-/// "1".."9" then "A".."Z", appended (not prepended, unlike channel
+/// "1".."9" then "A".."Z", appended (not prepended, unlike track
 /// naming) since that's what reads naturally for something like "Bass 2".
 const NAME_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -116,7 +122,7 @@ fn midi_default_suffix(n: u64) -> String {
 /// The first whitespace-separated word in `name` that contains a letter
 /// — trimmed of any leading/trailing punctuation — or `None` if there
 /// isn't one. Skips a purely-numeric leading token (like the "3" in a
-/// disambiguated channel name "3. Vital") so it lands on the actually
+/// disambiguated track name "3. Vital") so it lands on the actually
 /// meaningful word instead.
 fn first_alphanumeric_word(name: &str) -> Option<String> {
     name.split_whitespace()
@@ -126,14 +132,14 @@ fn first_alphanumeric_word(name: &str) -> Option<String> {
 }
 
 /// A freshly-created MIDI clip's default name: `<word>_<suffix>` where
-/// `word` is `source_channel`'s own first alphanumeric word (its
-/// instrument's name, typically — "Vital" for a channel named "Vital" or
+/// `word` is `source_track`'s own first alphanumeric word (its
+/// instrument's name, typically — "Vital" for a track named "Vital" or
 /// "3. Vital") and `suffix` is the first free `midi_default_suffix`
 /// value — "Vital_1", "Vital_2", and so on. Falls back to plain "MIDI"
-/// naming (see `make_unique_name`) with no source channel to draw a word
+/// naming (see `make_unique_name`) with no source track to draw a word
 /// from.
-fn default_midi_clip_name(channels: &[Channel], midi_library: &[piano_roll::MidiClip], source_channel: Option<usize>) -> String {
-    let Some(word) = source_channel.and_then(|idx| channels.get(idx)).and_then(|c| first_alphanumeric_word(&c.name)) else {
+fn default_midi_clip_name(tracks: &[Track], midi_library: &[piano_roll::MidiClip], source_track: Option<usize>) -> String {
+    let Some(word) = source_track.and_then(|idx| tracks.get(idx)).and_then(|c| first_alphanumeric_word(&c.name)) else {
         return make_unique_name("MIDI", |n| midi_library.iter().any(|c| c.name == n)).unwrap_or_else(|| "MIDI".to_string());
     };
     for n in 1u64.. {
@@ -211,11 +217,11 @@ fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// A piano roll's standalone "audition just this clip" playback — see
 /// `MinimalDawApp::step_clip_preview`. Never touches the song transport;
-/// just fires `note_on`/`note_off` directly on `channel_id`'s track on a
+/// just fires `note_on`/`note_off` directly on `track_id`'s track on a
 /// wall-clock timer, looping every `clip.length_beats(...)`.
 struct ClipPreview {
     clip_id: u64,
-    channel_id: u64,
+    track_id: u64,
     /// `MinimalDawApp::ui_time` when the current loop iteration's beat 0
     /// last occurred.
     loop_start_time: f64,
@@ -232,8 +238,8 @@ struct ClipPreview {
 }
 
 /// One placement of a library MIDI clip (`piano_roll::MidiClip`,
-/// referenced by `midi_id`) on a channel's lane. The same clip can be
-/// placed several times — on one channel or several — each instance with
+/// referenced by `midi_id`) on a track's lane. The same clip can be
+/// placed several times — on one track or several — each instance with
 /// its own song position and its own trimmed playback window into the
 /// clip's notes: dragging an instance's left edge later increases
 /// `trim_start` (skipping more of the clip's own beginning, so it "kicks
@@ -244,7 +250,7 @@ struct ClipPreview {
 struct MidiClipInstance {
     /// Stable identity for this placement, independent of the clip it
     /// references (several instances can share one `midi_id`) and of its
-    /// position in the channel's list.
+    /// position in the track's list.
     id: u64,
     midi_id: u64,
     /// Where this instance starts in the song's absolute beats.
@@ -277,6 +283,65 @@ impl MidiClipInstance {
     }
 }
 
+/// A named, reusable sample living in the project's shared library —
+/// independent of any particular track, exactly mirroring the role
+/// `piano_roll::MidiClip` plays for MIDI: placing it on a Sample track's
+/// lane creates a `SampleClipInstance` that references this entry by id
+/// rather than copying its name/path, so the same file dropped several
+/// times (deduped by path in `MinimalDawApp::find_or_create_sample_clip`)
+/// shares one name across every placement, and renaming it (shift-click a
+/// placed instance, same gesture a track's own name uses) updates every
+/// one of them at once.
+#[derive(Clone)]
+struct SampleLibraryClip {
+    /// Stable identity — every instance referencing this entry, and the
+    /// dedup lookup in `find_or_create_sample_clip`, are keyed off this.
+    id: u64,
+    name: String,
+    path: PathBuf,
+    /// The sample's own real playback duration in beats, at the tempo it
+    /// was first dropped at — fixed for the life of this library entry.
+    /// The ceiling any instance's `length_beats` (minus `trim_start`) can
+    /// never be resized past.
+    natural_length_beats: f32,
+}
+
+/// One placement of a library sample (`SampleLibraryClip`, referenced by
+/// `sample_id`) on a `TrackKind::Sample` track's lane — same shape as
+/// `MidiClipInstance`, right down to `trim_start` (not wired into
+/// playback yet — no audio engine trimming exists for a sample clip yet
+/// — but kept so the drag/resize code stays genuinely shared with
+/// `MidiClipInstance` rather than a second, parallel implementation).
+/// Right-click removes one placement; the library entry (and any other
+/// placement of it) is untouched, same as a MIDI instance's own
+/// right-click.
+#[derive(Clone)]
+struct SampleClipInstance {
+    /// Stable identity for this placement, independent of its position
+    /// in the track's list.
+    id: u64,
+    sample_id: u64,
+    /// Where this instance starts in the song's absolute beats.
+    start_beat: f32,
+    trim_start: f32,
+    /// The clip's current on-lane length — starts equal to the library
+    /// entry's own `natural_length_beats` and shrinks/grows as the user
+    /// drags either edge, clamped to `[min_len, natural_length_beats -
+    /// trim_start]` (see `resize_left_result`/`resize_right_result`).
+    length_beats: f32,
+}
+
+/// Which library a shift-click-rename on a placed clip instance targets —
+/// see `MinimalDawApp::renaming_clip`. Carries the *library* id
+/// (`midi_id`/`sample_id`), not the placed instance's own id, since
+/// renaming is always a library-level operation that shows up on every
+/// placement.
+#[derive(Clone, Copy, PartialEq)]
+enum ClipRef {
+    Midi(u64),
+    Sample(u64),
+}
+
 /// A discovered plugin, regardless of which backend hosts it — lets the
 /// Plugins tab, the Instruments tab's file browser, and the effect-chain
 /// drop logic treat LADSPA and CLAP identically everywhere except the one
@@ -294,9 +359,9 @@ impl AnyPluginInfo {
             AnyPluginInfo::Clap(p) => &p.name,
         }
     }
-    /// Whether this is a generator (droppable onto a channel row, like the
+    /// Whether this is a generator (droppable onto a track row, like the
     /// bundled Sampler/Additive Synth) rather than an effect (droppable
-    /// only onto a channel's or Master's effect chain). LADSPA has no
+    /// only onto a track's or Master's effect chain). LADSPA has no
     /// concept of an instrument at all — every LADSPA plugin is an effect.
     fn is_instrument(&self) -> bool {
         match self {
@@ -307,7 +372,7 @@ impl AnyPluginInfo {
     fn hover_text(&self) -> String {
         match self {
             AnyPluginInfo::Ladspa(p) => format!(
-                "{} (LADSPA)\n{} in / {} out, {} control{}\nDrag onto a channel or Master's chain.",
+                "{} (LADSPA)\n{} in / {} out, {} control{}\nDrag onto a track or Master's chain.",
                 p.maker,
                 p.audio_in_count,
                 p.audio_out_count,
@@ -315,44 +380,46 @@ impl AnyPluginInfo {
                 if p.control_count == 1 { "" } else { "s" }
             ),
             AnyPluginInfo::Clap(p) if p.is_instrument => {
-                format!("{} (CLAP instrument)\nClick: add as a new channel. Drag onto a channel: change its instrument. Drag onto the + slot: add a new channel.", p.vendor)
+                format!("{} (CLAP instrument)\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.", p.vendor)
             }
-            AnyPluginInfo::Clap(p) => format!("{} (CLAP)\nDrag onto a channel or Master's chain.", p.vendor),
+            AnyPluginInfo::Clap(p) => format!("{} (CLAP)\nDrag onto a track or Master's chain.", p.vendor),
         }
     }
 }
 
-/// What's currently being dragged: a `.wav`, an instrument type, or a
-/// plugin from the left panel (the first two droppable onto a channel row
-/// or the add-channel slot, the plugin onto a channel's or Master's
-/// effect chain); an existing MIDI instance being repositioned/moved
-/// between channels (dragged directly off a channel's own lane); a
-/// library MIDI clip being placed as a brand-new instance (dragged from
-/// the MIDI tab); or a mixer routing connection being drawn from a
-/// channel's own connector dot to another strip's.
+/// What's currently being dragged: a `.wav` or a plugin from the left
+/// panel (droppable onto a track row or the add-track slot, an effect
+/// plugin also onto a track's or Master's effect chain); an existing
+/// MIDI instance or sample clip being repositioned/moved between tracks
+/// (dragged directly off a track's own lane); a library MIDI clip being
+/// placed as a brand-new instance (dragged from the Clips tab); or a
+/// mixer routing connection being drawn from a track's own connector dot
+/// to another strip's.
 #[derive(Clone)]
 enum DragPayload {
     Wav(PathBuf),
-    /// Dragged (past the cable-pull radius) from a channel's own routing
-    /// endpoint — dropping it on another channel's or Master's endpoint
-    /// adds that destination to the source channel's `route_targets`.
-    /// Carries the source channel's stable `id`, not its index, since the
+    /// Dragged (past the cable-pull radius) from a track's own routing
+    /// endpoint — dropping it on another track's or Master's endpoint
+    /// adds that destination to the source track's `route_targets`.
+    /// Carries the source track's stable `id`, not its index, since the
     /// drag can outlive a reorder.
-    RouteConnection { source_channel_id: u64 },
-    Instrument(InstrumentKind),
+    RouteConnection { source_track_id: u64 },
     /// `grab_offset_beats` is where within the instance the drag actually
     /// started (beats past its own `start_beat`) — the landing preview
     /// and the eventual drop both subtract it back out, so the point you
     /// grabbed stays under the cursor instead of the instance's left
     /// edge always snapping there.
-    MidiInstance { source_channel_idx: usize, instance_id: u64, grab_offset_beats: f32 },
+    MidiInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
     MidiFromLibrary(u64),
+    /// Same idea as `MidiInstance`, for a placed `SampleClipInstance` —
+    /// only ever moves within/between Sample tracks.
+    SampleInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
     Plugin(AnyPluginInfo),
-    /// Dragged from a channel row's reorder handle — dropping it on
+    /// Dragged from a track row's reorder handle — dropping it on
     /// another row moves it there. Indexed rather than id-keyed since the
     /// move is applied immediately on drop, the same frame the index is
     /// still valid.
-    ChannelReorder { from_idx: usize },
+    TrackReorder { from_idx: usize },
 }
 
 /// Absolute paths to this app's two bundled CLAP instrument plugins —
@@ -368,11 +435,11 @@ const BUNDLED_SYNTH_ID: &str = "com.minimaldaw.additive_synth";
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
 /// and `AdditiveSynth` are real bundled CLAP plugins (see
 /// `plugins/minimal_daw_sampler` and `plugins/minimal_daw_synth`), not
-/// special-cased Rust modules — once loaded, a channel's slot doesn't
+/// special-cased Rust modules — once loaded, a track's slot doesn't
 /// remember which of these it came from, it's just `InstrumentSlot::Clap`
 /// like any other loaded plugin. `Bus` is different: it never loads a
-/// plugin at all, just marks the channel as deliberately instrument-less
-/// (see `Channel::is_bus`) — `bundled_path_and_id` is meaningless for it,
+/// plugin at all, just marks the track as deliberately instrument-less
+/// (see `Track::kind`/`TrackKind::Bus`) — `bundled_path_and_id` is meaningless for it,
 /// and every caller must check for it first, same as they'd check for any
 /// other kind that needs different handling.
 #[derive(Clone, Copy, PartialEq)]
@@ -386,6 +453,10 @@ enum InstrumentKind {
     #[allow(dead_code)]
     AdditiveSynth,
     Bus,
+    /// A `TrackKind::Sample` track — see that enum's own doc comment.
+    /// Same "no bundled plugin, special-cased by every caller before
+    /// `bundled_path_and_id` is ever reached" treatment as `Bus`.
+    Sample,
 }
 
 impl InstrumentKind {
@@ -394,6 +465,7 @@ impl InstrumentKind {
             InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
             InstrumentKind::AdditiveSynth => (BUNDLED_SYNTH_PATH, BUNDLED_SYNTH_ID),
             InstrumentKind::Bus => unreachable!("Bus has no bundled plugin -- callers must special-case it before calling this"),
+            InstrumentKind::Sample => unreachable!("Sample has no bundled plugin -- callers must special-case it before calling this"),
         }
     }
     fn label(self) -> &'static str {
@@ -401,15 +473,17 @@ impl InstrumentKind {
             InstrumentKind::Sampler => "Sampler",
             InstrumentKind::AdditiveSynth => "Additive Synth",
             InstrumentKind::Bus => "Bus (no instrument)",
+            InstrumentKind::Sample => "Sample track",
         }
     }
-    /// A channel actually named after this kind uses this instead of the
-    /// picker's more descriptive `label()` — "Bus (no instrument)" reads
-    /// fine as a menu entry but is a poor, truncation-prone channel name
-    /// next to Sampler/Additive Synth's own short ones.
-    fn channel_name(self) -> &'static str {
+    /// A track actually named after this kind uses this instead of the
+    /// picker's more descriptive `label()` — "Bus (no instrument)"/"Sample
+    /// track" read fine as menu entries but are poor, truncation-prone
+    /// track names next to Sampler/Additive Synth's own short ones.
+    fn track_name(self) -> &'static str {
         match self {
             InstrumentKind::Bus => "Bus",
+            InstrumentKind::Sample => "Sample",
             other => other.label(),
         }
     }
@@ -431,7 +505,7 @@ struct ClapInstrumentHandle {
     sample_path: Mutex<Option<PathBuf>>,
 }
 
-/// What, if anything, is plugged into a channel's instrument slot.
+/// What, if anything, is plugged into a track's instrument slot.
 enum InstrumentSlot {
     Empty,
     Clap(Arc<ClapInstrumentHandle>),
@@ -458,7 +532,7 @@ struct DirtySnapshot {
     master_volume: f32,
     master_pan: f32,
     midi_library: Vec<MidiClipSnapshot>,
-    channels: Vec<ChannelSnapshot>,
+    tracks: Vec<TrackSnapshot>,
 }
 
 #[derive(Serialize)]
@@ -469,7 +543,7 @@ struct MidiClipSnapshot {
 }
 
 #[derive(Serialize)]
-struct ChannelSnapshot {
+struct TrackSnapshot {
     name: String,
     input_volume: f32,
     output_volume: f32,
@@ -488,31 +562,33 @@ enum InstrumentSnapshot {
 // --- app-level undo/redo ---
 //
 // A separate, coarser-grained undo stack from the piano roll's: it
-// checkpoints the whole channel list before any *structural* action a
-// misclick could plausibly need undoing — add/remove a channel, change or
+// checkpoints the whole track list before any *structural* action a
+// misclick could plausibly need undoing — add/remove a track, change or
 // load an instrument, create or move a MIDI clip — not continuous
 // per-frame changes like dragging a volume knob, which would flood the
 // stack with near-duplicate states for no real benefit. Restoring rebuilds
-// every channel from scratch (fresh track, fresh instrument params) rather
+// every track from scratch (fresh track, fresh instrument params) rather
 // than trying to patch live `Arc`s in place — simpler and, since window
 // identity is keyed by the stable numeric `id` saved in the snapshot (not
 // by which `Arc` backs it), just as correct.
 struct AppSnapshot {
-    channels: Vec<ChannelSnap>,
+    tracks: Vec<TrackSnap>,
     midi_library: Vec<piano_roll::MidiClip>,
+    sample_library: Vec<SampleLibraryClip>,
 }
 
-struct ChannelSnap {
+struct TrackSnap {
     id: u64,
     name: String,
     input_volume: f32,
     output_volume: f32,
     pan: f32,
     muted: bool,
-    is_bus: bool,
+    kind: TrackKind,
     route_targets: Vec<RouteEdge>,
     slot: SlotSnap,
     midi_instances: Vec<MidiClipInstance>,
+    sample_instances: Vec<SampleClipInstance>,
 }
 
 enum SlotSnap {
@@ -520,14 +596,14 @@ enum SlotSnap {
     Clap { plugin_path: PathBuf, plugin_id: String, display_name: String, params: Vec<(String, f32)>, sample_path: Option<PathBuf> },
 }
 
-/// A filesystem-safe stand-in for a channel name, used for its `.mid`
-/// filename — channel names can contain spaces and punctuation that are
+/// A filesystem-safe stand-in for a track name, used for its `.mid`
+/// filename — track names can contain spaces and punctuation that are
 /// fine on-screen but better avoided in a filename meant to be portable.
 fn sanitize_filename(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
-/// Derives a channel name from a dropped sample's file name: strips a
+/// Derives a track name from a dropped sample's file name: strips a
 /// leading run of alphanumeric characters, spaces, dots, and dashes —
 /// the numeric-id-and-punctuation prefix many sample packs (Freesound's
 /// own `<id>__<user>__<description>.<ext>` convention included) put in
@@ -565,36 +641,36 @@ mod sample_display_name_tests {
         // Every character here is alphanumeric or a dot, so the strip
         // would otherwise consume the whole name (extension included),
         // leaving nothing -- the fallback keeps this a sane result
-        // instead of an empty channel name.
+        // instead of an empty track name.
         assert_eq!(sample_display_name(Path::new("kick.wav")), "kick");
     }
 }
 
-fn instrument_viewport_id(channel_id: u64) -> egui::ViewportId {
-    egui::ViewportId::from_hash_of(("instrument_editor", channel_id))
+fn instrument_viewport_id(track_id: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("instrument_editor", track_id))
 }
 
 fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("piano_roll", clip_id))
 }
 
-/// One destination a channel's mixer output can go to — visualized as a
+/// One destination a track's mixer output can go to — visualized as a
 /// "rope" from its connector knob. `Master` (the default, and the only
 /// option that existed before mixer routing) needs no id to find;
-/// `Channel` names another channel's stable `id` so it survives that
-/// channel being reordered. A `Channel::route_targets` list can hold
+/// `Track` names another track's stable `id` so it survives that
+/// track being reordered. A `Track::route_targets` list can hold
 /// several of these at once (1-to-N fan-out). Resolved to the actual
 /// `Arc<audio::TrackHandle>`s the audio engine sums into once a frame —
 /// see the `route_targets` sync in `MinimalDawApp::update`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum RouteTarget {
     Master,
-    Channel(u64),
+    Track(u64),
 }
 
-/// One outgoing connection from a channel: where it goes, and this
+/// One outgoing connection from a track: where it goes, and this
 /// connection's own gain (0..100, default 100 at creation) — two
-/// channels feeding the same destination each get their own independent
+/// tracks feeding the same destination each get their own independent
 /// value here, rather than sharing one "how loud is this input" knob on
 /// the destination. See `routing_endpoint_ui`'s per-edge binding in
 /// `ui::mixer`.
@@ -604,16 +680,53 @@ struct RouteEdge {
     gain: f32,
 }
 
-struct Channel {
-    /// Stable identity independent of position in `channels` — needed
+/// What kind of track a `Track` is — today only `Instrument` (has its own
+/// instrument slot) and `Bus` (deliberately empty, sums whatever routes
+/// into it — see `Track::kind`'s own doc) are ever actually constructed.
+/// `Sample` is added now, alongside this enum, as groundwork for an
+/// eventual sample-track feature — see `adaptive_knob_ui`'s doc comment
+/// for the same pattern — rather than needing a second migration off a
+/// plain `is_bus: bool` later.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TrackKind {
+    Instrument,
+    Bus,
+    Sample,
+}
+
+impl TrackKind {
+    /// The `project::ChannelData::kind` string tag this maps to/from —
+    /// see that field's own doc comment for why it's a plain string
+    /// rather than a serde-tagged enum shared with `project.rs`.
+    fn as_project_str(self) -> &'static str {
+        match self {
+            TrackKind::Instrument => "instrument",
+            TrackKind::Bus => "bus",
+            TrackKind::Sample => "sample",
+        }
+    }
+    /// Inverse of `as_project_str`. Anything unrecognized (a future kind
+    /// this build doesn't know about, or corrupted data) falls back to
+    /// `Instrument` rather than failing the whole project load.
+    fn from_project_str(s: &str) -> Self {
+        match s {
+            "bus" => TrackKind::Bus,
+            "sample" => TrackKind::Sample,
+            _ => TrackKind::Instrument,
+        }
+    }
+}
+
+struct Track {
+    /// Stable identity independent of position in `tracks` — needed
     /// because the instrument editor's OS window is keyed off this (an
-    /// index-keyed id would cause a channel's window to close and reopen
-    /// under a new id whenever an earlier channel is removed).
+    /// index-keyed id would cause a track's window to close and reopen
+    /// under a new id whenever an earlier track is removed).
     id: u64,
     name: String,
-    /// Channel-row knob: input gain going into this channel's own
+    /// Track-row knob: input gain going into this track's own
     /// instrument. Independent of `output_volume` — the two are separate
-    /// stages, not mirrored. Meaningless (and hidden) for a Bus channel,
+    /// stages, not mirrored. Meaningless (and hidden) for a Bus track,
     /// which has no instrument of its own; a bus's *incoming* connections
     /// each carry their own gain instead — see `RouteEdge`.
     input_volume: f32, // 0.0 ..= 100.0
@@ -626,28 +739,29 @@ struct Channel {
     /// (if any) the live instrument.
     track: Arc<audio::TrackHandle>,
     slot: InstrumentSlot,
-    /// Deliberately empty — a group/bus channel added via the Insts tab's
-    /// "Bus (no instrument)" entry rather than a channel nobody's gotten
-    /// around to configuring yet. Purely a display distinction (its header
-    /// shows "Bus" instead of the usual instrument picker) until something
-    /// routes into it, at which point it also gets to run an effects chain
-    /// on the summed signal before forwarding to its own route target.
-    /// Cleared the moment a real instrument gets loaded into the slot.
-    is_bus: bool,
-    /// Every destination this channel's output goes to, each with its own
-    /// gain — a channel (or Master) can appear at most once; empty means
+    /// `Bus`: deliberately empty — a group/bus track added via the Insts
+    /// tab's "Bus (no instrument)" entry rather than a track nobody's
+    /// gotten around to configuring yet. Purely a display distinction (its
+    /// header shows "Bus" instead of the usual instrument picker) until
+    /// something routes into it, at which point it also gets to run an
+    /// effects chain on the summed signal before forwarding to its own
+    /// route target. Reset to `Instrument` the moment a real instrument
+    /// gets loaded into the slot.
+    kind: TrackKind,
+    /// Every destination this track's output goes to, each with its own
+    /// gain — a track (or Master) can appear at most once; empty means
     /// it goes nowhere. Support for 1-to-N routing (fan-out to several
-    /// destinations, e.g. a channel feeding both Master and a
+    /// destinations, e.g. a track feeding both Master and a
     /// sidechain-input bus) — see `RouteEdge` and the audio engine's
     /// per-callback topological mix order in `audio::mix_callback`.
     route_targets: Vec<RouteEdge>,
-    /// Whether this channel's instrument editor window is currently open.
+    /// Whether this track's instrument editor window is currently open.
     /// Every instrument opens in its own native window (in preparation for
     /// CLAP/VST3 plugin editors later, which *must* — they render outside
     /// egui entirely), rather than inline in the main window.
     show_editor: bool,
     /// Whether that editor window's "Test Note" button is currently held
-    /// down. Lives per-channel (not per-app) since more than one editor
+    /// down. Lives per-track (not per-app) since more than one editor
     /// window can be open at once.
     test_note_held: bool,
     /// Which of the wrapper's tabs is showing — `None` means "no explicit
@@ -660,7 +774,7 @@ struct Channel {
     /// live only while the `Native` tab is showing and the editor window
     /// is open. See `embedded_gui::EmbeddedPluginGui`.
     embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
-    /// `MinimalDawApp::ui_time` this channel's instrument GUI was last
+    /// `MinimalDawApp::ui_time` this track's instrument GUI was last
     /// *hidden* (soft-closed via `hide_editor`, not destroyed) — `None`
     /// while it's actually shown, or once it's been destroyed for real.
     /// Checked once a frame by `MinimalDawApp::destroy_long_hidden_
@@ -668,18 +782,23 @@ struct Channel {
     /// enough to reclaim its resources — see that method's own doc.
     gui_hidden_since: Option<f64>,
     /// Ballistics for the mixer's own VU-meter-style fill behind this
-    /// channel's volume knob (`ui/mixer.rs`) — persistent per-channel so
+    /// track's volume knob (`ui/mixer.rs`) — persistent per-track so
     /// its hold/decay carries smoothly across frames instead of jumping
     /// straight to each new block's raw peak.
     vu_peak_hold: metering::PeakHold,
 
-    /// Placements of library MIDI clips on this channel's lane — each one
+    /// Placements of library MIDI clips on this track's lane — each one
     /// an independent, draggable/resizable box referencing a clip in
     /// `MinimalDawApp::midi_library` by id, not owning any notes itself.
     midi_instances: Vec<MidiClipInstance>,
+    /// Samples dropped on this track's lane — only ever non-empty on a
+    /// `TrackKind::Sample` track. See `SampleClipInstance`'s own doc
+    /// comment for why these aren't placements of a shared library entry
+    /// the way `midi_instances` are.
+    sample_instances: Vec<SampleClipInstance>,
 }
 
-impl Channel {
+impl Track {
     fn new(name: &str, track: Arc<audio::TrackHandle>, id: u64) -> Self {
         Self {
             id,
@@ -690,7 +809,7 @@ impl Channel {
             muted: false,
             track,
             slot: InstrumentSlot::Empty,
-            is_bus: false,
+            kind: TrackKind::Instrument,
             route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
             show_editor: false,
             test_note_held: false,
@@ -699,14 +818,15 @@ impl Channel {
             gui_hidden_since: None,
             vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             midi_instances: Vec::new(),
+            sample_instances: Vec::new(),
         }
     }
 
-    /// *Really* closes this channel's instrument editor — destroys the
+    /// *Really* closes this track's instrument editor — destroys the
     /// plugin's native GUI resources for good, not just hides them. Only
     /// call this where the GUI genuinely isn't coming back for this
     /// instance: Change Instrument (the old one's being replaced),
-    /// removing the channel, app exit — or `destroy_long_hidden_editors`,
+    /// removing the track, app exit — or `destroy_long_hidden_editors`,
     /// reclaiming one that's been merely hidden for a good while. Every
     /// "get this out of the way for now, might well come back to it"
     /// gesture should go through `hide_editor` instead — seem below for
@@ -720,11 +840,11 @@ impl Channel {
         self.gui_hidden_since = None;
     }
 
-    /// Closes this channel's instrument editor *window* without
+    /// Closes this track's instrument editor *window* without
     /// destroying the plugin's native GUI resources — reopening (`show_
     /// editor = true` again) is then just a re-show, not a rebuild. Used
     /// by every "close this editor for now" gesture: the editor window's
-    /// own close button, opening a different channel's editor instead,
+    /// own close button, opening a different track's editor instead,
     /// and the main window regaining focus (which fires on every single
     /// focus transition back to it — extremely frequent during normal
     /// use, unlike an explicit close).
@@ -755,7 +875,7 @@ impl Channel {
     }
 }
 
-/// The instrument editor wrapper window's two tabs — see `Channel::wrapper_tab`.
+/// The instrument editor wrapper window's two tabs — see `Track::wrapper_tab`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WrapperTab {
     /// The plugin's own native GUI, embedded via `clap.gui`.
@@ -808,7 +928,7 @@ struct MinimalDawApp {
     master_volume: f32,
     master_pan: f32,
     /// Ballistics for the mixer's Master volume-knob VU-meter-style fill
-    /// — same idea as `Channel::vu_peak_hold`, just the one Master
+    /// — same idea as `Track::vu_peak_hold`, just the one Master
     /// strip's own instance.
     master_vu_peak_hold: metering::PeakHold,
     /// Which measure the Master strip's loudness-history chart is
@@ -823,14 +943,14 @@ struct MinimalDawApp {
     recording: bool,
     playhead_beats: f32,
 
-    channels: Vec<Channel>,
-    next_channel_id: u64,
-    /// Set by `remove_channel` when the channel being removed still has
-    /// its own instrument editor window open — holds that channel's id
+    tracks: Vec<Track>,
+    next_track_id: u64,
+    /// Set by `remove_track` when the track being removed still has
+    /// its own instrument editor window open — holds that track's id
     /// until the *next* frame, when `update` actually finishes the
-    /// removal via `finish_remove_channel`. See `remove_channel`'s doc
+    /// removal via `finish_remove_track`. See `remove_track`'s doc
     /// comment for why this one-frame gap matters.
-    pending_channel_removal: Option<u64>,
+    pending_track_removal: Option<u64>,
     /// `ctx.input(|i| i.time)`, refreshed once at the very top of
     /// `update` — cached here so methods that don't already have `ctx`
     /// in scope (`start_clip_preview`, `step_clip_preview`) can still
@@ -838,15 +958,15 @@ struct MinimalDawApp {
     ui_time: f64,
     /// A piano roll's Space bar, toggled on/off — "audition just this
     /// clip, alone, through its own resolved instrument" (see
-    /// `resolved_preview_channel_id`), looping at the clip's length,
+    /// `resolved_preview_track_id`), looping at the clip's length,
     /// entirely independent of the song transport. `None` when nothing's
     /// previewing. See `step_clip_preview`.
     clip_preview: Option<ClipPreview>,
     /// `ui_time` any instrument's native GUI was last actually destroyed
-    /// (`Channel::close_editor`'s real `gui_destroy`, from *any* channel
+    /// (`Track::close_editor`'s real `gui_destroy`, from *any* track
     /// — not just the one about to reopen) — read by `ui/effects_ui.rs`'s
     /// recreate-cooldown guard before letting a fresh `gui_create` run.
-    /// Deliberately global rather than per-channel: a create on one
+    /// Deliberately global rather than per-track: a create on one
     /// plugin instance racing a destroy on a *different* one is just as
     /// plausible a way to repeat the destroy-then-recreate crash
     /// `hide_editor` mostly sidesteps as racing against its own — CLAP
@@ -859,23 +979,29 @@ struct MinimalDawApp {
     /// cooldown's comfortably elapsed.
     any_gui_destroyed_at: Option<f64>,
     /// Every named MIDI clip in the project's shared library — see the
-    /// `MidiClipInstance` doc comment for how a channel places one on its
+    /// `MidiClipInstance` doc comment for how a track places one on its
     /// lane. Alphabetically listed in the MIDI tab.
     midi_library: Vec<piano_roll::MidiClip>,
     next_midi_clip_id: u64,
     next_midi_instance_id: u64,
-    selected_channel: Option<usize>,
-    /// Whether the Master strip (not a real channel) is the current
-    /// selection — mutually exclusive with `selected_channel`, so the
-    /// bottom panel knows to show Master's routing instead of a channel's.
+    /// Every named sample in the project's shared library — see
+    /// `SampleLibraryClip`'s own doc comment for how a Sample track
+    /// places one on its lane.
+    sample_library: Vec<SampleLibraryClip>,
+    next_sample_clip_id: u64,
+    next_sample_instance_id: u64,
+    selected_track: Option<usize>,
+    /// Whether the Master strip (not a real track) is the current
+    /// selection — mutually exclusive with `selected_track`, so the
+    /// bottom panel knows to show Master's routing instead of a track's.
     master_selected: bool,
     /// Sideways "pluck" displacement of whichever mixer routing rope was
     /// last touched (see `draw_rope`), in points — 0 at rest. Driven
     /// directly while that rope's handle is dragged, then relaxed back
     /// to 0 by a damped spring each frame it isn't (`rope_pluck_velocity`
-    /// is that spring's momentum). A channel can have several ropes
+    /// is that spring's momentum). A track can have several ropes
     /// visible at once now (1-to-N routing), so `rope_pluck_key`
-    /// (the plucked rope's `(source channel id, destination)`) says
+    /// (the plucked rope's `(source track id, destination)`) says
     /// which one this offset/velocity actually belongs to — every other
     /// rope draws with zero offset regardless of these two fields.
     rope_pluck_key: Option<(u64, RouteTarget)>,
@@ -894,10 +1020,10 @@ struct MinimalDawApp {
     status_message: Option<String>,
     /// Set while a `.wav` or instrument-type label is being dragged from
     /// the left panel; cleared on pointer release regardless of whether it
-    /// landed on a channel.
+    /// landed on a track.
     dragging: Option<DragPayload>,
 
-    /// App-level undo/redo history (structural channel/instrument/clip
+    /// App-level undo/redo history (structural track/instrument/clip
     /// actions — see the `AppSnapshot` doc comment). Separate from each
     /// MIDI clip's own note-edit undo stack.
     app_undo_stack: Vec<AppSnapshot>,
@@ -914,8 +1040,8 @@ struct MinimalDawApp {
     last_saved_snapshot: Option<String>,
     dirty: bool,
 
-    /// Index of the channel currently being renamed in-place, if any.
-    renaming_channel: Option<usize>,
+    /// Index of the track currently being renamed in-place, if any.
+    renaming_track: Option<usize>,
     rename_buffer: String,
     /// One-shot flag: the rename `TextEdit` requests focus on the frame
     /// renaming starts, and only that frame (requesting it every frame
@@ -923,12 +1049,23 @@ struct MinimalDawApp {
     rename_needs_focus: bool,
 
     /// Id of the library MIDI clip currently being renamed in-place, if
-    /// any — same pattern as `renaming_channel`, just keyed by the
+    /// any — same pattern as `renaming_track`, just keyed by the
     /// library's own id instead of a list index (there's no fixed row
     /// index to key off once the list is alphabetically sorted).
     renaming_midi: Option<u64>,
     midi_rename_buffer: String,
     midi_rename_needs_focus: bool,
+
+    /// Which library clip is currently being renamed via a shift-click
+    /// on one of its *placed instances* on a track's lane — same
+    /// gesture, and the same underlying `rename_midi_clip`/`rename_
+    /// sample_clip`, as every other in-place rename here, just reached
+    /// from the lane instead of a list row or a track's own name. Since
+    /// this renames the *library* entry, the result is visible on every
+    /// placement of it, not just the one shift-clicked.
+    renaming_clip: Option<ClipRef>,
+    clip_rename_buffer: String,
+    clip_rename_needs_focus: bool,
     /// Tracks a long-press-to-rename gesture on a MIDI tab row: which
     /// clip's label is being held down, and when the press started
     /// (`ui.input(|i| i.time)`), so a hold past the threshold triggers a
@@ -936,13 +1073,13 @@ struct MinimalDawApp {
     /// would.
     midi_long_press: Option<(u64, f64)>,
 
-    /// Tracks a long-press-to-rename gesture on a channel's name label —
+    /// Tracks a long-press-to-rename gesture on a track's name label —
     /// same pattern as `midi_long_press`, keyed by list index since
-    /// channel rename already uses index-based `renaming_channel`.
-    channel_long_press: Option<(usize, f64)>,
+    /// track rename already uses index-based `renaming_track`.
+    track_long_press: Option<(usize, f64)>,
 
     /// Path of the sample file currently being renamed in-place, if any —
-    /// same in-place-rename pattern as `renaming_midi`/`renaming_channel`,
+    /// same in-place-rename pattern as `renaming_midi`/`renaming_track`,
     /// except confirming it also renames the real file on disk via
     /// `std::fs::rename` (see `MinimalDawApp::rename_sample_file`).
     renaming_sample: Option<PathBuf>,
@@ -959,19 +1096,19 @@ struct MinimalDawApp {
     /// new editor doesn't immediately close itself).
     main_window_was_focused: bool,
 
-    /// Shared vertical scroll offset for the channel list and the mixer,
+    /// Shared vertical scroll offset for the track list and the mixer,
     /// so the two stay aligned even once the list is long enough to
-    /// scroll. Updated from the channel list (the "master") each frame
+    /// scroll. Updated from the track list (the "master") each frame
     /// and applied to the mixer's scroll area.
-    channels_scroll_y: f32,
-    /// Horizontal zoom/pan for the channel lanes and ruler: how many bars
+    tracks_scroll_y: f32,
+    /// Horizontal zoom/pan for the track lanes and ruler: how many bars
     /// are visible at once, and how far scrolled in. Ctrl+scroll and
     /// middle-drag over the timeline adjust these.
-    channels_visible_bars: f32,
-    channels_scroll_beats: f32,
+    tracks_visible_bars: f32,
+    tracks_scroll_beats: f32,
 
     /// `None` when no output device could be opened; the GUI still runs,
-    /// just without sound (channels stay editable but nothing mixes).
+    /// just without sound (tracks stay editable but nothing mixes).
     audio: Option<audio::AudioEngine>,
     /// Mirrors `audio.buffer_size_frames` for the top-bar dropdown to
     /// read/compare against without borrowing `audio` — kept in sync
@@ -982,7 +1119,7 @@ struct MinimalDawApp {
 
     /// LADSPA and CLAP plugins found on disk at startup (see
     /// `ladspa::scan_plugins`/`clap_host::scan_plugins`) — listed in the
-    /// Plugins tab, draggable onto a channel's or Master's effect chain.
+    /// Plugins tab, draggable onto a track's or Master's effect chain.
     /// Rescanning would just mean calling those again; nothing here
     /// assumes it only ever happens once.
     available_plugins: Vec<AnyPluginInfo>,
@@ -1022,16 +1159,19 @@ impl MinimalDawApp {
             playing: false,
             recording: false,
             playhead_beats: 0.0,
-            channels: Vec::new(),
-            next_channel_id: 0,
-            pending_channel_removal: None,
+            tracks: Vec::new(),
+            next_track_id: 0,
+            pending_track_removal: None,
             ui_time: 0.0,
             clip_preview: None,
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
             next_midi_clip_id: 0,
             next_midi_instance_id: 0,
-            selected_channel: None,
+            sample_library: Vec::new(),
+            next_sample_clip_id: 0,
+            next_sample_instance_id: 0,
+            selected_track: None,
             master_selected: false,
             rope_pluck_key: None,
             rope_pluck_offset: 0.0,
@@ -1048,22 +1188,25 @@ impl MinimalDawApp {
             folder_picker: None,
             last_saved_snapshot: None,
             dirty: false,
-            renaming_channel: None,
+            renaming_track: None,
             rename_buffer: String::new(),
             rename_needs_focus: false,
             renaming_midi: None,
             midi_rename_buffer: String::new(),
             midi_rename_needs_focus: false,
+            renaming_clip: None,
+            clip_rename_buffer: String::new(),
+            clip_rename_needs_focus: false,
             midi_long_press: None,
-            channel_long_press: None,
+            track_long_press: None,
             renaming_sample: None,
             sample_rename_buffer: String::new(),
             sample_rename_needs_focus: false,
             sample_long_press: None,
             main_window_was_focused: true,
-            channels_scroll_y: 0.0,
-            channels_visible_bars: audio::TIMELINE_BARS as f32,
-            channels_scroll_beats: 0.0,
+            tracks_scroll_y: 0.0,
+            tracks_visible_bars: audio::TIMELINE_BARS as f32,
+            tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio,
             audio_error,
@@ -1097,56 +1240,50 @@ impl MinimalDawApp {
         (beat / beats_per_bar).floor() * beats_per_bar
     }
 
-    /// Selects a real channel, deselecting Master if it was selected.
-    fn select_channel(&mut self, idx: usize) {
-        self.selected_channel = Some(idx);
+    /// Selects a real track, deselecting Master if it was selected.
+    fn select_track(&mut self, idx: usize) {
+        self.selected_track = Some(idx);
         self.master_selected = false;
     }
 
-    /// Picks a name unique among current channels: the instrument's plain
-    /// type name if free, else that name prefixed "0. ", "1. ", ... "9. ",
-    /// "A. ", "B. ", ... "Z. " — the first free prefix in that order.
+    /// Picks a name unique among current tracks: the instrument's plain
+    /// type name if free, else postfixed "N 2", "N 3", ... "N 9", "N A",
+    /// "N B", ... "N Z" — same scheme (and same `make_unique_name` helper)
+    /// as MIDI clip naming, so loading the same plugin twice reads the
+    /// same way as placing the same clip twice.
     fn unique_instrument_name(&self, base: &str) -> String {
         self.unique_name_excluding(base, None)
     }
 
-    /// Same as `unique_instrument_name`, but a specific channel's own
+    /// Same as `unique_instrument_name`, but a specific track's own
     /// current name is never treated as a collision — for renaming a
-    /// channel in place (e.g. after loading a new sample into it),
-    /// where checking against every OTHER channel is what's wanted, not
+    /// track in place (e.g. after loading a new sample into it),
+    /// where checking against every OTHER track is what's wanted, not
     /// including the one about to receive this exact name itself.
     fn unique_name_excluding(&self, base: &str, exclude_idx: Option<usize>) -> String {
-        let taken = |candidate: &str| self.channels.iter().enumerate().any(|(j, c)| Some(j) != exclude_idx && c.name == candidate);
-        if !taken(base) {
-            return base.to_string();
-        }
-        const PREFIXES: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        for ch in PREFIXES.chars() {
-            let candidate = format!("{ch}. {base}");
-            if !taken(&candidate) {
-                return candidate;
-            }
-        }
-        format!("{base} {}", self.channels.len())
+        let taken = |candidate: &str| self.tracks.iter().enumerate().any(|(j, c)| Some(j) != exclude_idx && c.name == candidate);
+        make_unique_name(base, taken).unwrap_or_else(|| format!("{base} {}", self.tracks.len()))
     }
 
     /// Creates a fresh, empty library clip, opens its piano roll
     /// immediately, and returns its id — the only way a MIDI clip comes
-    /// into being. `source_channel`, when given (the channel whose lane
-    /// was clicked to start this), names it after that channel's own
+    /// into being. `source_track`, when given (the track whose lane
+    /// was clicked to start this), names it after that track's own
     /// instrument — see `default_midi_clip_name`; `None` (the "+ New
-    /// MIDI" button, not tied to any one channel) falls back to plain
+    /// MIDI" button, not tied to any one track) falls back to plain
     /// "MIDI"/"MIDI N" naming. Either way the clip discards itself if its
     /// piano roll closes while it's still empty — see
     /// `close_piano_roll`.
-    fn create_midi_clip(&mut self, source_channel: Option<usize>) -> u64 {
+    fn create_midi_clip(&mut self, source_track: Option<usize>) -> u64 {
         self.push_app_undo();
-        let name = default_midi_clip_name(&self.channels, &self.midi_library, source_channel);
+        let name = default_midi_clip_name(&self.tracks, &self.midi_library, source_track);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = piano_roll::MidiClip::new(id, name);
         clip.show_piano_roll = true;
         clip.discard_if_closed_empty = true;
+        clip.name_needs_focus = true;
+        clip.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
         id
     }
@@ -1170,6 +1307,8 @@ impl MinimalDawApp {
         clip.notes = notes.into_iter().enumerate().map(|(i, n)| piano_roll::MidiNote { id: i as u64 + 1, note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity }).collect();
         clip.next_note_id = clip.notes.len() as u64 + 1;
         clip.show_piano_roll = true;
+        clip.name_needs_focus = true;
+        clip.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
         Ok(id)
     }
@@ -1195,8 +1334,8 @@ impl MinimalDawApp {
         };
         if discard {
             self.midi_library.retain(|c| c.id != midi_id);
-            for channel in &mut self.channels {
-                channel.midi_instances.retain(|inst| inst.midi_id != midi_id);
+            for track in &mut self.tracks {
+                track.midi_instances.retain(|inst| inst.midi_id != midi_id);
             }
             if self.renaming_midi == Some(midi_id) {
                 self.renaming_midi = None;
@@ -1204,38 +1343,38 @@ impl MinimalDawApp {
         }
     }
 
-    /// Which channel's instrument a piano roll's Space/Ctrl+Space preview
+    /// Which track's instrument a piano roll's Space/Ctrl+Space preview
     /// and note-entry "ring" resolve to — the clip's own explicit
-    /// dropdown override (`MidiClip::preview_channel_id`) if it's still
-    /// valid (that channel still exists and still actually places this
-    /// clip), else whichever channel places it first, scanning top to
+    /// dropdown override (`MidiClip::preview_track_id`) if it's still
+    /// valid (that track still exists and still actually places this
+    /// clip), else whichever track places it first, scanning top to
     /// bottom. `None` only when the clip isn't placed anywhere yet.
-    fn resolved_preview_channel_id(&self, clip_id: u64) -> Option<u64> {
-        let explicit = self.midi_library.iter().find(|c| c.id == clip_id).and_then(|c| c.preview_channel_id);
+    fn resolved_preview_track_id(&self, clip_id: u64) -> Option<u64> {
+        let explicit = self.midi_library.iter().find(|c| c.id == clip_id).and_then(|c| c.preview_track_id);
         if let Some(id) = explicit {
-            if self.channels.iter().any(|c| c.id == id && c.midi_instances.iter().any(|i| i.midi_id == clip_id)) {
+            if self.tracks.iter().any(|c| c.id == id && c.midi_instances.iter().any(|i| i.midi_id == clip_id)) {
                 return Some(id);
             }
         }
-        self.channels.iter().find(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id)).map(|c| c.id)
+        self.tracks.iter().find(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id)).map(|c| c.id)
     }
 
     /// Starts (or restarts, if already previewing a different clip)
     /// `ClipPreview` for `clip_id` — a no-op if it isn't placed on any
-    /// channel yet (nothing to audition through). See `ClipPreview`.
+    /// track yet (nothing to audition through). See `ClipPreview`.
     fn start_clip_preview(&mut self, clip_id: u64) {
         self.stop_clip_preview();
-        let Some(channel_id) = self.resolved_preview_channel_id(clip_id) else { return };
-        self.clip_preview = Some(ClipPreview { clip_id, channel_id, loop_start_time: self.ui_time, cursor_beat: -0.001, sounding: Vec::new() });
+        let Some(track_id) = self.resolved_preview_track_id(clip_id) else { return };
+        self.clip_preview = Some(ClipPreview { clip_id, track_id, loop_start_time: self.ui_time, cursor_beat: -0.001, sounding: Vec::new() });
     }
 
     /// Releases every currently-sounding preview note and clears
     /// `clip_preview`, if any is active. Safe to call unconditionally.
     fn stop_clip_preview(&mut self) {
         if let Some(preview) = self.clip_preview.take() {
-            if let Some(channel) = self.channels.iter().find(|c| c.id == preview.channel_id) {
+            if let Some(track) = self.tracks.iter().find(|c| c.id == preview.track_id) {
                 for &(pitch, _) in &preview.sounding {
-                    channel.track.note_off(pitch);
+                    track.track.note_off(pitch);
                 }
             }
         }
@@ -1254,17 +1393,17 @@ impl MinimalDawApp {
 
     /// Ctrl+Space, while a piano roll window has focus: jump the *song*
     /// transport to this clip's first placement on its resolved
-    /// instrument-channel and make sure it's playing — same "instrument"
+    /// instrument-track and make sure it's playing — same "instrument"
     /// resolution as the dropdown/plain-Space preview, just seeking the
     /// real transport instead of auditioning standalone. Falls back to
     /// the plain-Space behavior (`start_clip_preview`) when that specific
     /// combination isn't placed anywhere, per the user's own spec.
     fn ctrl_space_seek_to_clip(&mut self, clip_id: u64) {
         self.stop_clip_preview();
-        let target = self.resolved_preview_channel_id(clip_id).and_then(|channel_id| {
-            self.channels
+        let target = self.resolved_preview_track_id(clip_id).and_then(|track_id| {
+            self.tracks
                 .iter()
-                .find(|c| c.id == channel_id)
+                .find(|c| c.id == track_id)
                 .and_then(|c| c.midi_instances.iter().filter(|inst| inst.midi_id == clip_id).min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)))
                 .map(|inst| inst.start_beat)
         });
@@ -1285,23 +1424,23 @@ impl MinimalDawApp {
 
     /// Steps `clip_preview` (if any) by however much wall-clock time has
     /// passed since last frame, firing `note_on`/`note_off` on the
-    /// resolved channel's track for whatever the clip's own notes cross
+    /// resolved track's track for whatever the clip's own notes cross
     /// this frame, looping at the clip's length. Entirely independent of
     /// the song transport (`audio::AudioEngine`) — it never touches the
     /// real playhead or `set_midi_notes`, so it can never conflict with
-    /// normal playback of the very same channel; `toggle_playback` and
+    /// normal playback of the very same track; `toggle_playback` and
     /// `ctrl_space_seek_to_clip` both stop this first specifically so the
     /// two mechanisms never run at once on the same notes.
     fn step_clip_preview(&mut self, ctx: &egui::Context) {
         let Some(mut preview) = self.clip_preview.take() else { return };
-        let (Some(clip), Some(channel)) = (self.midi_library.iter().find(|c| c.id == preview.clip_id), self.channels.iter().find(|c| c.id == preview.channel_id)) else {
+        let (Some(clip), Some(track)) = (self.midi_library.iter().find(|c| c.id == preview.clip_id), self.tracks.iter().find(|c| c.id == preview.track_id)) else {
             self.clip_preview = None;
             return;
         };
         let beats_per_bar = self.time_sig_num.max(1) as f32;
         // Only actually loop if the clip has an explicit loop point set
         // (the same marker used to repeat a motif when this clip's block
-        // is stretched on a channel's lane) — otherwise this is a single
+        // is stretched on a track's lane) — otherwise this is a single
         // play-through: reaching the end just stops, it doesn't repeat.
         let looping = clip.loop_point > 0.0;
         let loop_len = if looping { clip.loop_point.max(0.05) } else { clip.length_beats(beats_per_bar).max(0.25) };
@@ -1314,7 +1453,7 @@ impl MinimalDawApp {
             // Reached the end with no loop point to repeat — stop
             // cleanly rather than wrapping back to the start.
             for &(pitch, _) in &preview.sounding {
-                channel.track.note_off(pitch);
+                track.track.note_off(pitch);
             }
             self.clip_preview = None;
             return;
@@ -1323,19 +1462,19 @@ impl MinimalDawApp {
         if wrapped {
             for n in &clip.notes {
                 if n.start_beat > preview.cursor_beat && n.start_beat <= loop_len {
-                    channel.track.note_on(n.note, n.velocity);
+                    track.track.note_on(n.note, n.velocity);
                     preview.sounding.push((n.note, n.start_beat + n.length_beats));
                 }
             }
             for &(pitch, _) in &preview.sounding {
-                channel.track.note_off(pitch);
+                track.track.note_off(pitch);
             }
             preview.sounding.clear();
         } else {
             preview.sounding.retain(|&(pitch, off_beat)| {
                 let done = off_beat <= cur_beat;
                 if done {
-                    channel.track.note_off(pitch);
+                    track.track.note_off(pitch);
                 }
                 !done
             });
@@ -1343,7 +1482,7 @@ impl MinimalDawApp {
         for n in &clip.notes {
             let onset = if wrapped { n.start_beat <= cur_beat } else { n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat };
             if onset {
-                channel.track.note_on(n.note, n.velocity);
+                track.track.note_on(n.note, n.velocity);
                 preview.sounding.push((n.note, n.start_beat + n.length_beats));
             }
         }
@@ -1352,25 +1491,61 @@ impl MinimalDawApp {
         ctx.request_repaint();
     }
 
-    /// Renames a library clip, auto-suffixing on a collision (see
-    /// `make_unique_name`). Returns `Err` (leaving the name unchanged) if
-    /// even the auto-suffixed variants are all taken — the caller should
-    /// then prompt for a genuinely different name.
-    fn rename_midi_clip(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
+    /// The actual rename logic, without pushing an app-undo entry — see
+    /// `rename_midi_clip` (one undo-able action, for gestures that commit
+    /// once) vs. `live_rename_midi_clip` (no undo entry, for the piano
+    /// roll toolbar's name field, which commits on every keystroke and
+    /// would otherwise flood the undo stack one entry per character
+    /// typed). Auto-suffixes on a collision (see `make_unique_name`).
+    /// Empty/whitespace-only input falls back to the clip's own current
+    /// name (a no-op) rather than failing. Returns `Err` (leaving the name
+    /// unchanged) only if even the auto-suffixed variants of a genuinely
+    /// different desired name are all taken.
+    fn set_midi_clip_name(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
         let desired = desired.trim();
-        if desired.is_empty() {
-            return Err(());
-        }
-        let unique = make_unique_name(desired, |n| self.midi_library.iter().any(|c| c.id != midi_id && c.name == n)).ok_or(())?;
-        self.push_app_undo();
+        let desired = if desired.is_empty() {
+            match self.midi_library.iter().find(|c| c.id == midi_id) {
+                Some(clip) => clip.name.clone(),
+                None => return Err(()),
+            }
+        } else {
+            desired.to_string()
+        };
+        let unique = make_unique_name(&desired, |n| self.midi_library.iter().any(|c| c.id != midi_id && c.name == n)).ok_or(())?;
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.name = unique;
-            // An explicit rename (whichever gesture triggered it) counts
-            // as the clip having been named — the first-close naming
-            // prompt (`draw_piano_roll_windows`) never needs to ask again.
-            clip.named_once = true;
         }
         Ok(())
+    }
+
+    /// Renames a library clip as one undo-able action — used by the MIDI
+    /// tab's own rename gesture (click/long-press, type, Enter: one
+    /// keystroke sequence really is one action). See `set_midi_clip_name`
+    /// for the rename logic itself and `live_rename_midi_clip` for the
+    /// piano roll toolbar's per-keystroke path.
+    fn rename_midi_clip(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
+        self.push_app_undo();
+        let result = self.set_midi_clip_name(midi_id, desired);
+        if result.is_err() {
+            // Nothing actually changed — drop the snapshot we just
+            // pushed rather than leaving a no-op step on the undo stack.
+            self.app_undo_stack.pop();
+        }
+        result
+    }
+
+    /// Live-commits the piano roll toolbar's name field on every edit,
+    /// without an app-undo entry (see `set_midi_clip_name`'s doc comment).
+    /// On success, also resyncs the clip's `name_edit` buffer so the field
+    /// visibly reflects whatever actually got committed — relevant when a
+    /// collision got auto-suffixed, or an empty field fell back to the
+    /// clip's last real name.
+    fn live_rename_midi_clip(&mut self, midi_id: u64, desired: &str) {
+        if self.set_midi_clip_name(midi_id, desired).is_ok() {
+            if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+                clip.name_edit = clip.name.clone();
+            }
+        }
     }
 
     /// Duplicates a library clip's notes under a new, unique name —
@@ -1403,14 +1578,14 @@ impl MinimalDawApp {
         self.midi_library.push(clip);
     }
 
-    /// Deletes a library clip and every instance of it on every channel —
+    /// Deletes a library clip and every instance of it on every track —
     /// an instance with no backing clip left would be meaningless, so
     /// this cascades rather than leaving orphans.
     fn delete_midi_clip(&mut self, midi_id: u64) {
         self.push_app_undo();
         self.midi_library.retain(|c| c.id != midi_id);
-        for channel in &mut self.channels {
-            channel.midi_instances.retain(|inst| inst.midi_id != midi_id);
+        for track in &mut self.tracks {
+            track.midi_instances.retain(|inst| inst.midi_id != midi_id);
         }
         if self.renaming_midi == Some(midi_id) {
             self.renaming_midi = None;
@@ -1424,9 +1599,9 @@ impl MinimalDawApp {
     /// match arm already guarded to one of the two MIDI variants.
     fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
-            DragPayload::MidiInstance { source_channel_idx, instance_id, .. } => self
-                .channels
-                .get(*source_channel_idx)
+            DragPayload::MidiInstance { source_track_idx, instance_id, .. } => self
+                .tracks
+                .get(*source_track_idx)
                 .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
                 .map(|inst| inst.midi_id),
             DragPayload::MidiFromLibrary(id) => Some(*id),
@@ -1438,7 +1613,17 @@ impl MinimalDawApp {
             .unwrap_or_else(|| "MIDI clip".to_string())
     }
 
-    /// Places a new instance of library clip `midi_id` on `channel_idx`'s
+    /// Same idea as `dragged_midi_name`, for a `DragPayload::
+    /// SampleInstance` — "sample clip" if it's somehow already gone.
+    fn dragged_sample_name(&self, source_track_idx: usize, instance_id: u64) -> String {
+        let sample_id = self.tracks.get(source_track_idx).and_then(|t| t.sample_instances.iter().find(|inst| inst.id == instance_id)).map(|inst| inst.sample_id);
+        sample_id
+            .and_then(|id| self.sample_library.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "sample clip".to_string())
+    }
+
+    /// Places a new instance of library clip `midi_id` on `track_idx`'s
     /// lane at `start_beat` — already whatever snap the caller wants
     /// (fine grid for an existing clip being dropped, a bar floor for a
     /// brand-new one — see `create_midi_clip`'s callers), just clamped to
@@ -1446,7 +1631,7 @@ impl MinimalDawApp {
     /// tracks the clip's own current length — see
     /// `MidiClipInstance::effective_length`. Does nothing if `midi_id` no
     /// longer exists.
-    fn create_midi_instance(&mut self, channel_idx: usize, midi_id: u64, start_beat: f32) {
+    fn create_midi_instance(&mut self, track_idx: usize, midi_id: u64, start_beat: f32) {
         if !self.midi_library.iter().any(|c| c.id == midi_id) {
             return;
         }
@@ -1454,80 +1639,247 @@ impl MinimalDawApp {
         self.push_app_undo();
         let id = self.next_midi_instance_id;
         self.next_midi_instance_id += 1;
-        if let Some(channel) = self.channels.get_mut(channel_idx) {
-            channel.midi_instances.push(MidiClipInstance { id, midi_id, start_beat, trim_start: 0.0, length: None });
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.midi_instances.push(MidiClipInstance { id, midi_id, start_beat, trim_start: 0.0, length: None });
         }
     }
 
-    /// Repositions an instance (snapped to the grid), moving it to a
-    /// different channel's `midi_instances` list if dropped there — an
-    /// instance isn't bound to any particular channel by identity, so
-    /// moving it to another channel simply means that channel's
-    /// instrument plays the referenced clip from now on.
-    fn move_midi_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32) {
+    /// Places a sample dropped on a `TrackKind::Sample` track's lane at
+    /// `start_beat` (already snapped by the caller), sized to the
+    /// sample's own real playback duration at the current tempo — see
+    /// `SampleClipInstance`'s own doc comment for why this doesn't go
+    /// through the MIDI-clip-style shared-library/instance split. A no-op
+    /// (with a status message) if the track isn't actually a Sample
+    /// track, or if the file fails to decode — mirrors `load_wav_as_
+    /// sampler`'s own refusal for the same "dropping content must never
+    /// change what kind of track this is" reason.
+    fn create_sample_instance(&mut self, track_idx: usize, path: &std::path::Path, start_beat: f32) {
+        let Some(track) = self.tracks.get(track_idx) else { return };
+        if track.kind != TrackKind::Sample {
+            self.status_message = Some(format!("{} isn't a sample track — drop a sample on a sample track's lane, or an instrument track's Sampler.", track.name));
+            return;
+        }
+        self.push_app_undo();
+        let sample_id = match self.find_or_create_sample_clip(path) {
+            Ok(id) => id,
+            Err(e) => {
+                self.status_message = Some(e);
+                self.app_undo_stack.pop(); // nothing actually changed
+                return;
+            }
+        };
+        let length_beats = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.natural_length_beats).unwrap_or(0.01);
+
+        let start_beat = start_beat.max(0.0);
+        let id = self.next_sample_instance_id;
+        self.next_sample_instance_id += 1;
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.sample_instances.push(SampleClipInstance { id, sample_id, start_beat, trim_start: 0.0, length_beats });
+        }
+    }
+
+    /// Finds an existing library entry for `path` by canonicalized path
+    /// (so the same file dropped again reuses the same entry — and its
+    /// name, however it's been renamed since — rather than creating an
+    /// unrelated duplicate), or decodes it fresh and adds a new one, deduped
+    /// against existing library names the same way a MIDI clip import is
+    /// (see `make_unique_name`). Returns its id, or `Err` with a status-
+    /// message-ready reason if the file can't be decoded.
+    fn find_or_create_sample_clip(&mut self, path: &std::path::Path) -> Result<u64, String> {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Some(existing) = self.sample_library.iter().find(|c| c.path.canonicalize().unwrap_or_else(|_| c.path.clone()) == canonical) {
+            return Ok(existing.id);
+        }
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        let buffer = audio::load_audio_file_resampled(path, sample_rate).map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
+        let duration_secs = buffer.frames as f32 / sample_rate as f32;
+        let natural_length_beats = (duration_secs * self.tempo_bpm / 60.0).max(0.01);
+        let desired = sample_display_name(path);
+        let name = make_unique_name(&desired, |n| self.sample_library.iter().any(|c| c.name == n)).unwrap_or(desired);
+        let id = self.next_sample_clip_id;
+        self.next_sample_clip_id += 1;
+        self.sample_library.push(SampleLibraryClip { id, name, path: path.to_path_buf(), natural_length_beats });
+        Ok(id)
+    }
+
+    /// The actual sample-clip rename logic, without pushing an app-undo
+    /// entry — see `rename_sample_clip` (one undo-able action) vs.
+    /// `live_rename_sample_clip` (no undo entry, per-keystroke), same
+    /// split as `set_midi_clip_name`/`rename_midi_clip`/`live_rename_
+    /// midi_clip`. Empty/whitespace-only input falls back to the clip's
+    /// own current name (a no-op) rather than failing.
+    fn set_sample_clip_name(&mut self, sample_id: u64, desired: &str) -> Result<(), ()> {
+        let desired = desired.trim();
+        let desired = if desired.is_empty() {
+            match self.sample_library.iter().find(|c| c.id == sample_id) {
+                Some(clip) => clip.name.clone(),
+                None => return Err(()),
+            }
+        } else {
+            desired.to_string()
+        };
+        let unique = make_unique_name(&desired, |n| self.sample_library.iter().any(|c| c.id != sample_id && c.name == n)).ok_or(())?;
+        if let Some(clip) = self.sample_library.iter_mut().find(|c| c.id == sample_id) {
+            clip.name = unique;
+        }
+        Ok(())
+    }
+
+    /// Renames a library sample as one undo-able action — used by the
+    /// shift-click-on-lane popup (`ui/tracks.rs`'s `draw_clip_rename_
+    /// popup`); see `rename_midi_clip`'s own doc comment for the shape
+    /// this mirrors.
+    fn rename_sample_clip(&mut self, sample_id: u64, desired: &str) -> Result<(), ()> {
+        self.push_app_undo();
+        let result = self.set_sample_clip_name(sample_id, desired);
+        if result.is_err() {
+            self.app_undo_stack.pop();
+        }
+        result
+    }
+
+    /// Live-commits a sample clip's name on every edit, without an
+    /// app-undo entry — see `live_rename_midi_clip`'s own doc comment.
+    #[allow(dead_code)] // `live_rename_midi_clip`'s own call site is the piano roll toolbar's name field — samples have no equivalent per-keystroke-editable field anywhere (yet); the shift-click-on-lane popup commits once via `rename_sample_clip` instead, same as every other in-place rename here. Kept for whenever a sample editor/toolbar UI needs the same per-keystroke behavior MIDI's already has.
+    fn live_rename_sample_clip(&mut self, sample_id: u64, desired: &str) {
+        let _ = self.set_sample_clip_name(sample_id, desired);
+    }
+
+    /// Right-click removal of one placed sample clip — same gesture as
+    /// `remove_midi_instance`.
+    fn remove_sample_instance(&mut self, track_idx: usize, instance_id: u64) {
+        self.push_app_undo();
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.sample_instances.retain(|c| c.id != instance_id);
+        }
+    }
+
+    /// Repositions a sample clip (snapped to the grid), moving it to a
+    /// different track's `sample_instances` list if dropped there — same
+    /// shape as `move_midi_instance`.
+    fn move_sample_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32) {
         self.push_app_undo();
         let new_start_beat = self.snap_beat(new_start_beat.max(0.0));
         if source_idx == target_idx {
-            if let Some(channel) = self.channels.get_mut(source_idx) {
-                if let Some(inst) = channel.midi_instances.iter_mut().find(|c| c.id == instance_id) {
+            if let Some(track) = self.tracks.get_mut(source_idx) {
+                if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == instance_id) {
                     inst.start_beat = new_start_beat;
                 }
             }
             return;
         }
-        let Some(source) = self.channels.get_mut(source_idx) else { return };
+        let Some(source) = self.tracks.get_mut(source_idx) else { return };
+        let Some(pos) = source.sample_instances.iter().position(|c| c.id == instance_id) else { return };
+        let mut inst = source.sample_instances.remove(pos);
+        inst.start_beat = new_start_beat;
+        if let Some(target) = self.tracks.get_mut(target_idx) {
+            target.sample_instances.push(inst);
+        } else if let Some(source) = self.tracks.get_mut(source_idx) {
+            // Target vanished somehow (shouldn't happen) — put it back
+            // rather than silently discarding it.
+            source.sample_instances.push(inst);
+        }
+    }
+
+    /// Finishes a Ctrl+drag duplicate of a sample clip, started in
+    /// `tracks.rs`'s row loop — same shape as
+    /// `finish_duplicate_midi_instance`.
+    fn finish_duplicate_sample_instance(&mut self, track_idx: usize, new_id: u64, mut dup: SampleClipInstance) {
+        self.push_app_undo();
+        dup.id = new_id;
+        self.next_sample_instance_id = self.next_sample_instance_id.max(new_id + 1);
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.sample_instances.push(dup);
+        }
+    }
+
+    /// Repositions an instance (snapped to the grid), moving it to a
+    /// different track's `midi_instances` list if dropped there — an
+    /// instance isn't bound to any particular track by identity, so
+    /// moving it to another track simply means that track's
+    /// instrument plays the referenced clip from now on.
+    fn move_midi_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32) {
+        self.push_app_undo();
+        let new_start_beat = self.snap_beat(new_start_beat.max(0.0));
+        if source_idx == target_idx {
+            if let Some(track) = self.tracks.get_mut(source_idx) {
+                if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == instance_id) {
+                    inst.start_beat = new_start_beat;
+                }
+            }
+            return;
+        }
+        let Some(source) = self.tracks.get_mut(source_idx) else { return };
         let Some(pos) = source.midi_instances.iter().position(|c| c.id == instance_id) else { return };
         let mut inst = source.midi_instances.remove(pos);
         inst.start_beat = new_start_beat;
-        if let Some(target) = self.channels.get_mut(target_idx) {
+        if let Some(target) = self.tracks.get_mut(target_idx) {
             target.midi_instances.push(inst);
-        } else if let Some(source) = self.channels.get_mut(source_idx) {
+        } else if let Some(source) = self.tracks.get_mut(source_idx) {
             // Target vanished somehow (shouldn't happen) — put it back
             // rather than silently discarding it.
             source.midi_instances.push(inst);
         }
     }
 
-    /// Removes one *placement* of a library clip from a channel's lane —
-    /// the clip itself (and any other placement of it, on this channel or
+    /// Removes one *placement* of a library clip from a track's lane —
+    /// the clip itself (and any other placement of it, on this track or
     /// any other) is completely untouched. The right-click counterpart to
     /// `create_midi_instance`: adding one is a single click, so removing
     /// one should be too.
-    fn remove_midi_instance(&mut self, channel_idx: usize, instance_id: u64) {
+    fn remove_midi_instance(&mut self, track_idx: usize, instance_id: u64) {
         self.push_app_undo();
-        if let Some(channel) = self.channels.get_mut(channel_idx) {
-            channel.midi_instances.retain(|inst| inst.id != instance_id);
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.midi_instances.retain(|inst| inst.id != instance_id);
         }
     }
 
-    /// Finishes a Ctrl+drag duplicate started in `channels.rs`'s row
+    /// Finishes a Ctrl+drag duplicate started in `tracks.rs`'s row
     /// loop: `dup` is a full clone of the original instance (same clip,
     /// position, trim, length) with `new_id` already predicted — via a
     /// plain read of `next_midi_instance_id` — *before* the loop that
-    /// borrows `self.channels` even started, so `self.dragging` could
+    /// borrows `self.tracks` even started, so `self.dragging` could
     /// reference it from the very first frame of the drag. This just
     /// makes that id real: bumps the counter past it and actually inserts
     /// the clone.
-    fn finish_duplicate_midi_instance(&mut self, channel_idx: usize, new_id: u64, mut dup: MidiClipInstance) {
+    fn finish_duplicate_midi_instance(&mut self, track_idx: usize, new_id: u64, mut dup: MidiClipInstance) {
         self.push_app_undo();
         dup.id = new_id;
         self.next_midi_instance_id = self.next_midi_instance_id.max(new_id + 1);
-        if let Some(channel) = self.channels.get_mut(channel_idx) {
-            channel.midi_instances.push(dup);
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.midi_instances.push(dup);
         }
     }
 
-    /// Drops a WAV file onto a channel: feeds it into whatever's
+    /// Drops a WAV file onto a track: feeds it into whatever's
     /// currently loaded there via `clap.state` if it accepts one (the
-    /// bundled Sampler does) — or, if the channel is empty, loads a fresh
-    /// bundled Sampler first and feeds it into that. A channel that
+    /// bundled Sampler does) — or, if the track is empty, loads a fresh
+    /// bundled Sampler first and feeds it into that. A track that
     /// already has some *other* instrument loaded (Additive Synth, a
     /// third-party synth, ...) is left alone: this used to silently swap
     /// such an instrument out for a Sampler whenever it didn't accept a
     /// sample, which is exactly backwards — dropping a WAV on a synth
-    /// channel should tell you it can't take a sample, not quietly
+    /// track should tell you it can't take a sample, not quietly
     /// replace the synth you deliberately chose.
+    ///
+    /// Only ever acts on an `Instrument`-kind track: a Bus or Sample
+    /// track has an empty `slot` too, but "empty" there means
+    /// deliberately instrument-less, not "not configured yet" — treating
+    /// it the same as a fresh instrument track used to silently load a
+    /// Sampler onto it, turning a Sample track into an instrument track
+    /// just by dropping a sample on it. Dropping content onto a track
+    /// must never change what kind of track it is.
     fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) {
+        let Some(track) = self.tracks.get(idx) else { return };
+        if track.kind != TrackKind::Instrument {
+            self.status_message = Some(match track.kind {
+                TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
+                TrackKind::Sample => format!("Sample clips on {} aren't supported yet — drop on an instrument track's Sampler, or the + slot, for now.", track.name),
+                TrackKind::Instrument => unreachable!("excluded by the `!= TrackKind::Instrument` check above"),
+            });
+            return;
+        }
+
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let buffer = match audio::load_audio_file_resampled(path, sample_rate) {
             Ok(b) => b,
@@ -1537,50 +1889,50 @@ impl MinimalDawApp {
             }
         };
 
-        let Some(channel) = self.channels.get(idx) else { return };
-        let is_empty = matches!(channel.slot, InstrumentSlot::Empty);
+        let Some(track) = self.tracks.get(idx) else { return };
+        let is_empty = matches!(track.slot, InstrumentSlot::Empty);
 
         self.push_app_undo();
 
         if is_empty {
             let (bundled_path, bundled_id) = InstrumentKind::Sampler.bundled_path_and_id();
-            self.load_clap_instrument_onto_channel(idx, Path::new(bundled_path), bundled_id, InstrumentKind::Sampler.label(), &[], &None);
+            self.load_clap_instrument_onto_track(idx, Path::new(bundled_path), bundled_id, InstrumentKind::Sampler.label(), &[], &None);
         }
 
-        let Some(channel) = self.channels.get(idx) else { return };
-        if !channel.track.instrument_load_sample(buffer) {
-            self.status_message = Some(format!("{} can't load samples — drop a WAV on an empty channel or the + slot instead.", channel.name));
-            self.select_channel(idx);
+        let Some(track) = self.tracks.get(idx) else { return };
+        if !track.track.instrument_load_sample(buffer) {
+            self.status_message = Some(format!("{} can't load samples — drop a WAV on an empty track or the + slot instead.", track.name));
+            self.select_track(idx);
             return;
         }
 
-        if let Some(InstrumentSlot::Clap(handle)) = self.channels.get(idx).map(|c| &c.slot) {
+        if let Some(InstrumentSlot::Clap(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
             *handle.sample_path.lock().unwrap() = Some(path.to_path_buf());
         }
 
         // Renaming after a successful load (not before) means a rejected
         // drop onto an incompatible instrument above never touches the
-        // channel's name.
+        // track's name.
         let base_name = sample_display_name(path);
         let new_name = self.unique_name_excluding(&base_name, Some(idx));
-        if let Some(channel) = self.channels.get_mut(idx) {
-            channel.name = new_name;
+        if let Some(track) = self.tracks.get_mut(idx) {
+            track.name = new_name;
         }
 
-        self.select_channel(idx);
+        self.select_track(idx);
         self.status_message = None;
     }
 
-    /// Loads the CLAP plugin at `plugin_path`/`plugin_id` into channel
+    /// Loads the CLAP plugin at `plugin_path`/`plugin_id` into track
     /// `idx`'s instrument slot, applies `params` by name, and (if
     /// `sample_path` is set) loads that `.wav` into it via `clap.state` —
     /// the one place that actually instantiates a plugin and installs it
-    /// on a channel, shared by the "+Add"/"Change Instrument" menus
+    /// on a track, shared by the "+Add"/"Change Instrument" menus
     /// (empty `params`, no `sample_path`), project-open, and undo/redo
     /// restore (both of which have real `params`/`sample_path` to
     /// reapply). A failure surfaces as the usual status message and
-    /// leaves the channel's previous slot untouched.
-    fn load_clap_instrument_onto_channel(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str, params: &[(String, f32)], sample_path: &Option<PathBuf>) {
+    /// leaves the track's previous slot untouched.
+    fn load_clap_instrument_onto_track(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str, params: &[(String, f32)], sample_path: &Option<PathBuf>) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let info = clap_host::ClapPluginInfo {
             path: plugin_path.to_path_buf(),
@@ -1610,7 +1962,7 @@ impl MinimalDawApp {
                     controls,
                     sample_path: Mutex::new(sample_path.clone()),
                 });
-                if let Some(channel) = self.channels.get_mut(idx) {
+                if let Some(track) = self.tracks.get_mut(idx) {
                     // Whatever instrument used to live here (if any) is
                     // about to be dropped by `set_instrument` below — its
                     // own `Drop` tears its GUI down for real (`gui_
@@ -1623,26 +1975,26 @@ impl MinimalDawApp {
                     // instrument's own first-ever embed would wrongly
                     // skip straight to reusing it instead of creating
                     // its own from scratch.
-                    if channel.embedded_gui.is_some() {
+                    if track.embedded_gui.is_some() {
                         self.any_gui_destroyed_at = Some(self.ui_time);
                     }
-                    channel.embedded_gui = None;
-                    channel.gui_hidden_since = None;
-                    channel.track.set_instrument(Some(instrument));
-                    channel.slot = InstrumentSlot::Clap(handle);
-                    // Loading a real instrument here means this channel
+                    track.embedded_gui = None;
+                    track.gui_hidden_since = None;
+                    track.track.set_instrument(Some(instrument));
+                    track.slot = InstrumentSlot::Clap(handle);
+                    // Loading a real instrument here means this track
                     // is no longer deliberately empty, wherever the call
                     // came from (add, "Change Instrument", a WAV/plugin
                     // drop) — same rule uniformly instead of every
                     // caller having to remember to clear it themselves.
-                    channel.is_bus = false;
+                    track.kind = TrackKind::Instrument;
                 }
             }
             Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
         }
     }
 
-    /// Loads `plugin` for real and appends it to `chain` (a channel's or
+    /// Loads `plugin` for real and appends it to `chain` (a track's or
     /// Master's effect chain — the chain itself doesn't care which),
     /// up to `effects::MAX_CHAIN_LEN` slots. A plugin that fails to
     /// instantiate (a broken third-party `.so`, say) surfaces as the
@@ -1671,7 +2023,7 @@ impl MinimalDawApp {
     }
 
     /// Same as `add_effect_to_chain`, but resolves "the chain" itself from
-    /// current selection (Master if selected, else the selected channel)
+    /// current selection (Master if selected, else the selected track)
     /// — used by a plain click on an Effects-tab row, where (unlike a
     /// drag-and-drop onto a specific chain widget) there's no chain
     /// already at hand.
@@ -1681,82 +2033,86 @@ impl MinimalDawApp {
                 Some(chain) => self.add_effect_to_chain(&chain, plugin),
                 None => self.status_message = Some("No audio device — effects unavailable.".to_string()),
             }
-        } else if let Some(track) = self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| c.track.clone()) {
+        } else if let Some(track) = self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| c.track.clone()) {
             self.add_effect_to_chain(&track.effects, plugin);
         } else {
-            self.status_message = Some("Select a channel or Master first.".to_string());
+            self.status_message = Some("Select a track or Master first.".to_string());
         }
     }
 
-    /// Creates a new channel with `kind`'s bundled instrument loaded,
+    /// Creates a new track with `kind`'s bundled instrument loaded,
     /// named after it (see `unique_instrument_name`), and selects it.
-    /// This is the only way channels come into being from the UI.
-    fn add_channel(&mut self, kind: InstrumentKind) -> usize {
+    /// This is the only way tracks come into being from the UI.
+    fn add_track(&mut self, kind: InstrumentKind) -> usize {
         self.push_app_undo();
-        let name = self.unique_instrument_name(kind.channel_name());
-        let idx = self.add_channel_with_name(name);
+        let name = self.unique_instrument_name(kind.track_name());
+        let idx = self.add_track_with_name(name);
         if kind == InstrumentKind::Bus {
-            if let Some(channel) = self.channels.get_mut(idx) {
-                channel.is_bus = true;
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.kind = TrackKind::Bus;
+            }
+        } else if kind == InstrumentKind::Sample {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.kind = TrackKind::Sample;
             }
         } else {
             let (path, id) = kind.bundled_path_and_id();
-            self.load_clap_instrument_onto_channel(idx, Path::new(path), id, kind.label(), &[], &None);
+            self.load_clap_instrument_onto_track(idx, Path::new(path), id, kind.label(), &[], &None);
         }
-        self.select_channel(idx);
+        self.select_track(idx);
         idx
     }
 
-    /// Creates a new, empty channel named exactly `name` (no auto-
+    /// Creates a new, empty track named exactly `name` (no auto-
     /// uniquifying) and returns its index — the low-level piece
-    /// `add_channel`, project-open, and undo/redo restore all build on,
+    /// `add_track`, project-open, and undo/redo restore all build on,
     /// loading a real instrument into it (or not) as a separate step.
-    fn add_channel_with_name(&mut self, name: String) -> usize {
-        let idx = self.channels.len();
+    fn add_track_with_name(&mut self, name: String) -> usize {
+        let idx = self.tracks.len();
         let track = match &self.audio {
             Some(engine) => engine.add_track(),
             None => audio::TrackHandle::new(),
         };
-        let id = self.next_channel_id;
-        self.next_channel_id += 1;
-        self.channels.push(Channel::new(&name, track, id));
+        let id = self.next_track_id;
+        self.next_track_id += 1;
+        self.tracks.push(Track::new(&name, track, id));
         idx
     }
 
-    /// Swaps a channel's instrument and renames it to match the new one
+    /// Swaps a track's instrument and renames it to match the new one
     /// (an old custom name likely doesn't make sense for a different
     /// module) — used by the right-click "Change Instrument" menu.
     fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
         self.push_app_undo();
-        let name = self.unique_instrument_name(kind.channel_name());
-        if kind == InstrumentKind::Bus {
-            // A bus explicitly holds no generator — clear whatever
-            // instrument was there rather than leaving it running
-            // silently underneath the new "Bus" label.
-            if let Some(channel) = self.channels.get_mut(idx) {
-                channel.track.set_instrument(None);
-                channel.slot = InstrumentSlot::Empty;
-                channel.is_bus = true;
-                channel.name = name;
+        let name = self.unique_instrument_name(kind.track_name());
+        if kind == InstrumentKind::Bus || kind == InstrumentKind::Sample {
+            // Neither a bus nor a sample track holds a generator — clear
+            // whatever instrument was there rather than leaving it
+            // running silently underneath the new label.
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.track.set_instrument(None);
+                track.slot = InstrumentSlot::Empty;
+                track.kind = if kind == InstrumentKind::Bus { TrackKind::Bus } else { TrackKind::Sample };
+                track.name = name;
             }
             return;
         }
         let (path, id) = kind.bundled_path_and_id();
-        self.load_clap_instrument_onto_channel(idx, Path::new(path), id, kind.label(), &[], &None);
-        if let Some(channel) = self.channels.get_mut(idx) {
-            channel.name = name;
+        self.load_clap_instrument_onto_track(idx, Path::new(path), id, kind.label(), &[], &None);
+        if let Some(track) = self.tracks.get_mut(idx) {
+            track.name = name;
         }
     }
 
-    /// Same as `add_channel`, but for a CLAP instrument plugin discovered
+    /// Same as `add_track`, but for a CLAP instrument plugin discovered
     /// on disk (the Insts tab) rather than one of the two bundled kinds —
     /// used by drag-onto-the-+-slot and click-to-add for those rows.
-    fn add_channel_with_clap_plugin(&mut self, plugin_path: &Path, plugin_id: &str, display_name: &str) -> usize {
+    fn add_track_with_clap_plugin(&mut self, plugin_path: &Path, plugin_id: &str, display_name: &str) -> usize {
         self.push_app_undo();
         let name = self.unique_instrument_name(display_name);
-        let idx = self.add_channel_with_name(name);
-        self.load_clap_instrument_onto_channel(idx, plugin_path, plugin_id, display_name, &[], &None);
-        self.select_channel(idx);
+        let idx = self.add_track_with_name(name);
+        self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None);
+        self.select_track(idx);
         idx
     }
 
@@ -1765,28 +2121,28 @@ impl MinimalDawApp {
     fn change_instrument_to_clap_plugin(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str) {
         self.push_app_undo();
         let name = self.unique_instrument_name(display_name);
-        self.load_clap_instrument_onto_channel(idx, plugin_path, plugin_id, display_name, &[], &None);
-        if let Some(channel) = self.channels.get_mut(idx) {
-            channel.name = name;
+        self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None);
+        if let Some(track) = self.tracks.get_mut(idx) {
+            track.name = name;
         }
     }
 
-    /// Captures every channel's current structural state (not knob values
+    /// Captures every track's current structural state (not knob values
     /// alone — the whole instrument slot and MIDI clip list) into a
     /// restorable snapshot.
-    fn snapshot_channels(&self) -> AppSnapshot {
+    fn snapshot_tracks(&self) -> AppSnapshot {
         AppSnapshot {
-            channels: self
-                .channels
+            tracks: self
+                .tracks
                 .iter()
-                .map(|c| ChannelSnap {
+                .map(|c| TrackSnap {
                     id: c.id,
                     name: c.name.clone(),
                     input_volume: c.input_volume,
                     output_volume: c.output_volume,
                     pan: c.pan,
                     muted: c.muted,
-                    is_bus: c.is_bus,
+                    kind: c.kind,
                     route_targets: c.route_targets.clone(),
                     slot: match &c.slot {
                         InstrumentSlot::Empty => SlotSnap::Empty,
@@ -1799,9 +2155,11 @@ impl MinimalDawApp {
                         },
                     },
                     midi_instances: c.midi_instances.clone(),
+                    sample_instances: c.sample_instances.clone(),
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
+            sample_library: self.sample_library.clone(),
         }
     }
 
@@ -1809,54 +2167,55 @@ impl MinimalDawApp {
     /// the redo stack — call right before any structural mutation a
     /// misclick could plausibly need undoing.
     fn push_app_undo(&mut self) {
-        self.app_undo_stack.push(self.snapshot_channels());
+        self.app_undo_stack.push(self.snapshot_tracks());
         if self.app_undo_stack.len() > 50 {
             self.app_undo_stack.remove(0);
         }
         self.app_redo_stack.clear();
     }
 
-    /// Tears down every current channel (unregistering its track from the
-    /// audio engine) and rebuilds the channel list from `snapshot` — used
+    /// Tears down every current track (unregistering its track from the
+    /// audio engine) and rebuilds the track list from `snapshot` — used
     /// by both undo and redo, which differ only in which stack the
     /// pre-restore state gets pushed onto.
     fn restore_snapshot(&mut self, snapshot: AppSnapshot) {
         if let Some(audio) = &self.audio {
-            for channel in &self.channels {
-                audio.remove_track(&channel.track);
+            for track in &self.tracks {
+                audio.remove_track(&track.track);
             }
         }
-        self.channels.clear();
-        self.selected_channel = None;
+        self.tracks.clear();
+        self.selected_track = None;
         self.master_selected = false;
 
-        let mut max_id = self.next_channel_id;
-        for cs in snapshot.channels {
+        let mut max_id = self.next_track_id;
+        for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
             let track = match &self.audio {
                 Some(engine) => engine.add_track(),
                 None => audio::TrackHandle::new(),
             };
-            let mut channel = Channel::new(&cs.name, track, cs.id);
-            channel.input_volume = cs.input_volume;
-            channel.output_volume = cs.output_volume;
-            channel.pan = cs.pan;
-            channel.muted = cs.muted;
-            channel.is_bus = cs.is_bus;
-            channel.route_targets = cs.route_targets;
-            channel.midi_instances = cs.midi_instances;
-            self.channels.push(channel);
-            let idx = self.channels.len() - 1;
+            let mut track = Track::new(&cs.name, track, cs.id);
+            track.input_volume = cs.input_volume;
+            track.output_volume = cs.output_volume;
+            track.pan = cs.pan;
+            track.muted = cs.muted;
+            track.kind = cs.kind;
+            track.route_targets = cs.route_targets;
+            track.midi_instances = cs.midi_instances;
+            track.sample_instances = cs.sample_instances;
+            self.tracks.push(track);
+            let idx = self.tracks.len() - 1;
 
             if let SlotSnap::Clap { plugin_path, plugin_id, display_name, params, sample_path } = cs.slot {
-                self.load_clap_instrument_onto_channel(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path);
+                self.load_clap_instrument_onto_track(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path);
             }
         }
-        self.next_channel_id = max_id;
+        self.next_track_id = max_id;
 
         let mut max_instance_id = self.next_midi_instance_id;
-        for channel in &self.channels {
-            for inst in &channel.midi_instances {
+        for track in &self.tracks {
+            for inst in &track.midi_instances {
                 max_instance_id = max_instance_id.max(inst.id + 1);
             }
         }
@@ -1868,85 +2227,100 @@ impl MinimalDawApp {
         }
         self.next_midi_clip_id = max_clip_id;
         self.midi_library = snapshot.midi_library;
+
+        let mut max_sample_instance_id = self.next_sample_instance_id;
+        for track in &self.tracks {
+            for inst in &track.sample_instances {
+                max_sample_instance_id = max_sample_instance_id.max(inst.id + 1);
+            }
+        }
+        self.next_sample_instance_id = max_sample_instance_id;
+
+        let mut max_sample_clip_id = self.next_sample_clip_id;
+        for clip in &snapshot.sample_library {
+            max_sample_clip_id = max_sample_clip_id.max(clip.id + 1);
+        }
+        self.next_sample_clip_id = max_sample_clip_id;
+        self.sample_library = snapshot.sample_library;
     }
 
     fn undo(&mut self) {
         if let Some(snapshot) = self.app_undo_stack.pop() {
-            let current = self.snapshot_channels();
+            let current = self.snapshot_tracks();
             self.app_redo_stack.push(current);
             self.restore_snapshot(snapshot);
-            self.pending_channel_removal = None;
+            self.pending_track_removal = None;
             self.status_message = Some("Undo".to_string());
         }
     }
 
     fn redo(&mut self) {
         if let Some(snapshot) = self.app_redo_stack.pop() {
-            let current = self.snapshot_channels();
+            let current = self.snapshot_tracks();
             self.app_undo_stack.push(current);
             self.restore_snapshot(snapshot);
-            self.pending_channel_removal = None;
+            self.pending_track_removal = None;
             self.status_message = Some("Redo".to_string());
         }
     }
 
-    /// Removes a channel entirely — both its instrument and its audio
+    /// Removes a track entirely — both its instrument and its audio
     /// track — used by the right-click "Remove Instrument and Track" menu.
     ///
-    /// If that channel's own instrument editor window is currently open,
-    /// the removal is deferred by one frame (see `pending_channel_removal`,
+    /// If that track's own instrument editor window is currently open,
+    /// the removal is deferred by one frame (see `pending_track_removal`,
     /// processed at the top of `update`): this frame just closes the
-    /// editor (`Channel::close_editor`), which lets its OS viewport tear
+    /// editor (`Track::close_editor`), which lets its OS viewport tear
     /// down on its own, uneventful "no longer requested" pass while the
-    /// `Channel` — and the live `channel.name` its window title is
+    /// `Track` — and the live `track.name` its window title is
     /// rebuilt from every frame in `draw_instrument_windows` — is still
-    /// intact. Only once that's resolved does the channel struct itself,
+    /// intact. Only once that's resolved does the track struct itself,
     /// and the viewport id tied to it, actually disappear. Removing both
     /// in the same tick was observed to trigger a `BadWindow` panic deep
     /// in `winit`'s X11 backend (a viewport command queued against that
     /// window replayed after it was already destroyed) — see
     /// `ClaudeMakesMusic.md`, "Session 2" for the original repro.
-    fn remove_channel(&mut self, idx: usize) {
-        if idx >= self.channels.len() {
+    fn remove_track(&mut self, idx: usize) {
+        if idx >= self.tracks.len() {
             return;
         }
         self.push_app_undo();
-        if self.channels[idx].show_editor {
-            self.channels[idx].close_editor();
+        if self.tracks[idx].show_editor {
+            self.tracks[idx].close_editor();
             self.any_gui_destroyed_at = Some(self.ui_time);
-            self.pending_channel_removal = Some(self.channels[idx].id);
+            self.pending_track_removal = Some(self.tracks[idx].id);
             self.status_message = Some("Removing instrument…".to_string());
             return;
         }
-        self.finish_remove_channel(idx);
+        self.finish_remove_track(idx);
     }
 
-    /// The actual channel/track teardown — see `remove_channel` for why
+    /// The actual track/track teardown — see `remove_track` for why
     /// this can run either immediately or one frame later.
-    fn finish_remove_channel(&mut self, idx: usize) {
-        if idx >= self.channels.len() {
+    fn finish_remove_track(&mut self, idx: usize) {
+        if idx >= self.tracks.len() {
             return;
         }
-        let channel = self.channels.remove(idx);
+        let track = self.tracks.remove(idx);
         if let Some(audio) = &self.audio {
-            audio.remove_track(&channel.track);
+            audio.remove_track(&track.track);
         }
-        // Anything routed into the deleted channel drops that one entry
+        // Anything routed into the deleted track drops that one entry
         // (any other destinations it also had stay untouched) rather than
-        // pointing at a channel that no longer exists — the per-frame
+        // pointing at a track that no longer exists — the per-frame
         // sync below would otherwise just never find it and silently
-        // drop that audio instead. A channel left with nowhere at all to
+        // drop that audio instead. A track left with nowhere at all to
         // go falls back to Master rather than going silently silent as a
         // side effect of an unrelated deletion.
-        for other in &mut self.channels {
-            other.route_targets.retain(|e| e.target != RouteTarget::Channel(channel.id));
+        for other in &mut self.tracks {
+            other.route_targets.retain(|e| e.target != RouteTarget::Track(track.id));
             if other.route_targets.is_empty() {
                 other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
             }
         }
-        match self.selected_channel {
-            Some(sel) if sel == idx => self.selected_channel = None,
-            Some(sel) if sel > idx => self.selected_channel = Some(sel - 1),
+        match self.selected_track {
+            Some(sel) if sel == idx => self.selected_track = None,
+            Some(sel) if sel > idx => self.selected_track = Some(sel - 1),
             _ => {}
         }
     }
@@ -1955,7 +2329,7 @@ impl MinimalDawApp {
     /// phases — stop making sound, stop running, terminate — rather than
     /// letting every plugin instance tear itself down back-to-back in
     /// the very same instant, which is what ordinary `Drop` (dropping
-    /// `self.channels` all at once, as part of the app itself going
+    /// `self.tracks` all at once, as part of the app itself going
     /// away) would otherwise do. Called from `on_exit`, before that
     /// happens.
     ///
@@ -1965,7 +2339,7 @@ impl MinimalDawApp {
     /// anything in this crate — at the moment ten-ish open Vital
     /// instances were all closed by exiting the app at once. Auditing
     /// the actual shutdown *ordering* (`ClapInstrument`'s `Drop`, the
-    /// `channels`/`audio` field-drop order, `cpal::Stream::drop`'s own
+    /// `tracks`/`audio` field-drop order, `cpal::Stream::drop`'s own
     /// join-before-return behavior) didn't turn up an actual thread-
     /// safety bug — every `[main-thread]`-only CLAP call already lands
     /// on the main thread, and the audio callback thread is always
@@ -1982,11 +2356,11 @@ impl MinimalDawApp {
     /// couldn't be pinned to an exact line.
     fn graceful_shutdown_plugins(&mut self) {
         // Phase 1 — stop making sound: release every voice on every
-        // channel at once. Near-instant and low-risk regardless of
+        // track at once. Near-instant and low-risk regardless of
         // ordering (no GUI/thread/library teardown involved), so there's
         // no need to pace this part.
-        for channel in &self.channels {
-            channel.track.reset_instrument();
+        for track in &self.tracks {
+            track.track.reset_instrument();
         }
         // Phases 2 and 3 — stop running, then terminate: one instance at
         // a time, with a short pause between each. `close_editor` first
@@ -1998,19 +2372,19 @@ impl MinimalDawApp {
         // is what actually triggers `ClapInstrument`'s own
         // stop_processing/deactivate/destroy/dlclose sequence, right
         // then, on this — the main — thread).
-        while let Some(mut channel) = self.channels.pop() {
-            channel.close_editor();
+        while let Some(mut track) = self.tracks.pop() {
+            track.close_editor();
             if let Some(audio) = &self.audio {
-                audio.remove_track(&channel.track);
+                audio.remove_track(&track.track);
             }
-            drop(channel);
+            drop(track);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 
     /// Checked once a frame from `update`: actually destroys any
-    /// channel's instrument GUI that's been merely *hidden* (via
-    /// `Channel::hide_editor`, not destroyed) for at least
+    /// track's instrument GUI that's been merely *hidden* (via
+    /// `Track::hide_editor`, not destroyed) for at least
     /// `GUI_DESTROY_AFTER_HIDDEN_SECS` — reclaiming its resources once
     /// it's been long enough that the user probably isn't coming right
     /// back to it, without paying the destroy-then-recreate crash risk
@@ -2022,7 +2396,7 @@ impl MinimalDawApp {
     /// the real value this is meant to ship at is 4 minutes
     /// (`4.0 * 60.0`).
     ///
-    /// Destroys at most *one* channel's editor per call — with several
+    /// Destroys at most *one* track's editor per call — with several
     /// instruments closed around the same time (opening/closing a
     /// handful of Vital instances in a row, say), their hidden-since
     /// timers can easily all cross the threshold within the same frame;
@@ -2037,17 +2411,17 @@ impl MinimalDawApp {
     /// imperceptible next to a multi-second hidden timer anyway.
     fn destroy_long_hidden_editors(&mut self, now: f64) {
         const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 2.0;
-        let Some(channel) = self.channels.iter_mut().find(|c| c.gui_hidden_since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)) else {
+        let Some(track) = self.tracks.iter_mut().find(|c| c.gui_hidden_since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)) else {
             return;
         };
-        channel.close_editor();
+        track.close_editor();
         self.any_gui_destroyed_at = Some(now);
     }
 
-    /// Moves the channel at `from` to sit at `to` (dragged via the
+    /// Moves the track at `from` to sit at `to` (dragged via the
     /// reorder handle) — a no-op for an out-of-range index or a drop back
-    /// onto itself. Remaps `selected_channel`/`renaming_channel` through
-    /// the move so either keeps pointing at the same channel, not
+    /// onto itself. Remaps `selected_track`/`renaming_track` through
+    /// the move so either keeps pointing at the same track, not
     /// whatever now occupies its old index.
     ///
     /// Doesn't push an undo snapshot itself: the drag that calls this
@@ -2055,12 +2429,12 @@ impl MinimalDawApp {
     /// drag as one step means the snapshot has to be taken once, up
     /// front, by the caller (see the reorder handle's `drag_started`) —
     /// not on every intermediate hop.
-    fn move_channel(&mut self, from: usize, to: usize) {
-        if from >= self.channels.len() || to >= self.channels.len() || from == to {
+    fn move_track(&mut self, from: usize, to: usize) {
+        if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
             return;
         }
-        let channel = self.channels.remove(from);
-        self.channels.insert(to, channel);
+        let track = self.tracks.remove(from);
+        self.tracks.insert(to, track);
 
         let remap = |idx: usize| -> usize {
             if idx == from {
@@ -2073,16 +2447,16 @@ impl MinimalDawApp {
                 idx
             }
         };
-        if let Some(sel) = self.selected_channel {
-            self.selected_channel = Some(remap(sel));
+        if let Some(sel) = self.selected_track {
+            self.selected_track = Some(remap(sel));
         }
-        if let Some(r) = self.renaming_channel {
-            self.renaming_channel = Some(remap(r));
+        if let Some(r) = self.renaming_track {
+            self.renaming_track = Some(remap(r));
         }
     }
 
     /// Initializes a fresh project at `dir` (must not already contain a
-    /// `project.json`) and discards the current in-memory channels —
+    /// `project.json`) and discards the current in-memory tracks —
     /// there's no unsaved-changes prompt, so this is a one-way door.
     fn build_dirty_snapshot(&self) -> DirtySnapshot {
         DirtySnapshot {
@@ -2099,10 +2473,10 @@ impl MinimalDawApp {
                 .iter()
                 .map(|c| MidiClipSnapshot { id: c.id, name: c.name.clone(), notes: c.notes.iter().map(|n| (n.note, n.start_beat, n.length_beats)).collect() })
                 .collect(),
-            channels: self
-                .channels
+            tracks: self
+                .tracks
                 .iter()
-                .map(|c| ChannelSnapshot {
+                .map(|c| TrackSnapshot {
                     name: c.name.clone(),
                     input_volume: c.input_volume,
                     output_volume: c.output_volume,
@@ -2136,13 +2510,13 @@ impl MinimalDawApp {
         std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())?;
 
-        for channel in self.channels.drain(..) {
+        for track in self.tracks.drain(..) {
             if let Some(audio) = &self.audio {
-                audio.remove_track(&channel.track);
+                audio.remove_track(&track.track);
             }
         }
         self.midi_library.clear();
-        self.selected_channel = None;
+        self.selected_track = None;
         self.master_selected = false;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
@@ -2164,13 +2538,13 @@ impl MinimalDawApp {
     fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
         let project_file = project::read(&dir)?;
 
-        for channel in self.channels.drain(..) {
+        for track in self.tracks.drain(..) {
             if let Some(audio) = &self.audio {
-                audio.remove_track(&channel.track);
+                audio.remove_track(&track.track);
             }
         }
         self.midi_library.clear();
-        self.selected_channel = None;
+        self.selected_track = None;
         self.master_selected = false;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
@@ -2192,11 +2566,6 @@ impl MinimalDawApp {
                 Ok((notes, _tempo)) => {
                     let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
-                    // Loaded from a saved project — already has a real,
-                    // presumably user-chosen name; never prompt for one
-                    // just because this is the first time *this session*
-                    // closes its piano roll.
-                    clip.named_once = true;
                     clip.notes = notes
                         .into_iter()
                         .enumerate()
@@ -2210,23 +2579,36 @@ impl MinimalDawApp {
         }
         self.next_midi_clip_id = max_clip_id;
 
+        let mut max_sample_clip_id = self.next_sample_clip_id;
+        for sld in project_file.sample_library {
+            max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
+            self.sample_library.push(SampleLibraryClip { id: sld.id, name: sld.name, path: dir.join(sld.path), natural_length_beats: sld.natural_length_beats });
+        }
+        self.next_sample_clip_id = max_sample_clip_id;
+
         for cd in project_file.channels {
-            let idx = self.add_channel_with_name(cd.name);
+            let idx = self.add_track_with_name(cd.name);
             if let project::InstrumentData::Clap { plugin_path, plugin_id, display_name, params, sample_path } = cd.instrument {
                 let params: Vec<(String, f32)> = params.into_iter().collect();
                 let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                self.load_clap_instrument_onto_channel(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs);
+                self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs);
             }
-            let Some(channel) = self.channels.get_mut(idx) else { continue };
-            channel.input_volume = cd.input_volume;
-            channel.output_volume = cd.output_volume;
-            channel.pan = cd.pan;
-            channel.muted = cd.muted;
+            let Some(track) = self.tracks.get_mut(idx) else { continue };
+            track.input_volume = cd.input_volume;
+            track.output_volume = cd.output_volume;
+            track.pan = cd.pan;
+            track.muted = cd.muted;
+            track.kind = TrackKind::from_project_str(&cd.kind);
 
             for mid in cd.midi_instances {
                 let id = self.next_midi_instance_id;
                 self.next_midi_instance_id += 1;
-                channel.midi_instances.push(MidiClipInstance { id, midi_id: mid.midi_id, start_beat: mid.start_beat, trim_start: mid.trim_start, length: mid.length });
+                track.midi_instances.push(MidiClipInstance { id, midi_id: mid.midi_id, start_beat: mid.start_beat, trim_start: mid.trim_start, length: mid.length });
+            }
+            for sd in cd.sample_instances {
+                let id = self.next_sample_instance_id;
+                self.next_sample_instance_id += 1;
+                track.sample_instances.push(SampleClipInstance { id, sample_id: sd.sample_id, start_beat: sd.start_beat, trim_start: sd.trim_start, length_beats: sd.length_beats });
             }
         }
 
@@ -2237,7 +2619,7 @@ impl MinimalDawApp {
 
     /// Writes the current state to `project_dir` (must already be set) as
     /// `project.json`, copying any referenced sample not already under
-    /// `samples/` into it first, and writing a fresh `.mid` per channel
+    /// `samples/` into it first, and writing a fresh `.mid` per track
     /// that has piano-roll notes — regenerated from current data every
     /// time rather than tracked as dirty/clean, so it's always correct.
     fn save_project(&mut self) -> Result<(), String> {
@@ -2245,8 +2627,8 @@ impl MinimalDawApp {
             return Err("No project folder selected yet.".to_string());
         };
 
-        for channel in &mut self.channels {
-            if let InstrumentSlot::Clap(handle) = &channel.slot {
+        for track in &mut self.tracks {
+            if let InstrumentSlot::Clap(handle) = &track.slot {
                 let current = handle.sample_path.lock().unwrap().clone();
                 if let Some(path) = current {
                     if !project::is_in_samples_dir(&dir, &path) {
@@ -2254,6 +2636,14 @@ impl MinimalDawApp {
                         *handle.sample_path.lock().unwrap() = Some(new_path);
                     }
                 }
+            }
+        }
+        // Sample-library entries live once, project-wide (not per-track,
+        // per-instance — see `SampleLibraryClip`), so their own paths
+        // only need copying in once here too.
+        for clip in &mut self.sample_library {
+            if !project::is_in_samples_dir(&dir, &clip.path) {
+                clip.path = project::copy_into_samples(&dir, &clip.path).map_err(|e| e.to_string())?;
             }
         }
 
@@ -2270,12 +2660,31 @@ impl MinimalDawApp {
             midi_library_data.push(project::MidiLibraryData { id: clip.id, name: clip.name.clone(), midi_file: project::relative_to(&dir, &path) });
         }
 
-        let mut channel_data = Vec::with_capacity(self.channels.len());
-        for channel in &self.channels {
-            let midi_instances =
-                channel.midi_instances.iter().map(|inst| project::MidiInstanceData { midi_id: inst.midi_id, start_beat: inst.start_beat, trim_start: inst.trim_start, length: inst.length }).collect();
+        let sample_library_data: Vec<project::SampleLibraryData> = self
+            .sample_library
+            .iter()
+            .map(|clip| project::SampleLibraryData { id: clip.id, name: clip.name.clone(), path: project::relative_to(&dir, &clip.path), natural_length_beats: clip.natural_length_beats })
+            .collect();
 
-            let instrument = match &channel.slot {
+        // `project::ChannelData`/`ProjectFile::channels` keep their old
+        // names on purpose, unlike the in-app `Channel` → `Track` rename —
+        // this is the on-disk project format (plain field-name-keyed
+        // JSON, no `#[serde(rename)]`), and changing it here would silently
+        // break loading every project saved before this rename, including
+        // `demo_song/`. The two sides are already fully decoupled by this
+        // explicit field-by-field mapping, so there's no cost to leaving
+        // them named differently.
+        let mut track_data = Vec::with_capacity(self.tracks.len());
+        for track in &self.tracks {
+            let midi_instances =
+                track.midi_instances.iter().map(|inst| project::MidiInstanceData { midi_id: inst.midi_id, start_beat: inst.start_beat, trim_start: inst.trim_start, length: inst.length }).collect();
+            let sample_instances = track
+                .sample_instances
+                .iter()
+                .map(|inst| project::SampleInstanceData { sample_id: inst.sample_id, start_beat: inst.start_beat, trim_start: inst.trim_start, length_beats: inst.length_beats })
+                .collect();
+
+            let instrument = match &track.slot {
                 InstrumentSlot::Empty => project::InstrumentData::Empty,
                 InstrumentSlot::Clap(handle) => project::InstrumentData::Clap {
                     plugin_path: handle.plugin_path.display().to_string(),
@@ -2286,13 +2695,15 @@ impl MinimalDawApp {
                 },
             };
 
-            channel_data.push(project::ChannelData {
-                name: channel.name.clone(),
-                input_volume: channel.input_volume,
-                output_volume: channel.output_volume,
-                pan: channel.pan,
-                muted: channel.muted,
+            track_data.push(project::ChannelData {
+                name: track.name.clone(),
+                input_volume: track.input_volume,
+                output_volume: track.output_volume,
+                pan: track.pan,
+                muted: track.muted,
+                kind: track.kind.as_project_str().to_string(),
                 midi_instances,
+                sample_instances,
                 instrument,
             });
         }
@@ -2308,7 +2719,8 @@ impl MinimalDawApp {
             master_volume: self.master_volume,
             master_pan: self.master_pan,
             midi_library: midi_library_data,
-            channels: channel_data,
+            sample_library: sample_library_data,
+            channels: track_data,
         };
 
         project::write(&dir, &project_file)?;
@@ -2317,12 +2729,12 @@ impl MinimalDawApp {
     }
 
     /// Deletes every file under `<project_dir>/samples/` that no current
-    /// channel references. Returns how many were removed.
+    /// track references. Returns how many were removed.
     fn cleanup_unused_samples(&self) -> usize {
         let Some(dir) = &self.project_dir else { return 0 };
         let mut keep = std::collections::HashSet::new();
-        for channel in &self.channels {
-            if let InstrumentSlot::Clap(handle) = &channel.slot {
+        for track in &self.tracks {
+            if let InstrumentSlot::Clap(handle) = &track.slot {
                 if let Some(p) = handle.sample_path.lock().unwrap().as_ref() {
                     if let Ok(c) = p.canonicalize() {
                         keep.insert(c);
@@ -2335,7 +2747,7 @@ impl MinimalDawApp {
 
     /// Renames a sample file on disk in place (`old_path`'s directory,
     /// new file name `desired` — extension included, same as any file
-    /// manager's rename). Updates any loaded channel's `sample_path` that
+    /// manager's rename). Updates any loaded track's `sample_path` that
     /// currently points at `old_path` so an already-loaded sample doesn't
     /// end up referencing a now-stale path. Leaves everything untouched
     /// and returns `Err` if `desired` is empty, a file already exists
@@ -2356,8 +2768,8 @@ impl MinimalDawApp {
             return Err(format!("{desired} already exists."));
         }
         std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
-        for channel in &mut self.channels {
-            if let InstrumentSlot::Clap(handle) = &channel.slot {
+        for track in &mut self.tracks {
+            if let InstrumentSlot::Clap(handle) = &track.slot {
                 let mut sample_path = handle.sample_path.lock().unwrap();
                 if sample_path.as_deref() == Some(old_path) {
                     *sample_path = Some(new_path.clone());
@@ -2373,7 +2785,7 @@ impl MinimalDawApp {
     /// own key events — see `draw_instrument_windows` and friends).
     fn toggle_playback(&mut self) {
         // The real transport and a standalone clip preview must never
-        // run at once on the same channel — see `step_clip_preview`.
+        // run at once on the same track — see `step_clip_preview`.
         self.stop_clip_preview();
         if let Some(audio) = &self.audio {
             if self.playing {
@@ -2389,8 +2801,8 @@ impl MinimalDawApp {
                 // (see `ui/mixer.rs`'s own repaint-request logic, which
                 // stops asking for continuous repaints once every meter
                 // reads fully dark).
-                for channel in &mut self.channels {
-                    channel.vu_peak_hold.reset();
+                for track in &mut self.tracks {
+                    track.vu_peak_hold.reset();
                 }
                 self.master_vu_peak_hold.reset();
             } else {
@@ -2410,9 +2822,9 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Reserves the same width as a channel row's knob + name + mute columns,
+/// Reserves the same width as a track row's knob + name + mute columns,
 /// without drawing anything. Used by the ruler row so its timeline area
-/// starts at the exact same x as every channel row's timeline lane.
+/// starts at the exact same x as every track row's timeline lane.
 /// `height` must match the row's actual height (`RULER_HEIGHT` here, not
 /// `KNOB_SIZE`) — sizing these to the wrong height was exactly what made
 /// the ruler row silently taller than the mixer's matching spacer row,
@@ -2425,7 +2837,7 @@ fn row_prefix_spacer(ui: &mut egui::Ui, height: f32) {
 }
 
 /// Linearly blends `tint` into `base` by `tint_fraction` (0..1) — used to
-/// paint a selected channel row's background as a faded wash of its own
+/// paint a selected track row's background as a faded wash of its own
 /// highlight color rather than the full-strength color, which would be
 /// too loud spread across a whole row.
 pub(crate) fn blend_color(base: egui::Color32, tint: egui::Color32, tint_fraction: f32) -> egui::Color32 {
@@ -2439,7 +2851,7 @@ pub(crate) fn blend_color(base: egui::Color32, tint: egui::Color32, tint_fractio
 
 /// Allocates one row's worth of layout space (full available width, given
 /// height) and runs `add_contents` centered inside it — used identically
-/// for every row in both the channel list and the mixer (and their ruler
+/// for every row in both the track list and the mixer (and their ruler
 /// rows) so the two panels' rows can never silently drift out of
 /// alignment. Previously each panel hand-wrote its own copy of this
 /// wrapper, which is exactly the kind of duplication that let alignment
@@ -2455,488 +2867,16 @@ fn row_frame(ui: &mut egui::Ui, height: f32, add_contents: impl FnOnce(&mut egui
 }
 
 
-
-
-/// How a knob's value is displayed (in the live drag/scroll popup and the
-/// right-click manual-entry box) and parsed back from typed text — every
-/// knob in the app is one of these two:
-/// - `Percent`: the common case (volume, pan, sustain, tension, level —
-///   whatever "most often a percentage" covers). `hundred_percent_at` is
-///   whatever raw stored value counts as 100%: a volume/pan knob is
-///   already stored directly in percent-like units (0..120, 0..100) so
-///   that's `100.0`; a CLAP plugin param stored `0.0..=1.0` (Sustain,
-///   Tension, oscillator Level) uses its own `max` (`1.0`) instead. The
-///   displayed number is always `value / hundred_percent_at * 100`, and
-///   typed input is the inverse of that, clamped to `[min, max]`.
-/// - `SecondsFromMs`: Attack/Hold/Decay/Release specifically — these are
-///   stored in the plugin's own native milliseconds, displayed/typed in
-///   seconds (`value / 1000.0`, three decimal places).
-#[derive(Clone, Copy)]
-pub(crate) enum KnobFormat {
-    Percent { hundred_percent_at: f32 },
-    SecondsFromMs,
-}
-
-/// Shorthand for every host-native volume/pan-style knob (channel input,
-/// mixer output, Master volume/pan) — all already stored directly in
-/// percent-like units where 100.0 means unity/center, so this is what
-/// every one of them passes as its own `KnobFormat`.
-pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent { hundred_percent_at: 100.0 };
-
-impl KnobFormat {
-    /// The live/drag popup's text, unit suffix included.
-    fn display(self, value: f32) -> String {
-        match self {
-            KnobFormat::Percent { hundred_percent_at } => format!("{:.0}%", percent_of(value, hundred_percent_at)),
-            KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
-        }
-    }
-
-    /// The manual-entry box's initial text — same number as `display`,
-    /// no unit suffix (the user types a bare number back).
-    fn editable(self, value: f32) -> String {
-        match self {
-            KnobFormat::Percent { hundred_percent_at } => format!("{:.0}", percent_of(value, hundred_percent_at)),
-            KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
-        }
-    }
-
-    /// Parses manually-typed text (already in this format's own display
-    /// unit) back into the knob's raw stored value, clamped to
-    /// `[min, max]`. Never errors outward for a wild or out-of-range
-    /// number (e.g. typing "1044" against a 0..100 knob) — it's just
-    /// clamped silently, same as a drag past either end already is.
-    /// Unparsable text (`None`) leaves the value untouched.
-    fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
-        let typed: f32 = text.trim().parse().ok()?;
-        let raw = match self {
-            KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
-            KnobFormat::SecondsFromMs => typed * 1000.0,
-        };
-        Some(raw.clamp(min, max))
-    }
-}
-
-#[cfg(test)]
-mod knob_format_tests {
-    use super::*;
-
-    #[test]
-    fn volume_style_percent_shows_the_raw_value_directly() {
-        // hundred_percent_at = 100.0 (a host volume/pan knob, already
-        // stored in percent-like units) -- 120 (max headroom) should
-        // read "120%", not get rescaled against some other range.
-        let format = HOST_PERCENT_FORMAT;
-        assert_eq!(format.display(120.0), "120%");
-        assert_eq!(format.display(100.0), "100%");
-        assert_eq!(format.display(0.0), "0%");
-    }
-
-    #[test]
-    fn zero_to_one_style_percent_scales_up_by_a_hundred() {
-        // A CLAP param stored 0.0..=1.0 (Sustain, oscillator Level) --
-        // its own max (1.0) is what counts as 100%.
-        let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
-        assert_eq!(format.display(0.7), "70%");
-        assert_eq!(format.display(1.0), "100%");
-    }
-
-    #[test]
-    fn symmetric_tension_range_maps_to_signed_percent() {
-        let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
-        assert_eq!(format.display(-0.5), "-50%");
-        assert_eq!(format.display(-1.0), "-100%");
-    }
-
-    #[test]
-    fn seconds_from_ms_converts_and_keeps_three_decimals() {
-        assert_eq!(KnobFormat::SecondsFromMs.display(23000.0), "23.000s");
-        assert_eq!(KnobFormat::SecondsFromMs.display(5.0), "0.005s");
-        assert_eq!(KnobFormat::SecondsFromMs.editable(150.0), "0.150");
-    }
-
-    #[test]
-    fn parsing_percent_clamps_out_of_range_input_instead_of_erroring() {
-        // A volume knob capped at 120 -- typing something wild like
-        // "1044" must not panic/error, just clamp to the real max.
-        let format = HOST_PERCENT_FORMAT;
-        assert_eq!(format.parse("1044", 0.0, 120.0), Some(120.0));
-        assert_eq!(format.parse("-50", 0.0, 120.0), Some(0.0));
-        assert_eq!(format.parse("82", 0.0, 120.0), Some(82.0));
-    }
-
-    #[test]
-    fn parsing_seconds_converts_back_to_milliseconds_and_clamps() {
-        assert_eq!(KnobFormat::SecondsFromMs.parse("2.50", 0.0, 5000.0), Some(2500.0));
-        assert_eq!(KnobFormat::SecondsFromMs.parse("999", 0.0, 5000.0), Some(5000.0));
-    }
-
-    #[test]
-    fn unparsable_text_returns_none() {
-        assert_eq!(HOST_PERCENT_FORMAT.parse("not a number", 0.0, 100.0), None);
-        assert_eq!(KnobFormat::SecondsFromMs.parse("", 0.0, 5000.0), None);
-    }
-
-    #[test]
-    fn a_zero_hundred_percent_reference_does_not_divide_by_zero() {
-        let format = KnobFormat::Percent { hundred_percent_at: 0.0 };
-        assert_eq!(format.display(5.0), "0%");
-    }
-}
-
-fn percent_of(value: f32, hundred_percent_at: f32) -> f32 {
-    if hundred_percent_at == 0.0 {
-        0.0
-    } else {
-        value / hundred_percent_at * 100.0
-    }
-}
-
-/// A hand-drawn knob widget. Drag or scroll to adjust (showing a small
-/// live popup with the current value while doing so); double-click to
-/// reset to `default`; right-click to type an exact value. `size` is the
-/// knob's diameter in points — pass `KNOB_SIZE` for a normal knob,
-/// smaller for a compact secondary one.
-pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: f32, default: f32, format: KnobFormat) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    knob_at_rect(ui, rect, id, value, min, max, default, format, ui.visuals().extreme_bg_color)
-}
-
-/// How many times per second the clip-warning overlay's *primary* wave
-/// switches between visible and transparent — fast enough to read as an
-/// alarm rather than a slow pulse. The actual on-screen toggle rate ends
-/// up higher and irregular, not a clean multiple of this — see
-/// `vu_clip_flicker_on`.
-const VU_CLIP_FLICKER_HZ: f64 = 17.0;
-/// A second toggle wave, combined with the primary one in
-/// `vu_clip_flicker_on`, at a deliberately non-integer ratio to it (so
-/// the two never re-synchronize on any short, predictable cycle) — this
-/// is what turns a clean metronomic blink into an irregular flicker.
-const VU_CLIP_FLICKER_HZ_2: f64 = VU_CLIP_FLICKER_HZ * 1.37;
-
-/// A stable, per-id phase offset in `[0, 1)` for the clip-warning
-/// flicker, so different knobs don't all toggle in perfect lockstep —
-/// purely a display/dedup concern, so this doesn't need to be a real
-/// random number, just spread out and deterministic per id.
-///
-/// `id.value()` is a near-full-range `u64`; casting that directly to
-/// `f64` before extracting a fraction throws away exactly the low-order
-/// bits the fraction would depend on (an `f64` mantissa is 52 bits), so
-/// two different large ids can silently collapse to the *same* phase.
-/// Fibonacci-hashing it first (multiplying by the odd 64-bit constant
-/// nearest `2^64/φ`, a standard technique for spreading hash bits) and
-/// keeping only the low 53 bits — which convert to `f64` exactly,
-/// losslessly — avoids that collapse.
-fn vu_clip_flicker_phase(id: egui::Id) -> f64 {
-    let mixed = id.value().wrapping_mul(0x9E3779B97F4A7C15);
-    let low53 = mixed & ((1u64 << 53) - 1);
-    low53 as f64 / (1u64 << 53) as f64
-}
-
-/// Whether the clip-warning overlay should be visible at `time` seconds
-/// — not a single clean square wave, but two hard on/off waves (`hz` and
-/// `hz * 1.37`, both offset by `phase` so different knobs stay out of
-/// sync) combined with XOR. Two waves at an incommensurate frequency
-/// ratio never realign on a short, predictable cycle, so the combined
-/// result reads as an irregular, unstable flicker rather than a
-/// metronomic blink — no randomness needed, just a beat pattern between
-/// two deterministic waves. Pulled out of `vu_knob_ui` as a pure
-/// function so the toggling itself can be unit-tested without a live
-/// `egui::Ui`.
-fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
-    let primary = ((time * hz + phase).floor() as i64).rem_euclid(2) == 0;
-    let secondary = ((time * hz * 1.37 + phase * 1.71).floor() as i64).rem_euclid(2) == 0;
-    primary ^ secondary
-}
-
-/// Like `knob_ui`, but with a solid VU-meter-style disc painted behind
-/// it first when `vu_fill` is `Some` — the mixer's own volume knobs only
-/// (see `ui/mixer.rs`), reflecting how loud that channel or Master
-/// currently is. `None` draws exactly like a plain `knob_ui`.
-///
-/// `clipping` never changes `vu_fill` itself — the base color always
-/// stays the channel's own stable hue, only its lightness tracking
-/// loudness. Instead, a second circle is superimposed on top: plain
-/// white, fully transparent at rest, and while `clipping` is true it
-/// flickers irregularly (see `vu_clip_flicker_on`) — not a smooth fade,
-/// not even a regular blink — so going over 0dBFS reads as an
-/// unmistakable, unstable warning rather than just a different static
-/// color.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: f32, default: f32, format: KnobFormat, vu_fill: Option<egui::Color32>, clipping: bool) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let fill = vu_fill.unwrap_or(ui.visuals().extreme_bg_color);
-    let response = knob_at_rect(ui, rect, id, value, min, max, default, format, fill);
-    if clipping {
-        // Painted *after* the knob itself (on top of its ring/indicator,
-        // not underneath) — a full-knob white flash is meant to be the
-        // loudest thing on screen for a moment, not a subtle background
-        // tint peeking out from behind the ring.
-        let time = ui.input(|i| i.time);
-        if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
-            ui.painter().circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
-        }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0)));
-    }
-    response
-}
-
-#[cfg(test)]
-mod vu_clip_flicker_tests {
-    use super::*;
-
-    #[test]
-    fn is_deterministic_for_the_same_inputs() {
-        let hz = VU_CLIP_FLICKER_HZ;
-        for t in [0.0, 0.123, 0.5, 1.777] {
-            assert_eq!(vu_clip_flicker_on(t, 0.0, hz), vu_clip_flicker_on(t, 0.0, hz), "the same (time, phase, hz) must always agree with itself");
-        }
-    }
-
-    #[test]
-    fn toggles_more_often_than_the_primary_wave_alone() {
-        // Combining two incommensurate waves (see `vu_clip_flicker_on`'s
-        // own doc comment) should toggle at *least* as often as either
-        // wave alone, not accidentally cancel out into something calmer
-        // than the base rate -- sanity check for "flicker faster", not
-        // an exact rate assertion (that's what the irregularity is for).
-        let hz = VU_CLIP_FLICKER_HZ;
-        let window_seconds = 1.0;
-        let samples = 4000;
-        let mut transitions = 0;
-        let mut prev = vu_clip_flicker_on(0.0, 0.0, hz);
-        for i in 1..samples {
-            let t = window_seconds * i as f64 / samples as f64;
-            let cur = vu_clip_flicker_on(t, 0.0, hz);
-            if cur != prev {
-                transitions += 1;
-            }
-            prev = cur;
-        }
-        assert!(transitions as f64 > hz, "expected more than {hz} transitions/sec from the combined wave, got {transitions}");
-    }
-
-    #[test]
-    fn is_not_perfectly_periodic_at_the_primary_rate() {
-        // A single plain square wave at `hz` repeats identically every
-        // 1/hz seconds. The combined wave shouldn't, since the second
-        // wave's own (incommensurate) period keeps drifting relative to
-        // it -- that drift is exactly what makes the flicker read as
-        // irregular rather than a clean metronome.
-        let hz = VU_CLIP_FLICKER_HZ;
-        let period = 1.0 / hz;
-        let reference = vu_clip_flicker_on(0.01, 0.0, hz);
-        let differs = (1..20).any(|k| vu_clip_flicker_on(0.01 + period * k as f64, 0.0, hz) != reference);
-        assert!(differs, "expected the flicker pattern to eventually drift out of sync with the primary wave's own period");
-    }
-
-    #[test]
-    fn different_phases_disagree_across_a_full_cycle() {
-        // The whole point of a per-id phase offset: two knobs clipping
-        // at the same moment shouldn't blink in perfect lockstep for
-        // the whole cycle -- assert they disagree at *some* point
-        // across one full period, not necessarily at every instant (a
-        // phase offset doesn't guarantee opposite parity at every single
-        // sampled time, only that the two sequences aren't identical).
-        let hz = VU_CLIP_FLICKER_HZ;
-        let disagreement = (0..24).any(|i| {
-            let t = i as f64 / (hz * 2.0);
-            vu_clip_flicker_on(t, 0.0, hz) != vu_clip_flicker_on(t, 0.5, hz)
-        });
-        assert!(disagreement, "a half-cycle phase offset should disagree with zero phase somewhere across a full cycle");
-    }
-
-    #[test]
-    fn phase_is_deterministic_and_spreads_across_distinct_ids() {
-        let p1 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 1)));
-        let p2 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 1)));
-        assert_eq!(p1, p2, "the same id must always produce the same phase");
-
-        let p3 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 2)));
-        assert_ne!(p1, p3, "different ids should (almost always) land on different phases");
-        assert!((0.0..1.0).contains(&p1) && (0.0..1.0).contains(&p3));
-    }
-}
-
-/// Two knobs drawn concentrically in a single layout slot: an outer one
-/// at `outer_size` and a smaller "tension"-style one at `inner_size`
-/// centered on top of it. Both are fully independent controls (their own
-/// drag/scroll/double-click-to-type) — egui resolves the overlap by
-/// giving whichever was interacted-with last (here, the inner one, drawn
-/// second) priority wherever the two hit-boxes overlap, so a drag
-/// starting inside the inner circle only ever moves `inner_value`, and
-/// one starting in the outer ring only ever moves `outer_value`. Keep
-/// `inner_size` enough smaller than `outer_size` that there's a real ring
-/// of outer-only hit area left — too close together and the outer knob
-/// becomes hard to grab.
-#[allow(clippy::too_many_arguments)]
-fn nested_knob_ui(
-    ui: &mut egui::Ui,
-    outer_id: egui::Id,
-    outer_value: &mut f32,
-    outer_min: f32,
-    outer_max: f32,
-    outer_size: f32,
-    outer_default: f32,
-    outer_format: KnobFormat,
-    inner_id: egui::Id,
-    inner_value: &mut f32,
-    inner_min: f32,
-    inner_max: f32,
-    inner_size: f32,
-    inner_default: f32,
-    inner_format: KnobFormat,
-) -> (egui::Response, egui::Response) {
-    let fill = ui.visuals().extreme_bg_color;
-    let (outer_rect, _) = ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
-    let outer_response = knob_at_rect(ui, outer_rect, outer_id, outer_value, outer_min, outer_max, outer_default, outer_format, fill);
-    let inner_rect = egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
-    let inner_response = knob_at_rect(ui, inner_rect, inner_id, inner_value, inner_min, inner_max, inner_default, inner_format, fill);
-    (outer_response, inner_response)
-}
-
-/// The interactive/drawing guts of a knob at an already-allocated `rect`
-/// — separated from `knob_ui` so `nested_knob_ui` can place two of these
-/// at different sizes around the same center without a layout slot each.
-///
-/// Drag or scroll to adjust `value` (clamped to `[min, max]`), showing a
-/// small live popup with the current value (formatted per `format`)
-/// right below the knob while doing so — it disappears the moment the
-/// drag/scroll interaction ends. Double-click resets `value` to
-/// `default`. Right-click opens a small text box (also positioned right
-/// below the knob) to type an exact value in the same units `format`
-/// displays; Enter confirms (parsed via `format`, silently clamped to
-/// `[min, max]` rather than erroring on wild input), Escape (or losing
-/// focus without pressing Enter) leaves `value` unchanged. `fill` paints
-/// a solid disc behind the ring before anything else — every knob gets
-/// one now (previously only some did), so a plain, unfilled knob no
-/// longer exists in this app.
-#[allow(clippy::too_many_arguments)]
-fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f32, min: f32, max: f32, default: f32, format: KnobFormat, fill: egui::Color32) -> egui::Response {
-    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
-    let mut show_value_popup = false;
-
-    if response.dragged() {
-        let delta = -response.drag_delta().y;
-        *value = (*value + delta * 0.6 * (max - min) / 100.0).clamp(min, max);
-        response.mark_changed();
-        show_value_popup = true;
-    }
-
-    if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll != 0.0 {
-            *value = (*value + scroll * 0.1 * (max - min) / 100.0).clamp(min, max);
-            response.mark_changed();
-            show_value_popup = true;
-        }
-    }
-
-    // Double-click resets to the plugin/host's own default rather than
-    // opening the manual-entry box (that's now on right-click instead —
-    // see the doc comment above).
-    if response.double_clicked() {
-        *value = default.clamp(min, max);
-        response.mark_changed();
-    }
-
-    // `response.secondary_clicked()` doesn't reliably fire for a plain
-    // `Sense::click_and_drag()` interact in this egui version/setup (the
-    // same reason `ui/mixer.rs`'s routing endpoint checks this by hand
-    // rather than trusting it) — check the raw pointer event against
-    // this widget's own rect instead.
-    let right_clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p));
-
-    let editing_id = id.with("editing");
-    let buf_id = id.with("buf");
-    if right_clicked {
-        ui.memory_mut(|m| {
-            m.data.insert_temp(editing_id, true);
-            m.data.insert_temp(buf_id, format.editable(*value));
-        });
-    }
-
-    let editing: bool = ui.memory(|m| m.data.get_temp(editing_id).unwrap_or(false));
-    let just_opened = right_clicked;
-    if editing {
-        let mut buf: String = ui.memory(|m| m.data.get_temp(buf_id).unwrap_or_default());
-        let mut close_editing = false;
-        egui::Area::new(id.with("edit_area"))
-            .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let text_response = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(44.0));
-                    if just_opened {
-                        text_response.request_focus();
-                    }
-                    let confirmed = text_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if confirmed {
-                        if let Some(v) = format.parse(&buf, min, max) {
-                            *value = v;
-                            response.mark_changed();
-                        }
-                        close_editing = true;
-                    } else if cancelled || (text_response.lost_focus() && !confirmed) {
-                        close_editing = true;
-                    }
-                });
-            });
-        ui.memory_mut(|m| {
-            m.data.insert_temp(buf_id, buf);
-            if close_editing {
-                m.data.insert_temp(editing_id, false);
-            }
-        });
-    } else if show_value_popup {
-        // The live value readout while actively dragging/scrolling —
-        // gone the instant that stops (no `editing` state of its own to
-        // persist across frames, unlike the manual-entry box above).
-        egui::Area::new(id.with("value_popup"))
-            .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(format.display(*value));
-                });
-            });
-    }
-
-    let painter = ui.painter();
-    let center = rect.center();
-    let radius = rect.width() / 2.0 - 1.5;
-    let color = if response.dragged() || editing {
-        ui.visuals().widgets.active.fg_stroke.color
-    } else if response.hovered() {
-        ui.visuals().widgets.hovered.fg_stroke.color
-    } else {
-        ui.visuals().widgets.inactive.fg_stroke.color
-    };
-
-    painter.circle_filled(center, radius, fill);
-    painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
-
-    let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
-    let start_angle = std::f32::consts::PI * 0.75;
-    let sweep = std::f32::consts::PI * 1.5;
-    let angle = start_angle + t * sweep;
-    let dir = egui::vec2(angle.cos(), angle.sin());
-    painter.line_segment([center, center + dir * radius * 0.85], egui::Stroke::new(2.0_f32, color));
-
-    response
-}
-
 impl eframe::App for MinimalDawApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Finish a channel removal that was deferred last frame because
-        // its instrument editor was still open — see `remove_channel`.
+        // Finish a track removal that was deferred last frame because
+        // its instrument editor was still open — see `remove_track`.
         // By now that editor's viewport went a full frame without being
-        // requested (closing normally), so it's safe to drop the channel
+        // requested (closing normally), so it's safe to drop the track
         // itself.
-        if let Some(id) = self.pending_channel_removal.take() {
-            if let Some(idx) = self.channels.iter().position(|c| c.id == id) {
-                self.finish_remove_channel(idx);
+        if let Some(id) = self.pending_track_removal.take() {
+            if let Some(idx) = self.tracks.iter().position(|c| c.id == id) {
+                self.finish_remove_track(idx);
             }
         }
         self.ui_time = ctx.input(|i| i.time);
@@ -2956,8 +2896,8 @@ impl eframe::App for MinimalDawApp {
             ctx.request_repaint();
         }
 
-        // Whichever channel is selected receives live MIDI input.
-        self.midi.set_active_track(self.selected_channel.and_then(|i| self.channels.get(i)).map(|c| c.track.clone()));
+        // Whichever track is selected receives live MIDI input.
+        self.midi.set_active_track(self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| c.track.clone()));
 
         // Unsaved-changes indicator + window title: "minimal DAW" alone
         // with no project open, "minimal DAW - Name" once one exists,
@@ -2982,8 +2922,8 @@ impl eframe::App for MinimalDawApp {
         let main_focused_now = ctx.input(|i| i.focused);
         if main_focused_now && !self.main_window_was_focused {
             let now = self.ui_time;
-            for channel in &mut self.channels {
-                channel.hide_editor(now);
+            for track in &mut self.tracks {
+                track.hide_editor(now);
             }
             let open_ids: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| c.id).collect();
             for id in open_ids {
@@ -2994,7 +2934,7 @@ impl eframe::App for MinimalDawApp {
 
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
-        // App-level undo/redo (channel/instrument/MIDI-clip structural
+        // App-level undo/redo (track/instrument/MIDI-clip structural
         // actions) — scoped to the main window only, same guard as Space
         // for Play/Stop, so it doesn't fire while a rename field or a
         // piano-roll window (which has its own, separate Ctrl+Z) wants the
@@ -3022,12 +2962,12 @@ impl eframe::App for MinimalDawApp {
             if let Some(pos) = pointer_pos {
                 let text = match payload {
                     DragPayload::Wav(wav) => format!("🎵 {}", wav.file_name().unwrap_or_default().to_string_lossy()),
-                    DragPayload::Instrument(kind) => format!("🎛 {}", kind.label()),
                     DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => format!("🎹 {}", self.dragged_midi_name(payload)),
+                    DragPayload::SampleInstance { source_track_idx, instance_id, .. } => format!("🎵 {}", self.dragged_sample_name(*source_track_idx, *instance_id)),
                     DragPayload::Plugin(plugin) if plugin.is_instrument() => format!("🎛 {}", plugin.name()),
                     DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
                     DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
-                    DragPayload::ChannelReorder { .. } => "↕ Reorder".to_string(),
+                    DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
                 };
                 egui::Area::new(egui::Id::new("dragging_ghost"))
                     .fixed_pos(pos + egui::vec2(4.0, 4.0))
@@ -3042,13 +2982,10 @@ impl eframe::App for MinimalDawApp {
         }
 
         self.draw_top_bar(ctx);
-        let mut focus_piano_roll_viewport = self.draw_file_browser(ctx);
+        self.draw_file_browser(ctx);
         self.draw_mixer(ctx);
         self.draw_bottom_panel(ctx);
-        let (focus_viewport, central_piano_focus) = self.draw_central_panel(ctx);
-        if let Some(id) = central_piano_focus {
-            focus_piano_roll_viewport = Some(id);
-        }
+        let focus_viewport = self.draw_central_panel(ctx);
 
         if ctx.input(|i| i.pointer.any_released()) {
             self.dragging = None;
@@ -3059,10 +2996,12 @@ impl eframe::App for MinimalDawApp {
             ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
         }
 
+        // A newly (re)opened piano roll's own focus is retried across
+        // several frames inside `draw_piano_roll_windows` itself — see
+        // `piano_roll::MidiClip::focus_until`'s doc comment for why a
+        // single request (what used to happen here) isn't reliable
+        // enough on its own.
         self.draw_piano_roll_windows(ctx);
-        if let Some(id) = focus_piano_roll_viewport {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-        }
 
         self.draw_folder_picker_window(ctx);
         self.draw_effect_windows(ctx);
@@ -3073,40 +3012,40 @@ impl eframe::App for MinimalDawApp {
         // exactly when/where in the UI a value changed.
         let beats_per_bar = self.time_sig_num.max(1) as f32;
         // Built once, ahead of the loop below, so resolving each
-        // channel's route target doesn't need a second borrow of
-        // `self.channels` while the loop already holds one.
-        let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self.channels.iter().map(|c| (c.id, c.track.clone())).collect();
-        for channel in &self.channels {
-            channel.track.set_input_gain(channel.input_volume);
-            channel.track.set_output_gain(channel.output_volume);
-            channel.track.set_pan(channel.pan);
-            channel.track.set_muted(channel.muted);
-            let master_edge = channel.route_targets.iter().find(|e| e.target == RouteTarget::Master);
-            let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = channel
+        // track's route target doesn't need a second borrow of
+        // `self.tracks` while the loop already holds one.
+        let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self.tracks.iter().map(|c| (c.id, c.track.clone())).collect();
+        for track in &self.tracks {
+            track.track.set_input_gain(track.input_volume);
+            track.track.set_output_gain(track.output_volume);
+            track.track.set_pan(track.pan);
+            track.track.set_muted(track.muted);
+            let master_edge = track.route_targets.iter().find(|e| e.target == RouteTarget::Master);
+            let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = track
                 .route_targets
                 .iter()
                 .filter_map(|e| match e.target {
                     RouteTarget::Master => None,
-                    RouteTarget::Channel(id) => track_by_id.get(&id).cloned().map(|t| (t, e.gain)),
+                    RouteTarget::Track(id) => track_by_id.get(&id).cloned().map(|t| (t, e.gain)),
                 })
                 .collect();
-            channel.track.set_routes_to_master(master_edge.is_some());
-            channel.track.set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
-            channel.track.set_route_targets(route_targets);
-            channel.track.set_midi_notes(channel.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
+            track.track.set_routes_to_master(master_edge.is_some());
+            track.track.set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
+            track.track.set_route_targets(route_targets);
+            track.track.set_midi_notes(track.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
         }
 
-        // A channel removal was deferred to next frame this frame (see
-        // `remove_channel`) — force that next frame to run promptly
+        // A track removal was deferred to next frame this frame (see
+        // `remove_track`) — force that next frame to run promptly
         // rather than waiting on the next input event.
-        if self.pending_channel_removal.is_some() {
+        if self.pending_track_removal.is_some() {
             ctx.request_repaint();
         }
     }
 
     /// Called once on shutdown, before the app itself (and every loaded
     /// plugin instance along with it — see `clap_host.rs`'s `Drop for
-    /// ClapInstrument`) is actually dropped. Silences every channel the
+    /// ClapInstrument`) is actually dropped. Silences every track the
     /// same way transport Stop does, *regardless* of whether the user
     /// ever pressed Stop: a plugin (Vital, in practice) reaching teardown
     /// while still actively processing a voice is exactly the scenario
@@ -3133,7 +3072,7 @@ impl eframe::App for MinimalDawApp {
 ///
 /// If the clip has a loop point set (> 0 beats), the window is filled by
 /// tiling the `[0, loop_point)` motif with that period instead of reading
-/// the clip's notes directly — this is what lets a channel's block be
+/// the clip's notes directly — this is what lets a track's block be
 /// stretched past the clip's own note content and have it repeat, rather
 /// than just leaving the extra space silent.
 fn instance_notes(instance: &MidiClipInstance, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Vec<audio::PlacedMidiNote> {
@@ -3237,13 +3176,13 @@ mod instance_notes_tests {
     }
 }
 
-/// The first instance of `clip_id` found scanning channels top to bottom
-/// (matching their displayed order) — within a channel, the earliest one
+/// The first instance of `clip_id` found scanning tracks top to bottom
+/// (matching their displayed order) — within a track, the earliest one
 /// by `start_beat` if it's placed there more than once. `None` if the
-/// clip isn't placed on any channel at all.
-fn first_instance_of(channels: &[Channel], clip_id: u64) -> Option<&MidiClipInstance> {
-    for channel in channels {
-        let best = channel.midi_instances.iter().filter(|i| i.midi_id == clip_id).min_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+/// clip isn't placed on any track at all.
+fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiClipInstance> {
+    for track in tracks {
+        let best = track.midi_instances.iter().filter(|i| i.midi_id == clip_id).min_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
         if best.is_some() {
             return best;
         }
@@ -3251,12 +3190,12 @@ fn first_instance_of(channels: &[Channel], clip_id: u64) -> Option<&MidiClipInst
     None
 }
 
-/// Every channel (by id, display order, deduped) that currently places
+/// Every track (by id, display order, deduped) that currently places
 /// `clip_id` somewhere on its lane — feeds the piano roll's own
 /// instrument-picker dropdown (`draw_piano_roll_windows`).
-pub(crate) fn channels_placing(channels: &[Channel], clip_id: u64) -> Vec<(u64, String)> {
+pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String)> {
     let mut seen = std::collections::HashSet::new();
-    channels
+    tracks
         .iter()
         .filter(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id))
         .filter(|c| seen.insert(c.id))
@@ -3292,8 +3231,8 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-// Exercises the actual app-level plumbing (add_channel ->
-// load_clap_instrument_onto_channel -> note_on -> render), not just the
+// Exercises the actual app-level plumbing (add_track ->
+// load_clap_instrument_onto_track -> note_on -> render), not just the
 // isolated plugin host — a regression test for the CLAP instrument
 // conversion, kept permanently since (unlike the LADSPA/CLAP effect host
 // tests) it only depends on the bundled plugins already committed to the
@@ -3303,11 +3242,11 @@ mod app_instrument_flow_tests {
     use super::*;
 
     #[test]
-    fn add_channel_loads_bundled_sampler_and_produces_audio() {
+    fn add_track_loads_bundled_sampler_and_produces_audio() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
-        assert!(matches!(app.channels[idx].slot, InstrumentSlot::Clap(_)), "expected the Sampler to load into a Clap slot");
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)), "expected the Sampler to load into a Clap slot");
 
         // Feed it a one-cycle sine "sample" the same way a dropped .wav
         // would, via load_wav_as_sampler's own downcast path — but since
@@ -3321,9 +3260,9 @@ mod app_instrument_flow_tests {
             samples.push(s);
         }
         let buffer = std::sync::Arc::new(audio::AudioBuffer { samples, frames });
-        assert!(app.channels[idx].track.instrument_load_sample(buffer), "expected the bundled Sampler to accept clap.state");
+        assert!(app.tracks[idx].track.instrument_load_sample(buffer), "expected the bundled Sampler to accept clap.state");
 
-        if let InstrumentSlot::Clap(handle) = &app.channels[idx].slot {
+        if let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot {
             let attack = handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param");
             attack.value.set(0.0);
             let decay = handle.controls.iter().find(|c| c.name == "Decay").expect("Decay param");
@@ -3334,15 +3273,331 @@ mod app_instrument_flow_tests {
             panic!("expected a Clap slot");
         }
 
-        app.channels[idx].track.note_on(72, 127);
+        app.tracks[idx].track.note_on(72, 127);
         let mut out = vec![0.0f32; 256 * 2];
-        app.channels[idx].track.render_for_test(&mut out, 2, 48000, 1.0, 1.0);
+        app.tracks[idx].track.render_for_test(&mut out, 2, 48000, 1.0, 1.0);
         let energy: f32 = out.iter().map(|s| s.abs()).sum();
         eprintln!("energy through the real app plumbing: {energy}");
-        assert!(energy > 0.01, "expected audible output through add_channel's own code path, got energy {energy}");
+        assert!(energy > 0.01, "expected audible output through add_track's own code path, got energy {energy}");
 
-        let idx2 = app.add_channel(InstrumentKind::AdditiveSynth);
-        assert!(matches!(app.channels[idx2].slot, InstrumentSlot::Clap(_)), "expected the Additive Synth to load into a Clap slot too");
+        let idx2 = app.add_track(InstrumentKind::AdditiveSynth);
+        assert!(matches!(app.tracks[idx2].slot, InstrumentSlot::Clap(_)), "expected the Additive Synth to load into a Clap slot too");
+    }
+}
+
+#[cfg(test)]
+mod instrument_naming_tests {
+    use super::*;
+
+    #[test]
+    fn loading_the_same_instrument_twice_postfixes_rather_than_prefixes() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx_a = app.add_track(InstrumentKind::Sampler);
+        let idx_b = app.add_track(InstrumentKind::Sampler);
+        assert_ne!(app.tracks[idx_a].name, app.tracks[idx_b].name);
+        assert!(!app.tracks[idx_b].name.starts_with("0. "), "expected postfixed naming like MIDI clips, not the old '0. Name' prefix scheme");
+        assert!(app.tracks[idx_b].name.starts_with(&app.tracks[idx_a].name), "expected the second instance's name to extend the first's, e.g. 'Sampler 2'");
+    }
+}
+
+#[cfg(test)]
+mod track_kind_tests {
+    use super::*;
+
+    #[test]
+    fn adding_a_bus_track_sets_bus_kind_and_no_instrument() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        assert!(app.tracks[idx].kind == TrackKind::Bus);
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+    }
+
+    #[test]
+    fn loading_a_real_instrument_resets_kind_to_instrument() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        assert!(app.tracks[idx].kind == TrackKind::Bus);
+
+        app.change_instrument(idx, InstrumentKind::Sampler);
+
+        assert!(app.tracks[idx].kind == TrackKind::Instrument, "loading a real instrument onto a former bus track must clear its Bus kind");
+    }
+
+    #[test]
+    fn changing_an_instrument_track_to_bus_clears_its_instrument() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert!(app.tracks[idx].kind == TrackKind::Instrument);
+
+        app.change_instrument(idx, InstrumentKind::Bus);
+
+        assert!(app.tracks[idx].kind == TrackKind::Bus);
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+    }
+
+    #[test]
+    fn undo_after_adding_a_bus_track_restores_its_kind_through_the_snapshot_roundtrip() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        app.add_track(InstrumentKind::Sampler);
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        assert!(app.tracks[bus_idx].kind == TrackKind::Bus);
+
+        app.remove_track(bus_idx);
+        assert!(app.tracks.iter().all(|t| t.kind != TrackKind::Bus), "expected the bus track to be gone after removal");
+
+        app.undo();
+        assert!(app.tracks.iter().any(|t| t.kind == TrackKind::Bus), "expected undo to restore the removed bus track, kind included");
+    }
+
+    #[test]
+    fn adding_a_sample_track_sets_sample_kind_and_no_instrument() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        assert!(app.tracks[idx].kind == TrackKind::Sample);
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+        assert_eq!(app.tracks[idx].name, "Sample");
+    }
+
+    #[test]
+    fn loading_a_real_instrument_resets_a_sample_track_to_instrument_kind() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        assert!(app.tracks[idx].kind == TrackKind::Sample);
+
+        app.change_instrument(idx, InstrumentKind::Sampler);
+
+        assert!(app.tracks[idx].kind == TrackKind::Instrument, "loading a real instrument onto a former sample track must clear its Sample kind");
+    }
+
+    #[test]
+    fn changing_an_instrument_track_to_sample_clears_its_instrument() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert!(app.tracks[idx].kind == TrackKind::Instrument);
+
+        app.change_instrument(idx, InstrumentKind::Sample);
+
+        assert!(app.tracks[idx].kind == TrackKind::Sample);
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+    }
+
+    #[test]
+    fn bus_and_sample_tracks_get_distinct_names_from_each_other() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        let sample_idx = app.add_track(InstrumentKind::Sample);
+        assert_eq!(app.tracks[bus_idx].name, "Bus");
+        assert_eq!(app.tracks[sample_idx].name, "Sample");
+    }
+}
+
+#[cfg(test)]
+mod sample_clip_instance_tests {
+    use super::*;
+
+    /// A minimal valid PCM16 mono WAV file — just enough for
+    /// `audio::load_audio_file_resampled` (via `symphonia`) to decode
+    /// without pulling in a WAV-writing dependency just for tests.
+    fn write_test_wav(path: &std::path::Path, sample_rate: u32, frames: u32) {
+        let data_size = frames * 2; // 16-bit mono: 2 bytes/frame
+        let mut bytes = Vec::with_capacity(44 + data_size as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+        bytes.extend_from_slice(&2u16.to_le_bytes()); // block align
+        bytes.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+        bytes.extend(std::iter::repeat(0u8).take(data_size as usize));
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn temp_wav(name: &str, sample_rate: u32, frames: u32) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
+        write_test_wav(&path, sample_rate, frames);
+        path
+    }
+
+    #[test]
+    fn dropping_a_sample_on_a_sample_track_creates_a_clip_and_keeps_the_track_name() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let original_name = app.tracks[idx].name.clone();
+        let path = temp_wav("sample_track_ok", 44100, 44100); // exactly 1 second
+
+        app.create_sample_instance(idx, &path, 2.0);
+
+        assert_eq!(app.tracks[idx].kind, TrackKind::Sample, "placing a sample clip must never change the track's own kind");
+        assert_eq!(app.tracks[idx].name, original_name, "a sample track's name must stay generic, not get renamed to the dropped file's name");
+        assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+        let clip = &app.tracks[idx].sample_instances[0];
+        assert_eq!(clip.start_beat, 2.0);
+        // 1 second at the default 120 BPM is exactly 2 beats.
+        assert!((clip.length_beats - 2.0).abs() < 0.01, "expected ~2 beats for a 1-second sample at 120 BPM, got {}", clip.length_beats);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn dropping_a_sample_on_a_bus_or_instrument_track_never_creates_a_sample_clip() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        let instrument_idx = app.add_track(InstrumentKind::Sampler);
+        let path = temp_wav("non_sample_track", 44100, 4410);
+
+        app.create_sample_instance(bus_idx, &path, 0.0);
+        app.create_sample_instance(instrument_idx, &path, 0.0);
+
+        assert!(app.tracks[bus_idx].sample_instances.is_empty());
+        assert!(app.tracks[instrument_idx].sample_instances.is_empty());
+        assert_eq!(app.tracks[bus_idx].kind, TrackKind::Bus);
+        assert_eq!(app.tracks[instrument_idx].kind, TrackKind::Instrument);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn removing_a_sample_clip_leaves_others_and_the_track_untouched() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("remove_sample", 44100, 4410);
+        app.create_sample_instance(idx, &path, 0.0);
+        app.create_sample_instance(idx, &path, 4.0);
+        assert_eq!(app.tracks[idx].sample_instances.len(), 2);
+
+        let doomed_id = app.tracks[idx].sample_instances[0].id;
+        let survivor_id = app.tracks[idx].sample_instances[1].id;
+        app.remove_sample_instance(idx, doomed_id);
+
+        assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+        assert_eq!(app.tracks[idx].sample_instances[0].id, survivor_id);
+        assert_eq!(app.tracks[idx].kind, TrackKind::Sample);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn moving_a_sample_clip_within_its_own_track_repositions_it() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("move_same_track", 44100, 4410);
+        app.create_sample_instance(idx, &path, 0.0);
+        let id = app.tracks[idx].sample_instances[0].id;
+
+        app.move_sample_instance(idx, id, idx, 8.0);
+
+        assert_eq!(app.tracks[idx].sample_instances.len(), 1, "moving within the same track must not duplicate it");
+        assert_eq!(app.tracks[idx].sample_instances[0].start_beat, 8.0);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn moving_a_sample_clip_to_another_track_transfers_it() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx_a = app.add_track(InstrumentKind::Sample);
+        let idx_b = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("move_cross_track", 44100, 4410);
+        app.create_sample_instance(idx_a, &path, 0.0);
+        let id = app.tracks[idx_a].sample_instances[0].id;
+
+        app.move_sample_instance(idx_a, id, idx_b, 4.0);
+
+        assert!(app.tracks[idx_a].sample_instances.is_empty(), "the source track must no longer have it");
+        assert_eq!(app.tracks[idx_b].sample_instances.len(), 1);
+        assert_eq!(app.tracks[idx_b].sample_instances[0].id, id);
+        assert_eq!(app.tracks[idx_b].sample_instances[0].start_beat, 4.0);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn duplicating_a_sample_clip_copies_its_position_without_removing_the_original() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("duplicate_sample", 44100, 4410);
+        app.create_sample_instance(idx, &path, 2.0);
+        let original = app.tracks[idx].sample_instances[0].clone();
+
+        let mut dup = original.clone();
+        dup.start_beat = 10.0; // as if the drag had already moved the copy before drop
+        let new_id = app.next_sample_instance_id;
+        app.finish_duplicate_sample_instance(idx, new_id, dup);
+
+        assert_eq!(app.tracks[idx].sample_instances.len(), 2, "the original must stay in place alongside the new copy");
+        assert!(app.tracks[idx].sample_instances.iter().any(|i| i.id == original.id));
+        let copy = app.tracks[idx].sample_instances.iter().find(|i| i.id == new_id).expect("expected the duplicate at the predicted id");
+        assert_eq!(copy.start_beat, 10.0);
+        assert!(app.next_sample_instance_id > new_id, "the id counter must have moved past the predicted id");
+
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+#[cfg(test)]
+mod midi_clip_naming_tests {
+    use super::*;
+
+    #[test]
+    fn live_rename_dedupes_against_the_library() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let id_a = app.create_midi_clip(None);
+        let id_b = app.create_midi_clip(None);
+        let name_a = app.midi_library.iter().find(|c| c.id == id_a).unwrap().name.clone();
+
+        app.live_rename_midi_clip(id_b, &name_a);
+
+        let name_b = app.midi_library.iter().find(|c| c.id == id_b).unwrap().name.clone();
+        assert_ne!(name_b, name_a, "expected a collision with clip A's name to get auto-suffixed");
+        assert!(name_b.starts_with(&name_a), "expected the suffixed name to extend clip A's own name");
+    }
+
+    #[test]
+    fn live_rename_falls_back_to_the_previous_name_on_empty_input() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let id = app.create_midi_clip(None);
+        let original = app.midi_library.iter().find(|c| c.id == id).unwrap().name.clone();
+
+        app.live_rename_midi_clip(id, "   ");
+
+        let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(clip.name, original, "expected empty/whitespace input to fall back to the clip's last real name");
+        assert_eq!(clip.name_edit, original, "expected the toolbar buffer to resync to the restored name");
+    }
+
+    #[test]
+    fn live_rename_does_not_push_an_app_undo_entry() {
+        let ctx = egui::Context::default();
+        let mut app = MinimalDawApp::new(ctx, None, None);
+        let id = app.create_midi_clip(None);
+        let stack_len_before = app.app_undo_stack.len();
+
+        app.live_rename_midi_clip(id, "Renamed Live");
+
+        assert_eq!(app.app_undo_stack.len(), stack_len_before, "per-keystroke live renames must not flood the app-level undo stack");
     }
 }
 
@@ -3354,55 +3609,55 @@ mod midi_instance_placement_tests {
     fn removing_one_instance_leaves_the_library_clip_and_other_placements_alone() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
+        let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 0.0);
         app.create_midi_instance(idx, midi_id, 4.0);
-        assert_eq!(app.channels[idx].midi_instances.len(), 2);
+        assert_eq!(app.tracks[idx].midi_instances.len(), 2);
 
-        let doomed_id = app.channels[idx].midi_instances[0].id;
-        let survivor_id = app.channels[idx].midi_instances[1].id;
+        let doomed_id = app.tracks[idx].midi_instances[0].id;
+        let survivor_id = app.tracks[idx].midi_instances[1].id;
         app.remove_midi_instance(idx, doomed_id);
 
-        assert_eq!(app.channels[idx].midi_instances.len(), 1, "expected only the targeted placement to be removed");
-        assert_eq!(app.channels[idx].midi_instances[0].id, survivor_id);
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1, "expected only the targeted placement to be removed");
+        assert_eq!(app.tracks[idx].midi_instances[0].id, survivor_id);
         assert!(app.midi_library.iter().any(|c| c.id == midi_id), "the library clip itself must survive removing one of its placements");
     }
 
     #[test]
-    fn removing_an_instance_on_one_channel_does_not_touch_another_channels_placement() {
+    fn removing_an_instance_on_one_track_does_not_touch_another_tracks_placement() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx_a = app.add_channel(InstrumentKind::Sampler);
-        let idx_b = app.add_channel(InstrumentKind::AdditiveSynth);
+        let idx_a = app.add_track(InstrumentKind::Sampler);
+        let idx_b = app.add_track(InstrumentKind::AdditiveSynth);
         let midi_id = app.create_midi_clip(Some(idx_a));
         app.create_midi_instance(idx_a, midi_id, 0.0);
         app.create_midi_instance(idx_b, midi_id, 0.0);
 
-        let id_on_a = app.channels[idx_a].midi_instances[0].id;
+        let id_on_a = app.tracks[idx_a].midi_instances[0].id;
         app.remove_midi_instance(idx_a, id_on_a);
 
-        assert!(app.channels[idx_a].midi_instances.is_empty());
-        assert_eq!(app.channels[idx_b].midi_instances.len(), 1, "the other channel's own placement of the same clip must be untouched");
+        assert!(app.tracks[idx_a].midi_instances.is_empty());
+        assert_eq!(app.tracks[idx_b].midi_instances.len(), 1, "the other track's own placement of the same clip must be untouched");
     }
 
     #[test]
     fn duplicating_an_instance_copies_its_position_and_trim_without_removing_the_original() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
+        let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 2.0);
-        let original = app.channels[idx].midi_instances[0].clone();
+        let original = app.tracks[idx].midi_instances[0].clone();
 
         let mut dup = original.clone();
         dup.trim_start = 0.5; // as if the user had trimmed it before Ctrl+dragging a copy
         let new_id = app.next_midi_instance_id;
         app.finish_duplicate_midi_instance(idx, new_id, dup);
 
-        assert_eq!(app.channels[idx].midi_instances.len(), 2, "expected the original to stay in place alongside the new copy");
-        assert!(app.channels[idx].midi_instances.iter().any(|i| i.id == original.id), "the original instance must be untouched");
-        let copy = app.channels[idx].midi_instances.iter().find(|i| i.id == new_id).expect("expected the duplicate at the predicted id");
+        assert_eq!(app.tracks[idx].midi_instances.len(), 2, "expected the original to stay in place alongside the new copy");
+        assert!(app.tracks[idx].midi_instances.iter().any(|i| i.id == original.id), "the original instance must be untouched");
+        let copy = app.tracks[idx].midi_instances.iter().find(|i| i.id == new_id).expect("expected the duplicate at the predicted id");
         assert_eq!(copy.midi_id, original.midi_id);
         assert_eq!(copy.start_beat, original.start_beat);
         assert_eq!(copy.trim_start, 0.5);
@@ -3418,15 +3673,15 @@ mod instrument_editor_lifecycle_tests {
     fn destroy_long_hidden_editors_waits_out_the_cooldown() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
-        app.channels[idx].gui_hidden_since = Some(100.0);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        app.tracks[idx].gui_hidden_since = Some(100.0);
 
         app.destroy_long_hidden_editors(101.0); // 1s elapsed — below the 2s threshold
-        assert!(app.channels[idx].gui_hidden_since.is_some(), "shouldn't be destroyed yet");
+        assert!(app.tracks[idx].gui_hidden_since.is_some(), "shouldn't be destroyed yet");
         assert!(app.any_gui_destroyed_at.is_none());
 
         app.destroy_long_hidden_editors(103.0); // 3s elapsed — past it
-        assert!(app.channels[idx].gui_hidden_since.is_none(), "close_editor clears this");
+        assert!(app.tracks[idx].gui_hidden_since.is_none(), "close_editor clears this");
         assert_eq!(app.any_gui_destroyed_at, Some(103.0), "so the recreate-cooldown guard has something to check");
     }
 
@@ -3438,13 +3693,13 @@ mod instrument_editor_lifecycle_tests {
         // the method's own doc for why.
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx_a = app.add_channel(InstrumentKind::Sampler);
-        let idx_b = app.add_channel(InstrumentKind::AdditiveSynth);
-        app.channels[idx_a].gui_hidden_since = Some(100.0);
-        app.channels[idx_b].gui_hidden_since = Some(100.0);
+        let idx_a = app.add_track(InstrumentKind::Sampler);
+        let idx_b = app.add_track(InstrumentKind::AdditiveSynth);
+        app.tracks[idx_a].gui_hidden_since = Some(100.0);
+        app.tracks[idx_b].gui_hidden_since = Some(100.0);
 
         app.destroy_long_hidden_editors(103.0);
-        let still_pending = [app.channels[idx_a].gui_hidden_since.is_some(), app.channels[idx_b].gui_hidden_since.is_some()];
+        let still_pending = [app.tracks[idx_a].gui_hidden_since.is_some(), app.tracks[idx_b].gui_hidden_since.is_some()];
         assert_eq!(still_pending.iter().filter(|&&pending| pending).count(), 1, "expected exactly one of the two still waiting its turn, not zero or both handled at once");
     }
 
@@ -3452,8 +3707,8 @@ mod instrument_editor_lifecycle_tests {
     fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
-        assert!(app.channels[idx].gui_hidden_since.is_none());
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert!(app.tracks[idx].gui_hidden_since.is_none());
 
         app.destroy_long_hidden_editors(1000.0);
         assert!(app.any_gui_destroyed_at.is_none(), "nothing was ever hidden, so nothing should get destroyed");
@@ -3467,9 +3722,9 @@ mod instrument_editor_lifecycle_tests {
         // nothing there to destroy).
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
-        app.channels[idx].hide_editor(42.0);
-        assert!(app.channels[idx].gui_hidden_since.is_none());
+        let idx = app.add_track(InstrumentKind::Sampler);
+        app.tracks[idx].hide_editor(42.0);
+        assert!(app.tracks[idx].gui_hidden_since.is_none());
     }
 }
 
@@ -3516,11 +3771,11 @@ mod midi_default_naming_tests {
     }
 
     #[test]
-    fn default_clip_names_increment_from_the_source_channels_word() {
+    fn default_clip_names_increment_from_the_source_tracks_word() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
-        let base_word = first_alphanumeric_word(&app.channels[idx].name).unwrap();
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let base_word = first_alphanumeric_word(&app.tracks[idx].name).unwrap();
 
         let id1 = app.create_midi_clip(Some(idx));
         let id2 = app.create_midi_clip(Some(idx));
@@ -3531,7 +3786,7 @@ mod midi_default_naming_tests {
     }
 
     #[test]
-    fn new_midi_button_falls_back_to_plain_midi_naming_with_no_source_channel() {
+    fn new_midi_button_falls_back_to_plain_midi_naming_with_no_source_track() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
@@ -3542,7 +3797,7 @@ mod midi_default_naming_tests {
     fn closing_a_freshly_created_empty_clip_discards_it() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
+        let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         assert!(app.midi_library.iter().any(|c| c.id == id));
 
@@ -3554,7 +3809,7 @@ mod midi_default_naming_tests {
     fn closing_a_freshly_created_clip_with_notes_keeps_it() {
         let ctx = egui::Context::default();
         let mut app = MinimalDawApp::new(ctx, None, None);
-        let idx = app.add_channel(InstrumentKind::Sampler);
+        let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
             clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });

@@ -3,8 +3,14 @@
  * src/synth.rs (naive/non-band-limited Saw/Sine/Pyramid/Block
  * oscillators, shared non-linear ADSR), ported faithfully to C.
  *
+ * Its ADSR envelope (`Envelope`/`AdsrValues`/`env_advance`) lives in
+ * `../common/adsr.h`, shared with `minimal_daw_sampler` — see that
+ * header's own comment.
+ *
  * Rebuild after editing:
  *   gcc -shared -fPIC -O2 -lm -I/path/to/clap/include -o synth.clap synth_clap.c
+ * (`../common/adsr.h` is picked up automatically via its relative
+ * `#include`, no extra `-I` needed).
  */
 #include <clap/clap.h>
 #include <math.h>
@@ -12,108 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/adsr.h"
+
 #define MAX_VOICES 16
 #define NUM_OSC 3
-
-/* --- non-linear ADSR, identical math to instrument.rs::envelope_curve /
- * Envelope::advance (see sampler_clap.c for the fuller comment) --- */
-typedef enum { STAGE_IDLE, STAGE_ATTACK, STAGE_HOLD, STAGE_DECAY, STAGE_SUSTAIN, STAGE_RELEASE } EnvStage;
-typedef struct {
-    EnvStage stage;
-    float elapsed;
-    float level;
-    float release_start_level;
-} Envelope;
-typedef struct {
-    double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain, release_ms, release_tension;
-} AdsrValues;
-
-static float envelope_curve(float t, float tension) {
-    float tt = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-    float tens = tension < -1.0f ? -1.0f : (tension > 1.0f ? 1.0f : tension);
-    return powf(tt, powf(2.0f, tens * 3.0f));
-}
-static void env_trigger(Envelope *e) {
-    e->stage = STAGE_ATTACK;
-    e->elapsed = 0.0f;
-}
-static void env_release(Envelope *e) {
-    if (e->stage != STAGE_IDLE) {
-        e->release_start_level = e->level;
-        e->stage = STAGE_RELEASE;
-        e->elapsed = 0.0f;
-    }
-}
-static float env_advance(Envelope *e, float dt, const AdsrValues *a) {
-    switch (e->stage) {
-        case STAGE_IDLE:
-            e->level = 0.0f;
-            break;
-        case STAGE_ATTACK: {
-            float attack_s = (float)(a->attack_ms / 1000.0);
-            if (attack_s < 0.001f) attack_s = 0.001f;
-            e->elapsed += dt;
-            float t = e->elapsed / attack_s;
-            if (t > 1.0f) t = 1.0f;
-            e->level = envelope_curve(t, (float)a->attack_tension);
-            if (e->elapsed >= attack_s) {
-                e->stage = STAGE_HOLD;
-                e->elapsed = 0.0f;
-            }
-            break;
-        }
-        case STAGE_HOLD: {
-            /* A flat plateau at full level for hold_ms before decay
-             * starts -- zero by default, in which case this stage passes
-             * through in well under a sample's worth of time. */
-            float hold_s = (float)(a->hold_ms / 1000.0);
-            e->level = 1.0f;
-            e->elapsed += dt;
-            if (e->elapsed >= hold_s) {
-                e->stage = STAGE_DECAY;
-                e->elapsed = 0.0f;
-            }
-            break;
-        }
-        case STAGE_DECAY: {
-            float decay_s = (float)(a->decay_ms / 1000.0);
-            if (decay_s < 0.001f) decay_s = 0.001f;
-            float sustain = (float)a->sustain;
-            if (sustain < 0.0f) sustain = 0.0f;
-            if (sustain > 1.0f) sustain = 1.0f;
-            e->elapsed += dt;
-            float t = e->elapsed / decay_s;
-            if (t > 1.0f) t = 1.0f;
-            float shaped = envelope_curve(t, (float)a->decay_tension);
-            e->level = 1.0f - shaped * (1.0f - sustain);
-            if (e->elapsed >= decay_s) {
-                e->stage = STAGE_SUSTAIN;
-                e->elapsed = 0.0f;
-            }
-            break;
-        }
-        case STAGE_SUSTAIN: {
-            float sustain = (float)a->sustain;
-            e->level = sustain < 0.0f ? 0.0f : (sustain > 1.0f ? 1.0f : sustain);
-            break;
-        }
-        case STAGE_RELEASE: {
-            float release_s = (float)(a->release_ms / 1000.0);
-            if (release_s < 0.001f) release_s = 0.001f;
-            e->elapsed += dt;
-            float t = e->elapsed / release_s;
-            if (t > 1.0f) t = 1.0f;
-            float shaped = envelope_curve(t, (float)a->release_tension);
-            e->level = e->release_start_level * (1.0f - shaped);
-            if (e->elapsed >= release_s) {
-                e->stage = STAGE_IDLE;
-                e->level = 0.0f;
-            }
-            break;
-        }
-    }
-    return e->level;
-}
 
 /* Waveform enum values match src/synth.rs's Waveform::to_u8 exactly, so a
  * saved project's stepped-param integer means the same thing here. */
