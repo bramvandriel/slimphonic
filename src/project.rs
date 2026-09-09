@@ -112,7 +112,7 @@ pub struct MidiInstanceData {
 }
 
 /// A channel's loaded instrument — every instrument, bundled (Sampler,
-/// Additive Synth) or third-party, is a CLAP plugin, so one variant
+/// TriWave) or third-party, is a CLAP plugin, so one variant
 /// covers all of them: enough to reload the exact same plugin and put its
 /// params back where they were. `plugin_path` is stored as an absolute
 /// path rather than relative-to-project, since a plugin (unlike a sample)
@@ -254,7 +254,7 @@ mod tests {
                 sample_instances: vec![SampleInstanceData { sample_id: 1, start_beat: 8.0, trim_start: 0.0, length_beats: 2.0 }],
                 instrument: InstrumentData::Clap {
                     plugin_path: "/opt/plugins/sampler.clap".to_string(),
-                    plugin_id: "com.minimaldaw.sampler".to_string(),
+                    plugin_id: "com.slimphony.sampler".to_string(),
                     display_name: "Sampler".to_string(),
                     params: vec![("Decay Tension".to_string(), 0.2)],
                     sample_path: Some("samples/kick.wav".to_string()),
@@ -288,7 +288,7 @@ mod tests {
         match &read_back.channels[0].instrument {
             InstrumentData::Clap { sample_path, params, plugin_id, .. } => {
                 assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));
-                assert_eq!(plugin_id, "com.minimaldaw.sampler");
+                assert_eq!(plugin_id, "com.slimphony.sampler");
                 assert!((params[0].1 - 0.2).abs() < 0.001);
             }
             _ => panic!("expected Clap instrument data"),

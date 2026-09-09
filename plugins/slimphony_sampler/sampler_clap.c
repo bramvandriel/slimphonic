@@ -1,4 +1,4 @@
-/* minimal DAW's built-in Sampler, reborn as a real CLAP instrument plugin —
+/* Slimphony's built-in Sampler, reborn as a real CLAP instrument plugin —
  * this is the same DSP that used to live hardcoded in src/sampler.rs
  * (16-voice polyphonic, pitch-shifted one-shot playback via linear
  * interpolation, root note C5/72, non-linear ADSR via a power-curve
@@ -15,7 +15,7 @@
  * there instead).
  *
  * Its ADSR envelope (`Envelope`/`AdsrValues`/`env_advance`) lives in
- * `../common/adsr.h`, shared with `minimal_daw_synth` — see that header's
+ * `../common/adsr.h`, shared with `slimphony_triwave` — see that header's
  * own comment.
  *
  * Rebuild after editing:
@@ -58,7 +58,7 @@ typedef struct {
     /* Fraction (0..1) of the loaded sample's own length that the *next*
      * note-on should start playback from — set by the host right before
      * a note-on event for a sample clip that's trimmed and/or being
-     * caught up on mid-playback (see minimal_daw's `audio.rs`, which
+     * caught up on mid-playback (see Slimphony's `audio.rs`, which
      * sets this via `ClapInstrument::set_param_by_name("Start Offset",
      * ...)`), left at 0 for an ordinary note-on. Read once, at the
      * moment of note-on, into that voice's own phase — later changes
@@ -77,7 +77,7 @@ enum {
     PARAM_RELEASE_TENSION,
     /* Appended at the end deliberately — every param's `id` is just its
      * index (see `params_get_info`), so inserting anywhere earlier would
-     * renumber every param after it. minimal_daw itself round-trips
+     * renumber every param after it. Slimphony itself round-trips
      * saved projects by param *name*, not id, so this host in particular
      * wouldn't break either way — but keeping ids stable is still the
      * generally-expected CLAP convention (a real host might automate by
@@ -436,14 +436,14 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
 
 static const clap_plugin_descriptor_t descriptor = {
     .clap_version = CLAP_VERSION_INIT,
-    .id = "com.minimaldaw.sampler",
+    .id = "com.slimphony.sampler",
     .name = "Sampler",
-    .vendor = "minimal DAW",
+    .vendor = "Slimphony",
     .url = "",
     .manual_url = "",
     .support_url = "",
     .version = "1.0.0",
-    .description = "minimal DAW's built-in one-shot sampler",
+    .description = "Slimphony's built-in one-shot sampler",
     .features = (const char *[]){CLAP_PLUGIN_FEATURE_INSTRUMENT, NULL},
 };
 

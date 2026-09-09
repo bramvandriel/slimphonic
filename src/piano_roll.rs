@@ -27,7 +27,7 @@ pub struct MidiNote {
 /// being edited's own local-beat coordinate space, so they can be drawn
 /// as "ghost notes" in perfect alignment with what's actually playing at
 /// the same moment on another track. See
-/// `MinimalDawApp::compute_ghost_clips`.
+/// `SlimphonyApp::compute_ghost_clips`.
 #[derive(Clone)]
 pub struct GhostClip {
     pub notes: Vec<MidiNote>,
@@ -82,11 +82,11 @@ pub struct MidiClip {
     /// Dragged right, it marks off a `[0, loop_point)` motif that a
     /// stretched instance repeats to fill however long it's been resized
     /// to on the track's lane — see
-    /// `MinimalDawApp::instance_notes`/`MidiClipInstance::effective_length`.
+    /// `SlimphonyApp::instance_notes`/`MidiClipInstance::effective_length`.
     pub loop_point: f32,
-    /// Set only by `MinimalDawApp::create_midi_clip` — if this clip is
+    /// Set only by `SlimphonyApp::create_midi_clip` — if this clip is
     /// still empty the first time its piano roll closes, it's discarded
-    /// outright (see `MinimalDawApp::close_piano_roll`) rather than left
+    /// outright (see `SlimphonyApp::close_piano_roll`) rather than left
     /// behind as a stray, never-used clip from what may just have been an
     /// accidental click. `false` for every other clip (loaded from a
     /// project file, cloned, etc.) — an *existing* empty clip a user
@@ -96,7 +96,7 @@ pub struct MidiClip {
     /// editor plays through (note-entry "ring", Space/Ctrl+Space preview)
     /// — set via the piano roll's own instrument dropdown. `None` means
     /// "auto": whichever track places this clip first, scanning top to
-    /// bottom (see `MinimalDawApp::resolved_preview_track_id`). Purely
+    /// bottom (see `SlimphonyApp::resolved_preview_track_id`). Purely
     /// an editing convenience, not persisted with the project.
     pub preview_track_id: Option<u64>,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
@@ -105,7 +105,7 @@ pub struct MidiClip {
     /// (`draw_panel`) — deliberately a separate copy of `name` rather than
     /// editing `name` in place, so that clearing the field to empty/
     /// whitespace can still fall back to the last real name (`name` itself
-    /// stays untouched until `MinimalDawApp::rename_midi_clip` commits a
+    /// stays untouched until `SlimphonyApp::rename_midi_clip` commits a
     /// new value into it, which also resyncs this field). Reset to
     /// `name`'s current value whenever the piano roll (re)opens, so a
     /// rename made elsewhere (the MIDI tab) while it was closed is picked
@@ -113,9 +113,9 @@ pub struct MidiClip {
     pub name_edit: String,
     /// Requests focus (and select-all) on the first frame the toolbar name
     /// field exists for a freshly created or imported clip — see
-    /// `MinimalDawApp::create_midi_clip`/`import_midi_file`.
+    /// `SlimphonyApp::create_midi_clip`/`import_midi_file`.
     pub name_needs_focus: bool,
-    /// While `Some(deadline)`, `MinimalDawApp::draw_piano_roll_windows`
+    /// While `Some(deadline)`, `SlimphonyApp::draw_piano_roll_windows`
     /// keeps re-sending `ViewportCommand::Focus` to this clip's OS window
     /// every frame until `deadline` passes, instead of just once on the
     /// frame it (re)opens. A single request can silently lose the race
@@ -533,14 +533,14 @@ enum DragState {
 ///
 /// `preview_note_on`/`preview_note_off` let a note-entry/edit action
 /// "ring" through whatever instrument the caller has resolved for this
-/// clip (see `MinimalDawApp::resolved_preview_track_id`) — this module
+/// clip (see `SlimphonyApp::resolved_preview_track_id`) — this module
 /// stays decoupled from `Track`/`TrackHandle` by only ever calling
 /// these, never reaching for audio state itself.
 ///
 /// Returns `Some(name)` on any frame the toolbar's name field wants that
 /// text committed as the clip's real name — the caller (which alone has
 /// the whole MIDI library to dedupe against) should run it through
-/// `MinimalDawApp::rename_midi_clip`.
+/// `SlimphonyApp::rename_midi_clip`.
 pub fn draw_panel(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,

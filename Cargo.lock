@@ -2048,22 +2048,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
-name = "minimal_daw"
-version = "0.1.0"
-dependencies = [
- "cpal",
- "eframe",
- "egui",
- "libloading",
- "midir",
- "palette",
- "serde",
- "serde_json",
- "symphonia",
- "x11rb",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3146,6 +3130,22 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slimphony"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "eframe",
+ "egui",
+ "libloading",
+ "midir",
+ "palette",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "x11rb",
+]
 
 [[package]]
 name = "slotmap"

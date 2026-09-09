@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::{grid_option_label, theme, DragPayload, MinimalDawApp, BUFFER_SIZE_OPTIONS, GRID_OPTIONS, TIME_SIG_PRESETS};
+use crate::{grid_option_label, theme, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, GRID_OPTIONS, TIME_SIG_PRESETS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
@@ -30,7 +30,7 @@ enum PickerAction {
     Cancel,
 }
 
-impl MinimalDawApp {
+impl SlimphonyApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
         let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 10.0, bottom: 8.0 });
         egui::TopBottomPanel::top("top_bar").frame(top_bar_frame).show(ctx, |ui| {

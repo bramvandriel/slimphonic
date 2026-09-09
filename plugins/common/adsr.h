@@ -1,5 +1,5 @@
 /* Shared non-linear ADSR envelope — the exact DSP every bundled CLAP
- * instrument plugin uses (Sampler, Additive Synth), previously copy-pasted
+ * instrument plugin uses (Sampler, TriWave), previously copy-pasted
  * identically into each plugin's own .c file. Pulled out into one header
  * so the two copies can't quietly drift apart, matching
  * `instrument.rs::envelope_curve`/`Envelope::advance` on the Rust side of
@@ -20,8 +20,8 @@
  *   float level = env_advance(&env, dt_seconds, &adsr);  // once per sample/block
  *   env_release(&env);              // note-off
  */
-#ifndef MINIMAL_DAW_COMMON_ADSR_H
-#define MINIMAL_DAW_COMMON_ADSR_H
+#ifndef SLIMPHONY_COMMON_ADSR_H
+#define SLIMPHONY_COMMON_ADSR_H
 
 #include <math.h>
 
@@ -137,4 +137,4 @@ static float env_advance(Envelope *e, float dt, const AdsrValues *a) {
     return e->level;
 }
 
-#endif /* MINIMAL_DAW_COMMON_ADSR_H */
+#endif /* SLIMPHONY_COMMON_ADSR_H */

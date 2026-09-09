@@ -12,9 +12,9 @@
 //! `params`, the same role LADSPA plays in this DAW's effect chain) and
 //! `ClapInstrument` (no audio input, one note-input port, `params`, and
 //! optionally `clap.state` for loading a sample — this is how the built-in
-//! Sampler and Additive Synth are implemented today, as real bundled CLAP
+//! Sampler and TriWave are implemented today, as real bundled CLAP
 //! plugins rather than special-cased Rust modules; see
-//! `plugins/minimal_daw_sampler`/`plugins/minimal_daw_synth`).
+//! `plugins/slimphony_sampler`/`plugins/slimphony_triwave`).
 //! `ClapInstrument` implements the same `instrument::Instrument` trait any
 //! instrument slot expects, so the rest of the DAW never needs to know a
 //! channel's instrument is plugin-hosted.
@@ -492,12 +492,12 @@ fn default_search_paths() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr/lib/clap"),
         PathBuf::from("/usr/local/lib/clap"),
-        // The bundled Sampler/Additive Synth live here, not in a system
+        // The bundled Sampler/TriWave live here, not in a system
         // CLAP dir — scanning it too means they (and any other plugin
         // dropped alongside them) show up in the generic Plugins browser,
         // not just via their special-cased "Basic" entries.
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/minimal_daw_sampler")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/minimal_daw_synth")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -516,7 +516,7 @@ pub struct ClapPluginInfo {
     /// Whether the descriptor's `features` list includes
     /// `CLAP_PLUGIN_FEATURE_INSTRUMENT` ("instrument") — an instrument
     /// plugin is droppable onto a channel row like the bundled Sampler/
-    /// Additive Synth, never onto an effect chain (it has no audio
+    /// TriWave, never onto an effect chain (it has no audio
     /// input); anything else is treated as an effect, droppable only onto
     /// a channel's or Master's effect chain.
     pub is_instrument: bool,
@@ -627,8 +627,8 @@ struct ClapHostStrings {
 impl ClapHostStrings {
     fn new() -> Self {
         Self {
-            name: CString::new("minimal DAW").unwrap(),
-            vendor: CString::new("minimal DAW").unwrap(),
+            name: CString::new("Slimphony").unwrap(),
+            vendor: CString::new("Slimphony").unwrap(),
             url: CString::new("").unwrap(),
             version: CString::new("0.1.0").unwrap(),
         }
@@ -1395,7 +1395,7 @@ impl ClapInstrument {
     /// before this) actually reaches the plugin's `process()` right now,
     /// instead of staying queued for the real audio thread's next block
     /// — which might not come in time if the app is about to exit (see
-    /// `MinimalDawApp::on_exit`).
+    /// `SlimphonyApp::on_exit`).
     pub fn flush_pending_events(&mut self) {
         self.host_state.pretend_audio_thread = true;
         let mut scratch = [0.0f32; 64];
@@ -1411,7 +1411,7 @@ impl ClapInstrument {
     /// this must only ever be called from the GUI/main thread (it is:
     /// from the WAV-drop handler and project-open code), never from the
     /// audio callback. Returns `false` if the plugin has no `clap.state`
-    /// extension (the Additive Synth doesn't) or declined to load it.
+    /// extension (the TriWave doesn't) or declined to load it.
     pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
         let Some(state_ext) = self.state_ext else { return false };
         let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);

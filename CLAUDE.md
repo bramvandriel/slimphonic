@@ -1,4 +1,4 @@
-# Project: minimal Linux DAW (Rust)
+# Project: Slimphony (Rust)
 
 A lightweight, low-dependency digital audio workstation for Linux, built with
 Rust and a native egui GUI. Prioritize minimal system dependencies (no GTK/Qt

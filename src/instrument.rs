@@ -16,7 +16,7 @@ pub struct TransportInfo {
 /// Anything that can be plugged into a channel's instrument slot and
 /// driven by MIDI note events. Implemented today by
 /// `clap_host::ClapInstrument` — every instrument, bundled (Sampler,
-/// Additive Synth) or third-party, is a real CLAP plugin; there is no
+/// TriWave) or third-party, is a real CLAP plugin; there is no
 /// special-cased Rust DSP module left in this app.
 pub trait Instrument: Send {
     fn note_on(&mut self, note: u8, velocity: u8);

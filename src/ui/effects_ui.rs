@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, MinimalDawApp, RouteTarget};
+use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget};
 use super::tracks::track_color;
 use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, KnobSize, ADSR_PARAM_NAMES};
 
@@ -56,7 +56,7 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
 }
 
 /// The generic instrument-editor panel: works identically for the
-/// bundled Sampler/Additive Synth and any other CLAP instrument plugin —
+/// bundled Sampler/TriWave and any other CLAP instrument plugin —
 /// there's no more special-cased per-instrument GUI code anywhere in this
 /// app. A press-and-hold Test Note button (works for any instrument via
 /// plain note-on/off), the loaded sample's file name if the plugin has
@@ -82,7 +82,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
 
     let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES.iter().map(|want| handle.controls.iter().position(|c| c.name == *want)).collect();
     // Same opt-in-by-name-match idea as the ADSR cluster: the bundled
-    // Additive Synth's "Osc N Waveform"/"Osc N Level" pairs (N = 1, 2, 3)
+    // TriWave's "Osc N Waveform"/"Osc N Level" pairs (N = 1, 2, 3)
     // get the waveform-icon-picker-plus-level-knob layout; any other
     // plugin's params just fall through to plain sliders below.
     let osc_indices: Vec<(usize, usize)> = (1..=3u32)
@@ -123,7 +123,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     });
 }
 
-/// The four waveform shapes the bundled Additive Synth's oscillators
+/// The four waveform shapes the bundled TriWave's oscillators
 /// support, matching `Waveform::to_u8`'s numbering exactly (0 = Saw,
 /// 1 = Sine, 2 = Pyramid, 3 = Block).
 const WAVEFORM_ICONS: [(&str, u8); 4] = [("Saw", 0), ("Sine", 1), ("Pyramid", 2), ("Block", 3)];
@@ -183,7 +183,7 @@ fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bool) -> egui
 
 /// One oscillator's controls: its waveform-icon picker plus a Level knob
 /// underneath, the same pairing (and the same icon shapes) the old
-/// hand-rolled Additive Synth panel used before it became a generic CLAP
+/// hand-rolled TriWave panel used before it became a generic CLAP
 /// plugin.
 fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_control: &effects::EffectControl, level_control: &effects::EffectControl) {
     ui.vertical(|ui| {
@@ -415,7 +415,7 @@ fn vertical_gradient_rect(painter: &egui::Painter, rect: egui::Rect, top: egui::
     painter.add(egui::Shape::mesh(mesh));
 }
 
-impl MinimalDawApp {
+impl SlimphonyApp {
     /// The Filters & Effects pane: the selected track's (or Master's)
     /// effect chain, plus a read-only summary of who currently feeds it
     /// and where it currently goes. Actual routing *management* — pulling
@@ -644,7 +644,7 @@ impl MinimalDawApp {
             // fully tearing it down and recreating it on every hide/show
             // cycle: *not* calling `show_viewport_immediate` for a given
             // id is what closes a viewport for good (see
-            // `MinimalDawApp::remove_track`'s own doc comment on
+            // `SlimphonyApp::remove_track`'s own doc comment on
             // that — it hit basically this same class of bug, just via
             // track removal instead of a hide/show cycle), so
             // doing that on every `hide_editor` would still destroy the
@@ -701,7 +701,7 @@ impl MinimalDawApp {
                 // it once it can, same as it always has.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
             } else {
-                // Wide enough for the Additive Synth's three oscillator
+                // Wide enough for the TriWave's three oscillator
                 // columns (waveform-icon row + level knob each) to sit
                 // side by side without the third one's icons clipping;
                 // tall enough for the generic panel's usual content plus

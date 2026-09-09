@@ -86,7 +86,7 @@ fn default_search_paths() -> Vec<PathBuf> {
         // The bundled reverb lives here, not in a system LADSPA dir —
         // scanning it too means it shows up in the Plugins browser like
         // any other discovered effect, instead of being unreachable.
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/minimal_daw_reverb")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_reverb")),
     ]
 }
 

@@ -8,7 +8,7 @@ use eframe::egui;
 use crate::ui::{LeftTab, KnobSize};
 use crate::{
     audio, blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
-    truncate_label, AnyPluginInfo, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, MinimalDawApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
+    truncate_label, AnyPluginInfo, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
     NAME_COL_WIDTH,
     NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_HEIGHT, RULER_HEIGHT,
 };
@@ -405,7 +405,7 @@ fn draw_lane(
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 
-impl MinimalDawApp {
+impl SlimphonyApp {
     /// For every MIDI clip currently open in its own piano-roll window,
     /// works out which *other* clips play in parallel with it — per the
     /// user's own rule: find this clip's first instance scanning tracks
@@ -571,7 +571,7 @@ impl MinimalDawApp {
                 // Its own OS window — the main window's own Space-bar
                 // check never sees a key press that landed here. Plain
                 // Space previews just this clip alone (see
-                // `MinimalDawApp::toggle_clip_preview`); Ctrl+Space seeks
+                // `SlimphonyApp::toggle_clip_preview`); Ctrl+Space seeks
                 // the real song transport to this clip's own placement
                 // instead (`ctrl_space_seek_to_clip`) — neither one is
                 // the main transport's own Play/Stop toggle anymore, so a
@@ -699,12 +699,12 @@ impl MinimalDawApp {
             // A placed sample clip was clicked (not shift-clicked — that's
             // `start_rename_clip` — and not a resize-edge drag): open that
             // track's Sampler editor with this specific clip's sample
-            // forced current — see `MinimalDawApp::set_sample_editor_
+            // forced current — see `SlimphonyApp::set_sample_editor_
             // target`. `(track_idx, sample_id)`.
             let mut open_sampler_for: Option<(usize, u64)> = None;
             // Shift-click a placed clip instance (MIDI or sample): start
             // renaming its *library* entry, same gesture as shift-
-            // clicking a track's own name — see `MinimalDawApp::
+            // clicking a track's own name — see `SlimphonyApp::
             // renaming_clip`. `(ClipRef, current name)` so the rename
             // buffer can be seeded without a second lookup after the
             // loop, once `self.midi_library`/`self.sample_library`
@@ -1540,7 +1540,7 @@ impl MinimalDawApp {
                         self.create_midi_instance(idx, midi_id, snapped);
                     }
                     // An instrument plugin drops onto a track row just
-                    // like the bundled Sampler/Additive Synth. An effect
+                    // like the bundled Sampler/TriWave. An effect
                     // (LADSPA, or a non-instrument CLAP plugin) has no
                     // audio input so it can't become a track's
                     // instrument — dropped here instead of on the bottom
@@ -1602,7 +1602,7 @@ impl MinimalDawApp {
                     Some(DragPayload::SampleInstance { .. }) => {}
                     Some(DragPayload::MidiFromLibrary(_)) => {}
                     // An instrument plugin creates a brand-new track,
-                    // same as dragging Sampler/Additive Synth here; an
+                    // same as dragging Sampler/TriWave here; an
                     // effect plugin still has nowhere to go on this slot.
                     Some(DragPayload::Plugin(plugin)) => {
                         if let AnyPluginInfo::Clap(info) = &plugin {

@@ -238,10 +238,10 @@ static void noop(void *instance) { (void)instance; }
 
 static const LADSPA_Descriptor descriptor = {
     .UniqueID = 999002,
-    .Label = "minimal_daw_reverb",
+    .Label = "slimphony_reverb",
     .Properties = 0,
-    .Name = "minimal DAW Test Reverb",
-    .Maker = "minimal DAW",
+    .Name = "Slimphony Test Reverb",
+    .Maker = "Slimphony",
     .Copyright = "None",
     .PortCount = PORT_COUNT,
     .PortDescriptors = port_descriptors,

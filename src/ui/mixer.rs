@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::{metering, name_color, row_frame, theme, DragPayload, MasterChartMode, MinimalDawApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
+use crate::{metering, name_color, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
 
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
@@ -130,7 +130,7 @@ fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already
 /// down under gravity, it bulges sideways — positive pulls the belly to
 /// the right, matching the "gravity pulls it to the right" brief
 /// literally rather than simulating real gravity. `pluck_offset` (an
-/// extra, animated sideways displacement driven by `MinimalDawApp`'s
+/// extra, animated sideways displacement driven by `SlimphonyApp`'s
 /// spring state) adds on top of that static sag so grabbing the rope
 /// visibly deforms it.
 fn rope_bezier(from: egui::Pos2, to: egui::Pos2, pluck_offset: f32) -> [egui::Pos2; 4] {
@@ -253,7 +253,7 @@ fn draw_rope(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: e
     egui::pos2((from.x + to.x) * 0.5 + static_sag + pluck_offset, (from.y + to.y) * 0.5)
 }
 
-impl MinimalDawApp {
+impl SlimphonyApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
         // Whether any VU meter still has something to show/animate this
         // frame — checked as each one's drawn below, and used at the end

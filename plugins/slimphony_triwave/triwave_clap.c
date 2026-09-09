@@ -1,14 +1,16 @@
-/* minimal DAW's built-in 3-oscillator additive synth, reborn as a real
- * CLAP instrument plugin — the same DSP that used to live hardcoded in
- * src/synth.rs (naive/non-band-limited Saw/Sine/Pyramid/Block
- * oscillators, shared non-linear ADSR), ported faithfully to C.
+/* TriWave — Slimphony's built-in 3-oscillator synth, reborn as a real
+ * CLAP instrument plugin. Originally the same DSP that used to live
+ * hardcoded in src/synth.rs (naive/non-band-limited Saw/Sine/Pyramid/
+ * Block oscillators, shared non-linear ADSR), ported faithfully to C —
+ * see plans/A.AdditiveSynthUpgradePlan.md for the ongoing overhaul this
+ * file is partway through.
  *
  * Its ADSR envelope (`Envelope`/`AdsrValues`/`env_advance`) lives in
- * `../common/adsr.h`, shared with `minimal_daw_sampler` — see that
+ * `../common/adsr.h`, shared with `slimphony_sampler` — see that
  * header's own comment.
  *
  * Rebuild after editing:
- *   gcc -shared -fPIC -O2 -lm -I/path/to/clap/include -o synth.clap synth_clap.c
+ *   gcc -shared -fPIC -O2 -lm -I/path/to/clap/include -o triwave.clap triwave_clap.c
  * (`../common/adsr.h` is picked up automatically via its relative
  * `#include`, no extra `-I` needed).
  */
@@ -27,30 +29,113 @@
  * saved project's stepped-param integer means the same thing here. */
 typedef enum { WAVE_SAW = 0, WAVE_SINE = 1, WAVE_PYRAMID = 2, WAVE_BLOCK = 3 } Waveform;
 
-static float waveform_sample(int waveform, double phase) {
+/* PolyBLEP: the standard band-limited correction for a naive waveform's
+ * unit-height *step* discontinuity (Saw's wrap, Block's two edges) —
+ * `t` is phase distance from the discontinuity (wrapped to [0,1)), `dt`
+ * the oscillator's own phase increment per sample (`freq/sample_rate`),
+ * sizing the correction window to exactly the region a naive edge would
+ * otherwise fold aliased energy back into the audible range from. See
+ * Valimaki & Huovilainen, "Antialiasing Oscillators in Subtractive
+ * Synthesis" (2007) — this is their reference formula, reproduced in
+ * essentially every PolyBLEP oscillator implementation. */
+static double poly_blep(double t, double dt) {
+    if (t < dt) {
+        t /= dt;
+        return t + t - t * t - 1.0;
+    } else if (t > 1.0 - dt) {
+        t = (t - 1.0) / dt;
+        return t * t + t + t + 1.0;
+    }
+    return 0.0;
+}
+
+/* PolyBLAMP: the same idea as `poly_blep`, but correcting a *corner* (a
+ * discontinuous first derivative, unit-slope-jump) rather than a step —
+ * used for Pyramid's two corners. Same reference; this is the integral
+ * of `poly_blep`. */
+static double poly_blamp(double t, double dt) {
+    if (t < dt) {
+        t = t / dt - 1.0;
+        return -1.0 / 3.0 * t * t * t;
+    } else if (t > 1.0 - dt) {
+        t = (t - 1.0) / dt + 1.0;
+        return 1.0 / 3.0 * t * t * t;
+    }
+    return 0.0;
+}
+
+/* `dt` is the oscillator's own phase increment per sample
+ * (`freq/sample_rate`) — needed by the PolyBLEP/PolyBLAMP correction
+ * terms below. Saw and Pyramid are also phase-shifted internally (via
+ * `fmod(p + <offset>, 1.0)`) so their own *zero-crossing*, not a
+ * discontinuity/corner, lands at phase 0 — a freshly triggered voice's
+ * very first sample is silence rather than a jump straight to the
+ * waveform's extreme, avoiding an audible click on a fast/zero attack.
+ * Block has no such "neutral" point (it's binary, ±1 throughout) so it
+ * isn't shifted, only band-limited. Sine needs neither: a single
+ * harmonic can't alias, and it's already 0 at phase 0. */
+static float waveform_sample(int waveform, double phase, double dt) {
     double p = fmod(phase, 1.0);
     if (p < 0.0) p += 1.0;
     switch (waveform) {
         case WAVE_SINE:
             return (float)sin(p * 2.0 * M_PI);
         case WAVE_PYRAMID: {
-            double t = p < 0.5 ? p * 2.0 : 2.0 - p * 2.0;
-            return (float)(t * 2.0 - 1.0);
+            /* Shifted a quarter-cycle so the *rising* zero-crossing
+             * (there are two per cycle; this picks the one matching the
+             * shifted Saw's own rising crossing, for a consistent
+             * "starts silent, rises" convention across both) lands at
+             * phase 0. Corners of the naive triangle (slope ±4 per unit
+             * phase) sit at q=0 (a valley: correct upward, smoothing a
+             * "V") and q=0.5 (a peak: correct downward, smoothing a
+             * "^") in this shifted coordinate. */
+            double q = fmod(p + 0.25, 1.0);
+            double v = q < 0.5 ? (4.0 * q - 1.0) : (3.0 - 4.0 * q);
+            v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp(fmod(q + 0.5, 1.0), dt));
+            return (float)v;
         }
-        case WAVE_BLOCK:
-            return p < 0.5 ? 1.0f : -1.0f;
+        case WAVE_BLOCK: {
+            double v = p < 0.5 ? 1.0 : -1.0;
+            v += poly_blep(p, dt);
+            v -= poly_blep(fmod(p + 0.5, 1.0), dt);
+            return (float)v;
+        }
         case WAVE_SAW:
-        default:
-            return (float)(2.0 * p - 1.0);
+        default: {
+            /* Shifted half a cycle so the rising zero-crossing (not the
+             * downward wrap discontinuity) lands at phase 0; the
+             * discontinuity itself just moves to q=0's wrap instead. */
+            double q = fmod(p + 0.5, 1.0);
+            double v = 2.0 * q - 1.0;
+            v -= poly_blep(q, dt);
+            return (float)v;
+        }
     }
+}
+
+/* Equal-power pan law — `pan` is -1 (hard left) .. +1 (hard right), 0
+ * center. `gain_l`/`gain_r` both come out at 1/sqrt(2) (~0.707) at
+ * center rather than 1.0/1.0, so a centered oscillator's perceived
+ * loudness matches a hard-panned one instead of the summed L+R energy
+ * jumping as something pans through center — the standard constant-
+ * power convention. Called with each oscillator's own `osc_pan[o]`. */
+static void pan_gains(double pan, double *gain_l, double *gain_r) {
+    double angle = (pan * 0.5 + 0.5) * (M_PI / 2.0);
+    *gain_l = cos(angle);
+    *gain_r = sin(angle);
 }
 
 static double note_to_freq(int note) { return 440.0 * pow(2.0, (note - 69) / 12.0); }
 
+/* Matches Unison Voices' own max (see `params_get_info`) — kept in sync
+ * deliberately, not given extra headroom, so a stale/out-of-range param
+ * value from anywhere can never index past what's actually allocated. */
+#define MAX_UNISON 5
+
 typedef struct {
     uint8_t note;
     float velocity;
-    double phases[NUM_OSC];
+    double phases[NUM_OSC][MAX_UNISON];
     Envelope env;
 } Voice;
 
@@ -62,6 +147,12 @@ typedef struct {
 
     double osc_waveform[NUM_OSC]; /* stored as a plain double per clap_param convention (stepped) */
     double osc_level[NUM_OSC];
+    double osc_coarse[NUM_OSC]; /* semitones, stepped */
+    double osc_fine[NUM_OSC];   /* cents */
+    double osc_pan[NUM_OSC];    /* -1..+1, see `pan_gains` */
+    double osc_unison_voices[NUM_OSC]; /* 1..MAX_UNISON, stepped */
+    double osc_unison_detune[NUM_OSC]; /* cents, spread across voices */
+    double osc_unison_width[NUM_OSC];  /* 0..100, stereo spread across voices */
     double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
 } SynthPlugin;
 
@@ -80,6 +171,30 @@ enum {
     PARAM_SUSTAIN,
     PARAM_RELEASE,
     PARAM_RELEASE_TENSION,
+    /* Appended at the end, one contiguous block of 3 per oscillator —
+     * see `osc_tune_pan_param_info`'s own comment for the index math
+     * that relies on this exact layout (coarse, fine, pan, coarse, fine,
+     * pan, ...). */
+    PARAM_OSC1_COARSE,
+    PARAM_OSC1_FINE,
+    PARAM_OSC1_PAN,
+    PARAM_OSC2_COARSE,
+    PARAM_OSC2_FINE,
+    PARAM_OSC2_PAN,
+    PARAM_OSC3_COARSE,
+    PARAM_OSC3_FINE,
+    PARAM_OSC3_PAN,
+    /* Same idea, a second contiguous 3-per-oscillator block — see
+     * `osc_unison_param_info`. */
+    PARAM_OSC1_UNISON_VOICES,
+    PARAM_OSC1_UNISON_DETUNE,
+    PARAM_OSC1_UNISON_WIDTH,
+    PARAM_OSC2_UNISON_VOICES,
+    PARAM_OSC2_UNISON_DETUNE,
+    PARAM_OSC2_UNISON_WIDTH,
+    PARAM_OSC3_UNISON_VOICES,
+    PARAM_OSC3_UNISON_DETUNE,
+    PARAM_OSC3_UNISON_WIDTH,
     PARAM_COUNT,
 };
 
@@ -137,6 +252,32 @@ static bool note_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_
     return true;
 }
 static const clap_plugin_note_ports_t note_ports_ext = {.count = note_ports_count, .get = note_ports_get};
+
+/* Coarse/Fine/Pan share one contiguous, 3-per-oscillator block at the
+ * end of the param list (see the enum's own comment for why appended,
+ * not interleaved with Waveform/Level) — this decodes `index`/`id` into
+ * (which oscillator 0..2, which of the 3 within it) once, shared by
+ * `params_get_info`/`params_get_value`/`apply_param` so the "3 params
+ * per osc, in coarse/fine/pan order" layout is only encoded here.
+ * Returns `false` (leaving `*osc`/`*which` untouched) for any other id,
+ * so a caller can just fall through to its own switch on those. */
+static bool osc_tune_pan_param_info(uint32_t index, int *osc, int *which) {
+    if (index < PARAM_OSC1_COARSE || index > PARAM_OSC3_PAN) return false;
+    uint32_t offset = index - PARAM_OSC1_COARSE;
+    *osc = (int)(offset / 3);
+    *which = (int)(offset % 3); /* 0 = coarse, 1 = fine, 2 = pan */
+    return true;
+}
+
+/* Same idea as `osc_tune_pan_param_info`, for the Unison Voices/Detune/
+ * Width block right after it. */
+static bool osc_unison_param_info(uint32_t index, int *osc, int *which) {
+    if (index < PARAM_OSC1_UNISON_VOICES || index > PARAM_OSC3_UNISON_WIDTH) return false;
+    uint32_t offset = index - PARAM_OSC1_UNISON_VOICES;
+    *osc = (int)(offset / 3);
+    *which = (int)(offset % 3); /* 0 = voices, 1 = detune, 2 = width */
+    return true;
+}
 
 static uint32_t params_count(const clap_plugin_t *plugin) {
     (void)plugin;
@@ -221,12 +362,65 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             info->max_value = 1.0;
             info->default_value = 0.0;
             return true;
-        default:
+        default: {
+            int osc, which;
+            if (osc_tune_pan_param_info(index, &osc, &which)) {
+                if (which == 0) {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Coarse", osc + 1);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+                    info->min_value = -24.0;
+                    info->max_value = 24.0;
+                } else if (which == 1) {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Fine", osc + 1);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                    info->min_value = -100.0;
+                    info->max_value = 100.0;
+                } else {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Pan", osc + 1);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                    info->min_value = -1.0;
+                    info->max_value = 1.0;
+                }
+                info->default_value = 0.0;
+                return true;
+            }
+            if (osc_unison_param_info(index, &osc, &which)) {
+                if (which == 0) {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Unison Voices", osc + 1);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+                    info->min_value = 1.0;
+                    info->max_value = (double)MAX_UNISON;
+                    info->default_value = 1.0;
+                } else if (which == 1) {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Unison Detune", osc + 1);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                    info->min_value = 0.0;
+                    info->max_value = 50.0;
+                    info->default_value = 7.0;
+                } else {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Unison Width", osc + 1);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                    info->min_value = 0.0;
+                    info->max_value = 100.0;
+                    info->default_value = 70.0;
+                }
+                return true;
+            }
             return false;
+        }
     }
 }
 static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *out) {
     SynthPlugin *s = (SynthPlugin *)plugin->plugin_data;
+    int osc, which;
+    if (osc_tune_pan_param_info(id, &osc, &which)) {
+        *out = which == 0 ? s->osc_coarse[osc] : which == 1 ? s->osc_fine[osc] : s->osc_pan[osc];
+        return true;
+    }
+    if (osc_unison_param_info(id, &osc, &which)) {
+        *out = which == 0 ? s->osc_unison_voices[osc] : which == 1 ? s->osc_unison_detune[osc] : s->osc_unison_width[osc];
+        return true;
+    }
     switch (id) {
         case PARAM_OSC1_WAVE: *out = s->osc_waveform[0]; return true;
         case PARAM_OSC2_WAVE: *out = s->osc_waveform[1]; return true;
@@ -258,6 +452,19 @@ static bool params_text_to_value(const clap_plugin_t *plugin, clap_id id, const 
     return true;
 }
 static void apply_param(SynthPlugin *s, clap_id id, double value) {
+    int osc, which;
+    if (osc_tune_pan_param_info(id, &osc, &which)) {
+        if (which == 0) s->osc_coarse[osc] = value;
+        else if (which == 1) s->osc_fine[osc] = value;
+        else s->osc_pan[osc] = value;
+        return;
+    }
+    if (osc_unison_param_info(id, &osc, &which)) {
+        if (which == 0) s->osc_unison_voices[osc] = value;
+        else if (which == 1) s->osc_unison_detune[osc] = value;
+        else s->osc_unison_width[osc] = value;
+        return;
+    }
     switch (id) {
         case PARAM_OSC1_WAVE: s->osc_waveform[0] = value; break;
         case PARAM_OSC2_WAVE: s->osc_waveform[1] = value; break;
@@ -333,7 +540,7 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
             Voice *voice = &s->voices[idx];
             voice->note = (uint8_t)ev->key;
             voice->velocity = (float)ev->velocity;
-            voice->phases[0] = voice->phases[1] = voice->phases[2] = 0.0;
+            memset(voice->phases, 0, sizeof(voice->phases));
             env_trigger(&voice->env);
         } else if (h->type == CLAP_EVENT_NOTE_OFF) {
             const clap_event_note_t *ev = (const clap_event_note_t *)h;
@@ -348,26 +555,76 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
     AdsrValues adsr = {s->attack_ms, s->attack_tension, s->hold_ms, s->decay_ms, s->decay_tension, s->sustain_v, s->release_ms, s->release_tension};
     float dt = 1.0f / (float)(s->sample_rate > 0.0 ? s->sample_rate : 44100.0);
 
+    /* Coarse/Fine and Unison Voices/Detune/Width only change on a param
+     * event, not per-frame or per-voice, so everything derived purely
+     * from them (frequency ratios, unison pan/gain) is computed once per
+     * `process()` call here rather than repeated per sample below. */
+    double osc_ratio[NUM_OSC];
+    int unison_n[NUM_OSC];
+    double unison_gain_scale[NUM_OSC];
+    /* Voice `k` of `n`: detune (cents) = Detune * (2k/(n-1) - 1), pan =
+     * Width * (2k/(n-1) - 1) — spread symmetrically either side of
+     * center, 0 at the middle voice for an odd `n`. A single voice (the
+     * default, "unison off") always reduces to exactly the oscillator's
+     * own Coarse/Fine/Pan with no detune spread and no loudness penalty. */
+    double unison_ratio[NUM_OSC][MAX_UNISON];
+    double unison_gain_l[NUM_OSC][MAX_UNISON];
+    double unison_gain_r[NUM_OSC][MAX_UNISON];
+    for (int o = 0; o < NUM_OSC; o++) {
+        osc_ratio[o] = pow(2.0, (s->osc_coarse[o] + s->osc_fine[o] / 100.0) / 12.0);
+
+        int n = (int)s->osc_unison_voices[o];
+        if (n < 1) n = 1;
+        if (n > MAX_UNISON) n = MAX_UNISON;
+        unison_n[o] = n;
+        unison_gain_scale[o] = 1.0 / sqrt((double)n);
+        double detune = s->osc_unison_detune[o];
+        double width = s->osc_unison_width[o];
+        for (int k = 0; k < n; k++) {
+            double spread = (n > 1) ? (2.0 * k / (double)(n - 1) - 1.0) : 0.0;
+            double voice_cents = detune * spread;
+            double voice_pan = (n > 1) ? width / 100.0 * spread : s->osc_pan[o];
+            unison_ratio[o][k] = pow(2.0, voice_cents / 1200.0);
+            pan_gains(voice_pan, &unison_gain_l[o][k], &unison_gain_r[o][k]);
+        }
+    }
+
     for (int v = 0; v < MAX_VOICES; v++) {
         Voice *voice = &s->voices[v];
         if (voice->env.stage == STAGE_IDLE) continue;
+        double sr = s->sample_rate > 0.0 ? s->sample_rate : 44100.0;
         double freq = note_to_freq(voice->note);
+        /* Each oscillator's own base phase increment (Coarse/Fine Tune),
+         * before each unison voice's own further detune — computed once
+         * per voice, not per sample, same "doesn't change within this
+         * call" reasoning as the tables above. */
+        double osc_dt[NUM_OSC];
+        for (int o = 0; o < NUM_OSC; o++) osc_dt[o] = freq * osc_ratio[o] / sr;
         for (uint32_t f = 0; f < frame_count; f++) {
             if (voice->env.stage == STAGE_IDLE) break;
             float level = env_advance(&voice->env, dt, &adsr);
 
-            float sample = 0.0f;
+            float sample_l = 0.0f;
+            float sample_r = 0.0f;
             for (int o = 0; o < NUM_OSC; o++) {
                 double lvl = s->osc_level[o];
-                if (lvl > 0.0) {
-                    sample += waveform_sample((int)s->osc_waveform[o], voice->phases[o]) * (float)lvl;
+                int n = unison_n[o];
+                for (int k = 0; k < n; k++) {
+                    double voice_dt = osc_dt[o] * unison_ratio[o][k];
+                    if (lvl > 0.0) {
+                        float raw = waveform_sample((int)s->osc_waveform[o], voice->phases[o][k], voice_dt);
+                        float g = (float)lvl * (float)unison_gain_scale[o];
+                        sample_l += raw * g * (float)unison_gain_l[o][k];
+                        sample_r += raw * g * (float)unison_gain_r[o][k];
+                    }
+                    voice->phases[o][k] += voice_dt;
                 }
-                voice->phases[o] += freq / (s->sample_rate > 0.0 ? s->sample_rate : 44100.0);
             }
 
-            float amp = sample * level * voice->velocity;
-            out_l[f] += amp;
-            out_r[f] += amp;
+            float amp_l = sample_l * level * voice->velocity;
+            float amp_r = sample_r * level * voice->velocity;
+            out_l[f] += amp_l;
+            out_r[f] += amp_r;
         }
     }
 
@@ -376,14 +633,14 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
 
 static const clap_plugin_descriptor_t descriptor = {
     .clap_version = CLAP_VERSION_INIT,
-    .id = "com.minimaldaw.additive_synth",
-    .name = "Additive Synth",
-    .vendor = "minimal DAW",
+    .id = "com.slimphony.triwave_synth",
+    .name = "TriWave",
+    .vendor = "Slimphony",
     .url = "",
     .manual_url = "",
     .support_url = "",
     .version = "1.0.0",
-    .description = "minimal DAW's built-in 3-oscillator additive synth",
+    .description = "Slimphony's built-in 3-oscillator additive synth",
     .features = (const char *[]){CLAP_PLUGIN_FEATURE_INSTRUMENT, NULL},
 };
 
@@ -421,6 +678,19 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
     s->osc_level[0] = 1.0;
     s->osc_level[1] = 0.0;
     s->osc_level[2] = 0.0;
+    /* Coarse/Fine/Pan all default to 0 (same pitch as written, centered)
+     * — `calloc` above already zeroes them; explicit for clarity. Unison
+     * defaults to a single voice (i.e. off) at each param's own default
+     * detune/width, so turning voices up from 1 immediately sounds
+     * right without also having to dial in a detune/width from zero. */
+    for (int o = 0; o < NUM_OSC; o++) {
+        s->osc_coarse[o] = 0.0;
+        s->osc_fine[o] = 0.0;
+        s->osc_pan[o] = 0.0;
+        s->osc_unison_voices[o] = 1.0;
+        s->osc_unison_detune[o] = 7.0;
+        s->osc_unison_width[o] = 70.0;
+    }
     s->attack_ms = 5.0;
     s->attack_tension = 0.0;
     s->hold_ms = 0.0;

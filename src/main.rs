@@ -81,7 +81,7 @@ pub(crate) fn grid_option_label(division: u32) -> String {
 /// Rounds `beat` to the nearest grid line when snapping is on; returns it
 /// unchanged otherwise. A free function (not a `&self` method) so it can
 /// be called from inside closures that already hold a mutable borrow of
-/// `self.tracks` — `MinimalDawApp::snap_beat` just delegates here.
+/// `self.tracks` — `SlimphonyApp::snap_beat` just delegates here.
 fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
     if !snap_enabled {
         return beat;
@@ -216,13 +216,13 @@ fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// A piano roll's standalone "audition just this clip" playback — see
-/// `MinimalDawApp::step_clip_preview`. Never touches the song transport;
+/// `SlimphonyApp::step_clip_preview`. Never touches the song transport;
 /// just fires `note_on`/`note_off` directly on `track_id`'s track on a
 /// wall-clock timer, looping every `clip.length_beats(...)`.
 struct ClipPreview {
     clip_id: u64,
     track_id: u64,
-    /// `MinimalDawApp::ui_time` when the current loop iteration's beat 0
+    /// `SlimphonyApp::ui_time` when the current loop iteration's beat 0
     /// last occurred.
     loop_start_time: f64,
     /// Where the last frame's step left off, in beats since the current
@@ -288,7 +288,7 @@ impl MidiClipInstance {
 /// `piano_roll::MidiClip` plays for MIDI: placing it on a Sample track's
 /// lane creates a `SampleClipInstance` that references this entry by id
 /// rather than copying its name/path, so the same file dropped several
-/// times (deduped by path in `MinimalDawApp::find_or_create_sample_clip`)
+/// times (deduped by path in `SlimphonyApp::find_or_create_sample_clip`)
 /// shares one name across every placement, and renaming it (shift-click a
 /// placed instance, same gesture a track's own name uses) updates every
 /// one of them at once.
@@ -346,7 +346,7 @@ struct SampleClipInstance {
 }
 
 /// Which library a shift-click-rename on a placed clip instance targets —
-/// see `MinimalDawApp::renaming_clip`. Carries the *library* id
+/// see `SlimphonyApp::renaming_clip`. Carries the *library* id
 /// (`midi_id`/`sample_id`), not the placed instance's own id, since
 /// renaming is always a library-level operation that shows up on every
 /// placement.
@@ -374,7 +374,7 @@ impl AnyPluginInfo {
         }
     }
     /// Whether this is a generator (droppable onto a track row, like the
-    /// bundled Sampler/Additive Synth) rather than an effect (droppable
+    /// bundled Sampler/TriWave) rather than an effect (droppable
     /// only onto a track's or Master's effect chain). LADSPA has no
     /// concept of an instrument at all — every LADSPA plugin is an effect.
     fn is_instrument(&self) -> bool {
@@ -441,14 +441,14 @@ enum DragPayload {
 /// build` always knows where it is), same as any other build-time
 /// constant. This only works for a locally built dev copy; a distributed
 /// build would need these resolved relative to the installed app instead.
-const BUNDLED_SAMPLER_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/minimal_daw_sampler/sampler.clap");
-const BUNDLED_SAMPLER_ID: &str = "com.minimaldaw.sampler";
-const BUNDLED_SYNTH_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/minimal_daw_synth/synth.clap");
-const BUNDLED_SYNTH_ID: &str = "com.minimaldaw.additive_synth";
+const BUNDLED_SAMPLER_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler/sampler.clap");
+const BUNDLED_SAMPLER_ID: &str = "com.slimphony.sampler";
+const BUNDLED_TRIWAVE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave/triwave.clap");
+const BUNDLED_TRIWAVE_ID: &str = "com.slimphony.triwave_synth";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
-/// and `AdditiveSynth` are real bundled CLAP plugins (see
-/// `plugins/minimal_daw_sampler` and `plugins/minimal_daw_synth`), not
+/// and `TriWave` are real bundled CLAP plugins (see
+/// `plugins/slimphony_sampler` and `plugins/slimphony_triwave`), not
 /// special-cased Rust modules — once loaded, a track's slot doesn't
 /// remember which of these it came from, it's just `InstrumentSlot::Clap`
 /// like any other loaded plugin. `Bus` is different: it never loads a
@@ -465,7 +465,7 @@ enum InstrumentKind {
     // constructing this variant directly — kept for `bundled_path_and_id`
     // /`label`'s own match arms and exercised directly by tests.
     #[allow(dead_code)]
-    AdditiveSynth,
+    TriWave,
     Bus,
     /// A `TrackKind::Sample` track — see that enum's own doc comment.
     /// Same "no bundled plugin, special-cased by every caller before
@@ -477,7 +477,7 @@ impl InstrumentKind {
     fn bundled_path_and_id(self) -> (&'static str, &'static str) {
         match self {
             InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
-            InstrumentKind::AdditiveSynth => (BUNDLED_SYNTH_PATH, BUNDLED_SYNTH_ID),
+            InstrumentKind::TriWave => (BUNDLED_TRIWAVE_PATH, BUNDLED_TRIWAVE_ID),
             InstrumentKind::Bus => unreachable!("Bus has no bundled plugin -- callers must special-case it before calling this"),
             InstrumentKind::Sample => unreachable!("Sample has no bundled plugin -- callers must special-case it before calling this"),
         }
@@ -485,7 +485,7 @@ impl InstrumentKind {
     fn label(self) -> &'static str {
         match self {
             InstrumentKind::Sampler => "Sampler",
-            InstrumentKind::AdditiveSynth => "Additive Synth",
+            InstrumentKind::TriWave => "TriWave",
             InstrumentKind::Bus => "Bus (no instrument)",
             InstrumentKind::Sample => "Sample track",
         }
@@ -493,7 +493,7 @@ impl InstrumentKind {
     /// A track actually named after this kind uses this instead of the
     /// picker's more descriptive `label()` — "Bus (no instrument)"/"Sample
     /// track" read fine as menu entries but are poor, truncation-prone
-    /// track names next to Sampler/Additive Synth's own short ones.
+    /// track names next to Sampler/TriWave's own short ones.
     fn track_name(self) -> &'static str {
         match self {
             InstrumentKind::Bus => "Bus",
@@ -675,7 +675,7 @@ fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
 /// track being reordered. A `Track::route_targets` list can hold
 /// several of these at once (1-to-N fan-out). Resolved to the actual
 /// `Arc<audio::TrackHandle>`s the audio engine sums into once a frame —
-/// see the `route_targets` sync in `MinimalDawApp::update`.
+/// see the `route_targets` sync in `SlimphonyApp::update`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum RouteTarget {
     Master,
@@ -788,10 +788,10 @@ struct Track {
     /// live only while the `Native` tab is showing and the editor window
     /// is open. See `embedded_gui::EmbeddedPluginGui`.
     embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
-    /// `MinimalDawApp::ui_time` this track's instrument GUI was last
+    /// `SlimphonyApp::ui_time` this track's instrument GUI was last
     /// *hidden* (soft-closed via `hide_editor`, not destroyed) — `None`
     /// while it's actually shown, or once it's been destroyed for real.
-    /// Checked once a frame by `MinimalDawApp::destroy_long_hidden_
+    /// Checked once a frame by `SlimphonyApp::destroy_long_hidden_
     /// editors`, which actually destroys a GUI that's stayed hidden long
     /// enough to reclaim its resources — see that method's own doc.
     gui_hidden_since: Option<f64>,
@@ -803,12 +803,12 @@ struct Track {
 
     /// Placements of library MIDI clips on this track's lane — each one
     /// an independent, draggable/resizable box referencing a clip in
-    /// `MinimalDawApp::midi_library` by id, not owning any notes itself.
+    /// `SlimphonyApp::midi_library` by id, not owning any notes itself.
     midi_instances: Vec<MidiClipInstance>,
     /// Samples dropped on this track's lane — only ever non-empty on a
     /// `TrackKind::Sample` track. Placements of a shared `SampleLibraryClip`
     /// library entry, same relationship `midi_instances` has to
-    /// `MinimalDawApp::midi_library` — see `SampleClipInstance`'s own doc
+    /// `SlimphonyApp::midi_library` — see `SampleClipInstance`'s own doc
     /// comment.
     sample_instances: Vec<SampleClipInstance>,
     /// Which `SampleLibraryClip` (by id) is currently loaded into this
@@ -883,7 +883,7 @@ impl Track {
     /// torn down or rebuilt for a plain show/hide, so there's no
     /// destroy/recreate race left to lose. The GUI does eventually get
     /// destroyed for real if it stays hidden long enough without being
-    /// reopened — see `MinimalDawApp::destroy_long_hidden_editors` — so
+    /// reopened — see `SlimphonyApp::destroy_long_hidden_editors` — so
     /// this doesn't just leak every instrument's GUI forever, it only
     /// defers reclaiming it.
     fn hide_editor(&mut self, now: f64) {
@@ -938,7 +938,7 @@ impl MasterChartMode {
     }
 }
 
-struct MinimalDawApp {
+struct SlimphonyApp {
     project_name: String,
     tempo_bpm: f32,
     time_sig_num: u32,
@@ -1104,7 +1104,7 @@ struct MinimalDawApp {
     /// Path of the sample file currently being renamed in-place, if any —
     /// same in-place-rename pattern as `renaming_midi`/`renaming_track`,
     /// except confirming it also renames the real file on disk via
-    /// `std::fs::rename` (see `MinimalDawApp::rename_sample_file`).
+    /// `std::fs::rename` (see `SlimphonyApp::rename_sample_file`).
     renaming_sample: Option<PathBuf>,
     sample_rename_buffer: String,
     sample_rename_needs_focus: bool,
@@ -1163,7 +1163,7 @@ struct MinimalDawApp {
     midi_browser: ui::FileBrowser,
 }
 
-impl MinimalDawApp {
+impl SlimphonyApp {
     fn new(ctx: egui::Context, audio: Option<audio::AudioEngine>, audio_error: Option<String>) -> Self {
         let mut midi = midi::MidiManager::new(ctx);
         midi.auto_connect();
@@ -1959,7 +1959,7 @@ impl MinimalDawApp {
     /// currently loaded there via `clap.state` if it accepts one (the
     /// bundled Sampler does) — or, if the track is empty, loads a fresh
     /// bundled Sampler first and feeds it into that. A track that
-    /// already has some *other* instrument loaded (Additive Synth, a
+    /// already has some *other* instrument loaded (TriWave, a
     /// third-party synth, ...) is left alone: this used to silently swap
     /// such an instrument out for a Sampler whenever it didn't accept a
     /// sample, which is exactly backwards — dropping a WAV on a synth
@@ -2042,7 +2042,7 @@ impl MinimalDawApp {
     /// track, repurposing a Bus/Sample track along the way), but `false`
     /// for the one case that isn't repurposing anything: a `TrackKind::
     /// Sample` track's own hidden Sampler instance (see
-    /// `MinimalDawApp::add_track`'s Sample branch and `change_instrument`'s),
+    /// `SlimphonyApp::add_track`'s Sample branch and `change_instrument`'s),
     /// which must stay a Sample track despite genuinely hosting a Clap
     /// instrument under the hood.
     #[allow(clippy::too_many_arguments)]
@@ -2052,7 +2052,7 @@ impl MinimalDawApp {
             path: plugin_path.to_path_buf(),
             plugin_id: plugin_id.to_string(),
             name: display_name.to_string(),
-            vendor: "minimal DAW".to_string(),
+            vendor: "Slimphony".to_string(),
             is_instrument: true,
         };
         match clap_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
@@ -3031,7 +3031,7 @@ fn row_frame(ui: &mut egui::Ui, height: f32, add_contents: impl FnOnce(&mut egui
 }
 
 
-impl eframe::App for MinimalDawApp {
+impl eframe::App for SlimphonyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Finish a track removal that was deferred last frame because
         // its instrument editor was still open — see `remove_track`.
@@ -3063,9 +3063,9 @@ impl eframe::App for MinimalDawApp {
         // Whichever track is selected receives live MIDI input.
         self.midi.set_active_track(self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| c.track.clone()));
 
-        // Unsaved-changes indicator + window title: "minimal DAW" alone
-        // with no project open, "minimal DAW - Name" once one exists,
-        // "minimal DAW - Name *" while it differs from the last save.
+        // Unsaved-changes indicator + window title: "Slimphony" alone
+        // with no project open, "Slimphony - Name" once one exists,
+        // "Slimphony - Name *" while it differs from the last save.
         if self.project_dir.is_some() {
             let current = serde_json::to_string(&self.build_dirty_snapshot()).ok();
             self.dirty = current != self.last_saved_snapshot;
@@ -3073,8 +3073,8 @@ impl eframe::App for MinimalDawApp {
             self.dirty = false;
         }
         let title = match &self.project_dir {
-            Some(_) => format!("minimal DAW - {}{}", self.project_name, if self.dirty { " *" } else { "" }),
-            None => "minimal DAW".to_string(),
+            Some(_) => format!("Slimphony - {}{}", self.project_name, if self.dirty { " *" } else { "" }),
+            None => "Slimphony".to_string(),
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
@@ -3486,7 +3486,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "minimal DAW",
+        "Slimphony",
         native_options,
         Box::new(|cc| {
             let mut style = (*cc.egui_ctx.style()).clone();
@@ -3503,7 +3503,7 @@ fn main() -> eframe::Result<()> {
                 }
             };
 
-            Ok(Box::new(MinimalDawApp::new(cc.egui_ctx.clone(), audio, audio_error)))
+            Ok(Box::new(SlimphonyApp::new(cc.egui_ctx.clone(), audio, audio_error)))
         }),
     )
 }
@@ -3521,7 +3521,7 @@ mod app_instrument_flow_tests {
     #[test]
     fn add_track_loads_bundled_sampler_and_produces_audio() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)), "expected the Sampler to load into a Clap slot");
 
@@ -3557,8 +3557,8 @@ mod app_instrument_flow_tests {
         eprintln!("energy through the real app plumbing: {energy}");
         assert!(energy > 0.01, "expected audible output through add_track's own code path, got energy {energy}");
 
-        let idx2 = app.add_track(InstrumentKind::AdditiveSynth);
-        assert!(matches!(app.tracks[idx2].slot, InstrumentSlot::Clap(_)), "expected the Additive Synth to load into a Clap slot too");
+        let idx2 = app.add_track(InstrumentKind::TriWave);
+        assert!(matches!(app.tracks[idx2].slot, InstrumentSlot::Clap(_)), "expected the TriWave to load into a Clap slot too");
     }
 }
 
@@ -3569,7 +3569,7 @@ mod instrument_naming_tests {
     #[test]
     fn loading_the_same_instrument_twice_postfixes_rather_than_prefixes() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
         let idx_b = app.add_track(InstrumentKind::Sampler);
         assert_ne!(app.tracks[idx_a].name, app.tracks[idx_b].name);
@@ -3585,7 +3585,7 @@ mod track_kind_tests {
     #[test]
     fn adding_a_bus_track_sets_bus_kind_and_no_instrument() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Bus);
         assert!(app.tracks[idx].kind == TrackKind::Bus);
         assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
@@ -3594,7 +3594,7 @@ mod track_kind_tests {
     #[test]
     fn selecting_a_sample_track_switches_the_browser_to_the_samples_tab() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
         let sample_idx = app.add_track(InstrumentKind::Sample);
 
@@ -3612,7 +3612,7 @@ mod track_kind_tests {
     #[test]
     fn loading_a_real_instrument_resets_kind_to_instrument() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Bus);
         assert!(app.tracks[idx].kind == TrackKind::Bus);
 
@@ -3624,7 +3624,7 @@ mod track_kind_tests {
     #[test]
     fn changing_an_instrument_track_to_bus_clears_its_instrument() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(app.tracks[idx].kind == TrackKind::Instrument);
 
@@ -3637,7 +3637,7 @@ mod track_kind_tests {
     #[test]
     fn undo_after_adding_a_bus_track_restores_its_kind_through_the_snapshot_roundtrip() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         app.add_track(InstrumentKind::Sampler);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         assert!(app.tracks[bus_idx].kind == TrackKind::Bus);
@@ -3652,7 +3652,7 @@ mod track_kind_tests {
     #[test]
     fn adding_a_sample_track_sets_sample_kind_with_a_hidden_sampler() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
         // Sample-clip playback goes through a real Sampler CLAP instance
@@ -3666,7 +3666,7 @@ mod track_kind_tests {
     #[test]
     fn loading_a_real_instrument_resets_a_sample_track_to_instrument_kind() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
 
@@ -3678,7 +3678,7 @@ mod track_kind_tests {
     #[test]
     fn changing_an_instrument_track_to_sample_swaps_in_a_hidden_sampler() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(app.tracks[idx].kind == TrackKind::Instrument);
 
@@ -3691,7 +3691,7 @@ mod track_kind_tests {
     #[test]
     fn bus_and_sample_tracks_get_distinct_names_from_each_other() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let sample_idx = app.add_track(InstrumentKind::Sample);
         assert_eq!(app.tracks[bus_idx].name, "Bus");
@@ -3735,7 +3735,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn dropping_a_sample_on_a_sample_track_creates_a_clip_and_keeps_the_track_name() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let original_name = app.tracks[idx].name.clone();
         let path = temp_wav("sample_track_ok", 44100, 44100); // exactly 1 second
@@ -3756,7 +3756,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn dropping_a_sample_on_a_bus_or_instrument_track_never_creates_a_sample_clip() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
         let path = temp_wav("non_sample_track", 44100, 4410);
@@ -3775,7 +3775,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn removing_a_sample_clip_leaves_others_and_the_track_untouched() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("remove_sample", 44100, 4410);
         app.create_sample_instance(idx, &path, 0.0);
@@ -3796,7 +3796,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn moving_a_sample_clip_within_its_own_track_repositions_it() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("move_same_track", 44100, 4410);
         app.create_sample_instance(idx, &path, 0.0);
@@ -3813,7 +3813,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn moving_a_sample_clip_to_another_track_transfers_it() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sample);
         let idx_b = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("move_cross_track", 44100, 4410);
@@ -3833,7 +3833,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn replacing_a_sample_clips_content_keeps_its_position_and_length_but_swaps_the_sample() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path_a = temp_wav("replace_a", 44100, 4410);
         let path_b = temp_wav("replace_b", 44100, 8820);
@@ -3862,7 +3862,7 @@ mod sample_clip_instance_tests {
     #[test]
     fn duplicating_a_sample_clip_copies_its_position_without_removing_the_original() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("duplicate_sample", 44100, 4410);
         app.create_sample_instance(idx, &path, 2.0);
@@ -3890,7 +3890,7 @@ mod midi_clip_naming_tests {
     #[test]
     fn live_rename_dedupes_against_the_library() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let id_a = app.create_midi_clip(None);
         let id_b = app.create_midi_clip(None);
         let name_a = app.midi_library.iter().find(|c| c.id == id_a).unwrap().name.clone();
@@ -3905,7 +3905,7 @@ mod midi_clip_naming_tests {
     #[test]
     fn live_rename_falls_back_to_the_previous_name_on_empty_input() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         let original = app.midi_library.iter().find(|c| c.id == id).unwrap().name.clone();
 
@@ -3919,7 +3919,7 @@ mod midi_clip_naming_tests {
     #[test]
     fn live_rename_does_not_push_an_app_undo_entry() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         let stack_len_before = app.app_undo_stack.len();
 
@@ -3936,7 +3936,7 @@ mod midi_instance_placement_tests {
     #[test]
     fn removing_one_instance_leaves_the_library_clip_and_other_placements_alone() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 0.0);
@@ -3955,9 +3955,9 @@ mod midi_instance_placement_tests {
     #[test]
     fn removing_an_instance_on_one_track_does_not_touch_another_tracks_placement() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
-        let idx_b = app.add_track(InstrumentKind::AdditiveSynth);
+        let idx_b = app.add_track(InstrumentKind::TriWave);
         let midi_id = app.create_midi_clip(Some(idx_a));
         app.create_midi_instance(idx_a, midi_id, 0.0);
         app.create_midi_instance(idx_b, midi_id, 0.0);
@@ -3972,7 +3972,7 @@ mod midi_instance_placement_tests {
     #[test]
     fn duplicating_an_instance_copies_its_position_and_trim_without_removing_the_original() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 2.0);
@@ -4000,7 +4000,7 @@ mod instrument_editor_lifecycle_tests {
     #[test]
     fn destroy_long_hidden_editors_waits_out_the_cooldown() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].gui_hidden_since = Some(100.0);
 
@@ -4020,9 +4020,9 @@ mod instrument_editor_lifecycle_tests {
         // time) must not all get torn down back to back in one go — see
         // the method's own doc for why.
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
-        let idx_b = app.add_track(InstrumentKind::AdditiveSynth);
+        let idx_b = app.add_track(InstrumentKind::TriWave);
         app.tracks[idx_a].gui_hidden_since = Some(100.0);
         app.tracks[idx_b].gui_hidden_since = Some(100.0);
 
@@ -4034,7 +4034,7 @@ mod instrument_editor_lifecycle_tests {
     #[test]
     fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(app.tracks[idx].gui_hidden_since.is_none());
 
@@ -4049,7 +4049,7 @@ mod instrument_editor_lifecycle_tests {
         // and shouldn't start the destroy timer either (there being
         // nothing there to destroy).
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].hide_editor(42.0);
         assert!(app.tracks[idx].gui_hidden_since.is_none());
@@ -4101,7 +4101,7 @@ mod midi_default_naming_tests {
     #[test]
     fn default_clip_names_increment_from_the_source_tracks_word() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let base_word = first_alphanumeric_word(&app.tracks[idx].name).unwrap();
 
@@ -4116,7 +4116,7 @@ mod midi_default_naming_tests {
     #[test]
     fn new_midi_button_falls_back_to_plain_midi_naming_with_no_source_track() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         assert_eq!(app.midi_library.iter().find(|c| c.id == id).unwrap().name, "MIDI");
     }
@@ -4124,7 +4124,7 @@ mod midi_default_naming_tests {
     #[test]
     fn closing_a_freshly_created_empty_clip_discards_it() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         assert!(app.midi_library.iter().any(|c| c.id == id));
@@ -4136,7 +4136,7 @@ mod midi_default_naming_tests {
     #[test]
     fn closing_a_freshly_created_clip_with_notes_keeps_it() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
@@ -4150,7 +4150,7 @@ mod midi_default_naming_tests {
     #[test]
     fn floor_to_bar_rounds_down_to_the_containing_bars_start() {
         let ctx = egui::Context::default();
-        let mut app = MinimalDawApp::new(ctx, None, None);
+        let mut app = SlimphonyApp::new(ctx, None, None);
         app.time_sig_num = 4;
         assert_eq!(app.floor_to_bar(0.0), 0.0);
         assert_eq!(app.floor_to_bar(3.9), 0.0);

@@ -58,7 +58,7 @@ pub struct PlacedSampleNote {
     /// trim_start`, carried straight through.
     pub trim_start_beats: f32,
     /// The referenced library sample's own full length, in beats — the
-    /// audio thread has no access to `MinimalDawApp::sample_library` to
+    /// audio thread has no access to `SlimphonyApp::sample_library` to
     /// look this up itself, so the GUI-side flattening pass includes it
     /// directly; used purely to normalize a beat offset into the 0..1
     /// fraction the Sampler's "Start Offset" param expects.
@@ -243,7 +243,7 @@ impl TrackHandle {
 
     /// Hard-silences this track's instrument (every voice, release tails
     /// included) and clears its lit-up notes — used by transport Stop and
-    /// by app shutdown (`MinimalDawApp::on_exit`), so a still-sounding
+    /// by app shutdown (`SlimphonyApp::on_exit`), so a still-sounding
     /// plugin never reaches teardown with a live voice.
     ///
     /// `reset` runs first (it clears any *other* still-queued note
@@ -260,7 +260,7 @@ impl TrackHandle {
     /// events through a synchronous `process()` call right now rather
     /// than leaving them queued for the real audio thread's next block —
     /// which might not come in time if the app is exiting (see
-    /// `MinimalDawApp::on_exit`).
+    /// `SlimphonyApp::on_exit`).
     pub fn reset_instrument(&self) {
         if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
             instrument.reset();
@@ -864,7 +864,7 @@ fn mix_callback(
                         // whatever a MIDI note specifies (see
                         // `PlacedSampleNote`'s own doc comment) — a
                         // Sample track's instrument is always the bundled
-                        // Sampler (see `MinimalDawApp::add_track`), so
+                        // Sampler (see `SlimphonyApp::add_track`), so
                         // this is a genuine no-op, zero-cost pass over an
                         // always-empty `Vec` for every other track kind.
                         if let Ok(notes) = track.sample_notes.try_lock() {

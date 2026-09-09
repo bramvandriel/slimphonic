@@ -160,14 +160,14 @@ impl MidiManager {
     /// (only opens a throwaway handle to enumerate), but not free — call it
     /// when the port list is actually being shown, not every frame.
     pub fn available_ports(&self) -> Vec<String> {
-        match midir::MidiInput::new("minimal_daw-list") {
+        match midir::MidiInput::new("slimphony-list") {
             Ok(input) => input.ports().iter().filter_map(|p| input.port_name(p).ok()).collect(),
             Err(_) => Vec::new(),
         }
     }
 
     pub fn connect(&mut self, port_name: &str) -> Result<(), String> {
-        let input = midir::MidiInput::new("minimal_daw").map_err(|e| e.to_string())?;
+        let input = midir::MidiInput::new("slimphony").map_err(|e| e.to_string())?;
         let ports = input.ports();
         let port = ports
             .iter()
@@ -181,7 +181,7 @@ impl MidiManager {
         let connection = input
             .connect(
                 &port,
-                "minimal_daw-input",
+                "slimphony-input",
                 move |_stamp, message, _| handle_midi_message(message, &active_track, &last_event, &ctx),
                 (),
             )

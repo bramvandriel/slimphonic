@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::{clap_host, ladspa, name_color, truncate_label, AnyPluginInfo, DragPayload, MinimalDawApp, LONG_PRESS_SECONDS};
+use crate::{clap_host, ladspa, name_color, truncate_label, AnyPluginInfo, DragPayload, SlimphonyApp, LONG_PRESS_SECONDS};
 
 /// Filters `items` down to those whose `name_of` contains `query`
 /// (case-insensitive), ranked prefix matches first: everything matching
@@ -217,7 +217,7 @@ fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, dragging: &mut Optio
     response.clicked()
 }
 
-impl MinimalDawApp {
+impl SlimphonyApp {
     /// The "browse anywhere on disk for a plugin" section shared by the
     /// Insts and Effects tabs — same navigable directory, same cache,
     /// just filtered by `want_instruments` so each tab only shows (and
