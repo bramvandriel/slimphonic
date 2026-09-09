@@ -12,7 +12,7 @@ use eframe::egui;
 
 use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget};
 use super::tracks::track_color;
-use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, KnobSize, ADSR_PARAM_NAMES};
+use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, AdsrLabels, KnobSize, ADSR_PARAM_NAMES};
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
@@ -21,7 +21,7 @@ fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
 /// Root note every bundled instrument plugin uses for its "Test Note"
 /// button — C5, the same "C4 = middle C = 60" convention the old
 /// hardcoded Sampler used.
-const TEST_NOTE: u8 = 72;
+pub(crate) const TEST_NOTE: u8 = 72;
 /// Every effect-chain slot box (`draw_effect_chain_ui`) is this exact
 /// size, regardless of how much it's showing today — a plain bypass/
 /// remove slot looks the same size as a slot exposing controls, and
@@ -55,10 +55,26 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
     egui::vec2(native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN, native_size.1 as f32 / ppp + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN)
 }
 
+/// Picks between TriWave's own dedicated panel (`triwave_ui::draw_
+/// triwave_panel` — its ~50-param control set stopped fitting the
+/// generic name-matching panel's assumptions, see that module's own doc
+/// comment) and the generic one every other CLAP instrument (including
+/// the bundled Sampler) still uses, by exact plugin id — not name, so a
+/// third-party plugin happening to also call itself "TriWave" can't
+/// accidentally trigger it.
+fn draw_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool) {
+    if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
+        super::triwave_ui::draw_triwave_panel(ui, handle, track, test_note_held);
+    } else {
+        draw_generic_instrument_panel(ui, handle, track, test_note_held);
+    }
+}
+
 /// The generic instrument-editor panel: works identically for the
-/// bundled Sampler/TriWave and any other CLAP instrument plugin —
-/// there's no more special-cased per-instrument GUI code anywhere in this
-/// app. A press-and-hold Test Note button (works for any instrument via
+/// bundled Sampler and any other CLAP instrument plugin (besides
+/// TriWave, which gets its own dedicated panel — see `draw_instrument_
+/// panel`) — no special-cased per-instrument GUI code for any of these.
+/// A press-and-hold Test Note button (works for any instrument via
 /// plain note-on/off), the loaded sample's file name if the plugin has
 /// one, the ADSR knob cluster if the plugin's params match
 /// `ADSR_PARAM_NAMES`, and a plain slider for every other param.
@@ -105,7 +121,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             ui.separator();
         }
         if let Some(indices) = &adsr_indices {
-            draw_adsr_knob_cluster(ui, handle, indices, salt);
+            draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full);
             ui.separator();
         }
         for (i, control) in handle.controls.iter().enumerate() {
@@ -123,10 +139,10 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     });
 }
 
-/// The four waveform shapes the bundled TriWave's oscillators
-/// support, matching `Waveform::to_u8`'s numbering exactly (0 = Saw,
-/// 1 = Sine, 2 = Pyramid, 3 = Block).
-const WAVEFORM_ICONS: [(&str, u8); 4] = [("Saw", 0), ("Sine", 1), ("Pyramid", 2), ("Block", 3)];
+/// The six waveform shapes the bundled TriWave's oscillators support,
+/// matching `Waveform`'s own numbering in the C plugin exactly (0 = Saw,
+/// 1 = Sine, 2 = Pyramid, 3 = Block, 4 = Saw+Block hybrid, 5 = Noise).
+pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [("Saw", 0), ("Sine", 1), ("Pyramid", 2), ("Block", 3), ("SawBlk", 4), ("Noise", 5)];
 
 /// One cycle of `waveform`'s shape at `phase` (0..1), scaled -1..1 — just
 /// enough to draw a recognizable icon, not an actual oscillator (the real
@@ -142,19 +158,38 @@ fn waveform_shape(waveform: u8, phase: f32) -> f32 {
                 3.0 - 4.0 * phase
             }
         }
-        _ => {
+        3 => {
             if phase < 0.5 {
                 1.0
             } else {
                 -1.0
             }
         }
+        4 => {
+            // Ramp up, brief flat top, sharp drop, flat bottom -- the
+            // Saw/Block hybrid (`WAVE_SAW_BLOCK` in the C plugin).
+            if phase < 0.4 {
+                -1.0 + 2.0 * (phase / 0.4)
+            } else if phase < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        _ => {
+            // A jagged, deterministic pseudo-random zigzag — just needs
+            // to *look* noisy for the icon, not actually be audio-
+            // quality noise (the real generator lives in the plugin's
+            // own C code, `WAVE_NOISE`).
+            let h = phase.to_bits().wrapping_mul(2654435761).rotate_left(13) ^ phase.to_bits();
+            ((h >> 8) & 0xFF) as f32 / 255.0 * 2.0 - 1.0
+        }
     }
 }
 
 /// One waveform-shape icon button: a small hand-drawn plot of the shape,
 /// highlighted when it's the currently selected one. Click to select.
-fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bool) -> egui::Response {
+pub(crate) fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bool) -> egui::Response {
     let size = egui::vec2(24.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals().clone();
@@ -700,12 +735,34 @@ impl SlimphonyApp {
                 // size`/sync logic in the viewport below still corrects
                 // it once it can, same as it always has.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
+            } else if matches!(&track.slot, InstrumentSlot::Clap(handle) if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID) {
+                // TriWave's own dedicated panel (`triwave_ui`) — sized
+                // from an actual pixel accounting of that layout's fixed
+                // constants (knob/pill/margin sizes) plus real measured
+                // label widths (a headless `egui::Context` text-layout
+                // probe, since those aren't fixed constants), not a
+                // round-number guess:
+                //   row width  = osc card (waveform grid 49px + 4px gap +
+                //     2x2 knob grid ~56px + 8px margins ≈ 117px) + 3px
+                //     row-gap + Mod/Unison column (118px, fixed) + 3px
+                //     row-gap + Envelope/Filter column (5 ADSR knob slots
+                //     at 28px + 4*3px gaps + 8px margins ≈ 160px) ≈ 401px
+                //   row height = Unison pane's own natural height (title
+                //     line + 3 knob rows at 20px + 3*4px gaps + 8px
+                //     margins ≈ 97px, the tallest pane, per
+                //     `draw_triwave_panel`'s own height probe) — 3 rows +
+                //     2*3px row-gaps ≈ 313px
+                // plus the `CentralPanel` default's own 8px-per-side
+                // margin (16px each axis) and a small safety margin so a
+                // few px of estimation error never trips `ScrollArea`
+                // into reserving scrollbar space.
+                [440.0, 330.0 + WRAPPER_BAR_HEIGHT]
             } else {
-                // Wide enough for the TriWave's three oscillator
-                // columns (waveform-icon row + level knob each) to sit
-                // side by side without the third one's icons clipping;
-                // tall enough for the generic panel's usual content plus
-                // the wrapper bar reserved above it.
+                // Wide enough for a bundled instrument's two-per-
+                // oscillator generic layout (waveform-icon row + level
+                // knob each) to sit side by side without the third one's
+                // icons clipping; tall enough for the generic panel's
+                // usual content plus the wrapper bar reserved above it.
                 [460.0, 400.0 + WRAPPER_BAR_HEIGHT]
             };
             let mut builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", track.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now);
@@ -988,7 +1045,7 @@ impl SlimphonyApp {
                                 // repaint.
                                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                             } else {
-                                draw_generic_instrument_panel(ui, handle, track_handle, test_note_held);
+                                draw_instrument_panel(ui, handle, track_handle, test_note_held);
                             }
                         } else {
                             // Switched away from the Native tab (or this
@@ -1005,7 +1062,7 @@ impl SlimphonyApp {
                                 track_handle.with_clap_instrument_mut(|inst| inst.gui_hide());
                                 *gui_hidden_since = Some(ctx.input(|i| i.time));
                             }
-                            draw_generic_instrument_panel(ui, handle, track_handle, test_note_held);
+                            draw_instrument_panel(ui, handle, track_handle, test_note_held);
                         }
                     }
                     InstrumentSlot::Empty => {

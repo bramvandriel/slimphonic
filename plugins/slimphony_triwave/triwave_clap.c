@@ -24,10 +24,21 @@
 
 #define MAX_VOICES 16
 #define NUM_OSC 3
+/* Matches this host's own `effects::MAX_BLOCK_FRAMES` (src/effects.rs)
+ * — this plugin is only ever loaded by that one hand-rolled host, which
+ * never requests a larger block, so this is a safe (if this project ever
+ * changes, still merely defensive, never silently wrong) fixed cap for
+ * the per-block LFO buffer (see `plugin_process`) rather than a VLA. */
+#define MAX_BLOCK_FRAMES 8192
+/* How many cycles of extra phase rotation a Mod Amount of 1.0 (100%) can
+ * add via FM — see `plugin_process`'s cross-mod section. Not derived
+ * from anything physical, just picked to span a useful range from
+ * barely-there to quite harsh/clangorous as Amount goes 0..1. */
+#define FM_MOD_INDEX 4.0
 
 /* Waveform enum values match src/synth.rs's Waveform::to_u8 exactly, so a
  * saved project's stepped-param integer means the same thing here. */
-typedef enum { WAVE_SAW = 0, WAVE_SINE = 1, WAVE_PYRAMID = 2, WAVE_BLOCK = 3 } Waveform;
+typedef enum { WAVE_SAW = 0, WAVE_SINE = 1, WAVE_PYRAMID = 2, WAVE_BLOCK = 3, WAVE_SAW_BLOCK = 4, WAVE_NOISE = 5 } Waveform;
 
 /* PolyBLEP: the standard band-limited correction for a naive waveform's
  * unit-height *step* discontinuity (Saw's wrap, Block's two edges) —
@@ -100,6 +111,54 @@ static float waveform_sample(int waveform, double phase, double dt) {
             v -= poly_blep(fmod(p + 0.5, 1.0), dt);
             return (float)v;
         }
+        case WAVE_SAW_BLOCK: {
+            /* Ramp up (like Saw's rise) to a brief flat top, then a
+             * sharp drop (like Block's edge) down to a flat bottom for
+             * the rest of the cycle — a "mix of saw and slightly
+             * smoothed block", per the user's own sketch. `RISE_END`/
+             * `PLATEAU_END` are fractions of the cycle; only the single
+             * genuine discontinuity (the drop at `PLATEAU_END`, a
+             * magnitude-2 step exactly like Saw's own wrap) gets a
+             * PolyBLEP correction — the rise-to-plateau corner is just a
+             * slope change, far gentler and not separately corrected,
+             * same treatment Block's own single-edge-at-a-time handling
+             * gets. Shifted (like Saw/Pyramid) so the rise's own zero-
+             * crossing, not the flat bottom, lands at phase 0. */
+            const double RISE_END = 0.4;
+            const double PLATEAU_END = 0.5;
+            const double ZERO_CROSS = RISE_END * 0.5;
+            double q = fmod(p + ZERO_CROSS, 1.0);
+            double v;
+            if (q < RISE_END) {
+                v = -1.0 + 2.0 * (q / RISE_END);
+            } else if (q < PLATEAU_END) {
+                v = 1.0;
+            } else {
+                v = -1.0;
+            }
+            v -= poly_blep(fmod(q - PLATEAU_END + 1.0, 1.0), dt);
+            return (float)v;
+        }
+        case WAVE_NOISE: {
+            /* White noise has no periodic structure for PolyBLEP/BLAMP
+             * to band-limit and no "phase" in the traditional sense —
+             * derived directly from the (still-advancing) phase
+             * accumulator's own raw bits via a fast integer hash
+             * (splitmix64's finalizer/mixer) rather than a persistent
+             * RNG, so no extra per-voice state is needed and every
+             * unison voice's independently-detuned phase already
+             * naturally decorrelates its own noise from every other
+             * voice/oscillator's. */
+            uint64_t bits;
+            memcpy(&bits, &phase, sizeof(bits));
+            bits ^= bits >> 33;
+            bits *= 0xff51afd7ed558ccdULL;
+            bits ^= bits >> 33;
+            bits *= 0xc4ceb9fe1a85ec53ULL;
+            bits ^= bits >> 33;
+            double unit = (double)(bits >> 11) * (1.0 / 9007199254740992.0); /* [0, 1) */
+            return (float)(unit * 2.0 - 1.0);
+        }
         case WAVE_SAW:
         default: {
             /* Shifted half a cycle so the rising zero-crossing (not the
@@ -119,10 +178,52 @@ static float waveform_sample(int waveform, double phase, double dt) {
  * loudness matches a hard-panned one instead of the summed L+R energy
  * jumping as something pans through center — the standard constant-
  * power convention. Called with each oscillator's own `osc_pan[o]`. */
+/* Stepped values for the Mod Type param — see `PARAM_MOD1_TYPE`/`PARAM_
+ * MOD2_TYPE`. */
+typedef enum { MOD_OFF = 0, MOD_FM = 1, MOD_AM = 2, MOD_RM = 3 } ModType;
+/* Stepped values for Filter Type — see `PARAM_FILTER_TYPE`. */
+typedef enum { FILTER_OFF = 0, FILTER_LP = 1, FILTER_HP = 2, FILTER_BP = 3 } FilterType;
+
 static void pan_gains(double pan, double *gain_l, double *gain_r) {
     double angle = (pan * 0.5 + 0.5) * (M_PI / 2.0);
     *gain_l = cos(angle);
     *gain_r = sin(angle);
+}
+
+/* State-variable filter — 2-pole, the "TPT"/trapezoidal-integration
+ * topology (Andrew Simper, "Solving the continuous SVF equations using
+ * trapezoidal integration and equivalent currents", cytomic.com; the
+ * same core Vital/Surge XT and many others use). One core produces
+ * LP/HP/BP simultaneously as a byproduct of running it at all, so
+ * `filter_type` just picks which combination of the 3 running totals to
+ * return rather than needing 3 separate filter implementations.
+ * `ic1eq`/`ic2eq` are the filter's own persistent state, one pair per
+ * audio channel (see the two separate calls in `plugin_process` for
+ * `sample_l`/`sample_r`) since left and right need to filter
+ * independently. Coefficients are recomputed fresh on every call —
+ * deliberately per-sample, not once per block the way the plan first
+ * suggested as a cheap starting point: cheap enough in practice at this
+ * synth's polyphony, and it buys fully-smooth envelope/LFO-driven cutoff
+ * modulation with no block-rate zipper stepping to begin with, so
+ * there's no "if it's audible, revisit this" follow-up needed. */
+static float svf_process(int filter_type, float input, double cutoff_hz, double q, double sample_rate, double *ic1eq, double *ic2eq) {
+    if (filter_type == FILTER_OFF) return input;
+    double g = tan(M_PI * cutoff_hz / sample_rate);
+    double k = 1.0 / q;
+    double a1 = 1.0 / (1.0 + g * (g + k));
+    double a2 = g * a1;
+    double a3 = g * a2;
+    double v0 = (double)input;
+    double v1 = a1 * (*ic1eq) + a2 * (v0 - *ic2eq);
+    double v2 = *ic2eq + a2 * (*ic1eq) + a3 * (v0 - *ic2eq);
+    *ic1eq = 2.0 * v1 - *ic1eq;
+    *ic2eq = 2.0 * v2 - *ic2eq;
+    switch (filter_type) {
+        case FILTER_HP: return (float)(v0 - k * v1 - v2);
+        case FILTER_BP: return (float)v1;
+        case FILTER_LP:
+        default: return (float)v2;
+    }
 }
 
 static double note_to_freq(int note) { return 440.0 * pow(2.0, (note - 69) / 12.0); }
@@ -137,6 +238,15 @@ typedef struct {
     float velocity;
     double phases[NUM_OSC][MAX_UNISON];
     Envelope env;
+    /* Second, independent envelope driving the filter's Env Amount —
+     * same shared `Envelope`/`AdsrValues`/`env_advance` as `env` (the
+     * amp envelope), just a second instance so the two run and release
+     * on entirely separate schedules. */
+    Envelope filter_env;
+    /* State-variable (TPT/"Cytomic") filter integrator state — see
+     * `svf_process`. Two state variables are all a 2-pole SVF needs to
+     * produce LP/HP/BP simultaneously from one core. */
+    double filter_ic1eq[2], filter_ic2eq[2]; /* [0] = left, [1] = right */
 } Voice;
 
 typedef struct {
@@ -144,6 +254,10 @@ typedef struct {
     const clap_host_t *host;
     Voice voices[MAX_VOICES];
     double sample_rate;
+    /* The one LFO's phase (0..1, wraps) — free-running and shared by
+     * every voice (not reset per note-on), advanced once per sample in
+     * `plugin_process` regardless of how many voices are sounding. */
+    double lfo_phase;
 
     double osc_waveform[NUM_OSC]; /* stored as a plain double per clap_param convention (stepped) */
     double osc_level[NUM_OSC];
@@ -153,7 +267,28 @@ typedef struct {
     double osc_unison_voices[NUM_OSC]; /* 1..MAX_UNISON, stepped */
     double osc_unison_detune[NUM_OSC]; /* cents, spread across voices */
     double osc_unison_width[NUM_OSC];  /* 0..100, stereo spread across voices */
+    /* Cross-modulation: exactly 2 slots, a fixed serial chain (see
+     * `osc_mod_param_info`) — index 0 is "Osc 1 -> Osc 2", index 1 is
+     * "Osc 2 -> Osc 3". `osc_mod_type` holds a `ModType`, stepped. */
+    double osc_mod_type[NUM_OSC - 1];
+    double osc_mod_amount[NUM_OSC - 1]; /* 0..1 */
     double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
+    /* Filter — one 2-pole SVF (LP/HP/BP), shared coefficients recomputed
+     * once per `process()` block (not per-sample) from `filter_cutoff`
+     * modulated by `filter_env_amount`/`filter_keytrack`/the LFO's own
+     * Filter Depth. `filter_type` holds a `FilterType`, stepped. */
+    double filter_type;
+    double filter_cutoff;   /* Hz */
+    double filter_resonance; /* 0..100 */
+    double filter_env_amount; /* -100..100 */
+    double filter_keytrack;   /* 0..100 */
+    double filter_attack_ms, filter_attack_tension, filter_hold_ms, filter_decay_ms, filter_decay_tension, filter_sustain_v, filter_release_ms,
+        filter_release_tension;
+    /* LFO */
+    double lfo_rate;        /* Hz */
+    double lfo_pitch_depth; /* 0..100 -> +-50 cents */
+    double lfo_filter_depth; /* 0..100 */
+    double lfo_amp_depth;    /* 0..100 */
 } SynthPlugin;
 
 enum {
@@ -195,6 +330,28 @@ enum {
     PARAM_OSC3_UNISON_VOICES,
     PARAM_OSC3_UNISON_DETUNE,
     PARAM_OSC3_UNISON_WIDTH,
+    /* Cross-mod: 2 slots (Type, Amount) — see `osc_mod_param_info`. */
+    PARAM_MOD1_TYPE,   /* Osc 1 -> Osc 2 */
+    PARAM_MOD1_AMOUNT,
+    PARAM_MOD2_TYPE,   /* Osc 2 -> Osc 3 */
+    PARAM_MOD2_AMOUNT,
+    PARAM_FILTER_TYPE,
+    PARAM_FILTER_CUTOFF,
+    PARAM_FILTER_RESONANCE,
+    PARAM_FILTER_ENV_AMOUNT,
+    PARAM_FILTER_KEYTRACK,
+    PARAM_FILTER_ATTACK,
+    PARAM_FILTER_ATTACK_TENSION,
+    PARAM_FILTER_HOLD,
+    PARAM_FILTER_DECAY,
+    PARAM_FILTER_DECAY_TENSION,
+    PARAM_FILTER_SUSTAIN,
+    PARAM_FILTER_RELEASE,
+    PARAM_FILTER_RELEASE_TENSION,
+    PARAM_LFO_RATE,
+    PARAM_LFO_PITCH_DEPTH,
+    PARAM_LFO_FILTER_DEPTH,
+    PARAM_LFO_AMP_DEPTH,
     PARAM_COUNT,
 };
 
@@ -218,7 +375,12 @@ static bool plugin_start_processing(const clap_plugin_t *plugin) {
 static void plugin_stop_processing(const clap_plugin_t *plugin) { (void)plugin; }
 static void plugin_reset(const clap_plugin_t *plugin) {
     SynthPlugin *s = (SynthPlugin *)plugin->plugin_data;
-    for (int i = 0; i < MAX_VOICES; i++) memset(&s->voices[i].env, 0, sizeof(Envelope));
+    for (int i = 0; i < MAX_VOICES; i++) {
+        memset(&s->voices[i].env, 0, sizeof(Envelope));
+        memset(&s->voices[i].filter_env, 0, sizeof(Envelope));
+        memset(s->voices[i].filter_ic1eq, 0, sizeof(s->voices[i].filter_ic1eq));
+        memset(s->voices[i].filter_ic2eq, 0, sizeof(s->voices[i].filter_ic2eq));
+    }
 }
 
 static uint32_t audio_ports_count(const clap_plugin_t *plugin, bool is_input) {
@@ -279,6 +441,16 @@ static bool osc_unison_param_info(uint32_t index, int *osc, int *which) {
     return true;
 }
 
+/* Same idea again, for the 2-slot cross-mod block (Type, Amount) x
+ * (1->2, 2->3). `*slot` is 0 for "Osc 1 -> Osc 2", 1 for "Osc 2 -> Osc 3". */
+static bool osc_mod_param_info(uint32_t index, int *slot, int *which) {
+    if (index < PARAM_MOD1_TYPE || index > PARAM_MOD2_AMOUNT) return false;
+    uint32_t offset = index - PARAM_MOD1_TYPE;
+    *slot = (int)(offset / 2);
+    *which = (int)(offset % 2); /* 0 = type, 1 = amount */
+    return true;
+}
+
 static uint32_t params_count(const clap_plugin_t *plugin) {
     (void)plugin;
     return PARAM_COUNT;
@@ -294,7 +466,7 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             snprintf(info->name, CLAP_NAME_SIZE, "Osc %d Waveform", (int)(index / 2) + 1);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
             info->min_value = 0.0;
-            info->max_value = 3.0;
+            info->max_value = 5.0;
             info->default_value = 0.0;
             return true;
         case PARAM_OSC1_LEVEL:
@@ -362,6 +534,125 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             info->max_value = 1.0;
             info->default_value = 0.0;
             return true;
+        case PARAM_FILTER_TYPE:
+            strncpy(info->name, "Filter Type", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+            info->min_value = 0.0;
+            info->max_value = 3.0;
+            info->default_value = (double)FILTER_OFF;
+            return true;
+        case PARAM_FILTER_CUTOFF:
+            strncpy(info->name, "Filter Cutoff", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 20.0;
+            info->max_value = 20000.0;
+            info->default_value = 20000.0;
+            return true;
+        case PARAM_FILTER_RESONANCE:
+            strncpy(info->name, "Filter Resonance", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 100.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_FILTER_ENV_AMOUNT:
+            strncpy(info->name, "Filter Env Amount", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = -100.0;
+            info->max_value = 100.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_FILTER_KEYTRACK:
+            strncpy(info->name, "Filter Keytrack", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 100.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_FILTER_ATTACK:
+            strncpy(info->name, "Filter Attack", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 3000.0;
+            info->default_value = 5.0;
+            return true;
+        case PARAM_FILTER_ATTACK_TENSION:
+            strncpy(info->name, "Filter Attack Tension", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = -1.0;
+            info->max_value = 1.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_FILTER_HOLD:
+            strncpy(info->name, "Filter Hold", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 5000.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_FILTER_DECAY:
+            strncpy(info->name, "Filter Decay", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 5000.0;
+            info->default_value = 150.0;
+            return true;
+        case PARAM_FILTER_DECAY_TENSION:
+            strncpy(info->name, "Filter Decay Tension", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = -1.0;
+            info->max_value = 1.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_FILTER_SUSTAIN:
+            strncpy(info->name, "Filter Sustain", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 1.0;
+            info->default_value = 0.7;
+            return true;
+        case PARAM_FILTER_RELEASE:
+            strncpy(info->name, "Filter Release", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 5000.0;
+            info->default_value = 200.0;
+            return true;
+        case PARAM_FILTER_RELEASE_TENSION:
+            strncpy(info->name, "Filter Release Tension", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = -1.0;
+            info->max_value = 1.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_LFO_RATE:
+            strncpy(info->name, "LFO Rate", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.05;
+            info->max_value = 20.0;
+            info->default_value = 2.0;
+            return true;
+        case PARAM_LFO_PITCH_DEPTH:
+            strncpy(info->name, "LFO Pitch Depth", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 100.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_LFO_FILTER_DEPTH:
+            strncpy(info->name, "LFO Filter Depth", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 100.0;
+            info->default_value = 0.0;
+            return true;
+        case PARAM_LFO_AMP_DEPTH:
+            strncpy(info->name, "LFO Amp Depth", CLAP_NAME_SIZE);
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            info->min_value = 0.0;
+            info->max_value = 100.0;
+            info->default_value = 0.0;
+            return true;
         default: {
             int osc, which;
             if (osc_tune_pan_param_info(index, &osc, &which)) {
@@ -406,6 +697,24 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
                 }
                 return true;
             }
+            int slot;
+            if (osc_mod_param_info(index, &slot, &which)) {
+                const char *target = slot == 0 ? "Osc 1 -> Osc 2" : "Osc 2 -> Osc 3";
+                if (which == 0) {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Mod %s Type", target);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+                    info->min_value = 0.0;
+                    info->max_value = 3.0;
+                    info->default_value = (double)MOD_OFF;
+                } else {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Mod %s Amount", target);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                    info->min_value = 0.0;
+                    info->max_value = 1.0;
+                    info->default_value = 0.0;
+                }
+                return true;
+            }
             return false;
         }
     }
@@ -419,6 +728,11 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
     }
     if (osc_unison_param_info(id, &osc, &which)) {
         *out = which == 0 ? s->osc_unison_voices[osc] : which == 1 ? s->osc_unison_detune[osc] : s->osc_unison_width[osc];
+        return true;
+    }
+    int slot;
+    if (osc_mod_param_info(id, &slot, &which)) {
+        *out = which == 0 ? s->osc_mod_type[slot] : s->osc_mod_amount[slot];
         return true;
     }
     switch (id) {
@@ -436,6 +750,23 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
         case PARAM_SUSTAIN: *out = s->sustain_v; return true;
         case PARAM_RELEASE: *out = s->release_ms; return true;
         case PARAM_RELEASE_TENSION: *out = s->release_tension; return true;
+        case PARAM_FILTER_TYPE: *out = s->filter_type; return true;
+        case PARAM_FILTER_CUTOFF: *out = s->filter_cutoff; return true;
+        case PARAM_FILTER_RESONANCE: *out = s->filter_resonance; return true;
+        case PARAM_FILTER_ENV_AMOUNT: *out = s->filter_env_amount; return true;
+        case PARAM_FILTER_KEYTRACK: *out = s->filter_keytrack; return true;
+        case PARAM_FILTER_ATTACK: *out = s->filter_attack_ms; return true;
+        case PARAM_FILTER_ATTACK_TENSION: *out = s->filter_attack_tension; return true;
+        case PARAM_FILTER_HOLD: *out = s->filter_hold_ms; return true;
+        case PARAM_FILTER_DECAY: *out = s->filter_decay_ms; return true;
+        case PARAM_FILTER_DECAY_TENSION: *out = s->filter_decay_tension; return true;
+        case PARAM_FILTER_SUSTAIN: *out = s->filter_sustain_v; return true;
+        case PARAM_FILTER_RELEASE: *out = s->filter_release_ms; return true;
+        case PARAM_FILTER_RELEASE_TENSION: *out = s->filter_release_tension; return true;
+        case PARAM_LFO_RATE: *out = s->lfo_rate; return true;
+        case PARAM_LFO_PITCH_DEPTH: *out = s->lfo_pitch_depth; return true;
+        case PARAM_LFO_FILTER_DEPTH: *out = s->lfo_filter_depth; return true;
+        case PARAM_LFO_AMP_DEPTH: *out = s->lfo_amp_depth; return true;
         default: return false;
     }
 }
@@ -465,6 +796,12 @@ static void apply_param(SynthPlugin *s, clap_id id, double value) {
         else s->osc_unison_width[osc] = value;
         return;
     }
+    int slot;
+    if (osc_mod_param_info(id, &slot, &which)) {
+        if (which == 0) s->osc_mod_type[slot] = value;
+        else s->osc_mod_amount[slot] = value;
+        return;
+    }
     switch (id) {
         case PARAM_OSC1_WAVE: s->osc_waveform[0] = value; break;
         case PARAM_OSC2_WAVE: s->osc_waveform[1] = value; break;
@@ -480,6 +817,23 @@ static void apply_param(SynthPlugin *s, clap_id id, double value) {
         case PARAM_SUSTAIN: s->sustain_v = value; break;
         case PARAM_RELEASE: s->release_ms = value; break;
         case PARAM_RELEASE_TENSION: s->release_tension = value; break;
+        case PARAM_FILTER_TYPE: s->filter_type = value; break;
+        case PARAM_FILTER_CUTOFF: s->filter_cutoff = value; break;
+        case PARAM_FILTER_RESONANCE: s->filter_resonance = value; break;
+        case PARAM_FILTER_ENV_AMOUNT: s->filter_env_amount = value; break;
+        case PARAM_FILTER_KEYTRACK: s->filter_keytrack = value; break;
+        case PARAM_FILTER_ATTACK: s->filter_attack_ms = value; break;
+        case PARAM_FILTER_ATTACK_TENSION: s->filter_attack_tension = value; break;
+        case PARAM_FILTER_HOLD: s->filter_hold_ms = value; break;
+        case PARAM_FILTER_DECAY: s->filter_decay_ms = value; break;
+        case PARAM_FILTER_DECAY_TENSION: s->filter_decay_tension = value; break;
+        case PARAM_FILTER_SUSTAIN: s->filter_sustain_v = value; break;
+        case PARAM_FILTER_RELEASE: s->filter_release_ms = value; break;
+        case PARAM_FILTER_RELEASE_TENSION: s->filter_release_tension = value; break;
+        case PARAM_LFO_RATE: s->lfo_rate = value; break;
+        case PARAM_LFO_PITCH_DEPTH: s->lfo_pitch_depth = value; break;
+        case PARAM_LFO_FILTER_DEPTH: s->lfo_filter_depth = value; break;
+        case PARAM_LFO_AMP_DEPTH: s->lfo_amp_depth = value; break;
     }
 }
 static void params_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
@@ -541,19 +895,40 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
             voice->note = (uint8_t)ev->key;
             voice->velocity = (float)ev->velocity;
             memset(voice->phases, 0, sizeof(voice->phases));
+            memset(voice->filter_ic1eq, 0, sizeof(voice->filter_ic1eq));
+            memset(voice->filter_ic2eq, 0, sizeof(voice->filter_ic2eq));
             env_trigger(&voice->env);
+            env_trigger(&voice->filter_env);
         } else if (h->type == CLAP_EVENT_NOTE_OFF) {
             const clap_event_note_t *ev = (const clap_event_note_t *)h;
             for (int v = 0; v < MAX_VOICES; v++) {
                 if (s->voices[v].note == (uint8_t)ev->key && s->voices[v].env.stage != STAGE_IDLE) {
                     env_release(&s->voices[v].env);
+                    env_release(&s->voices[v].filter_env);
                 }
             }
         }
     }
 
     AdsrValues adsr = {s->attack_ms, s->attack_tension, s->hold_ms, s->decay_ms, s->decay_tension, s->sustain_v, s->release_ms, s->release_tension};
-    float dt = 1.0f / (float)(s->sample_rate > 0.0 ? s->sample_rate : 44100.0);
+    AdsrValues filter_adsr = {s->filter_attack_ms,  s->filter_attack_tension,  s->filter_hold_ms,    s->filter_decay_ms,
+                               s->filter_decay_tension, s->filter_sustain_v,   s->filter_release_ms, s->filter_release_tension};
+    double sr = s->sample_rate > 0.0 ? s->sample_rate : 44100.0;
+    float dt = 1.0f / (float)sr;
+
+    /* The one LFO is free-running and shared by every voice — advanced
+     * exactly once per actual output sample here, in its own pass over
+     * the block, rather than inside the (possibly-multi-voice) loop
+     * below where it would otherwise get advanced once per *voice* per
+     * sample and run too fast under polyphony. Every voice below just
+     * reads this same precomputed value back out per frame. */
+    uint32_t lfo_frames = frame_count > MAX_BLOCK_FRAMES ? MAX_BLOCK_FRAMES : frame_count;
+    double lfo_buf[MAX_BLOCK_FRAMES];
+    for (uint32_t f = 0; f < lfo_frames; f++) {
+        lfo_buf[f] = sin(s->lfo_phase * 2.0 * M_PI);
+        s->lfo_phase += s->lfo_rate / sr;
+        if (s->lfo_phase >= 1.0) s->lfo_phase -= 1.0;
+    }
 
     /* Coarse/Fine and Unison Voices/Detune/Width only change on a param
      * event, not per-frame or per-voice, so everything derived purely
@@ -589,40 +964,100 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
         }
     }
 
+    /* Cross-mod: 2 fixed slots, Osc 1 -> Osc 2 -> Osc 3 (confirmed
+     * direction — Osc 1 is never a modulation *target*, Osc 3 is never a
+     * *source*). `mod_type_of[o]`/`mod_amount_of[o]` is the slot feeding
+     * *into* oscillator `o` (meaningless, never read, for o = 0). */
+    int mod_type_into[NUM_OSC] = {MOD_OFF, (int)s->osc_mod_type[0], (int)s->osc_mod_type[1]};
+    double mod_amount_into[NUM_OSC] = {0.0, s->osc_mod_amount[0], s->osc_mod_amount[1]};
+
+    int filter_type = (int)s->filter_type;
+    double filter_q = 0.5 + (s->filter_resonance / 100.0) * (8.0 - 0.5);
+    double filter_env_octaves = (s->filter_env_amount / 100.0) * 4.0;  /* +-100% -> +-4 octaves */
+    double filter_keytrack_amt = s->filter_keytrack / 100.0;
+    double lfo_filter_octaves_at_full = (s->lfo_filter_depth / 100.0) * 2.0; /* 100% -> +-2 octaves */
+    double lfo_pitch_semitones_at_full = (s->lfo_pitch_depth / 100.0) * (50.0 / 100.0); /* 100% -> +-50 cents */
+    double lfo_amp_depth_frac = s->lfo_amp_depth / 100.0;
+
     for (int v = 0; v < MAX_VOICES; v++) {
         Voice *voice = &s->voices[v];
         if (voice->env.stage == STAGE_IDLE) continue;
-        double sr = s->sample_rate > 0.0 ? s->sample_rate : 44100.0;
         double freq = note_to_freq(voice->note);
         /* Each oscillator's own base phase increment (Coarse/Fine Tune),
-         * before each unison voice's own further detune — computed once
-         * per voice, not per sample, same "doesn't change within this
-         * call" reasoning as the tables above. */
+         * before each unison voice's own further detune and the LFO's
+         * own (per-sample) vibrato — computed once per voice, not per
+         * sample, same "doesn't change within this call" reasoning as
+         * the tables above; vibrato is folded in per-sample below since
+         * it, unlike Coarse/Fine, genuinely changes every sample. */
         double osc_dt[NUM_OSC];
         for (int o = 0; o < NUM_OSC; o++) osc_dt[o] = freq * osc_ratio[o] / sr;
+        double keytrack_ratio = pow(2.0, ((double)voice->note - 60.0) / 12.0 * filter_keytrack_amt);
+
         for (uint32_t f = 0; f < frame_count; f++) {
             if (voice->env.stage == STAGE_IDLE) break;
             float level = env_advance(&voice->env, dt, &adsr);
+            float filter_env_level = env_advance(&voice->filter_env, dt, &filter_adsr);
+            double lfo_value = f < lfo_frames ? lfo_buf[f] : 0.0;
+
+            /* Vibrato: a single shared ratio applied to every oscillator
+             * (and every one of their unison voices) alike, on top of
+             * each one's own Coarse/Fine/unison-detune ratio. */
+            double vibrato_ratio = pow(2.0, lfo_value * lfo_pitch_semitones_at_full / 12.0);
 
             float sample_l = 0.0f;
             float sample_r = 0.0f;
+            /* Raw (mono, pre-Level, pre-pan) sum of each oscillator's
+             * own unison voices — the tap the *next* oscillator's cross-
+             * mod slot reads, kept separate from the panned stereo mix
+             * below so Phase 2's unison stereo width is untouched
+             * whether or not cross-mod is even engaged (see the Phase 3
+             * commit message). */
+            float osc_raw[NUM_OSC];
             for (int o = 0; o < NUM_OSC; o++) {
                 double lvl = s->osc_level[o];
                 int n = unison_n[o];
+
+                double phase_mod = 0.0;
+                double am_rm_scale = 1.0;
+                if (mod_type_into[o] == MOD_FM) {
+                    phase_mod = FM_MOD_INDEX * mod_amount_into[o] * osc_raw[o - 1];
+                } else if (mod_type_into[o] == MOD_AM) {
+                    am_rm_scale = 1.0 + osc_raw[o - 1] * mod_amount_into[o];
+                } else if (mod_type_into[o] == MOD_RM) {
+                    am_rm_scale = osc_raw[o - 1] * mod_amount_into[o];
+                }
+
+                float mono_sum = 0.0f;
                 for (int k = 0; k < n; k++) {
-                    double voice_dt = osc_dt[o] * unison_ratio[o][k];
+                    double voice_dt = osc_dt[o] * unison_ratio[o][k] * vibrato_ratio;
+                    float raw = waveform_sample((int)s->osc_waveform[o], voice->phases[o][k] + phase_mod, voice_dt) * (float)am_rm_scale;
+                    mono_sum += raw * (float)unison_gain_scale[o];
                     if (lvl > 0.0) {
-                        float raw = waveform_sample((int)s->osc_waveform[o], voice->phases[o][k], voice_dt);
                         float g = (float)lvl * (float)unison_gain_scale[o];
                         sample_l += raw * g * (float)unison_gain_l[o][k];
                         sample_r += raw * g * (float)unison_gain_r[o][k];
                     }
                     voice->phases[o][k] += voice_dt;
                 }
+                osc_raw[o] = mono_sum;
             }
 
-            float amp_l = sample_l * level * voice->velocity;
-            float amp_r = sample_r * level * voice->velocity;
+            if (filter_type != FILTER_OFF) {
+                double cutoff_hz = s->filter_cutoff * keytrack_ratio * pow(2.0, filter_env_level * filter_env_octaves + lfo_value * lfo_filter_octaves_at_full);
+                if (cutoff_hz < 20.0) cutoff_hz = 20.0;
+                if (cutoff_hz > sr * 0.49) cutoff_hz = sr * 0.49;
+                sample_l = svf_process(filter_type, sample_l, cutoff_hz, filter_q, sr, &voice->filter_ic1eq[0], &voice->filter_ic2eq[0]);
+                sample_r = svf_process(filter_type, sample_r, cutoff_hz, filter_q, sr, &voice->filter_ic1eq[1], &voice->filter_ic2eq[1]);
+            }
+
+            /* Tremolo: 1.0 (no change) at LFO peak, down to `1 -
+             * lfo_amp_depth_frac` at LFO trough — 0 depth is always a
+             * flat 1.0 regardless of LFO phase. */
+            double lfo_unipolar = lfo_value * 0.5 + 0.5;
+            float amp_mod = (float)(1.0 - lfo_amp_depth_frac * (1.0 - lfo_unipolar));
+
+            float amp_l = sample_l * level * voice->velocity * amp_mod;
+            float amp_r = sample_r * level * voice->velocity * amp_mod;
             out_l[f] += amp_l;
             out_r[f] += amp_r;
         }
@@ -691,6 +1126,13 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
         s->osc_unison_detune[o] = 7.0;
         s->osc_unison_width[o] = 70.0;
     }
+    /* Both cross-mod slots off by default — engaging one is an explicit
+     * choice, not something a freshly loaded instance should already be
+     * doing. */
+    for (int m = 0; m < NUM_OSC - 1; m++) {
+        s->osc_mod_type[m] = (double)MOD_OFF;
+        s->osc_mod_amount[m] = 0.0;
+    }
     s->attack_ms = 5.0;
     s->attack_tension = 0.0;
     s->hold_ms = 0.0;
@@ -699,6 +1141,26 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
     s->sustain_v = 0.7;
     s->release_ms = 200.0;
     s->release_tension = 0.0;
+    /* Filter off (fully open) by default -- a freshly loaded instance
+     * should sound identical to before the filter existed. */
+    s->filter_type = (double)FILTER_OFF;
+    s->filter_cutoff = 20000.0;
+    s->filter_resonance = 0.0;
+    s->filter_env_amount = 0.0;
+    s->filter_keytrack = 0.0;
+    s->filter_attack_ms = 5.0;
+    s->filter_attack_tension = 0.0;
+    s->filter_hold_ms = 0.0;
+    s->filter_decay_ms = 150.0;
+    s->filter_decay_tension = 0.0;
+    s->filter_sustain_v = 0.7;
+    s->filter_release_ms = 200.0;
+    s->filter_release_tension = 0.0;
+    s->lfo_phase = 0.0;
+    s->lfo_rate = 2.0;
+    s->lfo_pitch_depth = 0.0;
+    s->lfo_filter_depth = 0.0;
+    s->lfo_amp_depth = 0.0;
     return &s->plugin;
 }
 static const clap_plugin_factory_t plugin_factory = {

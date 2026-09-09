@@ -16,6 +16,7 @@ mod tracks;
 mod effects_ui;
 mod widgets;
 mod timeline;
+mod triwave_ui;
 
 pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
 pub(crate) use file_browser::{FileBrowser, LeftTab};

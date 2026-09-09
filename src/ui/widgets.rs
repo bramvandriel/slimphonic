@@ -52,10 +52,17 @@ impl KnobSize {
 /// - `SecondsFromMs`: Attack/Hold/Decay/Release specifically — these are
 ///   stored in the plugin's own native milliseconds, displayed/typed in
 ///   seconds (`value / 1000.0`, three decimal places).
+/// - `Raw`: the value *is* already the unit a musician thinks in —
+///   semitones, cents, Hz — so it's shown (and typed back) completely
+///   unscaled, just rounded to `decimals` places with `suffix` appended
+///   (e.g. `Raw { decimals: 0, suffix: " st" }` for Coarse Tune). Added
+///   for TriWave's own panel (`triwave_ui`), whose Coarse/Fine/Cutoff/
+///   LFO Rate knobs would read as meaningless percentages otherwise.
 #[derive(Clone, Copy)]
 pub(crate) enum KnobFormat {
     Percent { hundred_percent_at: f32 },
     SecondsFromMs,
+    Raw { decimals: usize, suffix: &'static str },
 }
 
 /// Shorthand for every host-native volume/pan-style knob (track input,
@@ -70,6 +77,7 @@ impl KnobFormat {
         match self {
             KnobFormat::Percent { hundred_percent_at } => format!("{:.0}%", percent_of(value, hundred_percent_at)),
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
+            KnobFormat::Raw { decimals, suffix } => format!("{value:.decimals$}{suffix}"),
         }
     }
 
@@ -79,6 +87,7 @@ impl KnobFormat {
         match self {
             KnobFormat::Percent { hundred_percent_at } => format!("{:.0}", percent_of(value, hundred_percent_at)),
             KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
+            KnobFormat::Raw { decimals, .. } => format!("{value:.decimals$}"),
         }
     }
 
@@ -93,6 +102,7 @@ impl KnobFormat {
         let raw = match self {
             KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
             KnobFormat::SecondsFromMs => typed * 1000.0,
+            KnobFormat::Raw { .. } => typed,
         };
         Some(raw.clamp(min, max))
     }
@@ -127,6 +137,15 @@ mod knob_format_tests {
         let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
         assert_eq!(format.display(-0.5), "-50%");
         assert_eq!(format.display(-1.0), "-100%");
+    }
+
+    #[test]
+    fn raw_shows_the_value_unscaled_with_its_own_suffix() {
+        let format = KnobFormat::Raw { decimals: 0, suffix: " st" };
+        assert_eq!(format.display(-12.0), "-12 st");
+        assert_eq!(format.editable(-12.0), "-12");
+        assert_eq!(format.parse("7", -24.0, 24.0), Some(7.0));
+        assert_eq!(format.parse("999", -24.0, 24.0), Some(24.0), "still clamps like every other format");
     }
 
     #[test]
@@ -572,20 +591,52 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
 /// convention of any kind — so a third-party plugin using different
 /// names just gets sliders for everything, same as before.
 pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
+
+/// Which words `draw_adsr_knob_cluster` labels its 5 knob-slots with —
+/// `Full` everywhere it's always lived, `Short` added for TriWave's own
+/// panel (`triwave_ui`), whose 3 separate envelope-shaped clusters (amp
+/// + filter, each already 5 knob-slots wide) don't have room for the
+/// full words without crowding a layout this dense.
+#[derive(Clone, Copy)]
+pub(crate) enum AdsrLabels {
+    Full,
+    Short,
+}
+
+impl AdsrLabels {
+    /// Attack/Hold/Decay/Sustain/Release, in that order — never the
+    /// tension knobs' own labels, which stay hover-text-only either way
+    /// (see `nested_knob_control`).
+    fn words(self) -> [&'static str; 5] {
+        match self {
+            AdsrLabels::Full => ["Attack", "Hold", "Decay", "Sustain", "Release"],
+            AdsrLabels::Short => ["Atk", "Hold", "Dec", "Sus", "Rel"],
+        }
+    }
+}
+
 /// Attack, Hold, Decay, Sustain, Release (AHDSR), each its own labeled
-/// knob — Attack, Decay, and Release each carry a smaller "tension" knob
-/// nested right on top of them (shaping that stage's curve), rather than
-/// the tension pair sitting off to the side the way it used to. Hold and
-/// Sustain have no shape to tension (Hold is a flat plateau at full
-/// level, Sustain a flat held level), so they stay plain knobs. Driven by
-/// whichever `EffectControl`s `indices` (into `handle.controls`, in
-/// `ADSR_PARAM_NAMES` order) point at.
-pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize) {
+/// knob, packed tight (`ADSR_KNOB_SPACING` between slots) rather than
+/// `ui.columns`' old equal-width-of-the-whole-container behavior, which
+/// stretched 5 knob-sized slots across however wide the panel happened
+/// to be — fine for a full-width generic instrument panel, way too wide
+/// once TriWave's own dense layout put two of these clusters in
+/// content-sized panes. Attack, Decay, and Release each carry a smaller
+/// "tension" knob nested right on top of them (shaping that stage's
+/// curve), rather than the tension pair sitting off to the side the way
+/// it used to. Hold and Sustain have no shape to tension (Hold is a flat
+/// plateau at full level, Sustain a flat held level), so they stay plain
+/// knobs. Driven by whichever `EffectControl`s `indices` (into
+/// `handle.controls`, in `ADSR_PARAM_NAMES` order) point at.
+pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize, labels: AdsrLabels) {
+    const ADSR_KNOB_SPACING: f32 = 3.0;
     let tension_size = KnobSize::S;
+    let words = labels.words();
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
         nested_knob_control(
             ui,
-            "Attack",
+            words[0],
             (salt, "atk"),
             &handle.controls[indices[0]],
             "Attack Tension",
@@ -593,10 +644,10 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             &handle.controls[indices[1]],
             tension_size,
         );
-        labeled_knob_control(ui, "Hold", (salt, "hold"), &handle.controls[indices[2]], KnobFormat::SecondsFromMs);
+        labeled_knob_control(ui, words[1], (salt, "hold"), &handle.controls[indices[2]], KnobSize::L, KnobFormat::SecondsFromMs);
         nested_knob_control(
             ui,
-            "Decay",
+            words[2],
             (salt, "dec"),
             &handle.controls[indices[3]],
             "Decay Tension",
@@ -604,10 +655,10 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             &handle.controls[indices[4]],
             tension_size,
         );
-        labeled_knob_control(ui, "Sustain", (salt, "sus"), &handle.controls[indices[5]], percent_of_control(&handle.controls[indices[5]]));
+        labeled_knob_control(ui, words[3], (salt, "sus"), &handle.controls[indices[5]], KnobSize::L, percent_of_control(&handle.controls[indices[5]]));
         nested_knob_control(
             ui,
-            "Release",
+            words[4],
             (salt, "rel"),
             &handle.controls[indices[6]],
             "Release Tension",
@@ -628,11 +679,29 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
     KnobFormat::Percent { hundred_percent_at: control.max }
 }
 
-fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: (usize, &str), control: &effects::EffectControl, format: KnobFormat) {
-    ui.vertical(|ui| {
+/// `salt` is anything `egui::Id::new` accepts — every current call site
+/// passes a `(usize, &str)` pair (a pointer-derived salt plus a short
+/// tag), but `triwave_ui` needs a third element (which oscillator) to
+/// keep 3 near-identical strips' knobs from colliding, hence the
+/// generic bound instead of a fixed tuple shape.
+pub(crate) fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
+    // `vertical_centered` (== `Layout::top_down(Align::Center)`) needs a
+    // cross-axis reference frame to center within, and when it isn't
+    // handed one explicitly it defaults to `available_rect_before_wrap`
+    // — the *entire* remaining row, if the caller's own width isn't
+    // already bounded. egui's placer then "pretends" the column used
+    // that whole frame (see `Placer::advance_after_rects`'s own doc
+    // comment), which is what silently inflated an unbounded-width
+    // pane (TriWave's own Osc cards) out to the full window. Reserving
+    // an explicit `size.px()`-wide column first bounds that frame to
+    // the knob's own width instead — content wider than that (a long
+    // label) still renders in full, it just no longer drags the whole
+    // ambient width in with it.
+    let desired = egui::vec2(size.px(), ui.available_height());
+    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
         let mut v = control.value.get();
-        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KnobSize::L, control.default, format);
+        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
         control.value.set(v);
     });
 }
@@ -654,7 +723,10 @@ fn nested_knob_control(
     inner_control: &effects::EffectControl,
     inner_size: KnobSize,
 ) {
-    ui.vertical(|ui| {
+    // Same width-bounding as `labeled_knob_control` (see its own doc
+    // comment) — the outer knob here is always `KnobSize::L`.
+    let desired = egui::vec2(KnobSize::L.px(), ui.available_height());
+    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(outer_label);
         let mut outer_v = outer_control.value.get();
         let mut inner_v = inner_control.value.get();
@@ -680,4 +752,61 @@ fn nested_knob_control(
         outer_control.value.set(outer_v);
         inner_control.value.set(inner_v);
     });
+}
+
+#[cfg(test)]
+mod width_ballooning_regression_probe {
+    use super::*;
+    use crate::ClapInstrumentHandle;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    fn synthetic_adsr_handle() -> Arc<ClapInstrumentHandle> {
+        let controls = ADSR_PARAM_NAMES
+            .iter()
+            .map(|name| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::params::AtomicF32::new(0.5)), min: 0.0, max: 1.0, default: 0.5 })
+            .collect();
+        Arc::new(ClapInstrumentHandle { plugin_path: PathBuf::new(), plugin_id: "probe".to_string(), display_name: "probe".to_string(), controls, sample_path: Mutex::new(None) })
+    }
+
+    /// Regression guard for a real bug: `labeled_knob_control`/
+    /// `nested_knob_control` used to wrap their contents in
+    /// `vertical_centered` (`Layout::top_down(Align::Center)`) with no
+    /// explicit width bound. Center/Max cross-axis alignment needs a
+    /// reference frame to center within, and when it isn't handed one,
+    /// egui's placer "pretends" the whole *available* frame was used
+    /// (`Placer::advance_after_rects`'s own doc comment) — so this
+    /// cluster silently reported however wide its ambient container
+    /// happened to be, instead of its own ~150px content width. That's
+    /// harmless inside an already-fixed-width pane, but TriWave's own
+    /// Osc cards size themselves to content (no fixed width), and this
+    /// cluster's own up-front width-measurement probe used the same
+    /// unbounded shape — so the bug stretched both the Osc cards and
+    /// the whole wrapper window out to the container's full width. Fixed
+    /// by reserving an explicit `size.px()`-wide column first
+    /// (`allocate_ui_with_layout`) before centering inside it.
+    #[test]
+    fn adsr_cluster_does_not_balloon_in_an_ultra_wide_container() {
+        let handle = synthetic_adsr_handle();
+        let ctx = egui::Context::default();
+        let indices: Vec<usize> = (0..8).collect();
+        let mut width = 0.0_f32;
+        let _ = ctx.run(Default::default(), |ctx| {
+            // A deliberately huge central panel — the same shape of
+            // "unbounded available width" that an Osc card (and the
+            // envelope-width measurement probe) hand down to this
+            // cluster in `triwave_ui`.
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(3000.0);
+                width = ui
+                    .horizontal(|ui| {
+                        draw_adsr_knob_cluster(ui, &handle, &indices, 1, AdsrLabels::Short);
+                    })
+                    .response
+                    .rect
+                    .width();
+            });
+        });
+        assert!(width < 300.0, "ADSR cluster ballooned to the container's width instead of its own content: {width}px");
+    }
 }
