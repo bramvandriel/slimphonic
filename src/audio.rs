@@ -471,6 +471,12 @@ pub struct AudioEngine {
     /// `plans/D.Automation.md`) — `set_automation_tracks` is the only way
     /// anything ends up in here today.
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
+    /// A pending `stop()`/`seek()` position, applied by the callback
+    /// itself as the first thing it does each block — see `mix_callback`'s
+    /// own comment at its read site for why this (not a direct GUI-thread
+    /// store into `playhead_samples`) is what makes the callback that
+    /// atomic's one and only writer.
+    pending_seek: Arc<Mutex<Option<u64>>>,
     /// Incremented once per real callback invocation — the GUI's own
     /// watchdog (`SlimphonyApp::check_audio_watchdog`) polls this every
     /// frame and rebuilds the stream if it ever stops moving for more
@@ -509,6 +515,7 @@ impl AudioEngine {
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
         let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
+        let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
 
         // 512 frames is the default request (rather than the device's own
@@ -538,6 +545,7 @@ impl AudioEngine {
             observed_buffer_frames.clone(),
             automation_tracks.clone(),
             heartbeat.clone(),
+            pending_seek.clone(),
         )?;
 
         Ok(Self {
@@ -561,6 +569,7 @@ impl AudioEngine {
             tracks,
             master_effects,
             automation_tracks,
+            pending_seek,
             heartbeat,
         })
     }
@@ -617,6 +626,7 @@ impl AudioEngine {
             self.observed_buffer_frames.clone(),
             self.automation_tracks.clone(),
             self.heartbeat.clone(),
+            self.pending_seek.clone(),
         )?;
 
         self._stream = stream;
@@ -658,7 +668,11 @@ impl AudioEngine {
 
     pub fn stop(&self) {
         self.playing.store(false, Ordering::Relaxed);
-        self.playhead_samples.store(0, Ordering::Relaxed);
+        // Posted, not stored directly — see `pending_seek`'s own doc
+        // comment for why a direct store here used to race the callback's
+        // own advance-and-store and could leave the playhead wherever
+        // whichever write happened to land last.
+        *self.pending_seek.lock().unwrap() = Some(0);
         // Hard-silence every track's instrument — release tails included —
         // rather than just halting the transport, so nothing keeps
         // ringing after Stop. Each instrument is immediately ready for
@@ -673,7 +687,7 @@ impl AudioEngine {
     pub fn seek(&self, beats: f32) {
         let tempo = load_f32(&self.tempo_bpm_bits);
         let samples = (beats.max(0.0) / tempo * 60.0 * self.sample_rate as f32) as u64;
-        self.playhead_samples.store(samples, Ordering::Relaxed);
+        *self.pending_seek.lock().unwrap() = Some(samples);
     }
 
     pub fn set_tempo(&self, bpm: f32) {
@@ -897,6 +911,7 @@ fn build_stream(
     observed_buffer_frames: Arc<AtomicU32>,
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
     heartbeat: Arc<AtomicU64>,
+    pending_seek: Arc<Mutex<Option<u64>>>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -987,6 +1002,7 @@ fn build_stream(
                         &cpu_load_bits,
                         &mut last_base_sample,
                         &automation_tracks,
+                        &pending_seek,
                     );
                 }));
                 if mixed.is_err() {
@@ -1028,6 +1044,7 @@ fn mix_callback(
     cpu_load_bits: &AtomicU32,
     last_base_sample: &mut Option<i64>,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
+    pending_seek: &Mutex<Option<u64>>,
 ) {
     // How much of this block's own real-time budget (its wall-clock
     // duration at `sample_rate`) actually got used — the DAW-relevant
@@ -1052,6 +1069,22 @@ fn mix_callback(
     }
 
     let frame_count = output.len() / out_channels;
+    // `playhead_samples` has exactly one writer: this callback. A
+    // GUI-thread `stop()`/`seek()` no longer stores into it directly —
+    // it posts a request here instead, applied first thing, before this
+    // block's own read — so there's no way for a jump to 0 (Stop) and
+    // this block's own "advance by one more block" write to race each
+    // other and leave the position wherever whichever one happened to
+    // land last (previously observed live: Stop would flip the cursor to
+    // 0 for a moment and then snap back to roughly where it was, since
+    // an already-in-flight callback that had captured `is_playing` as
+    // still true a moment earlier would finish out its own advance-and-
+    // store after `stop()`'s own zero-store already landed).
+    if let Ok(mut pending) = pending_seek.try_lock() {
+        if let Some(target) = pending.take() {
+            playhead_samples.store(target, Ordering::Relaxed);
+        }
+    }
     let is_playing = playing.load(Ordering::Relaxed);
     let base_sample = playhead_samples.load(Ordering::Relaxed);
     // Whether this block picks up where the last one naturally left off
@@ -1727,6 +1760,7 @@ mod bus_routing_tests {
         master_effects: EffectChain,
         last_base_sample: Mutex<Option<i64>>,
         automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
+        pending_seek: Mutex<Option<u64>>,
     }
 
     impl MixHarness {
@@ -1753,6 +1787,7 @@ mod bus_routing_tests {
                 master_effects: EffectChain::new(),
                 last_base_sample: Mutex::new(None),
                 automation_tracks: Mutex::new(Vec::new()),
+                pending_seek: Mutex::new(None),
             }
         }
 
@@ -1788,6 +1823,7 @@ mod bus_routing_tests {
                 &self.cpu_load_bits,
                 &mut self.last_base_sample.lock().unwrap(),
                 &self.automation_tracks,
+                &self.pending_seek,
             );
             output
         }
