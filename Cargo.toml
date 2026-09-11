@@ -20,11 +20,17 @@ palette = "0.7"
 # embedding path, not written yet).
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
-# Used only to raise the audio callback thread to SCHED_FIFO real-time
-# priority (see `audio::raise_thread_priority`) — already in the
-# dependency tree transitively (cpal/x11rb both pull it in), so this adds
-# no new crate, just a direct name for one we already build.
+# `libc`/`zbus`: used together to raise the audio callback thread's
+# scheduling priority (see `audio::raise_audio_thread_priority_async`) —
+# `libc` for a direct `SCHED_FIFO` attempt (already in the dependency
+# tree transitively via cpal/x11rb, so this just adds a direct name for
+# a crate we already build), `zbus` as a blocking client for
+# RealtimeKit's system D-Bus service — the standard *unprivileged* way
+# desktop Linux grants real-time scheduling (what PipeWire/PulseAudio/
+# JACK all use too), needed for that path to work without requiring the
+# user join a realtime-audio group.
 libc = "0.2"
+zbus = { version = "5.19.0", features = ["blocking-api"] }
 
 [profile.release]
 opt-level = 2

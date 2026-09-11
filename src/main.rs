@@ -8,6 +8,7 @@ mod metering;
 mod midi;
 mod midi_file;
 mod name_color;
+mod oversampling;
 mod params;
 mod piano_roll;
 mod project;
@@ -24,6 +25,13 @@ use serde::Serialize;
 /// track rows, so the two stay vertically aligned as tracks are
 /// added/removed.
 const ROW_HEIGHT: f32 = 38.0;
+/// Shared vertical gap between consecutive rows in both the Tracks pane
+/// and the Mixer — set explicitly (rather than left at egui's own
+/// default `item_spacing.y`, 3.0) so both panels use the exact same
+/// value and their rows stay aligned; half that default, per the
+/// user's own call once the Mixer's old per-row separator line (see
+/// `ui/mixer.rs`) was removed.
+const ROW_GAP: f32 = 1.5;
 pub(crate) const KNOB_SIZE: f32 = 28.0;
 
 /// Fixed width of the track-name column. Fixed (rather than
@@ -1056,6 +1064,16 @@ struct SlimphonyApp {
     rope_pluck_key: Option<(u64, RouteTarget)>,
     rope_pluck_offset: f32,
     rope_pluck_velocity: f32,
+    /// The in-progress cable's own eased endpoint while a new connection
+    /// is being dragged out (`DragPayload::RouteConnection`) — a light
+    /// critically-ish-damped spring chasing the raw cursor position
+    /// rather than the rope drawing straight to it, so a fast mouse move
+    /// visibly stretches the cable before it catches up (`ui/mixer.rs`'s
+    /// "live cable" block). `None` whenever no such drag is in progress;
+    /// reset the frame one starts so it doesn't snap in from wherever the
+    /// previous drag last left it.
+    drag_cable_visual_pos: Option<egui::Pos2>,
+    drag_cable_velocity: egui::Vec2,
     file_browser: ui::FileBrowser,
     left_tab: ui::LeftTab,
     /// `left_tab` as of the *previous* frame — compared each frame to
@@ -1181,6 +1199,21 @@ struct SlimphonyApp {
     /// read/compare against without borrowing `audio` — kept in sync
     /// whenever `set_buffer_size` succeeds.
     buffer_size_frames: Option<u32>,
+    /// The master hard clip's own oversampling factor (1/2/4/8 — see
+    /// `oversampling`) — mirrors `audio.oversampling_factor()` the same
+    /// way `buffer_size_frames` mirrors its own audio-engine
+    /// counterpart, and pushed to it every frame the same way
+    /// `song_length_bars()` pushes the loop length.
+    oversampling_factor: u32,
+    /// Ballistics for the top bar's CPU-load light (`vu_light_ui` in
+    /// `ui/top_bar.rs`) — same `PeakHold` idea as `master_vu_peak_hold`,
+    /// just fed `audio.cpu_load_percent()` each frame instead of a dB
+    /// reading (`PeakHold`'s own doc comment: works on any
+    /// already-"louder is bigger" unit, not dB specifically). A short
+    /// hold plus a fast decay so a brief spike is still visible for a
+    /// moment rather than vanishing the instant load drops, without
+    /// smearing into a meter that reads as constantly hot.
+    cpu_load_peak_hold: metering::PeakHold,
     audio_error: Option<String>,
     midi: midi::MidiManager,
 
@@ -1243,6 +1276,8 @@ impl SlimphonyApp {
             rope_pluck_key: None,
             rope_pluck_offset: 0.0,
             rope_pluck_velocity: 0.0,
+            drag_cable_visual_pos: None,
+            drag_cable_velocity: egui::Vec2::ZERO,
             file_browser: ui::FileBrowser::new(),
             status_message: None,
             left_tab: ui::LeftTab::Samples,
@@ -1276,6 +1311,8 @@ impl SlimphonyApp {
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
+            oversampling_factor: audio.as_ref().map(|a| a.oversampling_factor()).unwrap_or_else(|| audio::default_oversampling_factor(48_000)),
+            cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
             audio,
             audio_error,
             midi,
@@ -2143,14 +2180,36 @@ impl SlimphonyApp {
                 });
                 if let Some(track) = self.tracks.get_mut(idx) {
                     // Whatever instrument used to live here (if any) is
-                    // about to be dropped by `set_instrument` below — its
-                    // own `Drop` tears its GUI down for real (`gui_
-                    // destroy`, if it had one open) — but that leaves
-                    // `embedded_gui` (our own companion window, wrapping
-                    // *that* now-destroyed GUI) dangling: nothing above
-                    // ever clears it when the instrument being replaced
-                    // is the reason it's going away, only when the
-                    // editor itself is closed first. Left stale, the new
+                    // about to be dropped by `set_instrument` below.
+                    // Left to its own `Drop` safety net, that tears the
+                    // plugin's own GUI down (`gui_destroy`, if it had
+                    // one open) *after* `embedded_gui` (our own
+                    // companion window wrapping it) below — backwards:
+                    // a plugin with a real embedded native GUI (Vital,
+                    // say) reparents its own window as a *child* of our
+                    // companion window (`gui_embed`/`set_parent`), and
+                    // X11 destroys a window's children right along with
+                    // it. Destroying our companion window first quietly
+                    // invalidates the plugin's own child window out from
+                    // under it *before* it ever gets a chance to clean
+                    // up after itself the normal way — the plugin's own
+                    // subsequent X11 calls on that now-dead window then
+                    // draw a `BadWindow` protocol error, which crashed
+                    // the whole process outright (Vital swapped for
+                    // TriWave/Sampler, `winit`'s own next window-title
+                    // update the one to actually trip over it). Calling
+                    // `gui_destroy` explicitly here — before touching
+                    // `embedded_gui` at all — lets the *plugin* unparent/
+                    // tear down its own window on its own terms first;
+                    // the Drop safety net below still fires afterward,
+                    // now just a guaranteed no-op (`gui_destroy` itself
+                    // already guards `!gui_created`).
+                    track.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+                    // ...*then* our own companion window (wrapping the
+                    // GUI just destroyed above) — nothing above ever
+                    // clears it when the instrument being replaced is
+                    // the reason it's going away, only when the editor
+                    // itself is closed first. Left stale, the new
                     // instrument's own first-ever embed would wrongly
                     // skip straight to reusing it instead of creating
                     // its own from scratch.
@@ -2181,8 +2240,14 @@ impl SlimphonyApp {
                 // next. Skipped for the same `force_instrument_kind ==
                 // false` case as the `TrackKind::Instrument` line above
                 // (a Sample track's own hidden Sampler, internal
-                // plumbing the user never asked to see).
-                if force_instrument_kind {
+                // plumbing the user never asked to see) — and for the
+                // bundled Sampler specifically, even when it *is* the
+                // track's own real instrument: dropping a sample (onto
+                // an empty track, a fresh + slot, or an already-loaded
+                // Sampler) is about placing a sound, not tweaking the
+                // Sampler's own knobs, so there's nothing there the
+                // user needs to see right away.
+                if force_instrument_kind && plugin_id != BUNDLED_SAMPLER_ID {
                     self.open_editor_exclusively(idx);
                 }
             }
@@ -3213,6 +3278,7 @@ impl eframe::App for SlimphonyApp {
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
             audio.set_loop_length_beats(self.song_length_bars() * self.time_sig_num.max(1) as f32);
+            audio.set_oversampling_factor(self.oversampling_factor);
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
@@ -3731,9 +3797,11 @@ mod app_instrument_flow_tests {
     /// it separately.
     #[test]
     fn loading_a_real_instrument_opens_its_editor() {
+        // TriWave, not Sampler — see `sampler_never_auto_opens_its_
+        // editor` below for why Sampler is its own exception.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sampler);
+        let idx = app.add_track(InstrumentKind::TriWave);
         assert!(app.tracks[idx].show_editor, "expected add_track to open the new instrument's editor");
     }
 
@@ -3746,12 +3814,26 @@ mod app_instrument_flow_tests {
     fn loading_a_second_instrument_closes_the_first_editor() {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx_a = app.add_track(InstrumentKind::Sampler);
+        let idx_a = app.add_track(InstrumentKind::TriWave);
         assert!(app.tracks[idx_a].show_editor);
 
         let idx_b = app.add_track(InstrumentKind::TriWave);
         assert!(app.tracks[idx_b].show_editor, "the new instrument's editor should be open");
         assert!(!app.tracks[idx_a].show_editor, "the previous one's editor should have been closed");
+    }
+
+    /// The user's own explicit call: the Sampler holds a sample, not a
+    /// synthesized sound to dial in from scratch, so there's nothing
+    /// its editor offers right after a fresh load that the user
+    /// actually needs to see — unlike every other instrument, loading
+    /// it (a quick-add, a WAV dropped on an empty track or the + slot,
+    /// "Change Instrument") must never auto-open its editor.
+    #[test]
+    fn sampler_never_auto_opens_its_editor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert!(!app.tracks[idx].show_editor, "the Sampler must not auto-open its editor on load");
     }
 
     /// A Sample track's own hidden Sampler (`force_instrument_kind:

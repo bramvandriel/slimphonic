@@ -301,6 +301,14 @@ pub const VU_DECAY_DB_PER_SECOND: f32 = 24.0;
 pub const VU_DARK_AT_DBFS: f32 = -20.0;
 pub const VU_FULL_AT_DBFS: f32 = 0.0;
 
+/// Defaults for the top bar's CPU-load light (`ui/top_bar.rs`), fed
+/// through this same `PeakHold` but in plain percent rather than dB — a
+/// short hold (long enough that a brief spike is still visible for a
+/// moment) followed by a fast decay (loud enough per second that the
+/// light still reads as "current load", not a slow-fading average).
+pub const CPU_LOAD_HOLD_SECONDS: f32 = 0.2;
+pub const CPU_LOAD_DECAY_PERCENT_PER_SECOND: f32 = 150.0;
+
 /// Classic VU-meter ballistics: holds at the loudest value seen for
 /// `hold_seconds` after it's reached, then decays down at
 /// `decay_db_per_second` until either a new (higher) peak arrives or it

@@ -309,6 +309,32 @@ pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: 
     response
 }
 
+/// A bare round "light" — the same filled-disc-plus-white-outline visual
+/// `vu_knob_ui` paints behind a knob, pulled out standalone for a meter
+/// that has no knob value of its own to turn (the CPU-load light in
+/// `ui/top_bar.rs`, next to the oversampling dropdown). No drag/scroll/
+/// click handling at all, unlike every other widget in this file — just
+/// paint. `fill` is the current color (the caller computes it — e.g.
+/// `name_color::cpu_load_color`), `overloaded` drives the same irregular
+/// white flicker `vu_knob_ui`'s `clipping` flag does.
+pub(crate) fn vu_light_ui(ui: &mut egui::Ui, id: egui::Id, size: KnobSize, fill: egui::Color32, overloaded: bool) -> egui::Response {
+    let size = size.px();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let center = rect.center();
+    let radius = rect.width() / 2.0 - 1.5;
+    let painter = ui.painter();
+    painter.circle_filled(center, radius, fill);
+    painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
+    if overloaded {
+        let time = ui.input(|i| i.time);
+        if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
+            ui.painter().circle_filled(center, radius, egui::Color32::WHITE);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0)));
+    }
+    response
+}
+
 #[cfg(test)]
 mod vu_clip_flicker_tests {
     use super::*;

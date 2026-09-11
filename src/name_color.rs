@@ -85,14 +85,19 @@ fn weighted_hue(name: &str) -> f32 {
     hue.rem_euclid(360.0) as f32
 }
 
+/// Shared final step for every function in this module: an OKLCH color,
+/// converted to the `Color32` egui actually draws with.
+fn oklch_to_color32(oklch: Oklch) -> Color32 {
+    let srgb: Srgb = oklch.into_color();
+    let srgb = srgb.into_format::<u8>();
+    Color32::from_rgb(srgb.red, srgb.green, srgb.blue)
+}
+
 /// The color for `name` — same OKLCH lightness/chroma as every other
 /// name's color, hue picked from `weighted_hue`.
 pub fn color_for_name(name: &str) -> Color32 {
     let hue = weighted_hue(name);
-    let oklch = Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue);
-    let srgb: Srgb = oklch.into_color();
-    let srgb = srgb.into_format::<u8>();
-    Color32::from_rgb(srgb.red, srgb.green, srgb.blue)
+    oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
 }
 
 /// Scales `base_color`'s OKLCH lightness by `t` (`0.0` = black, `1.0` =
@@ -106,10 +111,7 @@ pub fn scale_lightness(base_color: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let srgb = Srgb::new(base_color.r() as f32 / 255.0, base_color.g() as f32 / 255.0, base_color.b() as f32 / 255.0);
     let oklch: Oklch = srgb.into_color();
-    let dimmed = Oklch::new(oklch.l * t, oklch.chroma, oklch.hue);
-    let out: Srgb = dimmed.into_color();
-    let out = out.into_format::<u8>();
-    Color32::from_rgb(out.red, out.green, out.blue)
+    oklch_to_color32(Oklch::new(oklch.l * t, oklch.chroma, oklch.hue))
 }
 
 /// Moves `base_color`'s OKLCH lightness *up* toward white by `t` (`0.0`
@@ -123,10 +125,64 @@ pub fn lighten_toward_white(base_color: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let srgb = Srgb::new(base_color.r() as f32 / 255.0, base_color.g() as f32 / 255.0, base_color.b() as f32 / 255.0);
     let oklch: Oklch = srgb.into_color();
-    let lightened = Oklch::new(oklch.l + (1.0 - oklch.l) * t, oklch.chroma, oklch.hue);
-    let out: Srgb = lightened.into_color();
-    let out = out.into_format::<u8>();
-    Color32::from_rgb(out.red, out.green, out.blue)
+    oklch_to_color32(Oklch::new(oklch.l + (1.0 - oklch.l) * t, oklch.chroma, oklch.hue))
+}
+
+/// One control point in `cpu_load_color`'s gradient: `at` is the CPU-load
+/// fraction (`0.0..=1.0`) this color is reached at, `l`/`c`/`h` its OKLCH
+/// lightness/chroma/hue.
+struct GradientStop {
+    at: f32,
+    l: f32,
+    c: f32,
+    h: f32,
+}
+
+/// `cpu_load_color`'s stops, in increasing `at` order — directly from the
+/// plan's own spec (`plans/C.AudioQual.md`, "CPU Load"): black at rest,
+/// green at half load, climbing through yellow/orange to red at 90% and
+/// up. Lightness/chroma picked so each stop reads clearly as its named
+/// color while staying roughly as vivid as this module's other OKLCH
+/// colors (`BASE_CHROMA` above); the black stop's own hue is never
+/// visible (its chroma is `0.0`) so it just reuses green's.
+const CPU_LOAD_STOPS: [GradientStop; 5] = [
+    GradientStop { at: 0.0, l: 0.0, c: 0.0, h: 142.0 },
+    GradientStop { at: 0.5, l: 0.72, c: 0.19, h: 142.0 }, // green
+    GradientStop { at: 0.7, l: 0.85, c: 0.17, h: 105.0 }, // yellow
+    GradientStop { at: 0.8, l: 0.75, c: 0.19, h: 55.0 },  // orange
+    GradientStop { at: 0.9, l: 0.63, c: 0.21, h: 25.0 },  // red
+];
+
+/// Shortest-path interpolation between two hues in degrees (e.g. 350° to
+/// 10° moves through 0°, a 20° step, not the long way around through
+/// 180°) — plain linear lerp on the raw numbers would take that long way
+/// whenever the pair straddles the 0/360 wrap.
+fn lerp_hue(a: f32, b: f32, t: f32) -> f32 {
+    let delta = ((b - a + 540.0) % 360.0) - 180.0;
+    (a + delta * t).rem_euclid(360.0)
+}
+
+/// Maps a CPU-load fraction (`0.0` = idle, `1.0` = at budget, free to run
+/// past `1.0` for an overloaded block) to a color along `CPU_LOAD_STOPS`
+/// — piecewise-linear in OKLCH lightness/chroma/hue between whichever two
+/// stops `fraction` falls between. Holds steady at the last stop's color
+/// (red) for anything at or past its `at` — the spec only defines
+/// "above 90%: red", not a hotter red beyond that; the separate white
+/// flicker overlay (`widgets::vu_light_ui`'s `overloaded` flag) is what
+/// signals "at or past 100%", not a color change here.
+pub fn cpu_load_color(fraction: f32) -> Color32 {
+    let fraction = fraction.max(0.0);
+    let last = CPU_LOAD_STOPS.last().expect("CPU_LOAD_STOPS is non-empty");
+    if fraction >= last.at {
+        return oklch_to_color32(Oklch::new(last.l, last.c, last.h));
+    }
+    let (lo, hi) = CPU_LOAD_STOPS.windows(2).map(|w| (&w[0], &w[1])).find(|(lo, hi)| fraction >= lo.at && fraction <= hi.at).unwrap_or((&CPU_LOAD_STOPS[0], &CPU_LOAD_STOPS[0]));
+    let span = (hi.at - lo.at).max(f32::EPSILON);
+    let t = ((fraction - lo.at) / span).clamp(0.0, 1.0);
+    let l = lo.l + (hi.l - lo.l) * t;
+    let c = lo.c + (hi.c - lo.c) * t;
+    let h = lerp_hue(lo.h, hi.h, t);
+    oklch_to_color32(Oklch::new(l, c, h))
 }
 
 #[cfg(test)]
@@ -244,5 +300,61 @@ mod tests {
         // already maxed out — lightening should never make a channel
         // darker.
         assert!(half.r() >= base.r() && half.g() >= base.g() && half.b() >= base.b());
+    }
+
+    #[test]
+    fn cpu_load_color_at_zero_is_essentially_black() {
+        let c = cpu_load_color(0.0);
+        assert!(c.r() <= 10 && c.g() <= 10 && c.b() <= 10, "expected near-black at 0%, got {c:?}");
+    }
+
+    #[test]
+    fn cpu_load_color_is_deterministic() {
+        assert_eq!(cpu_load_color(0.65), cpu_load_color(0.65));
+    }
+
+    #[test]
+    fn cpu_load_color_at_and_past_ninety_percent_stays_pinned_to_red() {
+        let at_90 = cpu_load_color(0.9);
+        let past_90 = cpu_load_color(0.97);
+        let way_past = cpu_load_color(2.0);
+        assert_eq!(at_90, past_90, "the spec only defines \"above 90%: red\", not a hotter red beyond that");
+        assert_eq!(past_90, way_past);
+        // Green channel should be the minority contributor for a red —
+        // just a sanity check that this stop really reads as "red-ish",
+        // not a precise colorimetric claim.
+        assert!(at_90.r() > at_90.g(), "expected a red-leaning color at 90%+, got {at_90:?}");
+    }
+
+    #[test]
+    fn cpu_load_color_climbs_through_green_then_yellow_then_orange_then_red() {
+        // Loose ordering checks rather than exact RGB values — each
+        // named stop should be recognizably closer to its own hue family
+        // than its neighbors are, without pinning down exact numbers
+        // that would make this test brittle against small palette tweaks.
+        let green = cpu_load_color(0.5);
+        let yellow = cpu_load_color(0.7);
+        let orange = cpu_load_color(0.8);
+        let red = cpu_load_color(0.9);
+        // Green is the only stop where green is the dominant channel.
+        assert!(green.g() >= green.r() && green.g() >= green.b(), "expected green to dominate at 50%, got {green:?}");
+        // Moving green -> yellow -> orange -> red, red keeps climbing
+        // relative to green.
+        assert!(yellow.r() as i16 - yellow.g() as i16 > green.r() as i16 - green.g() as i16);
+        assert!(orange.r() as i16 - orange.g() as i16 > yellow.r() as i16 - yellow.g() as i16);
+        assert!(red.r() as i16 - red.g() as i16 >= orange.r() as i16 - orange.g() as i16);
+    }
+
+    #[test]
+    fn cpu_load_color_between_stops_is_not_a_hard_step() {
+        // Halfway between the green (50%) and yellow (70%) stops should
+        // sit visibly between the two, not jump straight to one or the
+        // other -- confirms the interpolation is actually gradient, not
+        // a step function despite the discrete `CPU_LOAD_STOPS` table.
+        let green = cpu_load_color(0.5);
+        let mid = cpu_load_color(0.6);
+        let yellow = cpu_load_color(0.7);
+        assert_ne!(mid, green);
+        assert_ne!(mid, yellow);
     }
 }

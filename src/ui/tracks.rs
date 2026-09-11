@@ -10,7 +10,7 @@ use crate::{
     blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
     truncate_label, AnyPluginInfo, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
     NAME_COL_WIDTH,
-    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_HEIGHT, RULER_HEIGHT,
+    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 use super::widgets::knob_ui;
 use super::timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler, TimelineView, OVERSCROLL_BARS};
@@ -784,10 +784,48 @@ impl SlimphonyApp {
                 _ => 0.0,
             };
 
+            // A visible, draggable indicator of where the current view
+            // sits within the song's own full length — before this,
+            // horizontal scrolling here was entirely gesture-driven
+            // (Ctrl+scroll to zoom, middle-drag to pan) with no visual
+            // trace of scroll position or range at all. Reserved as its
+            // own bottom panel *before* the track list's own scroll
+            // area below, rather than being placed right after it —
+            // placed after, it only ever sat immediately below the
+            // last track row (shrinking to whatever the list's own
+            // content height was), not at the pane's actual floor the
+            // way the user wanted; reserving it first pins it there
+            // and the scroll area then lays out into whatever's left.
+            const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
+            const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
+            egui::TopBottomPanel::bottom("tracks_scrollbar_panel")
+                .exact_height(TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0)
+                .frame(egui::Frame::none())
+                .show_separator_line(false)
+                .show_inside(ui, |ui| {
+                    // A filled, bordered footer strip (not just bare
+                    // space) so the scrollbar reads as its own fixed
+                    // sub-pane that the track list scrolls up
+                    // underneath, rather than looking like it's just
+                    // another loose row.
+                    let footer_rect = ui.max_rect();
+                    ui.painter().rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
+                    ui.painter().hline(footer_rect.x_range(), footer_rect.top(), egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
+                    ui.add_space(TRACKS_SCROLLBAR_PADDING);
+                    row_frame(ui, TRACKS_SCROLLBAR_HEIGHT, |ui| {
+                        row_prefix_spacer(ui, TRACKS_SCROLLBAR_HEIGHT);
+                        let (scrollbar_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT), egui::Sense::hover());
+                        draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
+                    });
+                });
+
             let scroll_output = egui::ScrollArea::vertical()
                 .id_salt("tracks_scroll")
                 .show(ui, |ui| {
                     let visuals = ui.visuals().clone();
+                    // Explicit, tight, and identical to the Mixer's own
+                    // — see `ROW_GAP`'s own doc comment.
+                    ui.spacing_mut().item_spacing.y = ROW_GAP;
 
                     // Ruler: reserves the same knob/name/mute width as the
                     // rows below so its timeline starts at the same x.
@@ -1026,7 +1064,7 @@ impl SlimphonyApp {
                             // single Mute button used to have to itself —
                             // Mute shrunk ~45% in height (and its "M" ~40%
                             // smaller) to make room for Solo underneath at
-                            // the same width/style. Mute lights orange
+                            // the same width/style. Mute lights dark red
                             // (`mute_active`) whenever this track is
                             // actually silent for *either* reason
                             // (`Track::effective_muted` — the user muted it
@@ -1039,8 +1077,40 @@ impl SlimphonyApp {
                             const MUTE_BTN_HEIGHT: f32 = 15.0; // ~45% shorter than KNOB_SIZE (28px)
                             const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
                             const MUTE_SOLO_FONT_SIZE: f32 = 8.0; // ~40% smaller than the default button text
-                            ui.scope(|ui| {
+                            // `allocate_ui_with_layout` (not `ui.scope`,
+                            // which used to sit here): the row's own
+                            // `horizontal_centered` can only vertically
+                            // center a child it *pre-computes* a target
+                            // rect for before that child paints anything
+                            // (exactly what `add_sized`, below, relies on
+                            // too) — `ui.scope` instead hands its content
+                            // the row's *full* height up front and lets
+                            // it paint top-anchored within that, so
+                            // however little of it the two buttons
+                            // actually used, there was nothing left to
+                            // retroactively re-center afterward. Passing
+                            // the exact `[MUTE_COL_WIDTH, KNOB_SIZE]`
+                            // footprint here is what lets the row center
+                            // it correctly, the same way it already
+                            // centers every knob.
+                            ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
+                                // A plain `Button` floors its own size at
+                                // `interact_size` and pads its text by
+                                // `button_padding` — both untouched by
+                                // `add_sized`'s explicit
+                                // `[MUTE_COL_WIDTH, height]` below, which
+                                // only sets the *requested* size, not a
+                                // ceiling. With the defaults (interact_
+                                // size.y = 18) each button silently grew
+                                // back to 18px regardless of the 15/12px
+                                // asked for, so the stacked pair (36px+)
+                                // no longer fit `KNOB_SIZE` (28px) and
+                                // threw the row out of alignment with the
+                                // timeline lane beside it. Zeroing both
+                                // lets the requested sizes actually win.
+                                ui.spacing_mut().interact_size = egui::Vec2::ZERO;
+                                ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                                 ui.vertical(|ui| {
                                     if ui
                                         .add_sized(
@@ -1082,7 +1152,7 @@ impl SlimphonyApp {
                                 // plain clickable placeholder so the row
                                 // still reads as "active" when clicked
                                 // anywhere in it.
-                                let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT - 8.0);
+                                let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
                                 let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click());
                                 lane_rect_for_row = Some(lane_rect);
                                 ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
@@ -1092,7 +1162,20 @@ impl SlimphonyApp {
                                 return;
                             }
 
-                            let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT - 8.0);
+                            // The full `ROW_HEIGHT`, not `ROW_HEIGHT -
+                            // 8.0` (its old, shorter height) — a knob or
+                            // button sitting a few px short of the row's
+                            // own height is invisible (empty space
+                            // around a circle/pill), but a *filled
+                            // rectangle* a few px short leaves a strip
+                            // of the panel's own background exposed
+                            // above and below it, which read as a
+                            // visible seam between consecutive rows —
+                            // the user's own "lines between the tracks"
+                            // report, now that the Mixer's own per-row
+                            // separator (a real drawn line, unlike this)
+                            // is gone too.
+                            let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
                             let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
                             lane_rect_for_row = Some(lane_rect);
                             let resize_id = lane_response.id.with("instance_resize");
@@ -1606,7 +1689,7 @@ impl SlimphonyApp {
 
                         ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
 
-                        let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT - 8.0);
+                        let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
                         let (lane_rect, _) = ui.allocate_exact_size(lane_size, egui::Sense::hover());
                         ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
                     });
@@ -1624,30 +1707,6 @@ impl SlimphonyApp {
                     }
                 });
             self.tracks_scroll_y = scroll_output.state.offset.y;
-
-            // A visible, draggable indicator of where the current view
-            // sits within the song's own full length — before this,
-            // horizontal scrolling here was entirely gesture-driven
-            // (Ctrl+scroll to zoom, middle-drag to pan) with no visual
-            // trace of scroll position or range at all. Same
-            // `row_frame`/`row_prefix_spacer` wrapping the ruler row
-            // uses, so its timeline area starts at the exact same x.
-            const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
-            const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
-            // A filled, bordered footer strip (not just bare space below
-            // the scroll area) so the scrollbar reads as its own fixed
-            // sub-pane that the track list scrolls up underneath, rather
-            // than looking like it's just another loose row.
-            let footer_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0));
-            ui.painter().rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
-            ui.painter().hline(footer_rect.x_range(), footer_rect.top(), egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
-            ui.add_space(TRACKS_SCROLLBAR_PADDING);
-            row_frame(ui, TRACKS_SCROLLBAR_HEIGHT, |ui| {
-                row_prefix_spacer(ui, TRACKS_SCROLLBAR_HEIGHT);
-                let (scrollbar_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT), egui::Sense::hover());
-                draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
-            });
-            ui.add_space(TRACKS_SCROLLBAR_PADDING);
 
             if let Some(beats) = seek_to {
                 self.playhead_beats = beats;
@@ -2138,5 +2197,62 @@ mod midi_instance_drag_tests {
         let (new_start, new_trim_start, _) = resize_left_result(&state, -10.0, 2, true);
         assert_eq!(new_trim_start, 0.0);
         assert_eq!(new_start, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod mute_solo_vertical_centering_tests {
+    use super::*;
+
+    /// Regression guard for a real bug: the Mute/Solo block used to sit
+    /// in `ui.scope(...)`, which hands its content the *row's full
+    /// height* up front and paints top-anchored within it — with
+    /// nothing left to retroactively re-center once the block turned
+    /// out shorter than the row. `allocate_ui_with_layout` (what
+    /// `add_sized` itself uses) pre-computes a centered target rect
+    /// *before* the content paints, which is what actually lets the
+    /// row's own `horizontal_centered` center it — this checks the
+    /// block ends up centered in a 38px row, not flush against its top.
+    #[test]
+    fn mute_solo_block_is_vertically_centered_in_its_row() {
+        const MUTE_BTN_HEIGHT: f32 = 15.0;
+        const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
+
+        let ctx = egui::Context::default();
+        let mut row_top = 0.0_f32;
+        let mut block_top = 0.0_f32;
+        let mut block_bottom = 0.0_f32;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(200.0);
+                let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                    // A stand-in "knob" the same height as everything
+                    // else in the row, to prove the row itself is 38px.
+                    ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+
+                    ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.spacing_mut().interact_size = egui::Vec2::ZERO;
+                        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                        ui.vertical(|ui| {
+                            let r1 = ui.add_sized([MUTE_COL_WIDTH, MUTE_BTN_HEIGHT], egui::Button::new("M"));
+                            let r2 = ui.add_sized([MUTE_COL_WIDTH, SOLO_BTN_HEIGHT], egui::Button::new("S"));
+                            block_top = r1.rect.top();
+                            block_bottom = r2.rect.bottom();
+                        });
+                    });
+                });
+                row_top = row_rect.top();
+            });
+        });
+        let top_gap = block_top - row_top;
+        let bottom_gap = (row_top + ROW_HEIGHT) - block_bottom;
+        // A couple of px of residual asymmetry (button text-row-height
+        // rounding at an 8pt font) is fine; what this actually guards
+        // against is the original bug, where the block sat flush
+        // against the row's *top* edge with all ~10px of slack pushed
+        // entirely below it (top_gap == 0).
+        assert!((top_gap - bottom_gap).abs() <= 3.0, "expected the Mute/Solo block roughly centered in the row, got top_gap={top_gap} bottom_gap={bottom_gap}");
+        assert!(top_gap > 1.0, "expected some slack above the block in a 38px row for a ~28-30px block, got top_gap={top_gap} (block flush against the row's top edge — the original bug)");
     }
 }

@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::{blend_color, metering, name_color, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
+use crate::{blend_color, metering, name_color, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT};
 
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
@@ -120,6 +120,29 @@ fn routing_endpoint_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, already
 
     (rect, pulling_cable)
 }
+
+/// The damped spring `SlimphonyApp::rope_pluck_offset`/`_velocity` relax
+/// through — shared by a manually-dragged pluck and a freshly-made
+/// connection's own auto-wobble (see `draw_mixer`'s handling of
+/// `new_connection`) so there's one feel, not two. Underdamped (damping
+/// ratio ≈0.5: `ROPE_SPRING_DAMPING / (2.0 * ROPE_SPRING_STIFFNESS.sqrt())`)
+/// so it overshoots once and settles in roughly half a second — chosen to
+/// match the plan's own spec for the connect-time wobble
+/// (`plans/C.AudioQual.md`, "Animation of routing lines").
+const ROPE_SPRING_STIFFNESS: f32 = 256.0;
+const ROPE_SPRING_DAMPING: f32 = 16.0;
+/// Initial sideways displacement a freshly-made connection's rope starts
+/// its auto-wobble from — well inside the manual pluck's own `-70.0..90.0`
+/// clamp range, so it reads as "plucked a bit", not "yanked to the limit".
+const ROPE_CONNECT_WOBBLE_OFFSET: f32 = 30.0;
+
+/// The in-progress cable's own 2D chase spring (`SlimphonyApp::
+/// drag_cable_visual_pos`/`_velocity`) while a new connection is being
+/// dragged out — softer/more damped than `ROPE_SPRING_*` (little to no
+/// overshoot wanted here, just a visible lag/catch-up), so it reads as
+/// "stretching to keep up with the cursor" rather than "plucked".
+const DRAG_CABLE_STIFFNESS: f32 = 90.0;
+const DRAG_CABLE_DAMPING: f32 = 14.0;
 
 /// The four control points of a routing "cable"'s sagging curve between
 /// two endpoints — shared by `draw_rope` (rendering) and
@@ -343,6 +366,10 @@ impl SlimphonyApp {
                     .max_height(scroll_height)
                     .vertical_scroll_offset(self.tracks_scroll_y)
                     .show(ui, |ui| {
+                        // Explicit, tight, and identical to the Tracks
+                        // pane's own — see `ROW_GAP`'s own doc comment.
+                        ui.spacing_mut().item_spacing.y = ROW_GAP;
+
                         // Spacer matching the ruler's height, via the same
                         // `row_frame` wrapper the ruler itself uses, so row
                         // 0 here lines up exactly with row 0 in the
@@ -462,7 +489,6 @@ impl SlimphonyApp {
                             if ui.interact(row_rect, egui::Id::new(("mixer_row_click", i)), egui::Sense::click()).clicked() {
                                 select_track_idx = Some(i);
                             }
-                            ui.separator();
                         }
                     });
 
@@ -572,6 +598,18 @@ impl SlimphonyApp {
             if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
                 if !track.route_targets.iter().any(|e| e.target == target) {
                     track.route_targets.push(RouteEdge { target, gain: 100.0 });
+                    // Freshly plugged in — hand this rope the same spring
+                    // state a manual pluck uses (see the relax step
+                    // below), pre-loaded with a sideways displacement
+                    // instead of one dragged in by hand, so it wobbles
+                    // and settles on its own rather than appearing
+                    // already at rest. Only one rope's spring state is
+                    // ever tracked at a time (`rope_pluck_key`'s own doc
+                    // comment) — this simply claims that slot the same
+                    // way grabbing a rope's handle does.
+                    self.rope_pluck_key = Some((source_id, target));
+                    self.rope_pluck_offset = ROPE_CONNECT_WOBBLE_OFFSET;
+                    self.rope_pluck_velocity = 0.0;
                 }
             }
             ctx.request_repaint();
@@ -642,9 +680,7 @@ impl SlimphonyApp {
                                 // underdamped enough to overshoot once or
                                 // twice like a plucked string.
                                 let dt = ui.input(|i| i.stable_dt).min(0.05);
-                                let stiffness = 140.0;
-                                let damping = 7.0;
-                                let accel = -stiffness * self.rope_pluck_offset - damping * self.rope_pluck_velocity;
+                                let accel = -ROPE_SPRING_STIFFNESS * self.rope_pluck_offset - ROPE_SPRING_DAMPING * self.rope_pluck_velocity;
                                 self.rope_pluck_velocity += accel * dt;
                                 self.rope_pluck_offset += self.rope_pluck_velocity * dt;
                                 ctx.request_repaint();
@@ -667,16 +703,32 @@ impl SlimphonyApp {
             self.rope_pluck_velocity = 0.0;
         }
 
-        // The live cable actually being pulled — drawn all the way from
-        // its source's endpoint to wherever the pointer currently is, so
-        // it reads as being pulled out of the dot in real time, not just
-        // appearing once dropped.
+        // The live cable actually being pulled — its own endpoint eased
+        // toward the cursor by a light chase spring (`drag_cable_visual_
+        // pos`/`_velocity`, `DRAG_CABLE_*`) rather than drawn straight to
+        // it, so a fast mouse move visibly stretches the cable before it
+        // catches back up — cheap (a couple of floats' worth of spring
+        // math, no allocation) and entirely a display concern: it never
+        // touches `self.dragging`/`new_connection` themselves, so it
+        // can't delay or otherwise affect the actual routing drop this
+        // drag ends in.
         if let Some(source_id) = dragging_source_id {
             if let (Some(&from), Some(cursor)) = (track_endpoint_positions.get(&source_id), pointer_pos) {
                 let color = self.tracks.iter().find(|c| c.id == source_id).map(track_color).unwrap_or(theme::palette().waveform_selected);
-                draw_rope(&rope_painter, from, cursor, color, 0.0);
+                let dt = ctx.input(|i| i.stable_dt).min(0.05);
+                let visual_pos = self.drag_cable_visual_pos.get_or_insert(cursor);
+                let accel = (cursor - *visual_pos) * DRAG_CABLE_STIFFNESS - self.drag_cable_velocity * DRAG_CABLE_DAMPING;
+                self.drag_cable_velocity += accel * dt;
+                *visual_pos += self.drag_cable_velocity * dt;
+                draw_rope(&rope_painter, from, *visual_pos, color, 0.0);
                 ctx.request_repaint();
             }
+        } else if self.drag_cable_visual_pos.is_some() {
+            // Drag ended (dropped or cancelled) — reset so the next one
+            // starts fresh from that drag's own cursor position, not
+            // wherever this one last left the spring.
+            self.drag_cable_visual_pos = None;
+            self.drag_cable_velocity = egui::Vec2::ZERO;
         }
 
         if let Some((source_id, target)) = removed_connection {
@@ -719,8 +771,10 @@ impl MasterChartReadings {
     }
 }
 
-/// How far back the Master chart's scrolling window reaches.
-const MASTER_CHART_WINDOW_SECONDS: f64 = 20.0;
+/// How far back the Master chart's scrolling window reaches — the same
+/// chart width now spans a quarter of what it used to, so the trace
+/// scrolls across it four times as fast (the user's own explicit call).
+const MASTER_CHART_WINDOW_SECONDS: f64 = 5.0;
 /// The chart's own plotted height — shared between `draw_mixer` (which
 /// budgets vertical space for the whole Master box, this included) and
 /// `draw_master_loudness_chart` (which actually allocates and paints it),
@@ -748,7 +802,7 @@ const MASTER_CHART_INAUDIBLE_AT_DBFS: f32 = -100.0;
 /// everything below.
 fn loudness_gradient_color(height_frac: f32) -> egui::Color32 {
     let red = theme::palette().record_active;
-    let orange = theme::palette().mute_active;
+    let orange = theme::palette().loudness_warning;
     let grey = theme::palette().ghost_note;
     if height_frac >= 0.9 {
         blend_color(orange, red, ((height_frac - 0.9) / 0.1).clamp(0.0, 1.0))

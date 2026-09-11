@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::{theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
+use super::widgets::{vu_light_ui, KnobSize};
+use crate::{name_color, theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
@@ -173,6 +174,43 @@ impl SlimphonyApp {
                         }
                     }
                 });
+
+                // No label, per the user's own spec — just the value
+                // and a hover tooltip explaining it. Placed here, next
+                // to Buffer, since there's no separate "sample rate"
+                // dropdown for it to sit beside (the sample rate itself
+                // is auto-picked at startup — see
+                // `audio::pick_target_sample_rate` — not a user-facing
+                // control).
+                egui::ComboBox::from_id_salt("oversampling_combo")
+                    .width(40.0)
+                    .selected_text(format!("{}x", self.oversampling_factor))
+                    .show_ui(ui, |ui| {
+                        for option in [1, 2, 4, 8] {
+                            if ui.selectable_label(self.oversampling_factor == option, format!("{option}x")).clicked() {
+                                self.oversampling_factor = option;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("DAW audio processing quality (oversampling)");
+
+                // A round "light" reading how heavy the audio callback's
+                // own processing load is (`AudioEngine::cpu_load_percent`
+                // — the block's own wall-clock render time against its
+                // real-time budget, not overall system CPU usage). Reuses
+                // the generic VU-meter visual (`widgets::vu_light_ui`)
+                // for a non-loudness signal, per the plan's own spec:
+                // black at rest, sliding through green/yellow/orange/red
+                // as load climbs (`name_color::cpu_load_color`),
+                // flickering white once it's pegged at/over 100% — the
+                // same overload cue `vu_knob_ui` uses for clipping.
+                let cpu_dt = ui.input(|i| i.stable_dt);
+                let cpu_load = self.audio.as_ref().map(|a| a.cpu_load_percent()).unwrap_or(0.0);
+                let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
+                let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
+                let cpu_overloaded = held_cpu_load >= 100.0;
+                vu_light_ui(ui, egui::Id::new("cpu_load_light"), KnobSize::S, cpu_fill, cpu_overloaded).on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
 
                 ui.separator();
 

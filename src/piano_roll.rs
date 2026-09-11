@@ -976,7 +976,18 @@ pub fn draw_panel(
         painter.rect_filled(ruler_rect, 0.0, ui.visuals().faint_bg_color);
         let loop_x = view.beat_to_x(ruler_grid_rect, *loop_point);
         let handle_radius = 6.0_f32;
-        let handle_center = egui::pos2(loop_x, ruler_rect.center().y);
+        // Pinned to the ruler's own visible edge once the loop point's
+        // real position scrolls out of view, rather than just vanishing
+        // — the user's own report: scrolling right hid the tool
+        // entirely, with no way to see or grab it again short of
+        // scrolling back. Dragging from the pinned position still
+        // computes the new beat from wherever the pointer actually is
+        // (below), so grabbing it here and dragging into view works
+        // exactly like grabbing it in place already did.
+        let off_screen_left = loop_x < ruler_grid_rect.left();
+        let off_screen_right = loop_x > ruler_grid_rect.right();
+        let clamped_x = loop_x.clamp(ruler_grid_rect.left() + handle_radius, ruler_grid_rect.right() - handle_radius);
+        let handle_center = egui::pos2(clamped_x, ruler_rect.center().y);
         let handle_hit_rect = egui::Rect::from_center_size(handle_center, egui::vec2(handle_radius * 2.5, ruler_height));
         let loop_response = ui.interact(handle_hit_rect, ui.id().with("piano_roll_loop_handle"), egui::Sense::click_and_drag());
         if loop_response.dragged() {
@@ -985,9 +996,21 @@ pub fn draw_panel(
             }
         }
         let handle_color = if loop_response.dragged() || loop_response.hovered() { loop_color } else { loop_color.gamma_multiply(0.75) };
-        if loop_x >= ruler_grid_rect.left() - handle_radius && loop_x <= ruler_grid_rect.right() + handle_radius {
-            painter.circle_filled(handle_center, handle_radius, handle_color);
-            painter.circle_stroke(handle_center, handle_radius, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)));
+        painter.circle_filled(handle_center, handle_radius, handle_color);
+        painter.circle_stroke(handle_center, handle_radius, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)));
+        // A small triangle nudged onto the pinned circle, pointing back
+        // toward where the loop point actually is — otherwise a pinned
+        // handle reads the same whether it's one beat off-screen or a
+        // hundred, with no hint which way (or how far) to scroll.
+        if off_screen_left || off_screen_right {
+            let dir = if off_screen_left { -1.0 } else { 1.0 };
+            let tip = handle_center + egui::vec2(dir * (handle_radius + 3.0), 0.0);
+            let base_x = handle_center.x + dir * (handle_radius - 1.0);
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, egui::pos2(base_x, handle_center.y - 3.0), egui::pos2(base_x, handle_center.y + 3.0)],
+                handle_color,
+                egui::Stroke::NONE,
+            ));
         }
         loop_response.on_hover_text(if *loop_point > 0.0 {
             format!("Loop point: {:.2} beats — stretching this clip's block in the Tracks view repeats [0, {:.2}) to fill it", loop_point, loop_point)
@@ -997,8 +1020,11 @@ pub fn draw_panel(
         // "loop point" label — only once it's actually been moved off
         // its default (t=0, meaning "no loop"); at 0 the hover text above
         // already explains it, and a permanent label there would just be
-        // clutter for a clip that isn't using the feature.
-        if *loop_point > 0.0 {
+        // clutter for a clip that isn't using the feature. Skipped while
+        // pinned off-screen too — with the handle clamped to the ruler's
+        // edge, the label would sit right on top of the note grid rather
+        // than trailing off past it.
+        if *loop_point > 0.0 && !off_screen_left && !off_screen_right {
             painter.text(handle_center + egui::vec2(handle_radius + 3.0, 0.0), egui::Align2::LEFT_CENTER, "loop point", egui::FontId::proportional(9.0), loop_color);
         }
     }

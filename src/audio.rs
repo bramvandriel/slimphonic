@@ -326,6 +326,46 @@ impl TrackHandle {
     }
 }
 
+/// Picks the highest well-known professional sample rate `[min_rate,
+/// max_rate]` actually covers — highest first, rather than an old
+/// 48kHz/44.1kHz-first preference, so a real high-rate interface runs
+/// at its own native clock instead of us needlessly resampling on the
+/// way out (the user's own explicit call: "the highest Sample Rate
+/// that fits the Audio interface well, to avoid resampling in between
+/// our output and the Audio Interface"). Still a list of *known*
+/// rates, not the raw `max_rate` outright — some devices/drivers
+/// advertise a sample rate far above anything sensible (e.g. 384kHz)
+/// purely because their range is wide open, which doesn't reflect a
+/// rate the hardware actually natively runs at; chasing that number
+/// would just mean software-resampled padding, not a real no-
+/// resampling win, so it's excluded rather than trusted. Falls back to
+/// `max_rate` itself only if the range doesn't contain any known rate
+/// at all. Extracted as its own pure function so this policy is
+/// testable without a real `cpal::Device`.
+fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
+    const STANDARD_SAMPLE_RATES_HIGH_TO_LOW: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
+    STANDARD_SAMPLE_RATES_HIGH_TO_LOW.into_iter().find(|r| (min_rate..=max_rate).contains(r)).unwrap_or(max_rate)
+}
+
+/// The oversampling factor (see `oversampling`) a fresh engine starts
+/// at, keyed off its own output sample rate — a lower base rate needs
+/// more oversampling for the same absolute headroom above its own
+/// Nyquist before the master's hard clip runs, so a lower `sample_rate`
+/// gets a higher default factor:
+///
+/// | Sample Rate | Default oversampling |
+/// |---|---|
+/// | 192 kHz, 176.4 kHz, 96 kHz | 1x |
+/// | 88.2 kHz, 48 kHz | 2x |
+/// | 44.1 kHz, anything else | 4x |
+pub fn default_oversampling_factor(sample_rate: u32) -> u32 {
+    match sample_rate {
+        192_000 | 176_400 | 96_000 => 1,
+        88_200 | 48_000 => 2,
+        _ => 4,
+    }
+}
+
 /// Picks the output device's best f32 stream config: prefers an explicitly
 /// stereo (2-channel) one — without this, `find` takes whatever f32 config
 /// the device lists first, which on some devices is mono or multi-channel,
@@ -366,6 +406,17 @@ pub struct AudioEngine {
     /// `set_loop_length_beats`), rather than the fixed `TIMELINE_BARS`
     /// span this used to always wrap at regardless of actual content.
     loop_length_beats_bits: Arc<AtomicU32>,
+    /// The master hard clip's own oversampling factor (1/2/4/8 — see
+    /// `oversampling`) — a plain integer, not float bits, since it's
+    /// already one of those four exact values.
+    oversampling_factor_bits: Arc<AtomicU32>,
+    /// How much of the most recent audio block's own real-time budget
+    /// actually got used, as a raw per-block percentage (0..100, though
+    /// a block that overran its own deadline can read past 100) — the
+    /// GUI applies its own peak-hold ballistics on top (see
+    /// `ui/top_bar.rs`'s CPU meter), same as every other metering
+    /// reading in this app.
+    cpu_load_bits: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     /// The master bus's own peak level, in dBFS, from the most recent
@@ -394,15 +445,8 @@ impl AudioEngine {
         let device = host.default_output_device().ok_or("no default output device")?;
         let range = pick_output_config(&device)?;
 
-        // Some devices/drivers advertise a max sample rate far above
-        // anything sensible (e.g. 384kHz) purely because their range is
-        // wide open; blindly taking the max wastes CPU for no audible
-        // benefit. Prefer a standard rate that's actually within range.
         let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
-        let target_rate = [48000, 44100]
-            .into_iter()
-            .find(|r| (min_rate..=max_rate).contains(r))
-            .unwrap_or(max_rate);
+        let target_rate = pick_target_sample_rate(min_rate, max_rate);
 
         let playing = Arc::new(AtomicBool::new(false));
         let playhead_samples = Arc::new(AtomicU64::new(0));
@@ -410,6 +454,8 @@ impl AudioEngine {
         let time_sig_num = Arc::new(AtomicU32::new(4));
         let time_sig_den = Arc::new(AtomicU32::new(4));
         let loop_length_beats_bits = Arc::new(AtomicU32::new(total_beats(4).to_bits()));
+        let oversampling_factor_bits = Arc::new(AtomicU32::new(default_oversampling_factor(target_rate)));
+        let cpu_load_bits = Arc::new(AtomicU32::new(0f32.to_bits()));
         let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
         let master_level_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
@@ -434,6 +480,8 @@ impl AudioEngine {
             time_sig_num.clone(),
             time_sig_den.clone(),
             loop_length_beats_bits.clone(),
+            oversampling_factor_bits.clone(),
+            cpu_load_bits.clone(),
             master_volume_bits.clone(),
             master_pan_bits.clone(),
             master_level_dbfs_bits.clone(),
@@ -455,6 +503,8 @@ impl AudioEngine {
             time_sig_num,
             time_sig_den,
             loop_length_beats_bits,
+            oversampling_factor_bits,
+            cpu_load_bits,
             master_volume_bits,
             master_pan_bits,
             master_level_dbfs_bits,
@@ -490,6 +540,8 @@ impl AudioEngine {
             self.time_sig_num.clone(),
             self.time_sig_den.clone(),
             self.loop_length_beats_bits.clone(),
+            self.oversampling_factor_bits.clone(),
+            self.cpu_load_bits.clone(),
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
             self.master_level_dbfs_bits.clone(),
@@ -578,6 +630,26 @@ impl AudioEngine {
         store_f32(&self.loop_length_beats_bits, beats.max(1.0));
     }
 
+    /// The master hard clip's own oversampling factor — anything other
+    /// than 1/2/4/8 is treated as 1 (a plain clip, no filtering) by
+    /// `oversampling::ChannelOversampler`, so this doesn't need to
+    /// validate `factor` itself.
+    pub fn set_oversampling_factor(&self, factor: u32) {
+        self.oversampling_factor_bits.store(factor, Ordering::Relaxed);
+    }
+
+    pub fn oversampling_factor(&self) -> u32 {
+        self.oversampling_factor_bits.load(Ordering::Relaxed)
+    }
+
+    /// The most recent audio block's own raw CPU load reading (see
+    /// `cpu_load_bits`'s own doc comment) — the GUI applies its own
+    /// peak-hold on top of this each frame, same as every other
+    /// metering reading.
+    pub fn cpu_load_percent(&self) -> f32 {
+        load_f32(&self.cpu_load_bits)
+    }
+
     pub fn set_master_volume(&self, v: f32) {
         store_f32(&self.master_volume_bits, v);
     }
@@ -613,43 +685,123 @@ impl AudioEngine {
     }
 }
 
-/// Builds and starts a cpal output stream at `sample_rate`/`frames`
-/// (`None` for the device's default buffer size, clamped into the
-/// Raises the *calling* thread — meant to be called from inside the audio
-/// callback itself, once, on its first invocation, since cpal owns the
-/// callback thread and never hands us a `JoinHandle` to configure ahead of
-/// time — to `SCHED_FIFO` real-time scheduling, the highest-priority class
-/// available for audio work on Linux (falls back to the deepest allowed
-/// negative niceness if `SCHED_FIFO` is denied, which is the common case
-/// on a desktop without the user in a realtime-privileged group). Either
-/// escalation can fail under an unprivileged account with no
-/// `CAP_SYS_NICE`/rtprio limit granted; failure is logged once and
-/// otherwise harmless — playback just keeps whatever scheduling priority
-/// the thread already had.
+/// Raises the audio callback thread to real-time scheduling, run on its
+/// *own* separate housekeeping thread rather than inline in the audio
+/// callback — `tid_rx` delivers the callback thread's id exactly once,
+/// the moment its first invocation captures it (cpal owns that thread
+/// and never hands us a `JoinHandle` to configure ahead of time, so
+/// this is the earliest point it's knowable at all). Doing the actual
+/// escalation work here, off the audio thread, matters concretely: a
+/// D-Bus round trip (below) has no bounded latency, and running it
+/// inline on the very first callback risked stalling/glitching that
+/// block waiting on it. A few dropped/late blocks while this resolves
+/// in the background is the worst case instead.
+///
+/// Three tiers, each tried only if the last failed:
+/// 1. `SCHED_FIFO` directly — works if this process already has
+///    `CAP_SYS_NICE` or an `RLIMIT_RTPRIO` grant (root, or a
+///    traditional `/etc/security/limits.d` "add this user to the
+///    `audio` group" setup).
+/// 2. RealtimeKit (`org.freedesktop.RealtimeKit1.MakeThreadRealtime`,
+///    system D-Bus) — the standard *unprivileged* way desktop Linux
+///    grants real-time scheduling: PipeWire, PulseAudio, and JACK all
+///    go through this exact service instead of asking for a group
+///    membership. It runs as a system-activated daemon on effectively
+///    every modern desktop and authorizes the request itself (via
+///    logind/polkit, gated on this being an active graphical session),
+///    no special group needed.
+/// 3. RealtimeKit's own nice-priority grant
+///    (`MakeThreadHighPriority`) — less capable than real-time
+///    scheduling, but still a genuine improvement, and typically
+///    authorized even more readily than tier 2.
+///
+/// If all three fail (no D-Bus session at all, say — a bare TTY or a
+/// minimal container), this gives up silently. Normal `SCHED_OTHER`
+/// scheduling is a perfectly fine fallback, not a broken state worth
+/// warning about on every ordinary launch.
+///
+/// An earlier version of this function also called `mlockall(MCL_CURRENT
+/// | MCL_FUTURE)` up front, to protect against page-fault-induced audio
+/// jitter. That's process-wide, not per-thread — it forces *every*
+/// future memory mapping in the whole process to be pinned into RAM, not
+/// just the audio thread's own. That includes whatever Mesa's GPU driver
+/// maps to upload a compiled shader for a plugin's own GPU-accelerated
+/// GUI (Vital's JUCE/OpenGL editor, in particular) — pinning those
+/// mappings breaks the driver's own memory manager, observed here as a
+/// hard crash opening Vital's GUI (`radeonsi: ... LLVM failed to upload
+/// shader` immediately followed by a segfault). Removed rather than
+/// scoped down: there's no reliable way from here to lock only the
+/// audio thread's own pages while leaving a plugin's GPU allocations
+/// (made on entirely different threads, at unpredictable times as its
+/// GUI opens/resizes/redraws) alone.
 #[cfg(target_os = "linux")]
-fn raise_audio_thread_priority() {
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::pid_t;
+fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
+    std::thread::spawn(move || {
+        let Ok(tid) = tid_rx.recv() else { return };
+
         let param = libc::sched_param { sched_priority: 80 };
-        if libc::sched_setscheduler(tid, libc::SCHED_FIFO, &param) == 0 {
+        let sched_fifo_ok = unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) == 0 };
+        if sched_fifo_ok {
             eprintln!("Audio thread: running at SCHED_FIFO real-time priority 80");
             return;
         }
-        if libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, -20) == 0 {
-            eprintln!("Audio thread: SCHED_FIFO denied (no CAP_SYS_NICE/rtprio limit) — raised niceness instead");
-        } else {
-            eprintln!(
-                "Audio thread: could not raise scheduling priority (SCHED_FIFO and nice both denied) — \
-                 add this user to a realtime-audio group (e.g. `audio` with the usual pam_limits rtprio/nice \
-                 grants) for lower/steadier playback latency"
-            );
+
+        let Ok(conn) = zbus::blocking::Connection::system() else { return };
+        let pid = std::process::id() as u64;
+        // RealtimeKit's own real-time priority range is typically
+        // capped well below the kernel's own 1..99 (a conservative
+        // desktop policy default, usually single digits to ~20) — 10
+        // sits comfortably inside that for practically any
+        // configuration without needing to first query
+        // `Get(MaxRealtimePriority)` just to pick a number.
+        const RTKIT_PRIORITY: u32 = 10;
+        let realtime = conn.call_method(
+            Some("org.freedesktop.RealtimeKit1"),
+            "/org/freedesktop/RealtimeKit1",
+            Some("org.freedesktop.RealtimeKit1"),
+            "MakeThreadRealtime",
+            &(pid, tid as u64, RTKIT_PRIORITY),
+        );
+        if realtime.is_ok() {
+            eprintln!("Audio thread: running at real-time priority {RTKIT_PRIORITY} (via RealtimeKit)");
+            return;
         }
-    }
+
+        const RTKIT_NICE: i32 = -10;
+        let high_priority = conn.call_method(
+            Some("org.freedesktop.RealtimeKit1"),
+            "/org/freedesktop/RealtimeKit1",
+            Some("org.freedesktop.RealtimeKit1"),
+            "MakeThreadHighPriority",
+            &(pid, tid as u64, RTKIT_NICE),
+        );
+        if high_priority.is_ok() {
+            eprintln!("Audio thread: raised to niceness {RTKIT_NICE} (via RealtimeKit)");
+        }
+    });
 }
 
 #[cfg(not(target_os = "linux"))]
-fn raise_audio_thread_priority() {}
+fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
 
+/// The calling thread's own OS thread id — a plain `i32` (not
+/// `libc::pid_t`) specifically so this stays callable from
+/// unconditional, cross-platform code (`build_stream` below): `libc`
+/// itself is a Linux-only dependency (see Cargo.toml), so nothing
+/// outside a `#[cfg(target_os = "linux")]`-gated function body may
+/// name any of its types directly.
+#[cfg(target_os = "linux")]
+fn current_thread_id() -> i32 {
+    unsafe { libc::syscall(libc::SYS_gettid) as i32 }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn current_thread_id() -> i32 {
+    0
+}
+
+/// Builds and starts a cpal output stream at `sample_rate`/`frames`
+/// (`None` for the device's default buffer size, clamped into the
 /// device's supported range if it reports one), wiring the callback to
 /// the given shared state. Used by both `AudioEngine::new` and
 /// `set_buffer_size` so a buffer-size change is just "build a fresh
@@ -666,6 +818,8 @@ fn build_stream(
     time_sig_num: Arc<AtomicU32>,
     time_sig_den: Arc<AtomicU32>,
     loop_length_beats_bits: Arc<AtomicU32>,
+    oversampling_factor_bits: Arc<AtomicU32>,
+    cpu_load_bits: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     master_level_dbfs_bits: Arc<AtomicU32>,
@@ -697,16 +851,30 @@ fn build_stream(
     // real filter state that must persist frame to frame.
     let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels).map(|_| crate::metering::AWeighting::new(sample_rate as f32)).collect();
     let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels).map(|_| crate::metering::KWeighting::new(sample_rate as f32)).collect();
+    // One oversampled-clip state per output channel — see
+    // `oversampling`'s own module doc. `effects::MAX_BLOCK_FRAMES` is
+    // this app's own established "largest block we ever expect" bound
+    // (already used for CLAP/LADSPA block-size negotiation), comfortably
+    // covering every entry in `BUFFER_SIZE_OPTIONS` with room to spare.
+    let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels).map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)).collect();
     let mut last_base_sample: Option<i64> = None;
-    let mut priority_raised = false;
+    let mut priority_tid_sent = false;
+    // The housekeeping thread does the actual (potentially slow, D-Bus-
+    // involving) escalation work — see `raise_audio_thread_priority_
+    // async`'s own doc comment for why that can't happen inline here.
+    // This callback's own first-invocation cost is just one syscall
+    // (`current_thread_id`) plus a channel send, not the escalation
+    // itself.
+    let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
+    raise_audio_thread_priority_async(tid_rx);
 
     let stream = device
         .build_output_stream(
             &config,
             move |output: &mut [f32], _info: &cpal::OutputCallbackInfo| {
-                if !priority_raised {
-                    raise_audio_thread_priority();
-                    priority_raised = true;
+                if !priority_tid_sent {
+                    let _ = tid_tx.send(current_thread_id());
+                    priority_tid_sent = true;
                 }
                 observed_buffer_frames.store((output.len() / out_channels.max(1)) as u32, Ordering::Relaxed);
                 mix_callback(
@@ -719,6 +887,7 @@ fn build_stream(
                     &time_sig_num,
                     &time_sig_den,
                     &loop_length_beats_bits,
+                    &oversampling_factor_bits,
                     &master_volume_bits,
                     &master_pan_bits,
                     &master_level_dbfs_bits,
@@ -729,6 +898,8 @@ fn build_stream(
                     &mut track_scratch,
                     &mut master_a_weighting,
                     &mut master_k_weighting,
+                    &mut oversamplers,
+                    &cpu_load_bits,
                     &mut last_base_sample,
                 );
             },
@@ -751,6 +922,7 @@ fn mix_callback(
     time_sig_num: &AtomicU32,
     time_sig_den: &AtomicU32,
     loop_length_beats_bits: &AtomicU32,
+    oversampling_factor_bits: &AtomicU32,
     master_volume_bits: &AtomicU32,
     master_pan_bits: &AtomicU32,
     master_level_dbfs_bits: &AtomicU32,
@@ -761,10 +933,29 @@ fn mix_callback(
     track_scratch: &mut Vec<f32>,
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
+    oversamplers: &mut [crate::oversampling::ChannelOversampler],
+    cpu_load_bits: &AtomicU32,
     last_base_sample: &mut Option<i64>,
 ) {
+    // How much of this block's own real-time budget (its wall-clock
+    // duration at `sample_rate`) actually got used — the DAW-relevant
+    // sense of "CPU load": not overall system usage, but how close this
+    // callback is to missing its own deadline (the only thing that
+    // actually causes an audible glitch). Measured across the *whole*
+    // function, including the early-return below, so a degenerate
+    // `out_channels == 0` block still reports something rather than
+    // leaving the last real reading stale forever.
+    let block_start = std::time::Instant::now();
+    let report_load = |frame_count: usize| {
+        let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
+        let used_secs = block_start.elapsed().as_secs_f64();
+        let load_percent = if budget_secs > 0.0 { (used_secs / budget_secs * 100.0) as f32 } else { 0.0 };
+        store_f32(cpu_load_bits, load_percent);
+    };
+
     output.fill(0.0);
     if out_channels == 0 {
+        report_load(0);
         return;
     }
 
@@ -1062,8 +1253,14 @@ fn mix_callback(
     // scale — clamping here (rather than, say, a soft limiter) is
     // deliberately simple and unmissable, since the whole point is
     // protecting speakers/ears from a spike, not shaping the sound.
-    for s in output.iter_mut() {
-        *s = s.clamp(-1.0, 1.0);
+    // Oversampled per `oversampling_factor_bits` (see `oversampling`'s
+    // own module doc) — clipping right at the output rate would fold
+    // whatever harmonics it generates straight back down as audible
+    // aliasing; running it at a higher rate first pushes those above
+    // the original Nyquist, where the downsample filter removes them.
+    let oversampling_factor = oversampling_factor_bits.load(Ordering::Relaxed);
+    for (ch, sampler) in oversamplers.iter_mut().enumerate().take(out_channels) {
+        sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
     // For the mixer's Master volume-knob VU meter — after the hard clip,
@@ -1118,6 +1315,8 @@ fn mix_callback(
         };
         playhead_samples.store(wrapped, Ordering::Relaxed);
     }
+
+    report_load(frame_count);
 }
 
 /// Decodes any audio file `symphonia` supports (WAV, AIFF, FLAC, MP3,
@@ -1369,6 +1568,8 @@ mod bus_routing_tests {
         time_sig_num: AtomicU32,
         time_sig_den: AtomicU32,
         loop_length_beats_bits: AtomicU32,
+        oversampling_factor_bits: AtomicU32,
+        cpu_load_bits: AtomicU32,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_level_dbfs_bits: AtomicU32,
@@ -1388,6 +1589,12 @@ mod bus_routing_tests {
                 time_sig_num: AtomicU32::new(4),
                 time_sig_den: AtomicU32::new(4),
                 loop_length_beats_bits: AtomicU32::new(total_beats(4).to_bits()),
+                // 1x — a plain clip with no filtering (see
+                // `oversampling::ChannelOversampler::process_clip`),
+                // so existing tests asserting exact clipped sample
+                // values stay correct unaffected by oversampling.
+                oversampling_factor_bits: AtomicU32::new(1),
+                cpu_load_bits: AtomicU32::new(0f32.to_bits()),
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -1404,6 +1611,7 @@ mod bus_routing_tests {
             let mut track_scratch = Vec::new();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
+            let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
             mix_callback(
                 &mut output,
                 2,
@@ -1414,6 +1622,7 @@ mod bus_routing_tests {
                 &self.time_sig_num,
                 &self.time_sig_den,
                 &self.loop_length_beats_bits,
+                &self.oversampling_factor_bits,
                 &self.master_volume_bits,
                 &self.master_pan_bits,
                 &self.master_level_dbfs_bits,
@@ -1424,6 +1633,8 @@ mod bus_routing_tests {
                 &mut track_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
+                &mut oversamplers,
+                &self.cpu_load_bits,
                 &mut self.last_base_sample.lock().unwrap(),
             );
             output
@@ -1688,5 +1899,46 @@ mod bus_routing_tests {
         harness.render_block();
         let after = harness.playhead_samples.load(Ordering::Relaxed);
         assert_eq!(after, 256 - 200, "expected the playhead to wrap at the 2-beat custom loop point, not run past it");
+    }
+}
+
+#[cfg(test)]
+mod sample_rate_selection_tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_highest_standard_rate_within_range() {
+        // A typical wide-open consumer/pro interface range.
+        assert_eq!(pick_target_sample_rate(8_000, 192_000), 192_000);
+    }
+
+    #[test]
+    fn picks_the_highest_standard_rate_the_range_actually_reaches() {
+        // Common "up to 96kHz" interface — shouldn't reach for 192k/176.4k,
+        // which aren't in range.
+        assert_eq!(pick_target_sample_rate(8_000, 96_000), 96_000);
+    }
+
+    #[test]
+    fn does_not_blindly_chase_an_absurd_reported_maximum() {
+        // A range whose top (200kHz) isn't itself a standard rate at
+        // all — the old behavior of just taking `max_rate` would land
+        // on a number no real interface's own clock runs at; this
+        // should fall back to the highest *standard* rate actually
+        // covered instead.
+        assert_eq!(pick_target_sample_rate(44_100, 200_000), 192_000);
+    }
+
+    #[test]
+    fn falls_back_to_max_rate_when_no_standard_rate_is_in_range() {
+        // A narrow, nonstandard range with nothing from the known list
+        // inside it — falls back to `max_rate` itself rather than
+        // picking nothing at all.
+        assert_eq!(pick_target_sample_rate(50_000, 60_000), 60_000);
+    }
+
+    #[test]
+    fn common_44_1k_only_interface_still_gets_44_1k() {
+        assert_eq!(pick_target_sample_rate(44_100, 44_100), 44_100);
     }
 }
