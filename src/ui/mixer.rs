@@ -9,17 +9,6 @@ use crate::{blend_color, metering, name_color, parameters, row_frame, theme, Dra
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
 
-/// Draws the "this knob is under active automation" ring the plan asks
-/// for (section 5, "Shared": "the user needs to be able to tell why this
-/// knob is moving on its own") — a plain outer ring around `knob_rect`,
-/// its own fixed accent color (not the track's own hue, so it always
-/// reads the same regardless of which track it's on) rather than
-/// anything fancier; deliberately simple for v1, per the plan's own
-/// "doesn't need to be fancy" note.
-fn draw_automation_ring(ui: &mut egui::Ui, knob_rect: egui::Rect) {
-    ui.painter().circle_stroke(knob_rect.center(), knob_rect.width() / 2.0 + 2.5, egui::Stroke::new(1.5_f32, theme::palette().waveform_selected));
-}
-
 /// How a mixer strip's routing endpoint paints itself — its interactive
 /// behavior (drag-to-adjust, cable-pull, drop target) never changes, only
 /// what it looks like at rest, so the mixer reads at a glance without
@@ -299,13 +288,6 @@ impl SlimphonyApp {
         let mut any_vu_signal = self.playing;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
-        // Every parameter currently bound to some automation track's own
-        // target, snapshotted once here (a plain owned `Vec`, disjoint
-        // from `self.tracks`) rather than read live inside the row loop
-        // below, which already holds `self.tracks` mutably borrowed —
-        // checked per knob to draw the "under automation" ring the plan
-        // asks for (section 5, "Shared").
-        let automated_targets: Vec<parameters::ParameterId> = self.automation_tracks.iter().filter_map(|t| t.target).collect();
         let side_panel_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
 
         // Filled in while drawing the panel below: every track's own
@@ -473,16 +455,12 @@ impl SlimphonyApp {
                                 // changed this frame.
                                 let pan_param = parameters::track_pan(track);
                                 let mut pan_value = pan_param.get();
-                                let pan_response = knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut pan_value, pan_param.min, pan_param.max, KnobSize::L, pan_param.default, pan_param.format);
-                                if automated_targets.contains(&pan_param.id) {
-                                    draw_automation_ring(ui, pan_response.rect);
-                                }
-                                if pan_response.changed() {
+                                if knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut pan_value, pan_param.min, pan_param.max, KnobSize::L, pan_param.default, pan_param.format).changed() {
                                     pan_param.set(pan_value);
                                 }
                                 let volume_param = parameters::track_volume(track);
                                 let mut volume_value = volume_param.get();
-                                let volume_response = vu_knob_ui(
+                                if vu_knob_ui(
                                     ui,
                                     egui::Id::new(("mixer_vol", i)),
                                     &mut volume_value,
@@ -493,11 +471,9 @@ impl SlimphonyApp {
                                     volume_param.format,
                                     Some(vu_fill),
                                     vu_clipping,
-                                );
-                                if automated_targets.contains(&volume_param.id) {
-                                    draw_automation_ring(ui, volume_response.rect);
-                                }
-                                if volume_response.changed() {
+                                )
+                                .changed()
+                                {
                                     volume_param.set(volume_value);
                                 }
 

@@ -1705,14 +1705,6 @@ impl SlimphonyApp {
                             }
                         }
                     }
-
-                    // Track-bound automation lanes (`ui/automation_ui.rs`,
-                    // `plans/D.Automation.md` phase 4) — their own rows,
-                    // below the "+ Add" track slot, sharing this same
-                    // scroll area and `view` so they scroll/zoom in
-                    // lockstep with every other lane above them.
-                    ui.separator();
-                    self.draw_automation_tracks(ui, view);
                 });
             self.tracks_scroll_y = scroll_output.state.offset.y;
 

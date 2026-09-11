@@ -17,7 +17,6 @@ mod effects_ui;
 mod widgets;
 mod timeline;
 mod triwave_ui;
-mod automation_ui;
 
 pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
 pub(crate) use file_browser::{FileBrowser, LeftTab};
