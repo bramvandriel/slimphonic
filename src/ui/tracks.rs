@@ -1024,51 +1024,50 @@ impl SlimphonyApp {
                                 }
                             } else if track.kind == crate::TrackKind::Automation {
                                 // An Automation track has no instrument
-                                // name button at all — the same column
-                                // instead holds its "connect" control
-                                // (which parameter this lane drives) plus
-                                // its own plain name, shift-click-to-
-                                // rename the same as every other kind
-                                // (the rename *textbox* itself is the
-                                // shared branch above — this only draws
-                                // the connect button + label shown the
-                                // rest of the time).
+                                // name button at all — its own name *is*
+                                // the button, the same `[NAME_COL_WIDTH,
+                                // KNOB_SIZE]`-sized widget every other
+                                // kind's name uses (a plain `Label`
+                                // wrapped in `allocate_ui_with_layout`,
+                                // like the previous version of this had,
+                                // doesn't actually stay pinned to that
+                                // width once its content needs more room
+                                // — that's what was throwing this row's
+                                // lane out of alignment with every other
+                                // one; `add_sized` on a real `Button`
+                                // doesn't have that problem, same as the
+                                // Instrument branch below already relies
+                                // on). Clicking it opens the "connect"
+                                // picker directly — no separate icon for
+                                // now.
                                 let target_label = match track.automation_target.and_then(|id| automation_target_params.iter().find(|p| p.id == id)) {
                                     Some(p) => p.display_name.clone(),
                                     None if track.automation_target.is_some() => "(missing)".to_string(),
                                     None => "Not connected".to_string(),
                                 };
-                                ui.allocate_ui_with_layout(egui::vec2(NAME_COL_WIDTH, KNOB_SIZE), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.menu_button("🔗", |ui| {
-                                        ui.set_min_width(180.0);
-                                        ui.weak(&target_label);
+                                let popup_id = egui::Id::new(("automation_connect_popup", track.id));
+                                let name_response = ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::Button::new(truncate_label(&track.name, NAME_MAX_CHARS)));
+                                if name_response.clicked() {
+                                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                    select_track_idx = Some(i);
+                                }
+                                egui::popup::popup_below_widget(ui, popup_id, &name_response, egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
+                                    ui.set_min_width(180.0);
+                                    ui.weak(&target_label);
+                                    ui.separator();
+                                    for param in &automation_target_params {
+                                        if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
+                                            track.automation_target = Some(param.id);
+                                        }
+                                    }
+                                    if track.automation_target.is_some() {
                                         ui.separator();
-                                        for param in &automation_target_params {
-                                            if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
-                                                track.automation_target = Some(param.id);
-                                                ui.close_menu();
-                                            }
+                                        if ui.button("Disconnect").clicked() {
+                                            track.automation_target = None;
                                         }
-                                        if track.automation_target.is_some() {
-                                            ui.separator();
-                                            if ui.button("Disconnect").clicked() {
-                                                track.automation_target = None;
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    })
-                                    .response
-                                    .on_hover_text(format!("Connected to: {target_label}"));
-                                    let name_response = ui.add(egui::Label::new(truncate_label(&track.name, NAME_MAX_CHARS)).sense(egui::Sense::click()));
-                                    if name_response.clicked() && ui.input(|inp| inp.modifiers.shift) {
-                                        self.renaming_track = Some(i);
-                                        self.rename_buffer = track.name.clone();
-                                        self.rename_needs_focus = true;
-                                        select_track_idx = Some(i);
-                                    } else if name_response.clicked() {
-                                        select_track_idx = Some(i);
                                     }
                                 });
+                                name_response.on_hover_text(format!("Connected to: {target_label}"));
                             } else {
                                 // Only an Instrument track's name doubles as
                                 // the "this is the active instrument" light
@@ -1880,8 +1879,6 @@ impl SlimphonyApp {
                                 }
                             }
                         }
-
-                        ui.separator();
                     }
 
                     // The "add track" slot always sits right after the
