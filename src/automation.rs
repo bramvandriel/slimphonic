@@ -103,8 +103,11 @@ pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Opt
 
 /// A reusable automation curve in the project's shared library
 /// (`SlimphonyApp::automation_library`) — see this module's own doc
-/// comment for how it relates to `crate::AutomationClipInstance` and
-/// `crate::AutomationTrack`.
+/// comment for how it relates to `crate::AutomationClipInstance` (a
+/// placement of one of these on a `TrackKind::Automation` track's lane).
+/// `Clone` so the whole library can be captured into `AppSnapshot` for
+/// undo/redo, same as `piano_roll::MidiClip`.
+#[derive(Clone)]
 pub(crate) struct AutomationLibraryClip {
     pub id: u64,
     pub name: String,

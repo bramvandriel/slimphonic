@@ -7,9 +7,9 @@ use eframe::egui;
 
 use crate::ui::{LeftTab, KnobSize};
 use crate::{
-    blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
-    truncate_label, AnyPluginInfo, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
-    NAME_COL_WIDTH,
+    automation, blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
+    theme, truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE,
+    LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
     NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 use super::widgets::knob_ui;
@@ -23,6 +23,17 @@ fn hit_test_midi_instance(instances: &[MidiClipInstance], beat: f32, midi_librar
 /// Same idea as `hit_test_midi_instance`, for a Sample track's lane.
 fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Option<u64> {
     instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.length_beats).map(|c| c.id)
+}
+
+/// Same idea again, for an Automation track's lane — `automation_library`
+/// is needed (unlike `hit_test_sample_instance`) since an instance's own
+/// on-lane length is always its referenced library clip's `length_beats`,
+/// not something the instance carries directly.
+fn hit_test_automation_instance(instances: &[AutomationClipInstance], beat: f32, automation_library: &[automation::AutomationLibraryClip]) -> Option<u64> {
+    instances
+        .iter()
+        .find(|c| automation_library.iter().find(|lib| lib.id == c.clip_id).is_some_and(|lib| beat >= c.start_beat && beat < c.start_beat + lib.length_beats))
+        .map(|c| c.id)
 }
 
 /// Same idea as `hit_test_instance_edges`, for a Sample track's lane —
@@ -154,6 +165,7 @@ fn is_valid_track_name(s: &str) -> bool {
 enum PickedInstrument {
     Bus,
     Sample,
+    Automation,
     /// A bare Instrument track with no plugin loaded, named "(empty)" —
     /// the add-track slot's own way of adding an instrument now, instead
     /// of flattening every discovered plugin into that first menu. The
@@ -231,6 +243,8 @@ fn draw_lane(
     midi_library: &[piano_roll::MidiClip],
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
+    automation_instances: &[AutomationClipInstance],
+    automation_library: &[automation::AutomationLibraryClip],
     // The track's own hue (`track_color`) — used, dimmed, as a placed
     // sample clip's background instead of the sample-name-based `fill`
     // color a MIDI clip's box uses, so the box's *border* can carry that
@@ -397,6 +411,46 @@ fn draw_lane(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
                 name,
+                egui::FontId::proportional(9.0),
+                theme::palette().clip_text,
+            );
+        }
+    }
+
+    // Placed automation clips: same opaque, name-colored box a MIDI
+    // instance uses (an automation clip is a named library item too, not
+    // track-hued content the way a sample clip is), with a small
+    // mini-preview of its own curve drawn on top instead of a piano-roll
+    // silhouette or waveform.
+    for inst in automation_instances {
+        let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else { continue };
+        let x0 = view.beat_to_x(rect, inst.start_beat);
+        let x1 = view.beat_to_x(rect, inst.start_beat + clip.length_beats);
+        if x1 <= rect.left() || x0 >= rect.right() {
+            continue;
+        }
+        let fill = name_color::color_for_name(&clip.name);
+        let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
+        painter.rect_filled(clip_rect, 2.0, fill);
+        if clip_rect.width() > 6.0 {
+            const PREVIEW_SAMPLES: usize = 16;
+            let preview_pts: Vec<egui::Pos2> = (0..=PREVIEW_SAMPLES)
+                .map(|i| {
+                    let frac = i as f32 / PREVIEW_SAMPLES as f32;
+                    let t = frac * clip.length_beats;
+                    let v = automation::evaluate_curve(&clip.points, t).unwrap_or(0.0);
+                    let x = clip_rect.left() + frac * clip_rect.width();
+                    let y = clip_rect.bottom() - 2.0 - (v / 100.0).clamp(0.0, 1.0) * (clip_rect.height() - 4.0).max(1.0);
+                    egui::pos2(x, y)
+                })
+                .collect();
+            painter.add(egui::Shape::line(preview_pts, egui::Stroke::new(1.0_f32, egui::Color32::WHITE)));
+        }
+        if clip_rect.width() > 24.0 {
+            painter.text(
+                clip_rect.left_top() + egui::vec2(3.0, 1.0),
+                egui::Align2::LEFT_TOP,
+                &clip.name,
                 egui::FontId::proportional(9.0),
                 theme::palette().clip_text,
             );
@@ -714,8 +768,12 @@ impl SlimphonyApp {
             // instance` call has to wait.
             let mut place_loaded_midi_at: Option<(usize, f32, u64)> = None;
             let mut place_loaded_sample_at: Option<(usize, f32, u64)> = None;
+            let mut place_loaded_automation_at: Option<(usize, f32, u64)> = None;
+            let mut place_new_automation_at: Option<(usize, f32)> = None;
             let mut remove_midi_instance: Option<(usize, u64)> = None;
             let mut remove_sample_instance: Option<(usize, u64)> = None;
+            let mut remove_automation_instance: Option<(usize, u64)> = None;
+            let mut open_automation_editor_for: Option<u64> = None;
             // A placed sample clip was clicked (not shift-clicked — that's
             // `start_rename_clip` — and not a resize-edge drag): open that
             // track's Sampler editor with this specific clip's sample
@@ -740,6 +798,7 @@ impl SlimphonyApp {
             // once the loop's `&mut Track` borrows are done with.
             let mut duplicate_to_create: Option<(usize, u64, MidiClipInstance)> = None;
             let mut duplicate_sample_to_create: Option<(usize, u64, SampleClipInstance)> = None;
+            let mut duplicate_automation_to_create: Option<(usize, u64, AutomationClipInstance)> = None;
             let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
             let mut remove_track_idx: Option<usize> = None;
             let mut reorder_target: Option<(usize, usize)> = None;
@@ -772,6 +831,12 @@ impl SlimphonyApp {
                 Some(DragPayload::SampleInstance { source_track_idx, instance_id, .. }) => {
                     self.tracks.get(*source_track_idx).and_then(|c| c.sample_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.length_beats)
                 }
+                Some(DragPayload::AutomationInstance { source_track_idx, instance_id, .. }) => self
+                    .tracks
+                    .get(*source_track_idx)
+                    .and_then(|c| c.automation_instances.iter().find(|inst| inst.id == *instance_id))
+                    .and_then(|inst| self.automation_library.iter().find(|c| c.id == inst.clip_id))
+                    .map(|c| c.length_beats),
                 _ => None,
             };
             // How far into the instance it was originally grabbed, so the
@@ -781,8 +846,21 @@ impl SlimphonyApp {
             let dragging_grab_offset_beats: f32 = match &self.dragging {
                 Some(DragPayload::MidiInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 Some(DragPayload::SampleInstance { grab_offset_beats, .. }) => *grab_offset_beats,
+                Some(DragPayload::AutomationInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 _ => 0.0,
             };
+            // Every built-in parameter (Volume/Pan) currently offered by
+            // an automation track's own "connect" picker — computed once
+            // here (needs `&self.tracks`, which can't be borrowed once
+            // the per-row loop below takes `self.tracks.iter_mut()`) and
+            // referenced from inside it; a `Parameter`'s own accessor is
+            // independent of `self.tracks`'s lifetime once built, so this
+            // is safe to keep around past that point. Plugin params are
+            // deliberately excluded — see `parameters.rs`'s own note on
+            // why `ParameterId::PluginParam` writes aren't resolved on
+            // the audio thread yet.
+            let automation_target_params: Vec<parameters::Parameter> =
+                parameters::list_parameters(&self.tracks).into_iter().filter(|p| matches!(p.id, parameters::ParameterId::TrackVolume(_) | parameters::ParameterId::TrackPan(_))).collect();
 
             // A visible, draggable indicator of where the current view
             // sits within the song's own full length — before this,
@@ -892,15 +970,16 @@ impl SlimphonyApp {
                                 select_track_idx = Some(i);
                             }
 
-                            if track.kind == crate::TrackKind::Bus || track.kind == crate::TrackKind::Sample {
+                            if track.kind == crate::TrackKind::Bus || track.kind == crate::TrackKind::Sample || track.kind == crate::TrackKind::Automation {
                                 // Neither a Bus nor a Sample track has an
                                 // instrument to trim the input of (a
                                 // Sample track just plays its placed
-                                // clips at their own recorded level) —
-                                // reserve the same width so the name/
-                                // mute/lane columns still line up with
-                                // every other row, but there's no knob to
-                                // draw or interact with here.
+                                // clips at their own recorded level), and
+                                // an Automation track has no audio input
+                                // at all — reserve the same width so the
+                                // name/mute/lane columns still line up
+                                // with every other row, but there's no
+                                // knob to draw or interact with here.
                                 let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
                                 if resp.clicked() {
                                     select_track_idx = Some(i);
@@ -943,6 +1022,53 @@ impl SlimphonyApp {
                                 } else if escape || (response.lost_focus() && !enter) {
                                     self.renaming_track = None;
                                 }
+                            } else if track.kind == crate::TrackKind::Automation {
+                                // An Automation track has no instrument
+                                // name button at all — the same column
+                                // instead holds its "connect" control
+                                // (which parameter this lane drives) plus
+                                // its own plain name, shift-click-to-
+                                // rename the same as every other kind
+                                // (the rename *textbox* itself is the
+                                // shared branch above — this only draws
+                                // the connect button + label shown the
+                                // rest of the time).
+                                let target_label = match track.automation_target.and_then(|id| automation_target_params.iter().find(|p| p.id == id)) {
+                                    Some(p) => p.display_name.clone(),
+                                    None if track.automation_target.is_some() => "(missing)".to_string(),
+                                    None => "Not connected".to_string(),
+                                };
+                                ui.allocate_ui_with_layout(egui::vec2(NAME_COL_WIDTH, KNOB_SIZE), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.menu_button("🔗", |ui| {
+                                        ui.set_min_width(180.0);
+                                        ui.weak(&target_label);
+                                        ui.separator();
+                                        for param in &automation_target_params {
+                                            if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
+                                                track.automation_target = Some(param.id);
+                                                ui.close_menu();
+                                            }
+                                        }
+                                        if track.automation_target.is_some() {
+                                            ui.separator();
+                                            if ui.button("Disconnect").clicked() {
+                                                track.automation_target = None;
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(format!("Connected to: {target_label}"));
+                                    let name_response = ui.add(egui::Label::new(truncate_label(&track.name, NAME_MAX_CHARS)).sense(egui::Sense::click()));
+                                    if name_response.clicked() && ui.input(|inp| inp.modifiers.shift) {
+                                        self.renaming_track = Some(i);
+                                        self.rename_buffer = track.name.clone();
+                                        self.rename_needs_focus = true;
+                                        select_track_idx = Some(i);
+                                    } else if name_response.clicked() {
+                                        select_track_idx = Some(i);
+                                    }
+                                });
                             } else {
                                 // Only an Instrument track's name doubles as
                                 // the "this is the active instrument" light
@@ -1093,58 +1219,69 @@ impl SlimphonyApp {
                             // footprint here is what lets the row center
                             // it correctly, the same way it already
                             // centers every knob.
-                            ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                // A plain `Button` floors its own size at
-                                // `interact_size` and pads its text by
-                                // `button_padding` — both untouched by
-                                // `add_sized`'s explicit
-                                // `[MUTE_COL_WIDTH, height]` below, which
-                                // only sets the *requested* size, not a
-                                // ceiling. With the defaults (interact_
-                                // size.y = 18) each button silently grew
-                                // back to 18px regardless of the 15/12px
-                                // asked for, so the stacked pair (36px+)
-                                // no longer fit `KNOB_SIZE` (28px) and
-                                // threw the row out of alignment with the
-                                // timeline lane beside it. Zeroing both
-                                // lets the requested sizes actually win.
-                                ui.spacing_mut().interact_size = egui::Vec2::ZERO;
-                                ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                                ui.vertical(|ui| {
-                                    if ui
-                                        .add_sized(
-                                            [MUTE_COL_WIDTH, MUTE_BTN_HEIGHT],
-                                            egui::Button::new(egui::RichText::new("M").size(MUTE_SOLO_FONT_SIZE)).fill(if track.effective_muted() {
-                                                theme::palette().mute_active
-                                            } else {
-                                                ui.visuals().widgets.inactive.bg_fill
-                                            }),
-                                        )
-                                        .on_hover_text("Mute")
-                                        .clicked()
-                                    {
-                                        track.muted = !track.muted;
-                                        select_track_idx = Some(i);
-                                    }
-                                    if ui
-                                        .add_sized(
-                                            [MUTE_COL_WIDTH, SOLO_BTN_HEIGHT],
-                                            egui::Button::new(egui::RichText::new("S").size(MUTE_SOLO_FONT_SIZE)).fill(if track.solo {
-                                                theme::palette().active_note
-                                            } else {
-                                                ui.visuals().widgets.inactive.bg_fill
-                                            }),
-                                        )
-                                        .on_hover_text("Solo")
-                                        .clicked()
-                                    {
-                                        track.solo = !track.solo;
-                                        solo_toggled = true;
-                                        select_track_idx = Some(i);
-                                    }
+                            // An Automation track has nothing to mute or
+                            // solo (it makes no sound of its own) — same
+                            // "reserve the space, draw nothing interactive"
+                            // treatment as its input-gain knob above. Note
+                            // this is *not* an early return (unlike the
+                            // Bus check just below): an Automation track
+                            // still has a real lane to draw after this.
+                            if track.kind == crate::TrackKind::Automation {
+                                ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
+                            } else {
+                                ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    // A plain `Button` floors its own size at
+                                    // `interact_size` and pads its text by
+                                    // `button_padding` — both untouched by
+                                    // `add_sized`'s explicit
+                                    // `[MUTE_COL_WIDTH, height]` below, which
+                                    // only sets the *requested* size, not a
+                                    // ceiling. With the defaults (interact_
+                                    // size.y = 18) each button silently grew
+                                    // back to 18px regardless of the 15/12px
+                                    // asked for, so the stacked pair (36px+)
+                                    // no longer fit `KNOB_SIZE` (28px) and
+                                    // threw the row out of alignment with the
+                                    // timeline lane beside it. Zeroing both
+                                    // lets the requested sizes actually win.
+                                    ui.spacing_mut().interact_size = egui::Vec2::ZERO;
+                                    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                                    ui.vertical(|ui| {
+                                        if ui
+                                            .add_sized(
+                                                [MUTE_COL_WIDTH, MUTE_BTN_HEIGHT],
+                                                egui::Button::new(egui::RichText::new("M").size(MUTE_SOLO_FONT_SIZE)).fill(if track.effective_muted() {
+                                                    theme::palette().mute_active
+                                                } else {
+                                                    ui.visuals().widgets.inactive.bg_fill
+                                                }),
+                                            )
+                                            .on_hover_text("Mute")
+                                            .clicked()
+                                        {
+                                            track.muted = !track.muted;
+                                            select_track_idx = Some(i);
+                                        }
+                                        if ui
+                                            .add_sized(
+                                                [MUTE_COL_WIDTH, SOLO_BTN_HEIGHT],
+                                                egui::Button::new(egui::RichText::new("S").size(MUTE_SOLO_FONT_SIZE)).fill(if track.solo {
+                                                    theme::palette().active_note
+                                                } else {
+                                                    ui.visuals().widgets.inactive.bg_fill
+                                                }),
+                                            )
+                                            .on_hover_text("Solo")
+                                            .clicked()
+                                        {
+                                            track.solo = !track.solo;
+                                            solo_toggled = true;
+                                            select_track_idx = Some(i);
+                                        }
+                                    });
                                 });
-                            });
+                            }
 
                             if track.kind == crate::TrackKind::Bus {
                                 // A bus has no instrument to place MIDI
@@ -1186,19 +1323,26 @@ impl SlimphonyApp {
                             // active resize drag — same convention as the
                             // piano roll's own note-edge cursor.
                             let is_sample_track = track.kind == crate::TrackKind::Sample;
-                            let resizing_now = lane_response.dragged() && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
+                            // An Automation instance has no edge-resize
+                            // gesture yet (see `AutomationClipInstance`'s
+                            // own doc comment) — always body-drag-only, so
+                            // it never claims the resize cursor/state
+                            // below.
+                            let is_automation_track = track.kind == crate::TrackKind::Automation;
+                            let resizing_now = !is_automation_track && lane_response.dragged() && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
                             let near_edge = resizing_now
-                                || lane_response
-                                    .hover_pos()
-                                    .map(|pos| {
-                                        let hit = if is_sample_track {
-                                            hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos)
-                                        } else {
-                                            hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val)
-                                        };
-                                        matches!(hit, Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_)))
-                                    })
-                                    .unwrap_or(false);
+                                || (!is_automation_track
+                                    && lane_response
+                                        .hover_pos()
+                                        .map(|pos| {
+                                            let hit = if is_sample_track {
+                                                hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos)
+                                            } else {
+                                                hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val)
+                                            };
+                                            matches!(hit, Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_)))
+                                        })
+                                        .unwrap_or(false));
                             if near_edge {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                             }
@@ -1292,6 +1436,61 @@ impl SlimphonyApp {
                                         }
                                     }
                                 }
+                            } else if track.kind == crate::TrackKind::Automation {
+                                // Same shape as the Sample branch above:
+                                // double-click an instance opens its
+                                // clip's editor; a plain click selects +
+                                // "loads" it into the cursor (or stamps a
+                                // loaded one down, or starts a brand-new
+                                // clip on empty space); right-click
+                                // removes just this placement.
+                                if lane_response.double_clicked() {
+                                    if let Some(pos) = lane_response.interact_pointer_pos() {
+                                        let beat = view.x_to_beat(lane_rect, pos.x);
+                                        if let Some(instance_id) = hit_test_automation_instance(&track.automation_instances, beat, &self.automation_library) {
+                                            if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
+                                                open_automation_editor_for = Some(clip_id);
+                                            }
+                                            select_track_idx = Some(i);
+                                        }
+                                    }
+                                } else if lane_response.clicked() {
+                                    let shift_clicked = ui.input(|inp| inp.modifiers.shift);
+                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_automation_instance(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), &self.automation_library));
+                                    match (shift_clicked, hit) {
+                                        (true, Some(instance_id)) => {
+                                            if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
+                                                let name = self.automation_library.iter().find(|c| c.id == clip_id).map(|c| c.name.clone()).unwrap_or_default();
+                                                start_rename_clip = Some((ClipRef::Automation(clip_id), name));
+                                            }
+                                        }
+                                        (false, Some(instance_id)) => {
+                                            if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
+                                                self.loaded_clip = Some(ClipRef::Automation(clip_id));
+                                            }
+                                            select_track_idx = Some(i);
+                                        }
+                                        (false, None) => {
+                                            if let (Some(ClipRef::Automation(clip_id)), Some(pos)) = (self.loaded_clip, lane_response.interact_pointer_pos()) {
+                                                let beat = view.x_to_beat(lane_rect, pos.x);
+                                                place_loaded_automation_at = Some((i, beat, clip_id));
+                                            } else if let Some(pos) = lane_response.interact_pointer_pos() {
+                                                let beat = view.x_to_beat(lane_rect, pos.x);
+                                                place_new_automation_at = Some((i, beat.max(0.0)));
+                                            }
+                                            select_track_idx = Some(i);
+                                        }
+                                        (true, None) => select_track_idx = Some(i),
+                                    }
+                                }
+                                if lane_response.secondary_clicked() {
+                                    if let Some(pos) = lane_response.interact_pointer_pos() {
+                                        let beat = view.x_to_beat(lane_rect, pos.x);
+                                        if let Some(instance_id) = hit_test_automation_instance(&track.automation_instances, beat, &self.automation_library) {
+                                            remove_automation_instance = Some((i, instance_id));
+                                        }
+                                    }
+                                }
                             } else if lane_response.double_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
@@ -1346,7 +1545,7 @@ impl SlimphonyApp {
                             // track) is completely untouched. Adding a
                             // MIDI instance is a single click, so removing
                             // one should be too.
-                            if track.kind != crate::TrackKind::Sample && lane_response.secondary_clicked() {
+                            if track.kind != crate::TrackKind::Sample && track.kind != crate::TrackKind::Automation && lane_response.secondary_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
                                     if let Some(instance_id) = hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
@@ -1378,7 +1577,31 @@ impl SlimphonyApp {
                                 // ends of the drag consistent with the same
                                 // reference point.
                                 let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
-                                let resize_state = if is_sample_track {
+                                let resize_state = if is_automation_track {
+                                    // Body-only — no edge-resize for an
+                                    // automation instance yet (see
+                                    // `AutomationClipInstance`'s own doc
+                                    // comment), so this never produces an
+                                    // `InstanceDragState`.
+                                    let hit = press_pos.and_then(|pos| hit_test_automation_instance(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), &self.automation_library));
+                                    if let Some(id) = hit {
+                                        let grab_offset_beats = press_pos
+                                            .map(|pos| view.x_to_beat(lane_rect, pos.x))
+                                            .zip(track.automation_instances.iter().find(|c| c.id == id))
+                                            .map(|(press_beat, inst)| press_beat - inst.start_beat)
+                                            .unwrap_or(0.0);
+                                        if ui.input(|inp| inp.modifiers.command) {
+                                            if let Some(original) = track.automation_instances.iter().find(|c| c.id == id).cloned() {
+                                                let new_id = self.next_automation_instance_id;
+                                                duplicate_automation_to_create = Some((i, new_id, original));
+                                                self.dragging = Some(DragPayload::AutomationInstance { source_track_idx: i, instance_id: new_id, grab_offset_beats });
+                                            }
+                                        } else {
+                                            self.dragging = Some(DragPayload::AutomationInstance { source_track_idx: i, instance_id: id, grab_offset_beats });
+                                        }
+                                    }
+                                    None
+                                } else if is_sample_track {
                                     let hit = press_pos.and_then(|pos| hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos));
                                     match hit {
                                         Some(InstanceHit::Body(id)) => {
@@ -1556,6 +1779,14 @@ impl SlimphonyApp {
                                 Some(hide_id) => std::borrow::Cow::Owned(track.sample_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
                                 None => std::borrow::Cow::Borrowed(&track.sample_instances),
                             };
+                            let dragging_this_automation = match &self.dragging {
+                                Some(DragPayload::AutomationInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
+                                _ => None,
+                            };
+                            let lane_automation_instances: std::borrow::Cow<[AutomationClipInstance]> = match dragging_this_automation {
+                                Some(hide_id) => std::borrow::Cow::Owned(track.automation_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
+                                None => std::borrow::Cow::Borrowed(&track.automation_instances),
+                            };
                             draw_lane(
                                 ui.painter(),
                                 lane_rect,
@@ -1569,6 +1800,8 @@ impl SlimphonyApp {
                                 &self.midi_library,
                                 &lane_sample_instances,
                                 &self.sample_library,
+                                &lane_automation_instances,
+                                &self.automation_library,
                                 track_color(track),
                                 &visuals,
                             );
@@ -1685,6 +1918,10 @@ impl SlimphonyApp {
                                 new_track_slot = Some(PickedInstrument::Sample);
                                 ui.close_menu();
                             }
+                            if ui.button("Automation").clicked() {
+                                new_track_slot = Some(PickedInstrument::Automation);
+                                ui.close_menu();
+                            }
                         });
 
                         ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
@@ -1705,14 +1942,6 @@ impl SlimphonyApp {
                             }
                         }
                     }
-
-                    // Track-bound automation lanes (`ui/automation_ui.rs`,
-                    // `plans/D.Automation.md` phase 4) — their own rows,
-                    // below the "+ Add" track slot, sharing this same
-                    // scroll area and `view` so they scroll/zoom in
-                    // lockstep with every other lane above them.
-                    ui.separator();
-                    self.draw_automation_tracks(ui, view);
                 });
             self.tracks_scroll_y = scroll_output.state.offset.y;
 
@@ -1761,6 +1990,10 @@ impl SlimphonyApp {
                     Some(DragPayload::SampleInstance { source_track_idx, instance_id, grab_offset_beats }) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
                         self.move_sample_instance(source_track_idx, instance_id, idx, beat, effective_snap);
+                    }
+                    Some(DragPayload::AutomationInstance { source_track_idx, instance_id, grab_offset_beats }) => {
+                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
+                        self.move_automation_instance(source_track_idx, instance_id, idx, beat, effective_snap);
                     }
                     Some(DragPayload::MidiFromLibrary(midi_id)) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
@@ -1812,6 +2045,9 @@ impl SlimphonyApp {
                     PickedInstrument::EmptyInstrument => {
                         self.add_empty_instrument_track();
                     }
+                    PickedInstrument::Automation => {
+                        self.add_automation_track();
+                    }
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.add_track_with_clap_plugin(&path, &plugin_id, &name);
                     }
@@ -1831,6 +2067,7 @@ impl SlimphonyApp {
                     // `move_sample_instance` runs).
                     Some(DragPayload::MidiInstance { .. }) => {}
                     Some(DragPayload::SampleInstance { .. }) => {}
+                    Some(DragPayload::AutomationInstance { .. }) => {}
                     Some(DragPayload::MidiFromLibrary(_)) => {}
                     // An instrument plugin creates a brand-new track,
                     // same as dragging Sampler/TriWave here; an
@@ -1859,7 +2096,14 @@ impl SlimphonyApp {
                     // ever emits `Clap`. Kept as a no-op arm rather than
                     // `unreachable!()` purely so a future caller mis-
                     // wiring this can't crash the app over it.
-                    PickedInstrument::EmptyInstrument => {}
+                    // Same reasoning as `EmptyInstrument` above —
+                    // `instrument_picker_ui` never actually offers
+                    // `Automation` (only the "+ Add" slot's own separate
+                    // inline button does), so this never fires either;
+                    // kept as a no-op rather than `unreachable!()` for
+                    // the same "a future mis-wiring shouldn't crash"
+                    // reason.
+                    PickedInstrument::EmptyInstrument | PickedInstrument::Automation => {}
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
                     }
@@ -1941,6 +2185,20 @@ impl SlimphonyApp {
                     self.create_sample_instance(idx, &path, snapped);
                 }
             }
+            if let Some((idx, beat, clip_id)) = place_loaded_automation_at {
+                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                self.create_automation_instance(idx, clip_id, snapped);
+            }
+            // Click on empty automation-lane space with nothing loaded:
+            // a brand-new clip, placed right there and opened — the
+            // Automation equivalent of `place_new_midi_at` above (bar-
+            // floored the same way, not fine-grid-snapped, since it's a
+            // freshly created clip rather than an existing one being
+            // stamped down).
+            if let Some((idx, beat)) = place_new_automation_at {
+                let bar_start = self.floor_to_bar(beat);
+                self.add_automation_clip_at(idx, bar_start);
+            }
             if let Some(midi_id) = open_piano_roll_for {
                 // "Goes into piano roll" is one of the user's own
                 // explicit examples of leaving the Tracks pane for
@@ -1972,11 +2230,30 @@ impl SlimphonyApp {
             if let Some((track_idx, instance_id)) = remove_sample_instance {
                 self.remove_sample_instance(track_idx, instance_id);
             }
+            if let Some((track_idx, instance_id)) = remove_automation_instance {
+                self.remove_automation_instance(track_idx, instance_id);
+            }
             if let Some((track_idx, new_id, dup)) = duplicate_to_create {
                 self.finish_duplicate_midi_instance(track_idx, new_id, dup);
             }
             if let Some((track_idx, new_id, dup)) = duplicate_sample_to_create {
                 self.finish_duplicate_sample_instance(track_idx, new_id, dup);
+            }
+            if let Some((track_idx, new_id, dup)) = duplicate_automation_to_create {
+                self.finish_duplicate_automation_instance(track_idx, new_id, dup);
+            }
+            if let Some(clip_id) = open_automation_editor_for {
+                // Same "only one editor auto-focused at a time" courtesy
+                // as `open_piano_roll_for` above, minus the discard-if-
+                // empty close (an automation clip is never meaningfully
+                // empty — see `close_automation_editor`'s own doc
+                // comment) — so every *other* open editor is just left
+                // exactly as it was.
+                self.loaded_clip = None;
+                if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+                    c.show_editor = true;
+                    c.needs_scroll_reset = true;
+                }
             }
             if let Some((clip_ref, name)) = start_rename_clip {
                 self.renaming_clip = Some(clip_ref);
@@ -2027,6 +2304,7 @@ impl SlimphonyApp {
                 let _ = match clip_ref {
                     ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
                     ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
+                    ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
                 };
                 self.renaming_clip = None;
             } else if escape || (response.lost_focus() && !enter) {

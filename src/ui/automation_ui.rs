@@ -1,46 +1,28 @@
-//! Track-bound automation UI — phase 4 of `plans/D.Automation.md`,
-//! reworked to match MIDI's own library-clip/instance/editor-window
-//! shape (see `automation.rs`'s own doc comment for the full
-//! rationale). Two pieces:
-//! - `draw_automation_tracks`: one row per `AutomationTrack`, at the
-//!   bottom of the Tracks pane, below the "+ Add" track slot — a
-//!   "connect" target picker, the track's own name, and a lane showing
-//!   its placed clip instances as blocks (clicking empty lane space
-//!   creates a new clip there and opens its editor; clicking an existing
-//!   instance reopens its clip's editor).
-//! - `draw_automation_editor_windows`: one native OS window per
-//!   currently-open library clip (`AutomationLibraryClip::show_editor`),
-//!   mirroring `ui/tracks.rs`'s own `draw_piano_roll_windows` — a
-//!   horizontal beat ruler/grid (shared zoom/scroll machinery, same as
-//!   the piano roll) and a fixed (never vertically scrolled) `0..100%`
-//!   grid in place of piano keys. Click empty grid space to add a point;
-//!   drag a point to move it (clamped between its neighbors — points
-//!   can never pass each other — the first/last point stay pinned to the
-//!   clip's own start/end in time, only their value moves); double-click
-//!   an interior point to delete it; click-and-drag *on the curve
-//!   itself*, away from any point, to bend that segment's tension.
-//!
-//! Deliberate scope limits, each easy to lift later:
-//! - The target picker only offers a track's built-in Volume/Pan, not
-//!   its plugin parameters — `mix_callback` (`audio.rs`) doesn't resolve
-//!   `ParameterId::PluginParam` writes yet (see `parameters.rs`'s own
-//!   note), so offering one here would silently do nothing once
-//!   automated.
-//! - No drag-to-move or resize gesture for a placed clip *instance* yet
-//!   (only for points inside its editor) — MIDI's own instance-dragging
-//!   is a large, separate piece of machinery (`DragPayload::
-//!   MidiInstance`, drop-target highlighting, ...); wiring automation
-//!   instances through the same path is a natural follow-up, not
-//!   something this pass duplicates from scratch.
-//! - No reordering/removal gesture for automation *tracks* themselves
-//!   yet, same reasoning.
+//! The automation clip editor window — phase 4 of `plans/D.Automation.md`.
+//! The *row* UI (the track's own "connect" picker, its lane, placed clip
+//! instances) is no longer here: `TrackKind::Automation` is a real track
+//! kind now, drawn by `ui/tracks.rs`'s own shared per-row loop alongside
+//! Instrument/Bus/Sample, so it inherits the same reorder handle, lane
+//! grid/bar lines, and drag/Ctrl+drag-duplicate machinery every other
+//! kind already has instead of a separate, parallel implementation. This
+//! file only owns what's genuinely automation-specific: `draw_automation_
+//! editor_windows` opens one native OS window per currently-open library
+//! clip (`AutomationLibraryClip::show_editor`), mirroring `ui/tracks.rs`'s
+//! own `draw_piano_roll_windows` — a horizontal beat ruler/grid (shared
+//! zoom/scroll machinery, same as the piano roll) and a fixed (never
+//! vertically scrolled) `0..100%` grid in place of piano keys. Click
+//! empty grid space to add a point; drag a point to move it (clamped
+//! between its neighbors — points can never pass each other — the
+//! first/last point stay pinned to the clip's own start/end in time,
+//! only their value moves); double-click an interior point to delete it;
+//! click-and-drag *on the curve itself*, away from any point, to bend
+//! that segment's tension.
 
 use eframe::egui;
 
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
-use crate::parameters::{self, ParameterId};
 use crate::ui::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, TimelineView, OVERSCROLL_BARS};
-use crate::{row_frame, theme, SlimphonyApp, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT};
+use crate::{theme, SlimphonyApp};
 
 /// How close (screen pixels) a click/drag start has to be to an existing
 /// point to grab it rather than falling through to line/empty-space
@@ -56,142 +38,6 @@ const LINE_HIT_DISTANCE: f32 = 10.0;
 const CURVE_SAMPLES_PER_SEGMENT: usize = 24;
 
 impl SlimphonyApp {
-    /// Draws every automation track's own row, and the "+ Add Automation
-    /// Track" row after them — called once by `draw_central_panel`
-    /// (`ui/tracks.rs`), inside its own Tracks-pane scroll area, sharing
-    /// its `view` (horizontal scroll/zoom) so every lane stays aligned.
-    pub(crate) fn draw_automation_tracks(&mut self, ui: &mut egui::Ui, view: TimelineView) {
-        // Only the built-in Volume/Pan entries are offered as targets —
-        // see this module's own doc comment on why plugin params are
-        // excluded for now.
-        let params: Vec<parameters::Parameter> = parameters::list_parameters(&self.tracks).into_iter().filter(|p| matches!(p.id, ParameterId::TrackVolume(_) | ParameterId::TrackPan(_))).collect();
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
-        let pointer_pos = ui.input(|i| i.pointer.interact_pos());
-        let primary_clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
-
-        let mut open_editor_for: Option<u64> = None;
-        let mut add_clip_at: Option<(usize, f32)> = None;
-        // Deferred, same reason every other per-row mutation in this app
-        // goes through a `Vec` collected outside the loop rather than
-        // writing `self.automation_tracks[...]` directly from inside
-        // it — the loop below already holds `self.automation_tracks`
-        // borrowed via `.iter()`.
-        let mut target_changes: Vec<(usize, Option<ParameterId>)> = Vec::new();
-
-        for (track_idx, auto_track) in self.automation_tracks.iter().enumerate() {
-            ui.push_id(("automation_row", auto_track.id), |ui| {
-                row_frame(ui, ROW_HEIGHT, |ui| {
-                    ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, ROW_HEIGHT), egui::Sense::hover());
-
-                    let target_label = match auto_track.target.and_then(|id| params.iter().find(|p| p.id == id)) {
-                        Some(p) => p.display_name.clone(),
-                        None if auto_track.target.is_some() => "(missing)".to_string(),
-                        None => "Not connected".to_string(),
-                    };
-                    let prefix_rect = ui.allocate_exact_size(egui::vec2(KNOB_SIZE + NAME_COL_WIDTH, ROW_HEIGHT), egui::Sense::hover()).0;
-                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(prefix_rect), |ui| {
-                        ui.horizontal_centered(|ui| {
-                            ui.menu_button("🔗", |ui| {
-                                ui.set_min_width(180.0);
-                                ui.weak(&target_label);
-                                ui.separator();
-                                for param in &params {
-                                    if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
-                                        target_changes.push((track_idx, Some(param.id)));
-                                        ui.close_menu();
-                                    }
-                                }
-                                if auto_track.target.is_some() {
-                                    ui.separator();
-                                    if ui.button("Disconnect").clicked() {
-                                        target_changes.push((track_idx, None));
-                                        ui.close_menu();
-                                    }
-                                }
-                            })
-                            .response
-                            .on_hover_text(format!("Connected to: {target_label}"));
-                            ui.add(egui::Label::new(egui::RichText::new(&auto_track.name).small()).truncate());
-                        });
-                    });
-
-                    ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, ROW_HEIGHT), egui::Sense::hover());
-
-                    let (lane_rect, lane_response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::click());
-                    let painter = ui.painter();
-                    painter.rect_filled(lane_rect, 2.0, ui.visuals().extreme_bg_color);
-
-                    let color = theme::palette().waveform_selected;
-                    let mut hit_instance = false;
-                    for inst in &auto_track.clips {
-                        let Some(clip) = self.automation_library.iter().find(|c| c.id == inst.clip_id) else { continue };
-                        let x0 = view.beat_to_x(lane_rect, inst.start_beat).max(lane_rect.left());
-                        let x1 = view.beat_to_x(lane_rect, inst.start_beat + clip.length_beats).min(lane_rect.right());
-                        if x1 <= x0 {
-                            continue;
-                        }
-                        let block_rect = egui::Rect::from_x_y_ranges(x0..=x1, lane_rect.y_range());
-                        painter.rect_filled(block_rect, 2.0, color.gamma_multiply(0.35));
-                        painter.rect_stroke(block_rect, 2.0, egui::Stroke::new(1.0_f32, color));
-                        // A small curve preview inside the block, purely
-                        // decorative — the real editable curve only
-                        // exists in the clip's own editor window.
-                        let preview_pts: Vec<egui::Pos2> = (0..=16)
-                            .map(|i| {
-                                let frac = i as f32 / 16.0;
-                                let t = frac * clip.length_beats;
-                                let v = automation::evaluate_curve(&clip.points, t).unwrap_or(0.0);
-                                egui::pos2(x0 + frac * (x1 - x0), block_rect.bottom() - (v / 100.0) * block_rect.height())
-                            })
-                            .collect();
-                        painter.add(egui::Shape::line(preview_pts, egui::Stroke::new(1.0_f32, egui::Color32::WHITE)));
-                        painter.text(block_rect.left_top() + egui::vec2(3.0, 1.0), egui::Align2::LEFT_TOP, &clip.name, egui::FontId::proportional(10.0), egui::Color32::WHITE);
-                        if pointer_pos.is_some_and(|p| block_rect.contains(p)) {
-                            hit_instance = true;
-                            if primary_clicked {
-                                open_editor_for = Some(inst.clip_id);
-                            }
-                        }
-                    }
-
-                    if primary_clicked && !hit_instance && lane_response.clicked() {
-                        if let Some(pos) = pointer_pos {
-                            let beat = view.x_to_beat(lane_rect, pos.x).max(0.0);
-                            let bar_start = (beat / beats_per_bar).floor() * beats_per_bar;
-                            add_clip_at = Some((track_idx, bar_start));
-                        }
-                    }
-                });
-            });
-        }
-
-        for (track_idx, target) in target_changes {
-            if let Some(track) = self.automation_tracks.get_mut(track_idx) {
-                track.target = target;
-            }
-        }
-        if let Some((track_idx, beat)) = add_clip_at {
-            self.add_automation_clip_at(track_idx, beat);
-        }
-        if let Some(clip_id) = open_editor_for {
-            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-                clip.show_editor = true;
-            }
-        }
-
-        ui.add_space(ROW_GAP);
-        row_frame(ui, ROW_HEIGHT, |ui| {
-            ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, ROW_HEIGHT), egui::Sense::hover());
-            ui.allocate_exact_size(egui::vec2(KNOB_SIZE, ROW_HEIGHT), egui::Sense::hover());
-            if ui.button("+ Add automation track").clicked() {
-                let id = self.next_automation_track_id;
-                self.next_automation_track_id += 1;
-                self.automation_tracks.push(crate::AutomationTrack { id, name: format!("Automation {}", id + 1), target: None, clips: Vec::new() });
-            }
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::hover());
-        });
-    }
-
     /// Draws every currently-open automation clip editor as its own
     /// native OS window — mirrors `draw_piano_roll_windows`.
     pub(crate) fn draw_automation_editor_windows(&mut self, ctx: &egui::Context) {

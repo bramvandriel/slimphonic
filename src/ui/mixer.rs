@@ -380,6 +380,20 @@ impl SlimphonyApp {
                         });
 
                         for (i, track) in self.tracks.iter_mut().enumerate() {
+                            // An Automation track has no audio signal of
+                            // its own — no pan/volume, no routing
+                            // endpoint, no mixer strip at all (per the
+                            // user's own spec). Still draws an empty row
+                            // of the same height, though, rather than
+                            // just skipping it outright — otherwise every
+                            // track after the first automation one would
+                            // drift out of alignment with its own row in
+                            // the Tracks pane, which draws a real row for
+                            // every track kind including this one.
+                            if track.kind == crate::TrackKind::Automation {
+                                row_frame(ui, ROW_HEIGHT, |_ui| {});
+                                continue;
+                            }
                             let already_selected = self.selected_track == Some(i) && !self.master_selected;
                             let is_selected_sender = already_selected && !track.route_targets.is_empty();
                             // The selected track's own row is *never*

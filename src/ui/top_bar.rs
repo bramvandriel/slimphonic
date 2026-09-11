@@ -257,6 +257,7 @@ impl SlimphonyApp {
                         DragPayload::Wav(wav) => wav.file_name().unwrap_or_default().to_string_lossy().to_string(),
                         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
                         DragPayload::SampleInstance { .. } => "sample clip".to_string(),
+                        DragPayload::AutomationInstance { .. } => "automation clip".to_string(),
                         DragPayload::Plugin(plugin) => plugin.name().to_string(),
                         DragPayload::RouteConnection { .. } => "connection".to_string(),
                         DragPayload::TrackReorder { .. } => "track".to_string(),
@@ -272,6 +273,7 @@ impl SlimphonyApp {
                     let name = match clip_ref {
                         ClipRef::Midi(id) => self.midi_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
                         ClipRef::Sample(id) => self.sample_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
+                        ClipRef::Automation(id) => self.automation_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
                     };
                     if let Some(name) = name {
                         ui.weak(format!("Loaded: {name} — click a track to place another instance"));

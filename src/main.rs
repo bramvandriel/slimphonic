@@ -356,44 +356,25 @@ struct SampleClipInstance {
 }
 
 /// One placement of a library automation clip (`automation::
-/// AutomationLibraryClip`) on an `AutomationTrack`'s lane — mirrors
-/// `MidiClipInstance`'s own relationship to `piano_roll::MidiClip`,
-/// minus the loop-point/pinned-length resizing that one supports and
-/// this doesn't need yet (an instance's on-lane length always just
-/// matches its library clip's own `length_beats` — see
-/// `ui/automation_ui.rs`'s own doc comment on why dragging to resize
-/// isn't wired up in this first pass).
+/// AutomationLibraryClip`) on a `TrackKind::Automation` track's lane —
+/// mirrors `MidiClipInstance`'s own relationship to `piano_roll::
+/// MidiClip` exactly (including drag-to-move and Ctrl+drag-to-duplicate,
+/// via `DragPayload::AutomationInstance`), minus the loop-point/pinned-
+/// length edge-resize that one supports and this doesn't need yet (an
+/// instance's on-lane length always just matches its library clip's own
+/// `length_beats` — see `ui/tracks.rs`'s own `TrackKind::Automation`
+/// branches for exactly what's and isn't wired up).
+#[derive(Clone)]
 struct AutomationClipInstance {
     /// Stable identity for this placement, independent of the clip it
     /// references (several instances, on the same track or different
     /// ones, can share one `clip_id` — placing the same clip on a
     /// different track changes what it automates, since the clip itself
-    /// carries no parameter reference at all). Not read anywhere yet —
-    /// nothing removes or drag-relocates a placed instance in this first
-    /// pass (see this struct's own doc comment) — but every other
-    /// placement type in this app (`MidiClipInstance`, `SampleClipInstance`)
-    /// has one, so this does too rather than needing one retrofitted once
-    /// that lands.
-    #[allow(dead_code)]
+    /// carries no parameter reference at all).
     id: u64,
     clip_id: u64,
     /// Where this instance starts in the song's absolute beats.
     start_beat: f32,
-}
-
-/// A track-bound automation lane (`plans/D.Automation.md` phase 4).
-/// Deliberately *not* a `Track`/`TrackKind` variant: unlike an
-/// Instrument/Sample/Bus track, this has no instrument, no input/output
-/// gain, no mute/solo, and no mixer strip at all — just a `target`
-/// parameter (`parameters::ParameterId`, picked via `ui/automation_ui.
-/// rs`'s own "connect" control) and a lane of placed automation-clip
-/// instances, the same relationship an Instrument track has to its own
-/// `midi_instances`.
-struct AutomationTrack {
-    id: u64,
-    name: String,
-    target: Option<parameters::ParameterId>,
-    clips: Vec<AutomationClipInstance>,
 }
 
 /// Which library a shift-click-rename on a placed clip instance targets —
@@ -405,6 +386,7 @@ struct AutomationTrack {
 enum ClipRef {
     Midi(u64),
     Sample(u64),
+    Automation(u64),
 }
 
 /// A discovered plugin, regardless of which backend hosts it — lets the
@@ -479,6 +461,11 @@ enum DragPayload {
     /// Same idea as `MidiInstance`, for a placed `SampleClipInstance` —
     /// only ever moves within/between Sample tracks.
     SampleInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
+    /// Same idea again, for a placed `AutomationClipInstance` — only ever
+    /// moves within/between `TrackKind::Automation` tracks. No edge-
+    /// resize counterpart yet (see that struct's own doc comment), so
+    /// this is always a body-drag move, never a trim.
+    AutomationInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
     Plugin(AnyPluginInfo),
     /// Dragged from a track row's reorder handle — dropping it on
     /// another row moves it there. Indexed rather than id-keyed since the
@@ -641,6 +628,7 @@ struct AppSnapshot {
     tracks: Vec<TrackSnap>,
     midi_library: Vec<piano_roll::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
+    automation_library: Vec<automation::AutomationLibraryClip>,
 }
 
 struct TrackSnap {
@@ -656,6 +644,8 @@ struct TrackSnap {
     slot: SlotSnap,
     midi_instances: Vec<MidiClipInstance>,
     sample_instances: Vec<SampleClipInstance>,
+    automation_target: Option<parameters::ParameterId>,
+    automation_instances: Vec<AutomationClipInstance>,
 }
 
 enum SlotSnap {
@@ -747,18 +737,23 @@ struct RouteEdge {
     gain: f32,
 }
 
-/// What kind of track a `Track` is — today only `Instrument` (has its own
-/// instrument slot) and `Bus` (deliberately empty, sums whatever routes
-/// into it — see `Track::kind`'s own doc) are ever actually constructed.
-/// `Sample` is added now, alongside this enum, as groundwork for an
-/// eventual sample-track feature — see `adaptive_knob_ui`'s doc comment
-/// for the same pattern — rather than needing a second migration off a
-/// plain `is_bus: bool` later.
+/// What kind of track a `Track` is — `Instrument` (has its own instrument
+/// slot), `Bus` (deliberately empty, sums whatever routes into it — see
+/// `Track::kind`'s own doc), `Sample`, and `Automation` (a track-bound
+/// automation lane — `plans/D.Automation.md` phase 4; no instrument, no
+/// input/output gain, no mute/solo, no mixer strip — see the per-row
+/// drawing code's own `TrackKind::Automation` branches for exactly what
+/// it skips). Automation reuses this same enum/struct rather than being
+/// its own parallel type specifically so it inherits the row machinery
+/// every other kind already shares (the reorder handle, the lane's own
+/// grid/bar lines, the "+ Add" flow) instead of reimplementing a smaller
+/// copy of it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TrackKind {
     Instrument,
     Bus,
     Sample,
+    Automation,
 }
 
 impl TrackKind {
@@ -770,15 +765,24 @@ impl TrackKind {
             TrackKind::Instrument => "instrument",
             TrackKind::Bus => "bus",
             TrackKind::Sample => "sample",
+            TrackKind::Automation => "automation",
         }
     }
     /// Inverse of `as_project_str`. Anything unrecognized (a future kind
     /// this build doesn't know about, or corrupted data) falls back to
     /// `Instrument` rather than failing the whole project load.
+    ///
+    /// Note: only the *kind* round-trips through save/load right now —
+    /// an `Automation` track's own `automation_target`/`automation_
+    /// instances` don't (neither did the standalone `AutomationTrack`
+    /// this replaced). Persisting those is `plans/D.Automation.md`
+    /// phase 6, a separate, not-yet-done piece of work, not a
+    /// regression introduced here.
     fn from_project_str(s: &str) -> Self {
         match s {
             "bus" => TrackKind::Bus,
             "sample" => TrackKind::Sample,
+            "automation" => TrackKind::Automation,
             _ => TrackKind::Instrument,
         }
     }
@@ -889,6 +893,17 @@ struct Track {
     /// expensive, disk-decoding) reload only actually happens on a real
     /// change, not every frame. Meaningless for any other track kind.
     loaded_sample_id: Option<u64>,
+    /// Which parameter this lane drives — only meaningful on a
+    /// `TrackKind::Automation` track, same "meaningless for any other
+    /// kind" convention `loaded_sample_id` above already uses. `None`
+    /// until the user picks one via the row's own "🔗" connect control.
+    automation_target: Option<parameters::ParameterId>,
+    /// Placements of library automation clips on this track's lane —
+    /// only ever non-empty on a `TrackKind::Automation` track. Same
+    /// relationship `midi_instances`/`sample_instances` have to their
+    /// own libraries — see `automation::AutomationLibraryClip`'s own doc
+    /// comment.
+    automation_instances: Vec<AutomationClipInstance>,
 }
 
 impl Track {
@@ -913,6 +928,8 @@ impl Track {
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             loaded_sample_id: None,
+            automation_target: None,
+            automation_instances: Vec::new(),
         }
     }
 
@@ -1046,11 +1063,6 @@ struct SlimphonyApp {
 
     tracks: Vec<Track>,
     next_track_id: u64,
-    /// Track-bound automation lanes (`plans/D.Automation.md` phase 4) —
-    /// shown as their own rows at the bottom of the Tracks pane
-    /// (`ui/automation_ui.rs`), below the "+ Add" track slot.
-    automation_tracks: Vec<AutomationTrack>,
-    next_automation_track_id: u64,
     next_automation_instance_id: u64,
     /// The project's shared automation-clip library — see `automation::
     /// AutomationLibraryClip`'s own doc comment for why this exists
@@ -1316,8 +1328,6 @@ impl SlimphonyApp {
             playhead_beats: 0.0,
             tracks: Vec::new(),
             next_track_id: 0,
-            automation_tracks: Vec::new(),
-            next_automation_track_id: 0,
             next_automation_instance_id: 0,
             automation_library: Vec::new(),
             next_automation_clip_id: 0,
@@ -1529,8 +1539,8 @@ impl SlimphonyApp {
     fn create_automation_instance(&mut self, track_idx: usize, clip_id: u64, start_beat: f32) {
         let id = self.next_automation_instance_id;
         self.next_automation_instance_id += 1;
-        if let Some(track) = self.automation_tracks.get_mut(track_idx) {
-            track.clips.push(AutomationClipInstance { id, clip_id, start_beat });
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.automation_instances.push(AutomationClipInstance { id, clip_id, start_beat });
         }
     }
 
@@ -1568,11 +1578,12 @@ impl SlimphonyApp {
     /// enough at hobby-project scale" reasoning as everything else
     /// pushed that way.
     fn resolve_automation_tracks(&self) -> Vec<automation::PlacedAutomationTrack> {
-        self.automation_tracks
+        self.tracks
             .iter()
+            .filter(|track| track.kind == TrackKind::Automation)
             .map(|track| {
                 let clips = track
-                    .clips
+                    .automation_instances
                     .iter()
                     .filter_map(|inst| {
                         let lib = self.automation_library.iter().find(|c| c.id == inst.clip_id)?;
@@ -1580,7 +1591,7 @@ impl SlimphonyApp {
                         Some(automation::PlacedAutomationClip { start_beats: inst.start_beat, length_beats: lib.length_beats, points })
                     })
                     .collect();
-                automation::PlacedAutomationTrack { target: track.target, clips }
+                automation::PlacedAutomationTrack { target: track.automation_target, clips }
             })
             .collect()
     }
@@ -1881,6 +1892,13 @@ impl SlimphonyApp {
             .unwrap_or_else(|| "sample clip".to_string())
     }
 
+    /// Same idea as `dragged_sample_name`, for a placed
+    /// `AutomationClipInstance`.
+    fn dragged_automation_name(&self, source_track_idx: usize, instance_id: u64) -> String {
+        let clip_id = self.tracks.get(source_track_idx).and_then(|t| t.automation_instances.iter().find(|inst| inst.id == instance_id)).map(|inst| inst.clip_id);
+        clip_id.and_then(|id| self.automation_library.iter().find(|c| c.id == id)).map(|c| c.name.clone()).unwrap_or_else(|| "automation clip".to_string())
+    }
+
     /// Places a new instance of library clip `midi_id` on `track_idx`'s
     /// lane at `start_beat` — already whatever snap the caller wants
     /// (fine grid for an existing clip being dropped, a bar floor for a
@@ -2056,6 +2074,35 @@ impl SlimphonyApp {
         let _ = self.set_sample_clip_name(sample_id, desired);
     }
 
+    /// Same shape as `set_sample_clip_name`, for the automation library.
+    fn set_automation_clip_name(&mut self, clip_id: u64, desired: &str) -> Result<(), ()> {
+        let desired = desired.trim();
+        let desired = if desired.is_empty() {
+            match self.automation_library.iter().find(|c| c.id == clip_id) {
+                Some(clip) => clip.name.clone(),
+                None => return Err(()),
+            }
+        } else {
+            desired.to_string()
+        };
+        let unique = make_unique_name(&desired, |n| self.automation_library.iter().any(|c| c.id != clip_id && c.name == n)).ok_or(())?;
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            clip.name = unique;
+        }
+        Ok(())
+    }
+
+    /// Renames a library automation clip as one undo-able action — see
+    /// `rename_midi_clip`'s own doc comment for the shape this mirrors.
+    fn rename_automation_clip(&mut self, clip_id: u64, desired: &str) -> Result<(), ()> {
+        self.push_app_undo();
+        let result = self.set_automation_clip_name(clip_id, desired);
+        if result.is_err() {
+            self.app_undo_stack.pop();
+        }
+        result
+    }
+
     /// Swaps a placed sample clip's own referenced content, without
     /// touching its position or size on the lane — used when a sample
     /// from the Browser is dropped directly onto an already-placed clip
@@ -2130,6 +2177,54 @@ impl SlimphonyApp {
         self.next_sample_instance_id = self.next_sample_instance_id.max(new_id + 1);
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(dup);
+        }
+    }
+
+    /// Same shape as `move_sample_instance`, for a placed
+    /// `AutomationClipInstance`.
+    fn move_automation_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32, snap: bool) {
+        self.push_app_undo();
+        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
+        if source_idx == target_idx {
+            if let Some(track) = self.tracks.get_mut(source_idx) {
+                if let Some(inst) = track.automation_instances.iter_mut().find(|c| c.id == instance_id) {
+                    inst.start_beat = new_start_beat;
+                }
+            }
+            return;
+        }
+        let Some(source) = self.tracks.get_mut(source_idx) else { return };
+        let Some(pos) = source.automation_instances.iter().position(|c| c.id == instance_id) else { return };
+        let mut inst = source.automation_instances.remove(pos);
+        inst.start_beat = new_start_beat;
+        if let Some(target) = self.tracks.get_mut(target_idx) {
+            target.automation_instances.push(inst);
+        } else if let Some(source) = self.tracks.get_mut(source_idx) {
+            // Target vanished somehow (shouldn't happen) — put it back
+            // rather than silently discarding it.
+            source.automation_instances.push(inst);
+        }
+    }
+
+    /// Finishes a Ctrl+drag duplicate of an automation clip instance,
+    /// started in `tracks.rs`'s row loop — same shape as
+    /// `finish_duplicate_sample_instance`.
+    fn finish_duplicate_automation_instance(&mut self, track_idx: usize, new_id: u64, mut dup: AutomationClipInstance) {
+        self.push_app_undo();
+        dup.id = new_id;
+        self.next_automation_instance_id = self.next_automation_instance_id.max(new_id + 1);
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.automation_instances.push(dup);
+        }
+    }
+
+    /// Removes just this one placement from an automation track's lane —
+    /// the library clip itself (and any other placement of it) is
+    /// completely untouched. Same shape as `remove_sample_instance`.
+    fn remove_automation_instance(&mut self, track_idx: usize, instance_id: u64) {
+        self.push_app_undo();
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.automation_instances.retain(|inst| inst.id != instance_id);
         }
     }
 
@@ -2216,6 +2311,7 @@ impl SlimphonyApp {
             self.status_message = Some(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
                 TrackKind::Sample => format!("Sample clips on {} aren't supported yet — drop on an instrument track's Sampler, or the + slot, for now.", track.name),
+                TrackKind::Automation => format!("{} is an automation track — it has no instrument to load a sample into.", track.name),
                 TrackKind::Instrument => unreachable!("excluded by the `!= TrackKind::Instrument` check above"),
             });
             return;
@@ -2503,6 +2599,22 @@ impl SlimphonyApp {
         idx
     }
 
+    /// Creates a new `TrackKind::Automation` track — the "+ Add" slot's
+    /// "Automation" option. Built on the same `add_track_with_name` every
+    /// other kind uses, just switching `kind` afterward and skipping any
+    /// instrument load, the same shape `add_track`'s own `Bus`/`Sample`
+    /// branches already use.
+    fn add_automation_track(&mut self) -> usize {
+        self.push_app_undo();
+        let name = self.unique_instrument_name("Automation");
+        let idx = self.add_track_with_name(name);
+        if let Some(track) = self.tracks.get_mut(idx) {
+            track.kind = TrackKind::Automation;
+        }
+        self.select_track(idx);
+        idx
+    }
+
     /// Creates a new, empty track named exactly `name` (no auto-
     /// uniquifying) and returns its index — the low-level piece
     /// `add_track`, project-open, and undo/redo restore all build on,
@@ -2613,10 +2725,13 @@ impl SlimphonyApp {
                     },
                     midi_instances: c.midi_instances.clone(),
                     sample_instances: c.sample_instances.clone(),
+                    automation_target: c.automation_target,
+                    automation_instances: c.automation_instances.clone(),
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
             sample_library: self.sample_library.clone(),
+            automation_library: self.automation_library.clone(),
         }
     }
 
@@ -2662,6 +2777,8 @@ impl SlimphonyApp {
             track.route_targets = cs.route_targets;
             track.midi_instances = cs.midi_instances;
             track.sample_instances = cs.sample_instances;
+            track.automation_target = cs.automation_target;
+            track.automation_instances = cs.automation_instances;
             self.tracks.push(track);
             let idx = self.tracks.len() - 1;
 
@@ -2700,6 +2817,21 @@ impl SlimphonyApp {
         }
         self.next_sample_clip_id = max_sample_clip_id;
         self.sample_library = snapshot.sample_library;
+
+        let mut max_automation_instance_id = self.next_automation_instance_id;
+        for track in &self.tracks {
+            for inst in &track.automation_instances {
+                max_automation_instance_id = max_automation_instance_id.max(inst.id + 1);
+            }
+        }
+        self.next_automation_instance_id = max_automation_instance_id;
+
+        let mut max_automation_clip_id = self.next_automation_clip_id;
+        for clip in &snapshot.automation_library {
+            max_automation_clip_id = max_automation_clip_id.max(clip.id + 1);
+        }
+        self.next_automation_clip_id = max_automation_clip_id;
+        self.automation_library = snapshot.automation_library;
         // `daw_muted` isn't itself part of `TrackSnap` — every track was
         // just rebuilt fresh above with `solo` restored, so it needs
         // recomputing from that rather than defaulting to `false` (which
@@ -2788,11 +2920,11 @@ impl SlimphonyApp {
         // ("Plugin swapped out on a track that has automation pointing
         // at one of its parameters") — the clip placements themselves
         // are left untouched so re-connecting later doesn't lose them.
-        for auto_track in &mut self.automation_tracks {
+        for auto_track in self.tracks.iter_mut().filter(|t| t.kind == TrackKind::Automation) {
             let bound_to_this_track =
-                matches!(auto_track.target, Some(parameters::ParameterId::TrackVolume(id) | parameters::ParameterId::TrackPan(id) | parameters::ParameterId::PluginParam(id, _)) if id == track.id);
+                matches!(auto_track.automation_target, Some(parameters::ParameterId::TrackVolume(id) | parameters::ParameterId::TrackPan(id) | parameters::ParameterId::PluginParam(id, _)) if id == track.id);
             if bound_to_this_track {
-                auto_track.target = None;
+                auto_track.automation_target = None;
             }
         }
         match self.selected_track {
@@ -3505,6 +3637,7 @@ impl eframe::App for SlimphonyApp {
                     DragPayload::Wav(wav) => format!("🎵 {}", wav.file_name().unwrap_or_default().to_string_lossy()),
                     DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => format!("🎹 {}", self.dragged_midi_name(payload)),
                     DragPayload::SampleInstance { source_track_idx, instance_id, .. } => format!("🎵 {}", self.dragged_sample_name(*source_track_idx, *instance_id)),
+                    DragPayload::AutomationInstance { source_track_idx, instance_id, .. } => format!("🔗 {}", self.dragged_automation_name(*source_track_idx, *instance_id)),
                     DragPayload::Plugin(plugin) if plugin.is_instrument() => format!("🎛 {}", plugin.name()),
                     DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
                     DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
