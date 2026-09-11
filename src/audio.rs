@@ -924,32 +924,47 @@ fn build_stream(
                     priority_tid_sent = true;
                 }
                 observed_buffer_frames.store((output.len() / out_channels.max(1)) as u32, Ordering::Relaxed);
-                mix_callback(
-                    output,
-                    out_channels,
-                    sample_rate,
-                    &playing,
-                    &playhead_samples,
-                    &tempo_bpm_bits,
-                    &time_sig_num,
-                    &time_sig_den,
-                    &loop_length_beats_bits,
-                    &oversampling_factor_bits,
-                    &master_volume_bits,
-                    &master_pan_bits,
-                    &master_level_dbfs_bits,
-                    &master_level_lufs_bits,
-                    &master_level_dba_bits,
-                    &tracks,
-                    &master_effects,
-                    &mut track_scratch,
-                    &mut master_a_weighting,
-                    &mut master_k_weighting,
-                    &mut oversamplers,
-                    &cpu_load_bits,
-                    &mut last_base_sample,
-                    &automation_tracks,
-                );
+                // A panic anywhere inside `mix_callback` — this block's
+                // own bug or one yet to be found — would otherwise unwind
+                // straight out of cpal's driving loop and permanently
+                // kill this thread: the transport controls (play/stop
+                // icon, draggable playhead) are pure GUI-thread state, so
+                // they'd keep working forever while audio silently never
+                // plays again, with nothing in the UI to show why.
+                // `catch_unwind` turns that into one silent block instead
+                // — the stream, and the next callback, survive.
+                let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    mix_callback(
+                        output,
+                        out_channels,
+                        sample_rate,
+                        &playing,
+                        &playhead_samples,
+                        &tempo_bpm_bits,
+                        &time_sig_num,
+                        &time_sig_den,
+                        &loop_length_beats_bits,
+                        &oversampling_factor_bits,
+                        &master_volume_bits,
+                        &master_pan_bits,
+                        &master_level_dbfs_bits,
+                        &master_level_lufs_bits,
+                        &master_level_dba_bits,
+                        &tracks,
+                        &master_effects,
+                        &mut track_scratch,
+                        &mut master_a_weighting,
+                        &mut master_k_weighting,
+                        &mut oversamplers,
+                        &cpu_load_bits,
+                        &mut last_base_sample,
+                        &automation_tracks,
+                    );
+                }));
+                if mixed.is_err() {
+                    output.fill(0.0);
+                    eprintln!("audio callback panicked; this block is silent, stream stays alive");
+                }
             },
             |err| eprintln!("audio stream error: {err}"),
             None,
