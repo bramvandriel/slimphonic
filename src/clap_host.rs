@@ -551,7 +551,7 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
             found.extend(plugins_in_file(&entry.path()));
         }
     }
-    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    found.sort_by_key(|a| a.name.to_lowercase());
     found
 }
 
@@ -739,9 +739,9 @@ impl Effect for ClapEffect {
 
         let n_in = self.in_bufs.len();
         for (slot, buf) in self.in_bufs.iter_mut().enumerate() {
-            for frame in 0..frame_count {
+            for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
                 let base = frame * channels;
-                buf[frame] = if n_in >= 2 {
+                *buf_sample = if n_in >= 2 {
                     if slot == 0 {
                         buffer[base]
                     } else {

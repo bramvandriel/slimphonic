@@ -448,7 +448,7 @@ mod tests {
         // Past the hold window now — should start decaying, but not
         // below the current input.
         let after_decay = hold.update(-30.0, 0.5);
-        assert!(after_decay < -10.0 && after_decay >= -30.0, "expected a value decaying from -10 toward -30, got {after_decay}");
+        assert!((-30.0..-10.0).contains(&after_decay), "expected a value decaying from -10 toward -30, got {after_decay}");
     }
 
     #[test]

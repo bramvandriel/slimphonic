@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::{metering, name_color, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
+use crate::{blend_color, metering, name_color, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_HEIGHT, RULER_HEIGHT};
 
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
@@ -319,7 +319,7 @@ impl SlimphonyApp {
         // panel closes.
         let secondary_click_pos = ctx.input(|i| if i.pointer.button_clicked(egui::PointerButton::Secondary) { i.pointer.interact_pos() } else { None });
 
-        egui::SidePanel::right("mixer")
+        let mixer_panel_response = egui::SidePanel::right("mixer")
             .resizable(false)
             .exact_width(140.0)
             .frame(side_panel_frame)
@@ -553,6 +553,14 @@ impl SlimphonyApp {
                 }
             });
 
+        // A click anywhere in the Mixer "unloads" whatever clip the
+        // Tracks pane had loaded into the cursor (see the doc comment on
+        // `loaded_clip` itself) — touching the mixer is one of the
+        // explicit examples the user gave for where that should happen.
+        if mixer_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click()) {
+            self.loaded_clip = None;
+        }
+
         if select_master {
             self.master_selected = true;
             self.selected_track = None;
@@ -728,6 +736,29 @@ const MASTER_CHART_DB_CEIL: f32 = 6.0;
 /// modes (LUFS, dB, dB(A)).
 const MASTER_CHART_INAUDIBLE_AT_DBFS: f32 = -100.0;
 
+/// Vertical-gradient fill color for the loudness chart at a given height
+/// up the chart's own dB range — `height_frac` is 1.0 at the very top
+/// (`MASTER_CHART_DB_CEIL`) and 0.0 at the very bottom
+/// (`MASTER_CHART_DB_FLOOR`). Deliberately keyed to chart *height*, not
+/// to the current reading: a quiet passage's fill stays grey all the way
+/// up to wherever it actually peaks, so only content that gets close to
+/// the ceiling glows red — same idea as a hardware meter's red zone, just
+/// painted as a fill instead of a line. Red at the top, fading to orange
+/// by 90% of the way up, then a quick fade down to a flat grey by 80% and
+/// everything below.
+fn loudness_gradient_color(height_frac: f32) -> egui::Color32 {
+    let red = theme::palette().record_active;
+    let orange = theme::palette().mute_active;
+    let grey = theme::palette().ghost_note;
+    if height_frac >= 0.9 {
+        blend_color(orange, red, ((height_frac - 0.9) / 0.1).clamp(0.0, 1.0))
+    } else if height_frac >= 0.8 {
+        blend_color(grey, orange, ((height_frac - 0.8) / 0.1).clamp(0.0, 1.0))
+    } else {
+        grey
+    }
+}
+
 /// Draws the Master strip's loudness-history chart directly below its
 /// pan/vol/endpoint row — exactly as wide as the two knobs together
 /// (`pan_rect`'s left edge to `vol_rect`'s right edge), with the current
@@ -735,6 +766,7 @@ const MASTER_CHART_INAUDIBLE_AT_DBFS: f32 = -100.0;
 /// Clicking anywhere in the chart cycles `*mode` (Lufs -> Db -> DbA ->
 /// Lufs) and clears `*history` — a mode switch starts a fresh trace
 /// rather than continuing the previous mode's line in a new color.
+#[allow(clippy::too_many_arguments)]
 fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
     mode: &mut MasterChartMode,
@@ -779,18 +811,49 @@ fn draw_master_loudness_chart(
     painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
     painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(90)));
 
-    let db_to_y = |db: f32| -> f32 {
+    // `y` and `height_frac` together (rather than recovering one from the
+    // other later) since they're the exact same linear map — `height_frac`
+    // feeds `loudness_gradient_color`, `y` places the vertex.
+    let db_to_y_frac = |db: f32| -> (f32, f32) {
         let t = ((db - MASTER_CHART_DB_FLOOR) / (MASTER_CHART_DB_CEIL - MASTER_CHART_DB_FLOOR)).clamp(0.0, 1.0);
-        rect.max.y - t * rect.height()
+        (rect.max.y - t * rect.height(), t)
     };
     let time_to_x = |t: f64| -> f32 { rect.max.x - ((now - t) / MASTER_CHART_WINDOW_SECONDS) as f32 * rect.width() };
 
-    let points: Vec<egui::Pos2> = history
+    let points: Vec<(f32, f32, f32)> = history
         .iter()
-        .map(|&(t, db)| egui::pos2(time_to_x(t), db_to_y(if db.is_finite() { db } else { MASTER_CHART_DB_FLOOR })))
+        .map(|&(t, db)| {
+            let (y, frac) = db_to_y_frac(if db.is_finite() { db } else { MASTER_CHART_DB_FLOOR });
+            (time_to_x(t), y, frac)
+        })
         .collect();
     if points.len() >= 2 {
-        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
+        // A filled area chart, not a bare line: each segment between
+        // consecutive samples becomes a quad from the curve down to the
+        // chart floor, its top two vertices colored by their own height
+        // (`loudness_gradient_color`) and its bottom two always grey —
+        // egui interpolates vertex colors across the triangle, so the
+        // red/orange zone only actually appears where the trace itself
+        // gets up near the ceiling.
+        let mut mesh = egui::Mesh::default();
+        for pair in points.windows(2) {
+            let [(x0, y0, f0), (x1, y1, f1)] = [pair[0], pair[1]];
+            let base = mesh.vertices.len() as u32;
+            mesh.colored_vertex(egui::pos2(x0, y0), loudness_gradient_color(f0));
+            mesh.colored_vertex(egui::pos2(x1, y1), loudness_gradient_color(f1));
+            mesh.colored_vertex(egui::pos2(x1, rect.max.y), loudness_gradient_color(0.0));
+            mesh.colored_vertex(egui::pos2(x0, rect.max.y), loudness_gradient_color(0.0));
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+
+        // A thin line tracing the actual curve on top of the fill, in the
+        // current mode's own accent color — keeps Lufs/Db/DbA visually
+        // distinct at a glance the same way the old plain line did, now
+        // just riding on top of the severity-gradient fill instead of
+        // being the whole chart.
+        let line_points: Vec<egui::Pos2> = points.iter().map(|&(x, y, _)| egui::pos2(x, y)).collect();
+        painter.add(egui::Shape::line(line_points, egui::Stroke::new(1.25_f32, color)));
     }
 
     painter.text(rect.min + egui::vec2(4.0, 3.0), egui::Align2::LEFT_TOP, mode.label(), egui::FontId::proportional(10.0), color);

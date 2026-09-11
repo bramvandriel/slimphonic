@@ -26,7 +26,7 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, StackMode, WindowClass};
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, StackMode, WindowClass};
     use x11rb::rust_connection::RustConnection;
 
     pub struct EmbeddedPluginGui {
@@ -86,11 +86,29 @@ mod linux {
             if self.rect == Some(target) {
                 return;
             }
+            // `rect` is only ever `None` right after `new()` (a fresh
+            // embed) or `hide()` (unmapped) — i.e. exactly the "this
+            // window just went from not-shown to shown" transition, not
+            // every ordinary per-frame resync.
+            let just_shown = self.rect.is_none();
             let _ = self.conn.configure_window(
                 self.win_id,
                 &ConfigureWindowAux::new().x(x).y(y).width(width).height(height).stack_mode(StackMode::ABOVE),
             );
             let _ = self.conn.map_window(self.win_id);
+            if just_shown {
+                // Being `override_redirect` (so the window manager
+                // leaves it alone entirely — see `new()`'s own doc
+                // comment) also means it never gets the WM's normal
+                // click-to-focus: nothing hands it input focus just
+                // because it became visible or got clicked. Without an
+                // explicit wake here, keyboard input (and anything a
+                // JUCE-toolkit plugin like Vital gates behind having
+                // focus) can silently go nowhere right after a
+                // hide/show cycle — this is what "Vital's GUI sometimes
+                // becomes non-responsive" actually was.
+                let _ = self.conn.set_input_focus(InputFocus::PARENT, self.win_id, x11rb::CURRENT_TIME);
+            }
             let _ = self.conn.flush();
             self.rect = Some(target);
         }

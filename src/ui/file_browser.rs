@@ -324,7 +324,7 @@ impl SlimphonyApp {
     pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) {
         let side_panel_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
 
-        egui::SidePanel::left("file_browser")
+        let browser_panel_response = egui::SidePanel::left("file_browser")
             .resizable(true)
             .default_width(200.0)
             .width_range(120.0..=400.0)
@@ -684,5 +684,17 @@ impl SlimphonyApp {
                     }
                 }
             });
+
+        // A click anywhere in the Browser "unloads" whatever clip the
+        // Tracks pane had loaded into the cursor (see the doc comment on
+        // `loaded_clip`) — touching the browser is one of the explicit
+        // examples the user gave for where that should happen. This
+        // never fights with *starting* a drag from a browser row (which
+        // is what actually loads a fresh clip on drop, over the Tracks
+        // pane): a drag that leaves the click-distance threshold behind
+        // doesn't register as a click here at all.
+        if browser_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click()) {
+            self.loaded_clip = None;
+        }
     }
 }

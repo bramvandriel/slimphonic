@@ -2,13 +2,12 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use crate::ui::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
-use crate::{grid_option_label, GRID_OPTIONS};
+use crate::ui::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
 
 /// One note within a `MidiClip`, in beats *relative to the clip's own
 /// start* — so moving the clip is just changing one number rather than
 /// rewriting every note.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MidiNote {
     /// Stable identity within its clip, independent of position in the
     /// `notes` `Vec` — needed so multi-select survives notes elsewhere in
@@ -62,8 +61,8 @@ pub struct MidiClip {
     pub needs_scroll_reset: bool,
     pub visible_bars: f32,
     pub scroll_beats: f32,
-    pub undo_stack: Vec<Vec<MidiNote>>,
-    pub redo_stack: Vec<Vec<MidiNote>>,
+    pub undo_stack: Vec<UndoSnapshot>,
+    pub redo_stack: Vec<UndoSnapshot>,
     /// Next id to hand out to a new note — monotonically increasing, never
     /// reused even after notes are deleted, so an id is always unique for
     /// the lifetime of the clip.
@@ -199,7 +198,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl + C", "Copy the selected notes"),
             ("Ctrl + X", "Cut the selected notes"),
-            ("Ctrl + V", "Paste at their original position, selecting the pasted notes"),
+            ("Ctrl + V", "Paste one grid position to the right of the copied notes, selecting the pasted notes"),
             ("Ctrl + D", "Duplicate the selection into the bar right after it"),
         ],
     ),
@@ -307,13 +306,51 @@ fn snap(beat: f32, grid_division: u32) -> f32 {
     (beat / step).round().max(0.0) * step
 }
 
+/// Pure resize math for shortening/lengthening a note from its *left*
+/// edge — the start moves (so the note starts later when dragged
+/// right), the end stays fixed, mirroring how a placed clip instance's
+/// own `resize_left_result` (`ui/tracks.rs`) behaves; simplified here
+/// since a raw note has no library clip/`trim_start` to carry along,
+/// just its own two endpoints. Clamped so the start can't go negative
+/// and the note can't shrink below one grid division. Returns the new
+/// `(start_beat, length_beats)`. Extracted out of the drag handler
+/// specifically so it's unit-testable without a live egui context/
+/// pointer — see `resize_left_tests` below.
+fn resize_note_left_result(orig_start_beat: f32, orig_length_beats: f32, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> (f32, f32) {
+    // Capped at `orig_length_beats`, not just floored at 0 — a note
+    // already shorter than one grid division would otherwise hand
+    // `clamp` a max below its min (0.0), which panics rather than
+    // clamping. Capping keeps the low/high pair correctly ordered
+    // while still shrinking as far as the note actually allows.
+    let min_len = (1.0 / grid_division.max(1) as f32).min(orig_length_beats.max(0.0));
+    let end = orig_start_beat + orig_length_beats;
+    let raw_start = orig_start_beat + delta_beats;
+    let snapped_start = if snap_enabled { snap(raw_start, grid_division) } else { raw_start };
+    let clamped_start = snapped_start.clamp(0.0, (end - min_len).max(0.0));
+    (clamped_start, end - clamped_start)
+}
+
 const MAX_UNDO_DEPTH: usize = 50;
 
-/// Snapshots `notes` onto `undo_stack` (capped) before a mutation and
-/// clears `redo_stack` — a fresh edit invalidates whatever redo history
-/// existed, same as any standard undo stack.
-fn push_undo(notes: &[MidiNote], undo_stack: &mut Vec<Vec<MidiNote>>, redo_stack: &mut Vec<Vec<MidiNote>>) {
-    undo_stack.push(notes.to_vec());
+/// One entry on a clip's own undo/redo stack: the note list *and* which
+/// ones were selected at that point. Restoring only the notes on an undo
+/// left the selection exactly as it was the instant before the undo —
+/// harmless for most edits (the selected ids usually still exist, just
+/// with different content), but visibly wrong after Paste specifically:
+/// undoing a paste made the pasted notes disappear while leaving their
+/// (now nonexistent) ids selected, instead of bringing back whatever had
+/// been selected right before the paste.
+#[derive(Clone)]
+pub(crate) struct UndoSnapshot {
+    notes: Vec<MidiNote>,
+    selected: HashSet<u64>,
+}
+
+/// Snapshots `notes`/`selected_notes` onto `undo_stack` (capped) before a
+/// mutation and clears `redo_stack` — a fresh edit invalidates whatever
+/// redo history existed, same as any standard undo stack.
+fn push_undo(notes: &[MidiNote], selected_notes: &HashSet<u64>, undo_stack: &mut Vec<UndoSnapshot>, redo_stack: &mut Vec<UndoSnapshot>) {
+    undo_stack.push(UndoSnapshot { notes: notes.to_vec(), selected: selected_notes.clone() });
     if undo_stack.len() > MAX_UNDO_DEPTH {
         undo_stack.remove(0);
     }
@@ -461,6 +498,29 @@ fn chop_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, grid_divis
     *selected = new_selected;
 }
 
+/// Ctrl+V: appends `clipboard` (populated by the last Copy/Cut) onto
+/// `notes`, offset one grid position to the right of wherever it was
+/// copied from — pasting exactly on top of the originals just looked
+/// like nothing had happened — and replaces the selection with only the
+/// freshly pasted notes, deselecting whatever was selected before
+/// (typically the originals, if the user hadn't clicked away). A no-op
+/// on an empty clipboard, matching every other selection-scoped
+/// operation here that skips `push_undo` when it wouldn't change
+/// anything.
+fn paste_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, clipboard: &[MidiNote], next_note_id: &mut u64, grid_division: u32) {
+    if clipboard.is_empty() {
+        return;
+    }
+    selected.clear();
+    let offset = 1.0 / grid_division.max(1) as f32;
+    for n in clipboard {
+        let id = *next_note_id;
+        *next_note_id += 1;
+        selected.insert(id);
+        notes.push(MidiNote { id, note: n.note, start_beat: n.start_beat + offset, length_beats: n.length_beats, velocity: n.velocity });
+    }
+}
+
 /// Ctrl+D: copies the selection into fresh notes starting at the next bar
 /// boundary at or after the selection's own end, preserving each note's
 /// offset from the selection's earliest start, and selects the copies.
@@ -496,10 +556,26 @@ enum DragState {
     /// every note in a large chord/selection at once is just noise, not
     /// useful feedback.
     Move { notes: Vec<(u64, f32, u8)>, anchor_id: u64 },
-    /// Resizing a single note's right edge. Never multi — resizing a
-    /// whole selection at once isn't supported (same as most DAWs' basic
-    /// piano rolls).
-    Resize { id: u64, orig_length_beats: f32 },
+    /// Resizing a single note's left or right edge. Never multi —
+    /// resizing a whole selection at once isn't supported (same as most
+    /// DAWs' basic piano rolls). `orig_start_beat` is only used by
+    /// `ResizeEdge::Left` (`resize_note_left_result` needs it to know
+    /// where the note's fixed end is), but kept alongside
+    /// `orig_length_beats` unconditionally rather than only in that
+    /// variant — simpler than splitting `Resize` into two near-
+    /// identical variants for one field's sake.
+    Resize { id: u64, edge: ResizeEdge, orig_start_beat: f32, orig_length_beats: f32 },
+}
+
+/// Which edge of a note a `DragState::Resize` is trimming — the right
+/// edge only changes `length_beats` (the note keeps its own start); the
+/// left edge moves `start_beat` itself (so the note starts later when
+/// dragged right) while `length_beats` shrinks to keep the *end* fixed
+/// — see `resize_note_left_result`.
+#[derive(Clone, Copy, PartialEq)]
+enum ResizeEdge {
+    Left,
+    Right,
 }
 
 /// Draws the piano roll: pitch on rows (one per MIDI note, high at top),
@@ -541,6 +617,7 @@ enum DragState {
 /// text committed as the clip's real name — the caller (which alone has
 /// the whole MIDI library to dedupe against) should run it through
 /// `SlimphonyApp::rename_midi_clip`.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_panel(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
@@ -584,13 +661,15 @@ pub fn draw_panel(
     });
     if undo_pressed {
         if let Some(prev) = undo_stack.pop() {
-            redo_stack.push(notes.clone());
-            *notes = prev;
+            redo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
+            *notes = prev.notes;
+            *selected_notes = prev.selected;
         }
     } else if redo_pressed {
         if let Some(next) = redo_stack.pop() {
-            undo_stack.push(notes.clone());
-            *notes = next;
+            undo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
+            *notes = next.notes;
+            *selected_notes = next.selected;
         }
     }
 
@@ -639,24 +718,22 @@ pub fn draw_panel(
         }
         ui.separator();
         ui.label("Grid");
-        egui::ComboBox::from_id_salt("piano_roll_grid").selected_text(grid_option_label(*grid_division)).show_ui(ui, |ui| {
-            for division in GRID_OPTIONS {
-                ui.selectable_value(grid_division, division, grid_option_label(division));
-            }
-        });
+        grid_division_combo(ui, "piano_roll_grid", None, grid_division);
         ui.add_enabled_ui(!undo_stack.is_empty(), |ui| {
             if ui.button("↶").on_hover_text("Undo (Ctrl+Z)").clicked() {
                 if let Some(prev) = undo_stack.pop() {
-                    redo_stack.push(notes.clone());
-                    *notes = prev;
+                    redo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
+                    *notes = prev.notes;
+                    *selected_notes = prev.selected;
                 }
             }
         });
         ui.add_enabled_ui(!redo_stack.is_empty(), |ui| {
             if ui.button("↷").on_hover_text("Redo (Ctrl+Y)").clicked() {
                 if let Some(next) = redo_stack.pop() {
-                    undo_stack.push(notes.clone());
-                    *notes = next;
+                    undo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
+                    *notes = next.notes;
+                    *selected_notes = next.selected;
                 }
             }
         });
@@ -715,7 +792,7 @@ pub fn draw_panel(
         selected_notes.extend(notes.iter().map(|n| n.id));
     }
     if delete_pressed && !selected_notes.is_empty() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
         let doomed = selected_notes.clone();
         notes.retain(|n| !doomed.contains(&n.id));
         selected_notes.clear();
@@ -726,7 +803,7 @@ pub fn draw_panel(
             ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::new("piano_roll_clipboard"), copied));
         }
         if cut_pressed && !selected_notes.is_empty() {
-            push_undo(notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, undo_stack, redo_stack);
             let doomed = selected_notes.clone();
             notes.retain(|n| !doomed.contains(&n.id));
             selected_notes.clear();
@@ -735,34 +812,28 @@ pub fn draw_panel(
     if paste_pressed {
         let clipboard: Vec<MidiNote> = ui.ctx().memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard"))).unwrap_or_default();
         if !clipboard.is_empty() {
-            push_undo(notes, undo_stack, redo_stack);
-            selected_notes.clear();
-            for n in clipboard {
-                let id = *next_note_id;
-                *next_note_id += 1;
-                selected_notes.insert(id);
-                notes.push(MidiNote { id, note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity });
-            }
+            push_undo(notes, selected_notes, undo_stack, redo_stack);
+            paste_notes(notes, selected_notes, &clipboard, next_note_id, *grid_division);
         }
     }
     if duplicate_pressed && !selected_notes.is_empty() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
         duplicate_notes(notes, selected_notes, next_note_id, beats_per_bar_f);
     }
     if quantize_pressed && !selected_notes.is_empty() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
         quantize_notes(notes, selected_notes, *grid_division);
     }
     if glue_pressed && !selected_notes.is_empty() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
         glue_notes(notes, selected_notes);
     }
     if legato_pressed && !selected_notes.is_empty() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
         legato_notes(notes, selected_notes);
     }
     if chop_pressed && !selected_notes.is_empty() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
         chop_notes(notes, selected_notes, *grid_division, next_note_id);
     }
 
@@ -785,7 +856,7 @@ pub fn draw_panel(
             moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
         });
         if fits {
-            push_undo(notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, undo_stack, redo_stack);
             let mut pitches = Vec::new();
             for n in notes.iter_mut() {
                 if selected_notes.contains(&n.id) {
@@ -810,7 +881,7 @@ pub fn draw_panel(
             moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
         });
         if fits {
-            push_undo(notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, undo_stack, redo_stack);
             let mut pitches = Vec::new();
             for n in notes.iter_mut() {
                 if selected_notes.contains(&n.id) {
@@ -833,7 +904,7 @@ pub fn draw_panel(
         let delta_beats = if right_pressed { step } else { -step };
         let fits = if left_pressed { notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| n.start_beat + delta_beats >= -1e-4) } else { true };
         if fits {
-            push_undo(notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, undo_stack, redo_stack);
             for n in notes.iter_mut() {
                 if selected_notes.contains(&n.id) {
                     n.start_beat = (n.start_beat + delta_beats).max(0.0);
@@ -842,7 +913,15 @@ pub fn draw_panel(
         }
     }
 
-    let total_bars = crate::audio::TIMELINE_BARS as f32;
+    // This clip's own notes, not the whole song — the furthest note
+    // end, rounded up to a full bar, plus a bit of overscroll room to
+    // place a note past the clip's current end (same idea as the
+    // Tracks pane's own dynamic length; see `OVERSCROLL_BARS`'s doc
+    // comment). No longer the old fixed `TIMELINE_BARS` span every
+    // clip was capped at regardless of how long it actually was.
+    let last_end = notes.iter().map(|n| n.start_beat + n.length_beats).fold(0.0f32, f32::max);
+    let content_bars = (last_end / beats_per_bar_f).ceil().max(1.0);
+    let total_bars = content_bars + OVERSCROLL_BARS;
     // Captured once so the note grid (inside the vertical scroll area) and
     // the velocity lane (outside it, below) always agree on exactly the
     // same horizontal span — a scrollbar appearing/disappearing between
@@ -879,7 +958,7 @@ pub fn draw_panel(
     *scroll_beats = (*scroll_beats).clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
     let view = TimelineView::new(*visible_bars, *scroll_beats, beats_per_bar_f);
     let beats_per_bar = time_sig_num.max(1);
-    let total_lines = crate::audio::TIMELINE_BARS * beats_per_bar;
+    let total_lines = total_bars.ceil() as u32 * beats_per_bar;
 
     // The loop-point marker's draggable handle lives in its own small
     // fixed strip above the (vertically scrolling) note grid, not inside
@@ -1119,15 +1198,21 @@ pub fn draw_panel(
             draw_playhead(&grid_painter, grid_rect, beat, view, true);
         }
 
-        // Resize-arrow cursor whenever the pointer is near a note's right
-        // edge — while just hovering, or for the whole duration of an
-        // active resize drag (hovering alone would flicker back to the
-        // default cursor once the pointer drifts off the exact edge).
+        // Resize-arrow cursor whenever the pointer is near a note's left
+        // or right edge — while just hovering, or for the whole duration
+        // of an active resize drag (hovering alone would flicker back to
+        // the default cursor once the pointer drifts off the exact edge).
         let active_kind_is_resize = matches!(ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)).flatten(), Some(DragState::Resize { .. }));
         let near_resize_edge = if response.dragged() && active_kind_is_resize {
             true
         } else if let Some(pos) = response.hover_pos() {
-            hit_test(pos, notes).map(|idx| (pos.x - view.beat_to_x(grid_rect, notes[idx].start_beat + notes[idx].length_beats)).abs() <= 6.0).unwrap_or(false)
+            hit_test(pos, notes)
+                .map(|idx| {
+                    let left_x = view.beat_to_x(grid_rect, notes[idx].start_beat);
+                    let right_x = view.beat_to_x(grid_rect, notes[idx].start_beat + notes[idx].length_beats);
+                    (pos.x - left_x).abs() <= 6.0 || (pos.x - right_x).abs() <= 6.0
+                })
+                .unwrap_or(false)
         } else {
             false
         };
@@ -1147,10 +1232,18 @@ pub fn draw_panel(
                 if pos.x >= grid_rect.left() {
                     if let Some(idx) = hit_test(pos, notes) {
                         let n = notes[idx];
-                        let edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
-                        push_undo(notes, undo_stack, redo_stack);
-                        let state = if (pos.x - edge_x).abs() <= 6.0 {
-                            DragState::Resize { id: n.id, orig_length_beats: n.length_beats }
+                        let left_edge_x = view.beat_to_x(grid_rect, n.start_beat);
+                        let right_edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
+                        push_undo(notes, selected_notes, undo_stack, redo_stack);
+                        // Right edge checked first: for a note too short
+                        // to fit both 6px tolerances without overlapping,
+                        // this keeps the existing (longer-standing)
+                        // right-edge behavior as the tie-breaker rather
+                        // than silently flipping which edge wins.
+                        let state = if (pos.x - right_edge_x).abs() <= 6.0 {
+                            DragState::Resize { id: n.id, edge: ResizeEdge::Right, orig_start_beat: n.start_beat, orig_length_beats: n.length_beats }
+                        } else if (pos.x - left_edge_x).abs() <= 6.0 {
+                            DragState::Resize { id: n.id, edge: ResizeEdge::Left, orig_start_beat: n.start_beat, orig_length_beats: n.length_beats }
                         } else {
                             let mut move_ids: Vec<u64> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
                                 notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| nn.id).collect()
@@ -1218,11 +1311,20 @@ pub fn draw_panel(
                     let alt_held = ui.input(|i| i.modifiers.alt);
                     let snap_or_raw = |beat: f32| if alt_held { beat } else { snap(beat, *grid_division) };
                     match state {
-                        DragState::Resize { id, orig_length_beats } => {
+                        DragState::Resize { id, edge, orig_start_beat, orig_length_beats } => {
                             if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
                                 let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                                let min_len = 1.0 / *grid_division as f32;
-                                n.length_beats = snap_or_raw(orig_length_beats + delta_beats).max(min_len);
+                                match edge {
+                                    ResizeEdge::Right => {
+                                        let min_len = 1.0 / *grid_division as f32;
+                                        n.length_beats = snap_or_raw(orig_length_beats + delta_beats).max(min_len);
+                                    }
+                                    ResizeEdge::Left => {
+                                        let (new_start, new_length) = resize_note_left_result(orig_start_beat, orig_length_beats, delta_beats, *grid_division, !alt_held);
+                                        n.start_beat = new_start;
+                                        n.length_beats = new_length;
+                                    }
+                                }
                             }
                         }
                         // Leans toward a clean horizontal (time) or
@@ -1341,7 +1443,7 @@ pub fn draw_panel(
                     } else {
                         let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
                         let note = y_to_note(pos.y);
-                        push_undo(notes, undo_stack, redo_stack);
+                        push_undo(notes, selected_notes, undo_stack, redo_stack);
                         let id = *next_note_id;
                         *next_note_id += 1;
                         // A newly placed note is *not* selected either —
@@ -1374,7 +1476,7 @@ pub fn draw_panel(
                         // empty space with nothing selected shouldn't
                         // burn an undo slot doing nothing.
                         if !selected_notes.is_empty() || hit_idx.is_some() {
-                            push_undo(notes, undo_stack, redo_stack);
+                            push_undo(notes, selected_notes, undo_stack, redo_stack);
                         }
                         selected_notes.clear();
                     }
@@ -1442,7 +1544,7 @@ pub fn draw_panel(
     // register as a "drag".
     let lane_interacting = lane_response.clicked() || lane_response.dragged() || lane_response.is_pointer_button_down_on();
     if lane_response.drag_started() || lane_response.clicked() {
-        push_undo(notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, undo_stack, redo_stack);
     }
     if lane_interacting {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
@@ -1467,6 +1569,19 @@ pub fn draw_panel(
         m.data.insert_temp(preview_id, sounding);
         m.data.insert_temp(preview_id.with("release"), release_at);
     });
+
+    // A visible, draggable indicator of where the current view sits
+    // within this clip's own content span — before this, horizontal
+    // scrolling here was entirely gesture-driven (Ctrl+scroll to zoom,
+    // middle-drag to pan) with no visual trace of scroll position or
+    // range at all. Same horizontal mapping as the note grid/velocity
+    // lane above (offset past the shared `KEY_COL_WIDTH` key column so
+    // its own thumb lines up with theirs, not the keys).
+    const PIANO_ROLL_SCROLLBAR_HEIGHT: f32 = 10.0;
+    let (scrollbar_row_rect, _) = ui.allocate_exact_size(egui::vec2(content_width, PIANO_ROLL_SCROLLBAR_HEIGHT), egui::Sense::hover());
+    let scrollbar_rect = egui::Rect::from_min_max(egui::pos2(scrollbar_row_rect.left() + KEY_COL_WIDTH, scrollbar_row_rect.top()), scrollbar_row_rect.max);
+    draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
+
     name_committed
 }
 
@@ -1476,6 +1591,61 @@ mod tests {
 
     fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
         MidiNote { id, note, start_beat: start, length_beats: len, velocity: 100 }
+    }
+
+    // --- resize_note_left_result: the pure arithmetic behind dragging a
+    // note's left edge, extracted specifically so this suite doesn't
+    // need a live egui pointer to exercise it — same idea as
+    // `ui/tracks.rs`'s own `resize_left_result` tests for placed clip
+    // instances.
+
+    #[test]
+    fn resize_left_moves_start_later_and_shrinks_length_keeping_the_end_fixed() {
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, 1.0, 2, true);
+        assert_eq!(new_start, 3.0, "dragging right should move the start later");
+        assert_eq!(new_length, 3.0, "the end (2.0 + 4.0 = 6.0) must stay put: length shrinks by exactly the start's delta");
+    }
+
+    #[test]
+    fn resize_left_dragging_left_extends_the_note_earlier() {
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -1.0, 2, true);
+        assert_eq!(new_start, 1.0);
+        assert_eq!(new_length, 5.0);
+    }
+
+    #[test]
+    fn resize_left_cannot_push_the_start_before_zero() {
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -10.0, 2, true);
+        assert_eq!(new_start, 0.0, "a note can't start before the clip's own beat 0");
+        assert_eq!(new_length, 6.0, "the end stays fixed even when the start clamps");
+    }
+
+    #[test]
+    fn resize_left_cannot_shrink_the_note_below_one_grid_division() {
+        // 1/2-beat grid (division 2) -> minimum length 0.5 beats.
+        let (new_start, new_length) = resize_note_left_result(0.0, 4.0, 100.0, 2, true);
+        assert_eq!(new_length, 0.5);
+        assert_eq!(new_start, 3.5);
+    }
+
+    #[test]
+    fn resize_left_does_not_panic_when_orig_length_is_already_below_a_grid_division() {
+        // Reproduces the same class of bug `ui/tracks.rs`'s own
+        // `resize_left_does_not_panic_when_orig_length_is_below_a_grid_
+        // division` guards against: `clamp` handed a max below its min
+        // panics rather than clamping. Unlike that one (an instance's
+        // `trim_start` can't exceed its own clip content), a plain note
+        // has no such ceiling on the *grow* side — dragging left just
+        // makes it longer — so this only needs to confirm it doesn't
+        // panic and still keeps the end fixed.
+        let (new_start, new_length) = resize_note_left_result(2.0, 0.3, -5.0, 2, true);
+        assert_eq!(new_start + new_length, 2.3, "the end must stay fixed regardless");
+    }
+
+    #[test]
+    fn resize_left_ignores_snapping_when_disabled() {
+        let (new_start, _) = resize_note_left_result(2.0, 4.0, 1.13, 2, false);
+        assert_eq!(new_start, 3.13, "raw, unsnapped delta when snap_enabled is false (Alt held)");
     }
 
     #[test]
@@ -1580,6 +1750,62 @@ mod tests {
         let mut next_id = 2;
         duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0);
         assert_eq!(notes[1].start_beat, 4.0);
+    }
+
+    #[test]
+    fn paste_lands_one_grid_step_right_of_the_copied_notes_and_selects_only_the_pasted_copies() {
+        // Originals still in `notes` (Copy doesn't remove anything) and
+        // still selected, the way they'd be right after Ctrl+C.
+        let mut notes = vec![note(1, 60, 2.0, 1.0), note(2, 64, 2.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        let clipboard = vec![note(1, 60, 2.0, 1.0), note(2, 64, 2.0, 1.0)];
+        let mut next_id = 3;
+        paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2); // 1/2-beat grid -> 0.5-beat step
+        assert_eq!(notes.len(), 4, "the originals stay; two pasted copies are appended");
+        let mut pasted_starts: Vec<f32> = notes.iter().filter(|n| n.id >= 3).map(|n| n.start_beat).collect();
+        pasted_starts.sort_by(f32::total_cmp);
+        assert_eq!(pasted_starts, vec![2.5, 2.5], "one grid step (0.5 beats) right of the originals' own 2.0, not on top of them");
+        assert_eq!(selected, [3, 4].into_iter().collect(), "only the pasted copies end up selected — the originals (1, 2) are deselected");
+    }
+
+    #[test]
+    fn paste_on_an_empty_clipboard_is_a_no_op() {
+        let mut notes = vec![note(1, 60, 0.0, 1.0)];
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        paste_notes(&mut notes, &mut selected, &[], &mut next_id, 2);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(selected, [1].into_iter().collect(), "an empty paste must not clear an existing selection");
+        assert_eq!(next_id, 2);
+    }
+
+    #[test]
+    fn undo_after_paste_restores_the_selection_that_existed_before_the_paste() {
+        // Reproduces the reported bug: after Copy (notes 1,2 selected),
+        // then Paste (which push_undo snapshots the pre-paste state, then
+        // selects the two new pasted notes), Ctrl+Z should bring back not
+        // just the pre-paste notes but also the pre-paste *selection* —
+        // not leave the selection pointing at ids that no longer exist.
+        let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        let mut undo_stack: Vec<UndoSnapshot> = Vec::new();
+        let mut redo_stack: Vec<UndoSnapshot> = Vec::new();
+        let mut next_id = 3;
+
+        push_undo(&notes, &selected, &mut undo_stack, &mut redo_stack);
+        let clipboard = notes.clone();
+        paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2);
+        assert_eq!(selected, [3, 4].into_iter().collect(), "paste selects only the fresh copies");
+
+        // What the undo button/shortcut actually does (see `draw_panel`):
+        // push the current state onto redo, pop the snapshot, restore both fields from it.
+        let prev = undo_stack.pop().expect("paste pushed one undo entry");
+        redo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected.clone() });
+        notes = prev.notes;
+        selected = prev.selected;
+
+        assert_eq!(notes, vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)], "the pasted notes are gone");
+        assert_eq!(selected, [1, 2].into_iter().collect(), "the original pre-paste selection is back, not the (now-vanished) pasted ids");
     }
 
     #[test]

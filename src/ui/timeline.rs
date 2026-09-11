@@ -9,7 +9,16 @@
 
 use eframe::egui;
 
-use crate::{audio, theme};
+use crate::theme;
+
+/// Bars of headroom appended past a song's/clip's own real content
+/// length for scrolling room — enough to nudge a little further
+/// without feeling like you've hit a wall, not enough to scroll
+/// forever into empty space. Applied on top of whatever the caller's
+/// own real content length comes out to (see
+/// `SlimphonyApp::song_length_bars` for the Tracks pane, and the
+/// piano roll's own per-clip equivalent).
+pub(crate) const OVERSCROLL_BARS: f32 = 4.0;
 
 /// A horizontally zoomable/scrollable window onto a beat timeline: maps
 /// beats to x pixels within a rect given how many beats are currently
@@ -122,8 +131,12 @@ pub(crate) fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_
 }
 
 /// The ruler above the track rows: bar numbers plus the playhead. Click
-/// or drag to seek.
-pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32, view: TimelineView, playhead_beats: f32, playing: bool, visuals: &egui::Visuals) -> Option<f32> {
+/// or drag to seek. `total_bars` is the caller's own current idea of
+/// the timeline's full span (see `OVERSCROLL_BARS`'s own doc comment)
+/// — no longer a fixed constant, so a longer song draws more bar
+/// lines instead of the ruler silently running out partway through it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32, total_bars: u32, view: TimelineView, playhead_beats: f32, playing: bool, visuals: &egui::Visuals) -> Option<f32> {
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let mut seek_to = None;
     if response.clicked() || response.dragged() {
@@ -135,11 +148,11 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32,
     let painter = ui.painter().with_clip_rect(rect);
     let beats_per_bar = time_sig_num.max(1);
     painter.rect_filled(rect, 2.0, visuals.faint_bg_color);
-    for bar in 0..=audio::TIMELINE_BARS {
+    for bar in 0..=total_bars {
         let beat = (bar * beats_per_bar) as f32;
         let x = view.beat_to_x(rect, beat);
         painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, visuals.text_color()));
-        if bar < audio::TIMELINE_BARS {
+        if bar < total_bars {
             painter.text(
                 egui::pos2(x + 3.0, rect.top() + 2.0),
                 egui::Align2::LEFT_TOP,
@@ -151,4 +164,74 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32,
     }
     draw_playhead(&painter, rect, playhead_beats, view, playing);
     seek_to
+}
+
+/// A thin, hand-drawn horizontal scrollbar: a draggable thumb whose
+/// position/width represents `scroll_beats`/`visible_bars` within
+/// `[0, total_bars)`. Dragging it pans the same `scroll_beats` state
+/// Ctrl+scroll/middle-drag already do — this is purely a second,
+/// always-visible handle onto that state, not a separate source of
+/// truth, so the three stay perfectly in sync with each other. Added
+/// for both the Tracks pane and the piano roll, which had no visual
+/// indication of scroll position/range at all before this — purely
+/// gesture-driven, blind panning.
+pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
+    let total_beats = (total_bars * beats_per_bar).max(0.01);
+    let visible_beats = (visible_bars * beats_per_bar).clamp(0.01, total_beats);
+    let id = ui.id().with(("h_scrollbar", rect.min.x as i32, rect.min.y as i32));
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+
+    // A minimum thumb width so it never shrinks into an unclickable
+    // sliver at a deep zoom-out — same idea as every native scrollbar.
+    const MIN_THUMB_FRAC: f32 = 0.03;
+    let thumb_frac = (visible_beats / total_beats).max(MIN_THUMB_FRAC);
+    let max_scroll_beats = (total_beats - visible_beats).max(0.0);
+    let start_frac = if max_scroll_beats > 0.0 { (*scroll_beats / max_scroll_beats * (1.0 - thumb_frac)).clamp(0.0, 1.0 - thumb_frac) } else { 0.0 };
+    let thumb_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + start_frac * rect.width(), rect.top()),
+        egui::pos2(rect.left() + (start_frac + thumb_frac) * rect.width(), rect.bottom()),
+    );
+
+    if response.dragged() {
+        let delta_frac = response.drag_delta().x / rect.width().max(1.0);
+        *scroll_beats = (*scroll_beats + delta_frac * total_beats).clamp(0.0, max_scroll_beats);
+    } else if response.clicked() {
+        // Clicked the track outside the thumb — jump so the thumb's
+        // center lands under the pointer, same convention most native
+        // scrollbars use for a track click (as opposed to a page-by-
+        // page step).
+        if let Some(pos) = response.interact_pointer_pos() {
+            let clicked_frac = ((pos.x - rect.left()) / rect.width().max(1.0) - thumb_frac / 2.0).clamp(0.0, 1.0 - thumb_frac);
+            *scroll_beats = if max_scroll_beats > 0.0 { clicked_frac / (1.0 - thumb_frac).max(0.0001) * max_scroll_beats } else { 0.0 };
+        }
+    }
+
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    let thumb_color = if response.dragged() {
+        visuals.widgets.active.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    painter.rect_filled(thumb_rect, 2.0, thumb_color);
+}
+
+/// The snap-grid resolution dropdown ("1/N"), shared verbatim by the top
+/// bar (main window) and the piano roll so the two never drift apart —
+/// same `GRID_OPTIONS` list, same label format. `id_salt` keeps the two
+/// instances' egui ids distinct; `width` lets the (narrower) top-bar call
+/// site keep its existing fixed width while the piano roll auto-sizes.
+pub(crate) fn grid_division_combo(ui: &mut egui::Ui, id_salt: &str, width: Option<f32>, division: &mut u32) {
+    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(crate::grid_option_label(*division));
+    if let Some(width) = width {
+        combo = combo.width(width);
+    }
+    combo.show_ui(ui, |ui| {
+        for option in crate::GRID_OPTIONS {
+            ui.selectable_value(division, option, crate::grid_option_label(option));
+        }
+    });
 }

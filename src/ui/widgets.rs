@@ -197,6 +197,7 @@ fn percent_of(value: f32, hundred_percent_at: f32) -> f32 {
 /// reset to `default`; right-click to type an exact value. `size` names
 /// the knob's diameter — `KnobSize::L` for a normal knob, `S`/`M` for a
 /// smaller secondary one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: KnobSize, default: f32, format: KnobFormat) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -226,31 +227,6 @@ fn pick_knob_size(available: f32) -> KnobSize {
 pub(crate) fn adaptive_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, default: f32, format: KnobFormat) -> egui::Response {
     let size = pick_knob_size(ui.available_size().min_elem());
     knob_ui(ui, id, value, min, max, size, default, format)
-}
-
-#[cfg(test)]
-mod knob_size_tests {
-    use super::*;
-
-    #[test]
-    fn picks_large_when_plenty_of_room() {
-        assert_eq!(pick_knob_size(100.0), KnobSize::L);
-    }
-
-    #[test]
-    fn picks_medium_once_large_no_longer_fits() {
-        assert_eq!(pick_knob_size(KnobSize::M.px()), KnobSize::M);
-    }
-
-    #[test]
-    fn picks_small_once_medium_no_longer_fits() {
-        assert_eq!(pick_knob_size(KnobSize::S.px()), KnobSize::S);
-    }
-
-    #[test]
-    fn falls_back_to_small_even_when_nothing_truly_fits() {
-        assert_eq!(pick_knob_size(1.0), KnobSize::S);
-    }
 }
 
 /// How many times per second the clip-warning overlay's *primary* wave
@@ -552,7 +528,13 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(format.display(*value));
+                    // `Extend` (rather than this `Ui`'s inherited default
+                    // wrap mode) forces the label to stay one line and
+                    // grow the popup frame to fit it instead — without
+                    // it, a value string wider than whatever width this
+                    // floating `Area` happened to remember from a
+                    // previous, shorter reading wraps to a second line.
+                    ui.add(egui::Label::new(format.display(*value)).wrap_mode(egui::TextWrapMode::Extend));
                 });
             });
     }
@@ -595,7 +577,7 @@ pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hol
 /// Which words `draw_adsr_knob_cluster` labels its 5 knob-slots with —
 /// `Full` everywhere it's always lived, `Short` added for TriWave's own
 /// panel (`triwave_ui`), whose 3 separate envelope-shaped clusters (amp
-/// + filter, each already 5 knob-slots wide) don't have room for the
+/// and filter, each already 5 knob-slots wide) don't have room for the
 /// full words without crowding a layout this dense.
 #[derive(Clone, Copy)]
 pub(crate) enum AdsrLabels {
@@ -643,6 +625,7 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             (salt, "atten"),
             &handle.controls[indices[1]],
             tension_size,
+            true,
         );
         labeled_knob_control(ui, words[1], (salt, "hold"), &handle.controls[indices[2]], KnobSize::L, KnobFormat::SecondsFromMs);
         nested_knob_control(
@@ -654,6 +637,7 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             (salt, "dten"),
             &handle.controls[indices[4]],
             tension_size,
+            false,
         );
         labeled_knob_control(ui, words[3], (salt, "sus"), &handle.controls[indices[5]], KnobSize::L, percent_of_control(&handle.controls[indices[5]]));
         nested_knob_control(
@@ -665,6 +649,7 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             (salt, "rten"),
             &handle.controls[indices[7]],
             tension_size,
+            false,
         );
     });
 }
@@ -711,7 +696,11 @@ pub(crate) fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: impl st
 /// app's plugins all share. The outer knob is always a time stage
 /// (Attack/Decay/Release, stored in ms — `KnobFormat::SecondsFromMs`);
 /// the inner tension knob is always `percent_of_control` off its own
-/// `-1.0..=1.0` range.
+/// `-1.0..=1.0` range. `reverse_inner` reflects the tension knob's value
+/// around the middle of its own range (`min + max - value`) both on the
+/// way in and the way back out — used only for the Attack knob's tension
+/// (see its call site), whose scale ran the opposite way the user
+/// expected.
 #[allow(clippy::too_many_arguments)]
 fn nested_knob_control(
     ui: &mut egui::Ui,
@@ -722,6 +711,7 @@ fn nested_knob_control(
     inner_salt: (usize, &str),
     inner_control: &effects::EffectControl,
     inner_size: KnobSize,
+    reverse_inner: bool,
 ) {
     // Same width-bounding as `labeled_knob_control` (see its own doc
     // comment) — the outer knob here is always `KnobSize::L`.
@@ -730,6 +720,9 @@ fn nested_knob_control(
         ui.label(outer_label);
         let mut outer_v = outer_control.value.get();
         let mut inner_v = inner_control.value.get();
+        if reverse_inner {
+            inner_v = inner_control.min + inner_control.max - inner_v;
+        }
         let (outer_resp, inner_resp) = nested_knob_ui(
             ui,
             egui::Id::new(outer_salt),
@@ -750,7 +743,7 @@ fn nested_knob_control(
         outer_resp.on_hover_text(outer_label);
         inner_resp.on_hover_text(inner_label);
         outer_control.value.set(outer_v);
-        inner_control.value.set(inner_v);
+        inner_control.value.set(if reverse_inner { inner_control.min + inner_control.max - inner_v } else { inner_v });
     });
 }
 

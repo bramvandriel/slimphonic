@@ -18,7 +18,7 @@ mod widgets;
 mod timeline;
 mod triwave_ui;
 
-pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, TimelineView};
+pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
 pub(crate) use file_browser::{FileBrowser, LeftTab};
 pub(crate) use top_bar::FolderPicker;
 // Most `widgets` items are reached by sibling `ui` submodules directly

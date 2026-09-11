@@ -286,11 +286,24 @@ fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]
 /// "align the knob to the right" feedback.
 fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
     ui.horizontal(|ui| {
-        ui.label(label);
+        // Empty label (the Mod box's knob, per the user's own call — the
+        // pane title already says "Mod -> Osc N", so a second "Amount"
+        // next to the knob was redundant) skips the label entirely
+        // rather than reserving space for a blank one, so the knob
+        // itself doesn't shift from where a labeled knob would sit.
+        if !label.is_empty() {
+            ui.label(label);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut v = control.value.get();
-            knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+            let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
             control.value.set(v);
+            // The label text still names the knob for a sighted user
+            // hovering it even with no visible caption (Mod box only —
+            // see the `label.is_empty()` check above).
+            if label.is_empty() {
+                resp.on_hover_text("Amount");
+            }
         });
     });
 }
@@ -417,7 +430,7 @@ fn draw_mod_box(ui: &mut egui::Ui, c: &[effects::EffectControl], source: usize, 
             // with sizing Amount up to a full-size knob now that it's
             // the one thing anchoring the bottom of the pane.
             push_to_floor(ui, KnobSize::L.px(), |ui| {
-                right_aligned_knob(ui, "Amount", (salt, "modamt", source), amount, KnobSize::L, percent_of_control(amount));
+                right_aligned_knob(ui, "", (salt, "modamt", source), amount, KnobSize::L, percent_of_control(amount));
             });
         });
     });

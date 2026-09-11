@@ -7,8 +7,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crate::effects::EffectChain;
 use crate::instrument::Instrument;
 
-/// How many bars the timeline spans. Shared between the audio engine (loop
-/// wraparound) and the GUI (ruler/lane drawing) so they can never disagree.
+/// The default/minimum loop length, in bars, used until the song's own
+/// content asks for more — see `AudioEngine::set_loop_length_beats`. A
+/// track's real length isn't capped at this any more; a song with
+/// nothing placed past here (or nothing placed at all) still loops
+/// over a full, sensible-looking pattern instead of an unhelpfully
+/// tiny or zero-length one.
 pub const TIMELINE_BARS: u32 = 8;
 
 pub fn total_beats(time_sig_num: u32) -> f32 {
@@ -357,6 +361,11 @@ pub struct AudioEngine {
     tempo_bpm_bits: Arc<AtomicU32>,
     time_sig_num: Arc<AtomicU32>,
     time_sig_den: Arc<AtomicU32>,
+    /// Where the playback loop wraps back to 0, in beats — kept in sync
+    /// with the GUI's own idea of "the song's length" every frame (see
+    /// `set_loop_length_beats`), rather than the fixed `TIMELINE_BARS`
+    /// span this used to always wrap at regardless of actual content.
+    loop_length_beats_bits: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     /// The master bus's own peak level, in dBFS, from the most recent
@@ -400,6 +409,7 @@ impl AudioEngine {
         let tempo_bpm_bits = Arc::new(AtomicU32::new(120f32.to_bits()));
         let time_sig_num = Arc::new(AtomicU32::new(4));
         let time_sig_den = Arc::new(AtomicU32::new(4));
+        let loop_length_beats_bits = Arc::new(AtomicU32::new(total_beats(4).to_bits()));
         let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
         let master_level_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
@@ -423,6 +433,7 @@ impl AudioEngine {
             tempo_bpm_bits.clone(),
             time_sig_num.clone(),
             time_sig_den.clone(),
+            loop_length_beats_bits.clone(),
             master_volume_bits.clone(),
             master_pan_bits.clone(),
             master_level_dbfs_bits.clone(),
@@ -443,6 +454,7 @@ impl AudioEngine {
             tempo_bpm_bits,
             time_sig_num,
             time_sig_den,
+            loop_length_beats_bits,
             master_volume_bits,
             master_pan_bits,
             master_level_dbfs_bits,
@@ -477,6 +489,7 @@ impl AudioEngine {
             self.tempo_bpm_bits.clone(),
             self.time_sig_num.clone(),
             self.time_sig_den.clone(),
+            self.loop_length_beats_bits.clone(),
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
             self.master_level_dbfs_bits.clone(),
@@ -556,6 +569,15 @@ impl AudioEngine {
         self.time_sig_den.store(d, Ordering::Relaxed);
     }
 
+    /// Where the playback loop wraps back to 0 — pushed every frame
+    /// from the GUI's own idea of the song's length (see
+    /// `SlimphonyApp::song_length_bars`), so a song that's grown past
+    /// the old fixed `TIMELINE_BARS` span loops at its own real end
+    /// instead of being cut short.
+    pub fn set_loop_length_beats(&self, beats: f32) {
+        store_f32(&self.loop_length_beats_bits, beats.max(1.0));
+    }
+
     pub fn set_master_volume(&self, v: f32) {
         store_f32(&self.master_volume_bits, v);
     }
@@ -593,6 +615,41 @@ impl AudioEngine {
 
 /// Builds and starts a cpal output stream at `sample_rate`/`frames`
 /// (`None` for the device's default buffer size, clamped into the
+/// Raises the *calling* thread — meant to be called from inside the audio
+/// callback itself, once, on its first invocation, since cpal owns the
+/// callback thread and never hands us a `JoinHandle` to configure ahead of
+/// time — to `SCHED_FIFO` real-time scheduling, the highest-priority class
+/// available for audio work on Linux (falls back to the deepest allowed
+/// negative niceness if `SCHED_FIFO` is denied, which is the common case
+/// on a desktop without the user in a realtime-privileged group). Either
+/// escalation can fail under an unprivileged account with no
+/// `CAP_SYS_NICE`/rtprio limit granted; failure is logged once and
+/// otherwise harmless — playback just keeps whatever scheduling priority
+/// the thread already had.
+#[cfg(target_os = "linux")]
+fn raise_audio_thread_priority() {
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::pid_t;
+        let param = libc::sched_param { sched_priority: 80 };
+        if libc::sched_setscheduler(tid, libc::SCHED_FIFO, &param) == 0 {
+            eprintln!("Audio thread: running at SCHED_FIFO real-time priority 80");
+            return;
+        }
+        if libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, -20) == 0 {
+            eprintln!("Audio thread: SCHED_FIFO denied (no CAP_SYS_NICE/rtprio limit) — raised niceness instead");
+        } else {
+            eprintln!(
+                "Audio thread: could not raise scheduling priority (SCHED_FIFO and nice both denied) — \
+                 add this user to a realtime-audio group (e.g. `audio` with the usual pam_limits rtprio/nice \
+                 grants) for lower/steadier playback latency"
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn raise_audio_thread_priority() {}
+
 /// device's supported range if it reports one), wiring the callback to
 /// the given shared state. Used by both `AudioEngine::new` and
 /// `set_buffer_size` so a buffer-size change is just "build a fresh
@@ -608,6 +665,7 @@ fn build_stream(
     tempo_bpm_bits: Arc<AtomicU32>,
     time_sig_num: Arc<AtomicU32>,
     time_sig_den: Arc<AtomicU32>,
+    loop_length_beats_bits: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     master_level_dbfs_bits: Arc<AtomicU32>,
@@ -617,7 +675,7 @@ fn build_stream(
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
 ) -> Result<(cpal::Stream, u32), String> {
-    let supported = range.clone().with_sample_rate(cpal::SampleRate(sample_rate));
+    let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
     config.buffer_size = match frames {
         Some(n) => match range.buffer_size() {
@@ -640,11 +698,16 @@ fn build_stream(
     let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels).map(|_| crate::metering::AWeighting::new(sample_rate as f32)).collect();
     let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels).map(|_| crate::metering::KWeighting::new(sample_rate as f32)).collect();
     let mut last_base_sample: Option<i64> = None;
+    let mut priority_raised = false;
 
     let stream = device
         .build_output_stream(
             &config,
             move |output: &mut [f32], _info: &cpal::OutputCallbackInfo| {
+                if !priority_raised {
+                    raise_audio_thread_priority();
+                    priority_raised = true;
+                }
                 observed_buffer_frames.store((output.len() / out_channels.max(1)) as u32, Ordering::Relaxed);
                 mix_callback(
                     output,
@@ -655,6 +718,7 @@ fn build_stream(
                     &tempo_bpm_bits,
                     &time_sig_num,
                     &time_sig_den,
+                    &loop_length_beats_bits,
                     &master_volume_bits,
                     &master_pan_bits,
                     &master_level_dbfs_bits,
@@ -686,6 +750,7 @@ fn mix_callback(
     tempo_bpm_bits: &AtomicU32,
     time_sig_num: &AtomicU32,
     time_sig_den: &AtomicU32,
+    loop_length_beats_bits: &AtomicU32,
     master_volume_bits: &AtomicU32,
     master_pan_bits: &AtomicU32,
     master_level_dbfs_bits: &AtomicU32,
@@ -794,8 +859,8 @@ fn mix_callback(
                 }
             }
         }
-        for i in 0..n {
-            if !processed[i] {
+        for (i, &done) in processed.iter().enumerate() {
+            if !done {
                 order.push(i);
             }
         }
@@ -1038,8 +1103,13 @@ fn mix_callback(
     }
 
     if is_playing {
-        let time_sig = time_sig_num.load(Ordering::Relaxed);
-        let total_samples = (total_beats(time_sig) / tempo * 60.0 * sr) as u64;
+        // The GUI pushes this every frame from its own idea of the
+        // song's length (`SlimphonyApp::song_length_bars`), rounded up
+        // to a full bar and floored at `TIMELINE_BARS` — replacing the
+        // fixed `total_beats(time_sig)` this used to always wrap at
+        // regardless of actual content.
+        let loop_length_beats = load_f32(loop_length_beats_bits).max(1.0);
+        let total_samples = (loop_length_beats / tempo * 60.0 * sr) as u64;
         let new_pos = base_sample + frame_count as u64;
         let wrapped = if total_samples > 0 {
             new_pos % total_samples
@@ -1298,6 +1368,7 @@ mod bus_routing_tests {
         tempo_bpm_bits: AtomicU32,
         time_sig_num: AtomicU32,
         time_sig_den: AtomicU32,
+        loop_length_beats_bits: AtomicU32,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_level_dbfs_bits: AtomicU32,
@@ -1316,6 +1387,7 @@ mod bus_routing_tests {
                 tempo_bpm_bits: AtomicU32::new(120f32.to_bits()),
                 time_sig_num: AtomicU32::new(4),
                 time_sig_den: AtomicU32::new(4),
+                loop_length_beats_bits: AtomicU32::new(total_beats(4).to_bits()),
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -1341,6 +1413,7 @@ mod bus_routing_tests {
                 &self.tempo_bpm_bits,
                 &self.time_sig_num,
                 &self.time_sig_den,
+                &self.loop_length_beats_bits,
                 &self.master_volume_bits,
                 &self.master_pan_bits,
                 &self.master_level_dbfs_bits,
@@ -1592,5 +1665,28 @@ mod bus_routing_tests {
 
         assert!(output.iter().all(|&s| (-1.0..=1.0).contains(&s)), "expected every sample clamped within [-1.0, 1.0], found one outside that range: {output:?}");
         assert!(output.iter().any(|&s| s.abs() > 0.99), "expected the summed signal to actually reach the clip boundary, got max {:?}", output.iter().cloned().fold(0.0f32, |m, s| m.max(s.abs())));
+    }
+
+    /// Regression guard for the fixed-8-bar loop this replaced: the
+    /// playback loop must wrap at whatever `loop_length_beats_bits`
+    /// says (pushed every frame from `SlimphonyApp::song_length_bars`),
+    /// not the old `total_beats(time_sig)`/`TIMELINE_BARS` constant.
+    #[test]
+    fn playback_wraps_at_the_custom_loop_length_not_the_old_fixed_span() {
+        // 120 BPM: 1 beat = 0.5s = 24000 samples @ 48000Hz, so a 2-beat
+        // loop is 48000 samples — tiny next to the old fixed span (8
+        // bars @ 4/4 = 32 beats = 768000 samples), so wrapping this
+        // early only happens if the loop point really tracks the
+        // custom value instead of that constant.
+        let harness = MixHarness::new(vec![]);
+        harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
+        harness.loop_length_beats_bits.store(2.0f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+        // 200 samples before the loop point, so this one 256-frame
+        // block crosses it.
+        harness.playhead_samples.store(48000 - 200, Ordering::Relaxed);
+        harness.render_block();
+        let after = harness.playhead_samples.load(Ordering::Relaxed);
+        assert_eq!(after, 256 - 200, "expected the playhead to wrap at the 2-beat custom loop point, not run past it");
     }
 }

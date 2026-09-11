@@ -59,7 +59,7 @@ const TIME_SIG_PRESETS: [(u32, u32); 3] = [(2, 4), (3, 4), (4, 4)];
 /// binary values for straight subdivisions, the others for triplet feels.
 /// `pub(crate)` because the piano roll uses the same set for its own,
 /// independent grid.
-pub(crate) const GRID_OPTIONS: [u32; 8] = [2, 3, 4, 6, 8, 12, 16, 24];
+pub(crate) const GRID_OPTIONS: [u32; 7] = [1, 2, 3, 4, 6, 8, 12];
 /// Audio callback buffer sizes offered in the top bar — `None` is the
 /// device's own default; the rest are frames per callback, powers of two
 /// like every other audio app offers. Larger trades latency for headroom,
@@ -350,7 +350,7 @@ struct SampleClipInstance {
 /// (`midi_id`/`sample_id`), not the placed instance's own id, since
 /// renaming is always a library-level operation that shows up on every
 /// placement.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum ClipRef {
     Midi(u64),
     Sample(u64),
@@ -563,6 +563,7 @@ struct TrackSnapshot {
     output_volume: f32,
     pan: f32,
     muted: bool,
+    solo: bool,
     midi_instances: Vec<(u64, f32, f32, Option<f32>)>,
     instrument: InstrumentSnapshot,
 }
@@ -598,6 +599,7 @@ struct TrackSnap {
     output_volume: f32,
     pan: f32,
     muted: bool,
+    solo: bool,
     kind: TrackKind,
     route_targets: Vec<RouteEdge>,
     slot: SlotSnap,
@@ -747,7 +749,22 @@ struct Track {
     /// Mixer-row knob: output gain to the master bus.
     output_volume: f32, // 0.0 ..= 100.0
     pan: f32, // 0.0 ..= 100.0 (50 = center)
+    /// User-set mute (the Mute button's own toggle) — orange highlight
+    /// whenever this *or* `daw_muted` is true. See `effective_muted` for
+    /// what's actually sent to the audio engine.
     muted: bool,
+    /// Whether Solo, active on some *other* track, is silencing this one
+    /// — recomputed for every track (never toggled directly) whenever
+    /// any track's `solo` flag changes, by `SlimphonyApp::recompute_daw_
+    /// mutes`. Not persisted: it's fully determined by every track's own
+    /// `solo` flag, which is what actually round-trips.
+    daw_muted: bool,
+    /// User-set Solo toggle — green highlight on the Solo button.
+    /// Soloing isn't exclusive: `recompute_daw_mutes` daw-mutes every
+    /// track with `solo == false` whenever at least one track anywhere
+    /// has `solo == true`, so soloing a second track on top of the first
+    /// just widens what's audible rather than replacing it.
+    solo: bool,
     /// Shared with the audio engine's mixer thread; knob values are pushed
     /// into it every frame and it owns the real decoded clip buffers and
     /// (if any) the live instrument.
@@ -829,6 +846,8 @@ impl Track {
             output_volume: DEFAULT_VOLUME,
             pan: DEFAULT_PAN,
             muted: false,
+            daw_muted: false,
+            solo: false,
             track,
             slot: InstrumentSlot::Empty,
             kind: TrackKind::Instrument,
@@ -843,6 +862,13 @@ impl Track {
             sample_instances: Vec::new(),
             loaded_sample_id: None,
         }
+    }
+
+    /// What's actually sent to the audio engine (`AudioEngine::TrackHandle
+    /// ::set_muted`) — silenced either because the user muted it directly
+    /// or because some other track is soloed and this one isn't.
+    fn effective_muted(&self) -> bool {
+        self.muted || self.daw_muted
     }
 
     /// *Really* closes this track's instrument editor — destroys the
@@ -1046,6 +1072,24 @@ struct SlimphonyApp {
     /// landed on a track.
     dragging: Option<DragPayload>,
 
+    /// A library clip "loaded into the mouse cursor," ready to be
+    /// stamped down again with a plain click — set by single-clicking an
+    /// already-placed clip instance on a track (which also selects it;
+    /// see `ui/tracks.rs`'s row loop) or by dropping a fresh clip onto a
+    /// track from the Browser, and consumed by a later single-click on
+    /// *empty* lane space on a track of the matching kind, which places
+    /// another instance of it there without touching this field — so a
+    /// user can drop one kick sample once and then keep clicking new
+    /// beats to place more copies. "Unloaded" (set back to `None`)
+    /// wherever the user's attention visibly leaves the Tracks pane for
+    /// something else: opening a track's instrument editor
+    /// (`open_editor_exclusively`, `ui/tracks.rs`'s own `open_and_focus`
+    /// handling), opening a piano roll (`ui/tracks.rs`'s `open_piano_
+    /// roll_for` handling), or a click anywhere in the Mixer or Browser
+    /// panels (`ui/mixer.rs`/`ui/file_browser.rs`). Purely a live editing
+    /// convenience — not persisted, not part of either undo stack.
+    loaded_clip: Option<ClipRef>,
+
     /// App-level undo/redo history (structural track/instrument/clip
     /// actions — see the `AppSnapshot` doc comment). Separate from each
     /// MIDI clip's own note-edit undo stack.
@@ -1205,6 +1249,7 @@ impl SlimphonyApp {
             left_tab_prev: ui::LeftTab::Samples,
             browser_filter: String::new(),
             dragging: None,
+            loaded_clip: None,
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             project_dir: None,
@@ -1387,8 +1432,24 @@ impl SlimphonyApp {
     /// Starts (or restarts, if already previewing a different clip)
     /// `ClipPreview` for `clip_id` — a no-op if it isn't placed on any
     /// track yet (nothing to audition through). See `ClipPreview`.
+    ///
+    /// The real transport and a standalone clip preview must never run
+    /// at once on the same track (see `step_clip_preview`) —
+    /// `toggle_playback` already enforces this in one direction
+    /// (starting the main transport stops any active preview); this is
+    /// the other direction, so pressing Space in a piano roll while the
+    /// song is already playing gets a clean, isolated preview instead
+    /// of it overlapping the main transport's own instances of that
+    /// same track.
     fn start_clip_preview(&mut self, clip_id: u64) {
         self.stop_clip_preview();
+        if self.playing {
+            if let Some(audio) = &self.audio {
+                audio.stop();
+            }
+            self.playing = false;
+            self.playhead_beats = 0.0;
+        }
         let Some(track_id) = self.resolved_preview_track_id(clip_id) else { return };
         self.clip_preview = Some(ClipPreview { clip_id, track_id, loop_start_time: self.ui_time, cursor_beat: -0.001, sounding: Vec::new() });
     }
@@ -1678,11 +1739,14 @@ impl SlimphonyApp {
     /// track, or if the file fails to decode — mirrors `load_wav_as_
     /// sampler`'s own refusal for the same "dropping content must never
     /// change what kind of track this is" reason.
-    fn create_sample_instance(&mut self, track_idx: usize, path: &std::path::Path, start_beat: f32) {
-        let Some(track) = self.tracks.get(track_idx) else { return };
+    /// Returns the placed instance's library `sample_id` on success —
+    /// used by the drop handler in `ui/tracks.rs` to "load the cursor"
+    /// with whatever was just dropped (see `loaded_clip`).
+    fn create_sample_instance(&mut self, track_idx: usize, path: &std::path::Path, start_beat: f32) -> Option<u64> {
+        let track = self.tracks.get(track_idx)?;
         if track.kind != TrackKind::Sample {
             self.status_message = Some(format!("{} isn't a sample track — drop a sample on a sample track's lane, or an instrument track's Sampler.", track.name));
-            return;
+            return None;
         }
         self.push_app_undo();
         let sample_id = match self.find_or_create_sample_clip(path) {
@@ -1690,7 +1754,7 @@ impl SlimphonyApp {
             Err(e) => {
                 self.status_message = Some(e);
                 self.app_undo_stack.pop(); // nothing actually changed
-                return;
+                return None;
             }
         };
         let length_beats = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.natural_length_beats).unwrap_or(0.01);
@@ -1701,6 +1765,7 @@ impl SlimphonyApp {
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(SampleClipInstance { id, sample_id, start_beat, trim_start: 0.0, length_beats });
         }
+        Some(sample_id)
     }
 
     /// Decodes `sample_id`'s file and feeds it into `track_idx`'s (a
@@ -2102,14 +2167,49 @@ impl SlimphonyApp {
                     // drop) — same rule uniformly instead of every
                     // caller having to remember to clear it themselves.
                     // Skipped for a Sample track's own hidden Sampler —
-                    // see `force_instrument_kind`'s own doc comment.
+                    // see `force_instrument_kind`'s own doc comment; that
+                    // one is internal plumbing the user never asked to
+                    // see, so it also shouldn't pop its editor open.
                     if force_instrument_kind {
                         track.kind = TrackKind::Instrument;
                     }
                 }
+                // Opening the editor right away — rather than requiring
+                // a separate click after the drop — is the user's own
+                // explicit call: they just picked this instrument, so
+                // its editor is almost certainly what they want to see
+                // next. Skipped for the same `force_instrument_kind ==
+                // false` case as the `TrackKind::Instrument` line above
+                // (a Sample track's own hidden Sampler, internal
+                // plumbing the user never asked to see).
+                if force_instrument_kind {
+                    self.open_editor_exclusively(idx);
+                }
             }
             Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
         }
+    }
+
+    /// Opens `idx`'s instrument editor and closes every other track's
+    /// own (soft-closed via `hide_editor`, not destroyed — see its own
+    /// doc comment) — this app's "only one instrument editor open at a
+    /// time" rule, pulled out so a freshly loaded instrument opening
+    /// its own editor (see `load_clap_instrument_onto_track`) follows
+    /// the exact same rule as a manual click already does (see
+    /// `ui/tracks.rs`'s `open_and_focus` handling).
+    fn open_editor_exclusively(&mut self, idx: usize) {
+        let now = self.ui_time;
+        for (j, track) in self.tracks.iter_mut().enumerate() {
+            if j == idx {
+                track.show_editor = true;
+            } else if track.show_editor {
+                track.hide_editor(now);
+            }
+        }
+        // Opening an instrument editor ("opens a synth") is one of the
+        // user's own explicit examples of leaving the Tracks pane —
+        // unload whatever clip was in the cursor. See `loaded_clip`.
+        self.loaded_clip = None;
     }
 
     /// Loads `plugin` for real and appends it to `chain` (a track's or
@@ -2298,6 +2398,7 @@ impl SlimphonyApp {
                     output_volume: c.output_volume,
                     pan: c.pan,
                     muted: c.muted,
+                    solo: c.solo,
                     kind: c.kind,
                     route_targets: c.route_targets.clone(),
                     slot: match &c.slot {
@@ -2356,6 +2457,7 @@ impl SlimphonyApp {
             track.output_volume = cs.output_volume;
             track.pan = cs.pan;
             track.muted = cs.muted;
+            track.solo = cs.solo;
             track.kind = cs.kind;
             track.route_targets = cs.route_targets;
             track.midi_instances = cs.midi_instances;
@@ -2398,6 +2500,12 @@ impl SlimphonyApp {
         }
         self.next_sample_clip_id = max_sample_clip_id;
         self.sample_library = snapshot.sample_library;
+        // `daw_muted` isn't itself part of `TrackSnap` — every track was
+        // just rebuilt fresh above with `solo` restored, so it needs
+        // recomputing from that rather than defaulting to `false` (which
+        // would silently un-daw-mute everything on an undo/redo that
+        // crosses a Solo toggle).
+        self.recompute_daw_mutes();
     }
 
     fn undo(&mut self) {
@@ -2538,6 +2646,56 @@ impl SlimphonyApp {
         }
     }
 
+    /// The furthest beat any placed MIDI or sample clip instance
+    /// reaches, across every track — `0.0` if the song is completely
+    /// empty. Tracks themselves no longer have any fixed length cap;
+    /// this is what both the playback loop (`song_length_bars`, via
+    /// `AudioEngine::set_loop_length_beats`) and the Tracks pane's own
+    /// scrollable range (`ui/tracks.rs`) size themselves off instead —
+    /// the actual content, not a guessed-at constant.
+    fn song_length_beats(&self) -> f32 {
+        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        self.tracks
+            .iter()
+            .flat_map(|track| {
+                let midi_ends = track.midi_instances.iter().map(|inst| inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar));
+                let sample_ends = track.sample_instances.iter().map(|inst| inst.start_beat + inst.length_beats);
+                midi_ends.chain(sample_ends)
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// `song_length_beats`, rounded up to the next full bar and floored
+    /// at `audio::TIMELINE_BARS` — a bar count, not a raw beat count,
+    /// since both the playback loop and the ruler/grid always want to
+    /// end exactly on a bar line, never mid-bar. The audio engine's own
+    /// loop point uses this directly (see `update`'s per-frame sync);
+    /// the Tracks pane's scrollable range adds a few bars of overscroll
+    /// room on top of it (see `ui/tracks.rs`, `ui/timeline.rs`'s
+    /// `OVERSCROLL_BARS`) so there's still room to place something past
+    /// the song's current end.
+    fn song_length_bars(&self) -> f32 {
+        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let bars = (self.song_length_beats() / beats_per_bar).ceil();
+        bars.max(audio::TIMELINE_BARS as f32)
+    }
+
+    /// Recomputes every track's `Track::daw_muted` from scratch off the
+    /// current set of soloed tracks (Master, not itself a `Track`, is
+    /// never affected either way) — called after *any* track's own
+    /// `solo` flag changes, rather than trying to patch just the
+    /// affected tracks in place, since toggling solo off the last-soloed
+    /// track needs every other track un-daw-muted again and there's no
+    /// cheaper way to know "was that the last one" than just recounting.
+    /// Soloing isn't exclusive: with two tracks soloed, both play and
+    /// every other track is daw-muted, same as most DAWs' own Solo.
+    fn recompute_daw_mutes(&mut self) {
+        let any_solo = self.tracks.iter().any(|t| t.solo);
+        for t in self.tracks.iter_mut() {
+            t.daw_muted = any_solo && !t.solo;
+        }
+    }
+
     /// Checked once a frame from `update`: actually destroys any
     /// track's instrument GUI that's been merely *hidden* (via
     /// `Track::hide_editor`, not destroyed) for at least
@@ -2546,11 +2704,10 @@ impl SlimphonyApp {
     /// back to it, without paying the destroy-then-recreate crash risk
     /// `hide_editor` exists to avoid on every single close.
     ///
-    /// Set to 2 seconds for now, deliberately low so this path (and the
-    /// recreate-cooldown guard in `ui/effects_ui.rs` that protects it)
-    /// gets exercised and can be watched for trouble during testing —
-    /// the real value this is meant to ship at is 4 minutes
-    /// (`4.0 * 60.0`).
+    /// Set to 5 minutes — long enough that a user briefly closing an
+    /// editor to glance at another track almost never pays the
+    /// destroy-then-recreate cost, while a genuinely long-abandoned
+    /// editor still eventually gives its resources back.
     ///
     /// Destroys at most *one* track's editor per call — with several
     /// instruments closed around the same time (opening/closing a
@@ -2566,7 +2723,7 @@ impl SlimphonyApp {
     /// costs at most a handful of milliseconds per instrument, which is
     /// imperceptible next to a multi-second hidden timer anyway.
     fn destroy_long_hidden_editors(&mut self, now: f64) {
-        const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 2.0;
+        const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 5.0 * 60.0;
         let Some(track) = self.tracks.iter_mut().find(|c| c.gui_hidden_since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)) else {
             return;
         };
@@ -2638,6 +2795,7 @@ impl SlimphonyApp {
                     output_volume: c.output_volume,
                     pan: c.pan,
                     muted: c.muted,
+                    solo: c.solo,
                     midi_instances: c.midi_instances.iter().map(|inst| (inst.midi_id, inst.start_beat, inst.trim_start, inst.length)).collect(),
                     instrument: match &c.slot {
                         InstrumentSlot::Empty => InstrumentSnapshot::Empty,
@@ -2762,6 +2920,7 @@ impl SlimphonyApp {
             track.output_volume = cd.output_volume;
             track.pan = cd.pan;
             track.muted = cd.muted;
+            track.solo = cd.solo;
             track.kind = TrackKind::from_project_str(&cd.kind);
 
             for mid in cd.midi_instances {
@@ -2776,6 +2935,7 @@ impl SlimphonyApp {
             }
         }
 
+        self.recompute_daw_mutes();
         self.project_dir = Some(dir);
         self.mark_saved();
         Ok(())
@@ -2865,6 +3025,7 @@ impl SlimphonyApp {
                 output_volume: track.output_volume,
                 pan: track.pan,
                 muted: track.muted,
+                solo: track.solo,
                 kind: track.kind.as_project_str().to_string(),
                 midi_instances,
                 sample_instances,
@@ -3051,6 +3212,7 @@ impl eframe::App for SlimphonyApp {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
+            audio.set_loop_length_beats(self.song_length_bars() * self.time_sig_num.max(1) as f32);
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
@@ -3198,7 +3360,7 @@ impl eframe::App for SlimphonyApp {
             track.track.set_input_gain(track.input_volume);
             track.track.set_output_gain(track.output_volume);
             track.track.set_pan(track.pan);
-            track.track.set_muted(track.muted);
+            track.track.set_muted(track.effective_muted());
             let master_edge = track.route_targets.iter().find(|e| e.target == RouteTarget::Master);
             let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = track
                 .route_targets
@@ -3560,6 +3722,122 @@ mod app_instrument_flow_tests {
         let idx2 = app.add_track(InstrumentKind::TriWave);
         assert!(matches!(app.tracks[idx2].slot, InstrumentSlot::Clap(_)), "expected the TriWave to load into a Clap slot too");
     }
+
+    /// The user's own explicit call: loading a real instrument onto a
+    /// track (a fresh drop, "Change Instrument", the Basic quick-add
+    /// buttons — anything that reaches `load_clap_instrument_onto_
+    /// track` with `force_instrument_kind: true`) should open its
+    /// editor right away rather than leaving the user to find and click
+    /// it separately.
+    #[test]
+    fn loading_a_real_instrument_opens_its_editor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert!(app.tracks[idx].show_editor, "expected add_track to open the new instrument's editor");
+    }
+
+    /// Loading a second real instrument must close the first one's
+    /// editor (soft, via `hide_editor` — not destroy it), preserving
+    /// the app's "only one instrument editor open at a time" rule the
+    /// same way a manual click already does (see `ui/tracks.rs`'s
+    /// `open_and_focus` handling).
+    #[test]
+    fn loading_a_second_instrument_closes_the_first_editor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx_a = app.add_track(InstrumentKind::Sampler);
+        assert!(app.tracks[idx_a].show_editor);
+
+        let idx_b = app.add_track(InstrumentKind::TriWave);
+        assert!(app.tracks[idx_b].show_editor, "the new instrument's editor should be open");
+        assert!(!app.tracks[idx_a].show_editor, "the previous one's editor should have been closed");
+    }
+
+    /// A Sample track's own hidden Sampler (`force_instrument_kind:
+    /// false` — see `load_clap_instrument_onto_track`'s own doc
+    /// comment) is internal plumbing the user never asked to see, so
+    /// creating a Sample track must not pop its editor open.
+    #[test]
+    fn creating_a_sample_track_does_not_open_its_hidden_samplers_editor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        assert!(!app.tracks[idx].show_editor, "the Sample track's own hidden Sampler shouldn't open an editor");
+    }
+
+    /// "Opens a synth" is one of the user's own explicit examples of
+    /// leaving the Tracks pane for something else — a clip "loaded into
+    /// the mouse cursor" (`loaded_clip`) should be unloaded the instant
+    /// that happens, not sit there stale (see `open_editor_exclusively`).
+    #[test]
+    fn opening_an_instrument_editor_unloads_the_clip_cursor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        app.tracks[idx].show_editor = false; // add_track itself already opened it — start clean
+
+        app.loaded_clip = Some(ClipRef::Midi(1));
+        app.open_editor_exclusively(idx);
+        assert!(app.tracks[idx].show_editor);
+        assert_eq!(app.loaded_clip, None);
+    }
+
+    #[test]
+    fn recompute_daw_mutes_silences_every_other_track_while_one_is_soloed() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+        let c = app.add_track(InstrumentKind::Sampler);
+
+        app.tracks[b].solo = true;
+        app.recompute_daw_mutes();
+        assert!(app.tracks[a].daw_muted && app.tracks[a].effective_muted(), "not soloed -> silenced");
+        assert!(!app.tracks[b].daw_muted && !app.tracks[b].effective_muted(), "the soloed track itself must stay audible");
+        assert!(app.tracks[c].daw_muted && app.tracks[c].effective_muted());
+
+        // Toggling the same track's Solo back off must un-silence
+        // everyone else again — the reported spec's own example.
+        app.tracks[b].solo = false;
+        app.recompute_daw_mutes();
+        assert!(!app.tracks[a].daw_muted);
+        assert!(!app.tracks[c].daw_muted);
+    }
+
+    #[test]
+    fn recompute_daw_mutes_is_not_exclusive_two_soloed_tracks_both_stay_audible() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+        let c = app.add_track(InstrumentKind::Sampler);
+
+        app.tracks[a].solo = true;
+        app.tracks[c].solo = true;
+        app.recompute_daw_mutes();
+        assert!(!app.tracks[a].daw_muted);
+        assert!(app.tracks[b].daw_muted, "the only non-soloed track of the three");
+        assert!(!app.tracks[c].daw_muted);
+    }
+
+    #[test]
+    fn a_users_own_mute_survives_soloing_a_different_track_and_unsoloing_it() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+
+        app.tracks[a].muted = true; // user-muted, independent of any solo
+        app.tracks[b].solo = true;
+        app.recompute_daw_mutes();
+        assert!(app.tracks[a].muted, "the user's own mute must never be touched by solo logic");
+
+        app.tracks[b].solo = false;
+        app.recompute_daw_mutes();
+        assert!(app.tracks[a].muted, "still muted by the user after solo is toggled off again");
+        assert!(app.tracks[a].effective_muted());
+    }
 }
 
 #[cfg(test)]
@@ -3722,7 +4000,7 @@ mod sample_clip_instance_tests {
         bytes.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
         bytes.extend_from_slice(b"data");
         bytes.extend_from_slice(&data_size.to_le_bytes());
-        bytes.extend(std::iter::repeat(0u8).take(data_size as usize));
+        bytes.extend(std::iter::repeat_n(0u8, data_size as usize));
         std::fs::write(path, bytes).unwrap();
     }
 
@@ -3881,6 +4159,30 @@ mod sample_clip_instance_tests {
 
         std::fs::remove_file(&path).ok();
     }
+
+    /// `ui/tracks.rs`'s drop handler leans on this return value to "load
+    /// the cursor" with whatever sample was just dropped (see
+    /// `SlimphonyApp::loaded_clip`) — a silent `()` would leave it with
+    /// nothing to load.
+    #[test]
+    fn create_sample_instance_returns_the_placed_clips_library_id() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("returns_library_id", 44100, 4410);
+
+        let first = app.create_sample_instance(idx, &path, 0.0).expect("expected a library id back");
+        // Same file dropped again finds the existing library entry
+        // rather than creating a second one (`find_or_create_sample_
+        // clip`) — the returned id should reflect that reuse.
+        let second = app.create_sample_instance(idx, &path, 4.0).expect("expected a library id back");
+        assert_eq!(first, second, "the same file dropped twice should resolve to the same library clip");
+
+        let instrument_idx = app.add_track(InstrumentKind::Sampler);
+        assert_eq!(app.create_sample_instance(instrument_idx, &path, 0.0), None, "an instrument track isn't a sample track — nothing to load");
+
+        std::fs::remove_file(&path).ok();
+    }
 }
 
 #[cfg(test)]
@@ -3991,6 +4293,28 @@ mod midi_instance_placement_tests {
         assert_eq!(copy.trim_start, 0.5);
         assert!(app.next_midi_instance_id > new_id, "the id counter must have moved past the predicted id");
     }
+
+    /// Regression guard for the fixed `TIMELINE_BARS` cap this
+    /// replaced: a track's real length is no longer capped there —
+    /// `song_length_bars` must grow to fit content placed well past
+    /// it, rather than silently truncating the song.
+    #[test]
+    fn song_length_bars_grows_past_the_old_fixed_span_when_content_needs_it() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert_eq!(app.song_length_bars(), audio::TIMELINE_BARS as f32, "an empty song should fall back to the old default span");
+
+        let midi_id = app.create_midi_clip(Some(idx));
+        // A note starting at beat 100 — well past the old fixed 8-bar
+        // (32-beat, at this project's default 4/4) span.
+        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 100.0, length_beats: 1.0, velocity: 100 });
+        }
+        app.create_midi_instance(idx, midi_id, 0.0);
+
+        assert!(app.song_length_bars() > audio::TIMELINE_BARS as f32, "expected the song's length to grow past the old fixed span to fit the placed note, got {} bars", app.song_length_bars());
+    }
 }
 
 #[cfg(test)]
@@ -4004,13 +4328,13 @@ mod instrument_editor_lifecycle_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].gui_hidden_since = Some(100.0);
 
-        app.destroy_long_hidden_editors(101.0); // 1s elapsed — below the 2s threshold
+        app.destroy_long_hidden_editors(200.0); // 100s elapsed — below the 5-minute threshold
         assert!(app.tracks[idx].gui_hidden_since.is_some(), "shouldn't be destroyed yet");
         assert!(app.any_gui_destroyed_at.is_none());
 
-        app.destroy_long_hidden_editors(103.0); // 3s elapsed — past it
+        app.destroy_long_hidden_editors(401.0); // 301s elapsed — past it
         assert!(app.tracks[idx].gui_hidden_since.is_none(), "close_editor clears this");
-        assert_eq!(app.any_gui_destroyed_at, Some(103.0), "so the recreate-cooldown guard has something to check");
+        assert_eq!(app.any_gui_destroyed_at, Some(401.0), "so the recreate-cooldown guard has something to check");
     }
 
     #[test]
@@ -4026,7 +4350,7 @@ mod instrument_editor_lifecycle_tests {
         app.tracks[idx_a].gui_hidden_since = Some(100.0);
         app.tracks[idx_b].gui_hidden_since = Some(100.0);
 
-        app.destroy_long_hidden_editors(103.0);
+        app.destroy_long_hidden_editors(401.0);
         let still_pending = [app.tracks[idx_a].gui_hidden_since.is_some(), app.tracks[idx_b].gui_hidden_since.is_some()];
         assert_eq!(still_pending.iter().filter(|&&pending| pending).count(), 1, "expected exactly one of the two still waiting its turn, not zero or both handled at once");
     }
@@ -4053,6 +4377,50 @@ mod instrument_editor_lifecycle_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].hide_editor(42.0);
         assert!(app.tracks[idx].gui_hidden_since.is_none());
+    }
+}
+
+#[cfg(test)]
+mod clip_preview_transport_tests {
+    use super::*;
+
+    /// The user's own explicit call: the real transport and a
+    /// standalone clip preview must never run at once on the same
+    /// track (see `step_clip_preview`'s own doc comment) —
+    /// `toggle_playback` already enforced this in one direction
+    /// (starting the main transport stops any active preview); Space in
+    /// a piano roll while the song is already playing must stop it in
+    /// the other direction too, rather than the two silently
+    /// overlapping.
+    #[test]
+    fn starting_a_clip_preview_stops_the_main_transport_if_it_was_playing() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+        app.create_midi_instance(idx, midi_id, 0.0);
+
+        app.playing = true;
+        app.start_clip_preview(midi_id);
+
+        assert!(!app.playing, "expected starting a clip preview to stop the main transport");
+        assert!(app.clip_preview.is_some(), "expected the clip preview to actually start");
+    }
+
+    /// The same guard must not misfire when the transport was already
+    /// stopped — no spurious state churn for the common case.
+    #[test]
+    fn starting_a_clip_preview_leaves_a_stopped_transport_alone() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+        app.create_midi_instance(idx, midi_id, 0.0);
+
+        assert!(!app.playing);
+        app.start_clip_preview(midi_id);
+        assert!(!app.playing);
+        assert!(app.clip_preview.is_some());
     }
 }
 

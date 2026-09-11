@@ -207,6 +207,38 @@ fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option
     None
 }
 
+/// Parses a raw MIDI message, forwards note on/off to the active track, and
+/// records it as the latest activity for the top bar to display. A note-on
+/// with velocity 0 is conventionally a note-off (running-status keyboards
+/// commonly send it that way instead of a real 0x80).
+fn handle_midi_message(
+    message: &[u8],
+    active_track: &Mutex<Option<Arc<TrackHandle>>>,
+    last_event: &Mutex<Option<(u8, bool)>>,
+    ctx: &egui::Context,
+) {
+    if message.len() < 3 {
+        return;
+    }
+    let status = message[0] & 0xF0;
+    let note = message[1];
+    let velocity = message[2];
+
+    if status == 0x90 || status == 0x80 {
+        let is_on = status == 0x90 && velocity > 0;
+        *last_event.lock().unwrap() = Some((note, is_on));
+        ctx.request_repaint();
+    }
+
+    let Ok(guard) = active_track.lock() else { return };
+    let Some(track) = guard.as_ref() else { return };
+    match status {
+        0x90 if velocity > 0 => track.note_on(note, velocity),
+        0x80 | 0x90 => track.note_off(note),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,37 +290,5 @@ mod tests {
         // never even inspected (the top entry was available, so the loop
         // stopped there) and is still on the stack.
         assert_eq!(stack, s(&["A", "B"]));
-    }
-}
-
-/// Parses a raw MIDI message, forwards note on/off to the active track, and
-/// records it as the latest activity for the top bar to display. A note-on
-/// with velocity 0 is conventionally a note-off (running-status keyboards
-/// commonly send it that way instead of a real 0x80).
-fn handle_midi_message(
-    message: &[u8],
-    active_track: &Mutex<Option<Arc<TrackHandle>>>,
-    last_event: &Mutex<Option<(u8, bool)>>,
-    ctx: &egui::Context,
-) {
-    if message.len() < 3 {
-        return;
-    }
-    let status = message[0] & 0xF0;
-    let note = message[1];
-    let velocity = message[2];
-
-    if status == 0x90 || status == 0x80 {
-        let is_on = status == 0x90 && velocity > 0;
-        *last_event.lock().unwrap() = Some((note, is_on));
-        ctx.request_repaint();
-    }
-
-    let Ok(guard) = active_track.lock() else { return };
-    let Some(track) = guard.as_ref() else { return };
-    match status {
-        0x90 if velocity > 0 => track.note_on(note, velocity),
-        0x80 | 0x90 => track.note_off(note),
-        _ => {}
     }
 }

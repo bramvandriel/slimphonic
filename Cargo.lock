@@ -3138,6 +3138,7 @@ dependencies = [
  "cpal",
  "eframe",
  "egui",
+ "libc",
  "libloading",
  "midir",
  "palette",

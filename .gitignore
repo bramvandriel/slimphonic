@@ -7,3 +7,6 @@ config/git_token_*
 # and stay tracked) — check each sample's own license before distributing.
 /assets/
 /tools/*/target
+
+# Working notes/plans — not part of the shipped project, don't version.
+/plans/

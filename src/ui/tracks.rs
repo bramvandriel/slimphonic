@@ -7,13 +7,13 @@ use eframe::egui;
 
 use crate::ui::{LeftTab, KnobSize};
 use crate::{
-    audio, blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
+    blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
     truncate_label, AnyPluginInfo, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
     NAME_COL_WIDTH,
     NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_HEIGHT, RULER_HEIGHT,
 };
 use super::widgets::knob_ui;
-use super::timeline::{apply_timeline_pan, apply_timeline_zoom, draw_playhead, draw_ruler, TimelineView};
+use super::timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler, TimelineView, OVERSCROLL_BARS};
 
 /// Which instance (if any) on this lane a beat position falls within.
 fn hit_test_midi_instance(instances: &[MidiClipInstance], beat: f32, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Option<u64> {
@@ -222,6 +222,7 @@ fn draw_lane(
     painter: &egui::Painter,
     rect: egui::Rect,
     time_sig_num: u32,
+    total_bars: u32,
     grid_division: u32,
     view: TimelineView,
     playhead_beats: f32,
@@ -240,7 +241,7 @@ fn draw_lane(
     let painter = painter.with_clip_rect(rect);
     let beats_per_bar = time_sig_num.max(1);
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    let total_lines = audio::TIMELINE_BARS * beats_per_bar;
+    let total_lines = total_bars * beats_per_bar;
 
     // Fine snap-grid subdivisions, drawn first (and fainter) so the beat
     // and bar lines drawn on top of them stay the visually dominant ones.
@@ -671,17 +672,22 @@ impl SlimphonyApp {
             // this panel so they don't fire while the mouse is elsewhere.
             let timeline_area = ui.available_rect_before_wrap();
             let beats_per_bar = self.time_sig_num as f32;
+            // No longer a fixed span: the song's own real content
+            // (`song_length_bars`) plus a bit of overscroll room to
+            // place something past its current end — see
+            // `OVERSCROLL_BARS`'s own doc comment.
+            let total_bars = self.song_length_bars() + OVERSCROLL_BARS;
             apply_timeline_zoom(
                 ctx,
                 timeline_area,
-                audio::TIMELINE_BARS as f32,
+                total_bars,
                 beats_per_bar,
                 0.5,
                 &mut self.tracks_visible_bars,
                 &mut self.tracks_scroll_beats,
             );
-            apply_timeline_pan(ctx, timeline_area, audio::TIMELINE_BARS as f32, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
-            let total_beats_val = audio::TIMELINE_BARS as f32 * beats_per_bar;
+            apply_timeline_pan(ctx, timeline_area, total_bars, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
+            let total_beats_val = total_bars * beats_per_bar;
             let visible_beats_val = self.tracks_visible_bars * beats_per_bar;
             self.tracks_scroll_beats = self.tracks_scroll_beats.clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
             let view = TimelineView::new(self.tracks_visible_bars, self.tracks_scroll_beats, beats_per_bar);
@@ -694,6 +700,20 @@ impl SlimphonyApp {
             let mut select_track_idx: Option<usize> = None;
             let mut open_piano_roll_for: Option<u64> = None;
             let mut place_new_midi_at: Option<(usize, f32)> = None;
+            // A single click landed on *empty* lane space while a clip
+            // was "loaded into the cursor" (`self.loaded_clip`) — stamp
+            // another instance of it down here instead of either the old
+            // create-a-brand-new-blank-clip fallback (MIDI) or a no-op
+            // (Sample). `(track_idx, beat, library id)`; deferred like
+            // `place_new_midi_at` since actually placing one needs
+            // `&mut self` as a whole. Loaded-clip-aware, unlike the
+            // Instance-hit branches right above these two: reading
+            // `self.loaded_clip` itself is fine live in the loop (a
+            // direct field read of a `Copy` value, not a method call),
+            // only the eventual `create_midi_instance`/`create_sample_
+            // instance` call has to wait.
+            let mut place_loaded_midi_at: Option<(usize, f32, u64)> = None;
+            let mut place_loaded_sample_at: Option<(usize, f32, u64)> = None;
             let mut remove_midi_instance: Option<(usize, u64)> = None;
             let mut remove_sample_instance: Option<(usize, u64)> = None;
             // A placed sample clip was clicked (not shift-clicked — that's
@@ -729,6 +749,12 @@ impl SlimphonyApp {
             // deferred — `push_app_undo` needs `&mut self` as a whole,
             // which isn't available while that borrow is live.
             let mut push_undo_for_reorder = false;
+            // Same deferred-until-after-the-loop reason as `push_undo_
+            // for_reorder` above: a Solo toggle changes *other* tracks'
+            // `daw_muted` too (`SlimphonyApp::recompute_daw_mutes`),
+            // which needs `&mut self` as a whole while this loop still
+            // holds a `&mut Track` borrow of just the one row.
+            let mut solo_toggled = false;
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
 
             // The dragged instance's (or library clip's, if fresh from the
@@ -769,7 +795,7 @@ impl SlimphonyApp {
                         row_prefix_spacer(ui, RULER_HEIGHT);
                         let (ruler_rect, _) =
                             ui.allocate_exact_size(egui::vec2(ui.available_width(), RULER_HEIGHT), egui::Sense::hover());
-                        seek_to = draw_ruler(ui, ruler_rect, self.time_sig_num, view, self.playhead_beats, self.playing, &visuals);
+                        seek_to = draw_ruler(ui, ruler_rect, self.time_sig_num, total_bars.ceil() as u32, view, self.playhead_beats, self.playing, &visuals);
                     });
 
                     let selected = self.selected_track;
@@ -850,8 +876,20 @@ impl SlimphonyApp {
                             }
 
                             if self.renaming_track == Some(i) {
-                                let response =
-                                    ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::TextEdit::singleline(&mut self.rename_buffer));
+                                // `add_sized` alone only centers the
+                                // TextEdit's own *box* within the name
+                                // column — the text inside a TextEdit is
+                                // still left/top-aligned by default (it
+                                // has to justify to fill for cursor
+                                // placement/selection to make sense), so
+                                // without these the name visibly jumps
+                                // from centered (`SelectableLabel`/
+                                // `Label` below) to top-left the moment a
+                                // rename starts.
+                                let response = ui.add_sized(
+                                    [NAME_COL_WIDTH, KNOB_SIZE],
+                                    egui::TextEdit::singleline(&mut self.rename_buffer).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center),
+                                );
                                 if self.rename_needs_focus {
                                     response.request_focus();
                                     self.rename_needs_focus = false;
@@ -983,20 +1021,60 @@ impl SlimphonyApp {
                                 }
                             }
 
-                            if ui
-                                .add_sized(
-                                    [MUTE_COL_WIDTH, KNOB_SIZE],
-                                    egui::Button::new("M").fill(if track.muted {
-                                        theme::palette().mute_active
-                                    } else {
-                                        ui.visuals().widgets.inactive.bg_fill
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                track.muted = !track.muted;
-                                select_track_idx = Some(i);
-                            }
+                            // Mute (top) and Solo (bottom), stacked into the
+                            // same [MUTE_COL_WIDTH, KNOB_SIZE] footprint the
+                            // single Mute button used to have to itself —
+                            // Mute shrunk ~45% in height (and its "M" ~40%
+                            // smaller) to make room for Solo underneath at
+                            // the same width/style. Mute lights orange
+                            // (`mute_active`) whenever this track is
+                            // actually silent for *either* reason
+                            // (`Track::effective_muted` — the user muted it
+                            // directly, or some other track is soloed) so
+                            // it stays an honest indicator of "you won't
+                            // hear this" even when the user never touched
+                            // it; Solo lights a clip-like green
+                            // (`active_note`) only while this track's own
+                            // toggle is on.
+                            const MUTE_BTN_HEIGHT: f32 = 15.0; // ~45% shorter than KNOB_SIZE (28px)
+                            const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
+                            const MUTE_SOLO_FONT_SIZE: f32 = 8.0; // ~40% smaller than the default button text
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.vertical(|ui| {
+                                    if ui
+                                        .add_sized(
+                                            [MUTE_COL_WIDTH, MUTE_BTN_HEIGHT],
+                                            egui::Button::new(egui::RichText::new("M").size(MUTE_SOLO_FONT_SIZE)).fill(if track.effective_muted() {
+                                                theme::palette().mute_active
+                                            } else {
+                                                ui.visuals().widgets.inactive.bg_fill
+                                            }),
+                                        )
+                                        .on_hover_text("Mute")
+                                        .clicked()
+                                    {
+                                        track.muted = !track.muted;
+                                        select_track_idx = Some(i);
+                                    }
+                                    if ui
+                                        .add_sized(
+                                            [MUTE_COL_WIDTH, SOLO_BTN_HEIGHT],
+                                            egui::Button::new(egui::RichText::new("S").size(MUTE_SOLO_FONT_SIZE)).fill(if track.solo {
+                                                theme::palette().active_note
+                                            } else {
+                                                ui.visuals().widgets.inactive.bg_fill
+                                            }),
+                                        )
+                                        .on_hover_text("Solo")
+                                        .clicked()
+                                    {
+                                        track.solo = !track.solo;
+                                        solo_toggled = true;
+                                        select_track_idx = Some(i);
+                                    }
+                                });
+                            });
 
                             if track.kind == crate::TrackKind::Bus {
                                 // A bus has no instrument to place MIDI
@@ -1042,28 +1120,58 @@ impl SlimphonyApp {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                             }
 
-                            // Click an instance: open its clip's editor
-                            // and select this track (but *not* its own
-                            // instrument editor — that's a separate,
-                            // explicit action via the track name).
-                            // Click empty lane space on a track that
-                            // actually has an instrument loaded: start a
-                            // brand-new MIDI clip, place it right there
-                            // (at the clicked beat), and open its piano
+                            // Double-click an instance: open its clip's
+                            // editor (piano roll / Sampler) and select
+                            // this track (but *not* its own instrument
+                            // editor — that's a separate, explicit action
+                            // via the track name). A single click on an
+                            // instance instead just selects it and
+                            // "loads" its clip into the mouse cursor
+                            // (`self.loaded_clip`) without opening
+                            // anything. Click empty lane space with a
+                            // clip loaded: stamp another instance of it
+                            // down right there — the loaded clip stays
+                            // loaded, so repeated clicks keep placing
+                            // more copies (e.g. one kick sample dropped
+                            // once, then click-click-click to lay down a
+                            // beat). Click empty lane space with *nothing*
+                            // loaded, on a track that actually has an
+                            // instrument: falls back to the older
+                            // gesture — start a brand-new MIDI clip,
+                            // place it right there, and open its piano
                             // roll. An empty (no-instrument) track has
-                            // nothing to play a new clip with, so it just
-                            // falls back to the same "no other action
-                            // defined" rule as the Tracks box's own
-                            // background: surface the MIDI tab, don't
+                            // nothing to play a new or loaded clip with,
+                            // so it just falls back to the same "no other
+                            // action defined" rule as the Tracks box's
+                            // own background: surface the MIDI tab, don't
                             // create anything.
                             // A Sample track never places/opens a MIDI
                             // clip — clicking it (empty space or an
                             // existing sample clip) just selects the
-                            // track; right-click removes a sample clip
+                            // track (plus the loaded-clip handling
+                            // above); right-click removes a sample clip
                             // under the pointer, same one-gesture removal
                             // as a MIDI instance's own right-click below.
                             if track.kind == crate::TrackKind::Sample {
-                                if lane_response.clicked() {
+                                if lane_response.double_clicked() {
+                                    if let Some(pos) = lane_response.interact_pointer_pos() {
+                                        let beat = view.x_to_beat(lane_rect, pos.x);
+                                        if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
+                                            // Opens this track's Sampler
+                                            // editor, forced to show/play
+                                            // the clip actually
+                                            // double-clicked rather than
+                                            // whatever the playhead-driven
+                                            // auto-preload would otherwise
+                                            // have picked.
+                                            if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
+                                                open_sampler_for = Some((i, sample_id));
+                                            }
+                                            select_track_idx = Some(i);
+                                            open_and_focus = Some(i);
+                                        }
+                                    }
+                                } else if lane_response.clicked() {
                                     let shift_clicked = ui.input(|inp| inp.modifiers.shift);
                                     let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_sample_instance(&track.sample_instances, view.x_to_beat(lane_rect, pos.x)));
                                     match (shift_clicked, hit) {
@@ -1074,21 +1182,23 @@ impl SlimphonyApp {
                                             }
                                         }
                                         (false, Some(instance_id)) => {
-                                            // Same idea as a MIDI instance's
-                                            // click-to-open-the-piano-roll —
-                                            // opens this track's Sampler
-                                            // editor, forced to show/play
-                                            // the clip actually clicked
-                                            // rather than whatever the
-                                            // playhead-driven auto-preload
-                                            // would otherwise have picked.
+                                            // Select + "load the cursor"
+                                            // rather than opening anything
+                                            // — see this block's own doc
+                                            // comment above.
                                             if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
-                                                open_sampler_for = Some((i, sample_id));
+                                                self.loaded_clip = Some(ClipRef::Sample(sample_id));
                                             }
                                             select_track_idx = Some(i);
-                                            open_and_focus = Some(i);
                                         }
-                                        _ => select_track_idx = Some(i),
+                                        (false, None) => {
+                                            if let (Some(ClipRef::Sample(sample_id)), Some(pos)) = (self.loaded_clip, lane_response.interact_pointer_pos()) {
+                                                let beat = view.x_to_beat(lane_rect, pos.x);
+                                                place_loaded_sample_at = Some((i, beat, sample_id));
+                                            }
+                                            select_track_idx = Some(i);
+                                        }
+                                        (true, None) => select_track_idx = Some(i),
                                     }
                                 }
                                 if lane_response.secondary_clicked() {
@@ -1097,6 +1207,16 @@ impl SlimphonyApp {
                                         if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
                                             remove_sample_instance = Some((i, instance_id));
                                         }
+                                    }
+                                }
+                            } else if lane_response.double_clicked() {
+                                if let Some(pos) = lane_response.interact_pointer_pos() {
+                                    let beat = view.x_to_beat(lane_rect, pos.x);
+                                    if let Some(instance_id) = hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                        if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
+                                            open_piano_roll_for = Some(inst.midi_id);
+                                        }
+                                        select_track_idx = Some(i);
                                     }
                                 }
                             } else if lane_response.clicked() {
@@ -1111,15 +1231,23 @@ impl SlimphonyApp {
                                             }
                                         }
                                         Some(instance_id) => {
+                                            // Select + "load the cursor"
+                                            // rather than opening anything
+                                            // — see this block's own doc
+                                            // comment above.
                                             if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
-                                                open_piano_roll_for = Some(inst.midi_id);
+                                                self.loaded_clip = Some(ClipRef::Midi(inst.midi_id));
                                             }
                                             select_track_idx = Some(i);
                                         }
                                         None if !matches!(track.slot, InstrumentSlot::Empty) => {
-                                            place_new_midi_at = Some((i, beat));
+                                            if let Some(ClipRef::Midi(midi_id)) = self.loaded_clip {
+                                                place_loaded_midi_at = Some((i, beat, midi_id));
+                                            } else {
+                                                place_new_midi_at = Some((i, beat));
+                                                switch_to_midi_tab = true;
+                                            }
                                             select_track_idx = Some(i);
-                                            switch_to_midi_tab = true;
                                         }
                                         None => {
                                             select_track_idx = Some(i);
@@ -1349,6 +1477,7 @@ impl SlimphonyApp {
                                 ui.painter(),
                                 lane_rect,
                                 self.time_sig_num,
+                                total_bars.ceil() as u32,
                                 self.grid_division,
                                 view,
                                 self.playhead_beats,
@@ -1496,6 +1625,30 @@ impl SlimphonyApp {
                 });
             self.tracks_scroll_y = scroll_output.state.offset.y;
 
+            // A visible, draggable indicator of where the current view
+            // sits within the song's own full length — before this,
+            // horizontal scrolling here was entirely gesture-driven
+            // (Ctrl+scroll to zoom, middle-drag to pan) with no visual
+            // trace of scroll position or range at all. Same
+            // `row_frame`/`row_prefix_spacer` wrapping the ruler row
+            // uses, so its timeline area starts at the exact same x.
+            const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
+            const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
+            // A filled, bordered footer strip (not just bare space below
+            // the scroll area) so the scrollbar reads as its own fixed
+            // sub-pane that the track list scrolls up underneath, rather
+            // than looking like it's just another loose row.
+            let footer_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0));
+            ui.painter().rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
+            ui.painter().hline(footer_rect.x_range(), footer_rect.top(), egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
+            ui.add_space(TRACKS_SCROLLBAR_PADDING);
+            row_frame(ui, TRACKS_SCROLLBAR_HEIGHT, |ui| {
+                row_prefix_spacer(ui, TRACKS_SCROLLBAR_HEIGHT);
+                let (scrollbar_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT), egui::Sense::hover());
+                draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
+            });
+            ui.add_space(TRACKS_SCROLLBAR_PADDING);
+
             if let Some(beats) = seek_to {
                 self.playhead_beats = beats;
                 if let Some(audio) = &self.audio {
@@ -1520,7 +1673,15 @@ impl SlimphonyApp {
                                 self.replace_sample_instance_content(idx, instance_id, &path);
                             } else {
                                 let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                                self.create_sample_instance(idx, &path, snapped);
+                                // Dropping a fresh clip "loads the mouse
+                                // cursor" with it, same as single-clicking
+                                // an existing placement does — a further
+                                // plain click elsewhere on a Sample track
+                                // then keeps stamping down more instances
+                                // of it. See `loaded_clip`.
+                                if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
+                                    self.loaded_clip = Some(ClipRef::Sample(sample_id));
+                                }
                             }
                         } else {
                             self.load_wav_as_sampler(idx, &path);
@@ -1538,6 +1699,9 @@ impl SlimphonyApp {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
                         let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
                         self.create_midi_instance(idx, midi_id, snapped);
+                        // Same "loads the cursor" convenience as a fresh
+                        // sample drop above — see `loaded_clip`.
+                        self.loaded_clip = Some(ClipRef::Midi(midi_id));
                     }
                     // An instrument plugin drops onto a track row just
                     // like the bundled Sampler/TriWave. An effect
@@ -1604,13 +1768,10 @@ impl SlimphonyApp {
                     // An instrument plugin creates a brand-new track,
                     // same as dragging Sampler/TriWave here; an
                     // effect plugin still has nowhere to go on this slot.
-                    Some(DragPayload::Plugin(plugin)) => {
-                        if let AnyPluginInfo::Clap(info) = &plugin {
-                            if info.is_instrument {
-                                self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                            }
-                        }
+                    Some(DragPayload::Plugin(AnyPluginInfo::Clap(info))) if info.is_instrument => {
+                        self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                     }
+                    Some(DragPayload::Plugin(_)) => {}
                     Some(DragPayload::RouteConnection { .. }) => {}
                     Some(DragPayload::TrackReorder { .. }) => {}
                     None => {}
@@ -1643,6 +1804,9 @@ impl SlimphonyApp {
             if push_undo_for_reorder {
                 self.push_app_undo();
             }
+            if solo_toggled {
+                self.recompute_daw_mutes();
+            }
             if let Some((from, to)) = reorder_target {
                 self.move_track(from, to);
                 // The dragged track now sits at `to` — keep tracking
@@ -1655,6 +1819,11 @@ impl SlimphonyApp {
                 self.set_sample_editor_target(idx, sample_id);
             }
             if let Some(idx) = open_and_focus {
+                // Opening an instrument editor ("opens a synth") is one
+                // of the user's own explicit examples of leaving the
+                // Tracks pane for something else — unload whatever clip
+                // was in the cursor. See `loaded_clip`.
+                self.loaded_clip = None;
                 self.select_track(idx);
                 let now = self.ui_time;
                 for (j, c) in self.tracks.iter_mut().enumerate() {
@@ -1690,7 +1859,27 @@ impl SlimphonyApp {
                 self.create_midi_instance(idx, new_id, bar_start);
                 open_piano_roll_for = Some(new_id);
             }
+            // A click on empty lane space while a clip was loaded into
+            // the cursor: stamp another instance of it down, snapped to
+            // the grid the same way dragging one into place would be —
+            // `loaded_clip` is deliberately left untouched so the next
+            // plain click keeps placing more copies.
+            if let Some((idx, beat, midi_id)) = place_loaded_midi_at {
+                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                self.create_midi_instance(idx, midi_id, snapped);
+            }
+            if let Some((idx, beat, sample_id)) = place_loaded_sample_at {
+                if let Some(path) = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.path.clone()) {
+                    let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                    self.create_sample_instance(idx, &path, snapped);
+                }
+            }
             if let Some(midi_id) = open_piano_roll_for {
+                // "Goes into piano roll" is one of the user's own
+                // explicit examples of leaving the Tracks pane for
+                // something else — unload whatever clip was in the
+                // cursor. See `loaded_clip`.
+                self.loaded_clip = None;
                 // Only one piano roll open at a time, same as the
                 // instrument editors — close every other clip's (which,
                 // if it was a freshly-created, never-touched empty clip,

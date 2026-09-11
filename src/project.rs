@@ -42,6 +42,12 @@ pub struct ChannelData {
     pub output_volume: f32,
     pub pan: f32,
     pub muted: bool,
+    /// User-set Solo toggle. Defaulted for a project saved before Solo
+    /// existed. Whichever *other* channels end up silenced because of it
+    /// (`Track::daw_muted`) isn't itself saved — it's fully determined by
+    /// every channel's own `solo` flag, recomputed right after load.
+    #[serde(default)]
+    pub solo: bool,
     /// `"instrument"`, `"bus"`, or `"sample"` — a plain string tag rather
     /// than an enum with `#[serde(tag = ...)]` so a project saved before
     /// this field existed still parses (falls back to `"instrument"`,
@@ -249,6 +255,7 @@ mod tests {
                 output_volume: 75.0,
                 pan: 40.0,
                 muted: true,
+                solo: false,
                 kind: "instrument".to_string(),
                 midi_instances: vec![MidiInstanceData { midi_id: 1, start_beat: 0.0, trim_start: 0.0, length: Some(4.0) }],
                 sample_instances: vec![SampleInstanceData { sample_id: 1, start_beat: 8.0, trim_start: 0.0, length_beats: 2.0 }],

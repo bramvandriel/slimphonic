@@ -809,9 +809,17 @@ impl SlimphonyApp {
                 // A wrapper around the instrument's own content — its
                 // top bar reserved for plugin settings/management (a
                 // sidechain-source picker, etc. — placeholder for now)
-                // plus, for a plugin with a real native GUI, the tab
-                // strip choosing between it and this app's generic
-                // knob/slider panel.
+                // plus the same Native/Generic tab strip every instrument
+                // gets, not just ones with a real embeddable native GUI
+                // (`gui_supported`): TriWave and the bundled Sampler have
+                // no `clap.gui` extension to embed, so there's simply no
+                // Native option to offer them, but they still wrap in
+                // this exact bar with "Generic" shown as the one
+                // (permanently active) tab — rather than the misleading
+                // "coming soon" placeholder this used to show even
+                // though real content (TriWave's own dedicated panel, or
+                // the generic knob/slider one) was already rendering
+                // right below it the whole time.
                 egui::TopBottomPanel::top("instrument_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
@@ -823,7 +831,10 @@ impl SlimphonyApp {
                                 *wrapper_tab = Some(crate::WrapperTab::Generic);
                             }
                         } else {
-                            ui.weak("Plugin Settings — coming soon");
+                            // No native GUI to embed — no Native option
+                            // to offer, just the one (permanently
+                            // active) Generic tab.
+                            let _ = ui.selectable_label(true, "Generic");
                         }
                     });
                 });

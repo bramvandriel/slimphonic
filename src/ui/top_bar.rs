@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::{grid_option_label, theme, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, GRID_OPTIONS, TIME_SIG_PRESETS};
+use crate::{theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
@@ -134,14 +134,7 @@ impl SlimphonyApp {
                 ui.separator();
 
                 ui.label("Grid");
-                egui::ComboBox::from_id_salt("grid_division_combo")
-                    .width(42.0)
-                    .selected_text(grid_option_label(self.grid_division))
-                    .show_ui(ui, |ui| {
-                        for division in GRID_OPTIONS {
-                            ui.selectable_value(&mut self.grid_division, division, grid_option_label(division));
-                        }
-                    });
+                super::grid_division_combo(ui, "grid_division_combo", Some(42.0), &mut self.grid_division);
                 ui.toggle_value(&mut self.snap_enabled, "Snap").on_hover_text("Snap new clips to the grid");
 
                 ui.separator();
@@ -237,6 +230,14 @@ impl SlimphonyApp {
                         _ => "drop on a track row or the + slot",
                     };
                     ui.weak(format!("Dragging {what} — {hint}"));
+                } else if let Some(clip_ref) = self.loaded_clip {
+                    let name = match clip_ref {
+                        ClipRef::Midi(id) => self.midi_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
+                        ClipRef::Sample(id) => self.sample_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
+                    };
+                    if let Some(name) = name {
+                        ui.weak(format!("Loaded: {name} — click a track to place another instance"));
+                    }
                 }
             });
         });
