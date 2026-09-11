@@ -25,6 +25,25 @@ fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Opti
     instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.length_beats).map(|c| c.id)
 }
 
+/// Whether `track_kind` accepts a lane-drop of `payload` — a Sample
+/// clip only ever lands on a Sample track, a MIDI clip (placed or fresh
+/// from the library) only on an Instrument track, an Automation clip
+/// only on an Automation track. A Bus never reaches this check at all
+/// (it returns early with its own plain, lane-less row before this
+/// point), so it already can't accept any clip. Anything that isn't one
+/// of these three clip-drag kinds (a Wav/Plugin/RouteConnection/
+/// TrackReorder drag) is outside what this check is about at all, so it
+/// says yes and lets whatever *other* logic already governs that drag
+/// kind decide.
+fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) -> bool {
+    match payload {
+        DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => track_kind == crate::TrackKind::Instrument,
+        DragPayload::SampleInstance { .. } => track_kind == crate::TrackKind::Sample,
+        DragPayload::AutomationInstance { .. } => track_kind == crate::TrackKind::Automation,
+        _ => true,
+    }
+}
+
 /// Same idea again, for an Automation track's lane — `automation_library`
 /// is needed (unlike `hit_test_sample_instance`) since an instance's own
 /// on-lane length is always its referenced library clip's `length_beats`,
@@ -1805,7 +1824,8 @@ impl SlimphonyApp {
                                 &visuals,
                             );
 
-                            if self.dragging.is_some() {
+                            let dragging_accepted_here = self.dragging.as_ref().is_some_and(|payload| track_accepts_clip_drop(track.kind, payload));
+                            if dragging_accepted_here {
                                 if let Some(pos) = pointer_pos {
                                     if lane_rect.contains(pos) {
                                         ui.painter().rect_stroke(lane_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
