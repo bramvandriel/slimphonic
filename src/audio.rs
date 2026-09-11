@@ -471,6 +471,16 @@ pub struct AudioEngine {
     /// `plans/D.Automation.md`) — `set_automation_tracks` is the only way
     /// anything ends up in here today.
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
+    /// Incremented once per real callback invocation — the GUI's own
+    /// watchdog (`SlimphonyApp::check_audio_watchdog`) polls this every
+    /// frame and rebuilds the stream if it ever stops moving for more
+    /// than a couple of seconds, regardless of what stalled it (an ALSA
+    /// underrun cpal/the driver didn't cleanly recover from, observed in
+    /// practice, or anything else) — the transport's own play/stop flag
+    /// and playhead position are plain atomics with no way to tell on
+    /// their own whether anything is still alive to act on them, so nothing
+    /// upstream of this would otherwise ever notice a dead stream.
+    heartbeat: Arc<AtomicU64>,
 }
 
 impl AudioEngine {
@@ -499,6 +509,7 @@ impl AudioEngine {
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
         let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
+        let heartbeat = Arc::new(AtomicU64::new(0));
 
         // 512 frames is the default request (rather than the device's own
         // "Default", which on some drivers can be surprisingly large) —
@@ -526,6 +537,7 @@ impl AudioEngine {
             master_effects.clone(),
             observed_buffer_frames.clone(),
             automation_tracks.clone(),
+            heartbeat.clone(),
         )?;
 
         Ok(Self {
@@ -549,7 +561,15 @@ impl AudioEngine {
             tracks,
             master_effects,
             automation_tracks,
+            heartbeat,
         })
+    }
+
+    /// Whether the callback is still actually running — a plain counter
+    /// that only ever moves forward, so the caller just needs to notice
+    /// it stopped changing. See this struct's own `heartbeat` field doc.
+    pub fn heartbeat(&self) -> u64 {
+        self.heartbeat.load(Ordering::Relaxed)
     }
 
     /// Replaces the full set of track-bound automation tracks — the only
@@ -596,6 +616,7 @@ impl AudioEngine {
             self.master_effects.clone(),
             self.observed_buffer_frames.clone(),
             self.automation_tracks.clone(),
+            self.heartbeat.clone(),
         )?;
 
         self._stream = stream;
@@ -875,6 +896,7 @@ fn build_stream(
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
+    heartbeat: Arc<AtomicU64>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -924,6 +946,12 @@ fn build_stream(
                     priority_tid_sent = true;
                 }
                 observed_buffer_frames.store((output.len() / out_channels.max(1)) as u32, Ordering::Relaxed);
+                // A plain counter, not a timestamp — the GUI thread (see
+                // `SlimphonyApp::check_audio_watchdog`) only cares whether
+                // this is still moving at all, and a wrapping add can
+                // never itself be the reason a callback stalls, unlike
+                // e.g. reading the system clock from a real-time thread.
+                heartbeat.fetch_add(1, Ordering::Relaxed);
                 // A panic anywhere inside `mix_callback` — this block's
                 // own bug or one yet to be found — would otherwise unwind
                 // straight out of cpal's driving loop and permanently

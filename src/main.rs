@@ -1152,6 +1152,14 @@ struct SlimphonyApp {
     /// `filter_and_rank`), not a separate filter per tab.
     browser_filter: String,
     status_message: Option<String>,
+    /// The last `AudioEngine::heartbeat()` reading `check_audio_watchdog`
+    /// saw, and `ui_time` at that moment — together let it notice the
+    /// counter has stopped moving (the callback thread died/stalled,
+    /// e.g. an ALSA underrun the driver didn't cleanly recover from)
+    /// without needing any signal from the audio thread itself, which by
+    /// definition can't signal anything once it's the one that's stuck.
+    audio_last_heartbeat: u64,
+    audio_last_heartbeat_seen_at: f64,
     /// Set while a `.wav` or instrument-type label is being dragged from
     /// the left panel; cleared on pointer release regardless of whether it
     /// landed on a track.
@@ -1350,6 +1358,8 @@ impl SlimphonyApp {
             drag_cable_velocity: egui::Vec2::ZERO,
             file_browser: ui::FileBrowser::new(),
             status_message: None,
+            audio_last_heartbeat: 0,
+            audio_last_heartbeat_seen_at: 0.0,
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filter: String::new(),
@@ -3481,6 +3491,42 @@ impl SlimphonyApp {
             }
         }
     }
+
+    /// Notices when the audio callback has stopped running at all (its
+    /// own heartbeat counter hasn't moved in over `WATCHDOG_TIMEOUT_SECS`)
+    /// and rebuilds the stream — see `AudioEngine::heartbeat`'s own doc
+    /// comment for why nothing else in this app would otherwise ever
+    /// detect that: the play/stop flag and playhead position the rest of
+    /// the UI reads every frame are plain atomics with no idea whether
+    /// anything is still alive to act on them. Rebuilding reuses
+    /// `set_buffer_size` at the size already in use — every track,
+    /// effect, and transport state is `Arc`-shared and untouched by that
+    /// call, only the actual device connection is torn down and
+    /// recreated, so nothing about the session itself is lost.
+    fn check_audio_watchdog(&mut self) {
+        const WATCHDOG_TIMEOUT_SECS: f64 = 2.0;
+        let Some(audio) = &mut self.audio else { return };
+        let hb = audio.heartbeat();
+        if hb != self.audio_last_heartbeat {
+            self.audio_last_heartbeat = hb;
+            self.audio_last_heartbeat_seen_at = self.ui_time;
+            return;
+        }
+        if self.ui_time - self.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
+            return;
+        }
+        let frames = audio.buffer_size_frames;
+        eprintln!("audio watchdog: callback stalled for over {WATCHDOG_TIMEOUT_SECS}s, rebuilding stream");
+        self.status_message = match audio.set_buffer_size(frames) {
+            Ok(()) => Some("Audio stream stalled — reconnected.".to_string()),
+            Err(e) => Some(format!("Audio stream stalled and could not reconnect: {e}")),
+        };
+        // Fresh window regardless of outcome — a failed rebuild attempt
+        // shouldn't retry every single frame; it'll try again after
+        // another full timeout instead.
+        self.audio_last_heartbeat = audio.heartbeat();
+        self.audio_last_heartbeat_seen_at = self.ui_time;
+    }
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -3565,6 +3611,7 @@ impl eframe::App for SlimphonyApp {
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
         }
+        self.check_audio_watchdog();
         if self.playing {
             ctx.request_repaint();
         }
