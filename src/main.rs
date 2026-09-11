@@ -1,4 +1,5 @@
 mod audio;
+mod automation;
 mod clap_host;
 mod effects;
 mod embedded_gui;
@@ -2383,12 +2384,12 @@ impl SlimphonyApp {
     /// loading a real instrument into it (or not) as a separate step.
     fn add_track_with_name(&mut self, name: String) -> usize {
         let idx = self.tracks.len();
-        let track = match &self.audio {
-            Some(engine) => engine.add_track(),
-            None => audio::TrackHandle::new(),
-        };
         let id = self.next_track_id;
         self.next_track_id += 1;
+        let track = match &self.audio {
+            Some(engine) => engine.add_track(id),
+            None => audio::TrackHandle::new(id),
+        };
         self.tracks.push(Track::new(&name, track, id));
         idx
     }
@@ -2523,8 +2524,8 @@ impl SlimphonyApp {
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
             let track = match &self.audio {
-                Some(engine) => engine.add_track(),
-                None => audio::TrackHandle::new(),
+                Some(engine) => engine.add_track(cs.id),
+                None => audio::TrackHandle::new(cs.id),
             };
             let mut track = Track::new(&cs.name, track, cs.id);
             track.input_volume = cs.input_volume;

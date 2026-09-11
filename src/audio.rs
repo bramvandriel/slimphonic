@@ -83,6 +83,15 @@ const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 72;
 /// (rare), and the callback skips a track for one buffer via `try_lock`
 /// rather than ever waiting on it.
 pub struct TrackHandle {
+    /// This track's stable identity — the same `u64` as the GUI-side
+    /// `Track::id` it belongs to (`main.rs` assigns it once, at
+    /// construction, and it never changes). Set once here specifically
+    /// so the audio thread can resolve a `parameters::ParameterId`
+    /// (`TrackVolume(id)`/`TrackPan(id)`) back to *this* handle for
+    /// automation's own per-block writes, without needing the full GUI-
+    /// side `Track` struct it otherwise has no access to — see
+    /// `mix_callback`'s automation-evaluation pass.
+    id: u64,
     input_gain_bits: AtomicU32,
     output_gain_bits: AtomicU32,
     pan_bits: AtomicU32,
@@ -148,8 +157,9 @@ pub struct TrackHandle {
 }
 
 impl TrackHandle {
-    pub fn new() -> Arc<Self> {
+    pub fn new(id: u64) -> Arc<Self> {
         Arc::new(Self {
+            id,
             input_gain_bits: AtomicU32::new(100f32.to_bits()),
             output_gain_bits: AtomicU32::new(100f32.to_bits()),
             pan_bits: AtomicU32::new(50f32.to_bits()),
@@ -209,6 +219,10 @@ impl TrackHandle {
     }
     pub fn pan(&self) -> f32 {
         load_f32(&self.pan_bits)
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
     pub fn set_muted(&self, m: bool) {
         self.muted.store(m, Ordering::Relaxed);
@@ -449,6 +463,14 @@ pub struct AudioEngine {
     /// summed mix, after every track's own chain has already run on its
     /// individual signal.
     pub master_effects: Arc<EffectChain>,
+    /// Every track-bound automation track currently in the session —
+    /// evaluated once per block, per entry, against the current playhead
+    /// position (`mix_callback`'s own automation-evaluation pass), and
+    /// written into whichever `parameters::ParameterId` each one targets.
+    /// No automation-track UI exists yet (phase 4 of
+    /// `plans/D.Automation.md`) — `set_automation_tracks` is the only way
+    /// anything ends up in here today.
+    automation_tracks: Arc<Mutex<Vec<crate::automation::AutomationTrack>>>,
 }
 
 impl AudioEngine {
@@ -476,6 +498,7 @@ impl AudioEngine {
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
+        let automation_tracks: Arc<Mutex<Vec<crate::automation::AutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
 
         // 512 frames is the default request (rather than the device's own
         // "Default", which on some drivers can be surprisingly large) —
@@ -502,6 +525,7 @@ impl AudioEngine {
             tracks.clone(),
             master_effects.clone(),
             observed_buffer_frames.clone(),
+            automation_tracks.clone(),
         )?;
 
         Ok(Self {
@@ -524,7 +548,16 @@ impl AudioEngine {
             master_level_dba_bits,
             tracks,
             master_effects,
+            automation_tracks,
         })
+    }
+
+    /// Replaces the full set of track-bound automation tracks — the only
+    /// way any exist right now, since there's no automation-track UI yet
+    /// (`add`/`remove`-single-entry methods can come once phase 4 of
+    /// `plans/D.Automation.md` actually needs them).
+    pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::AutomationTrack>) {
+        *self.automation_tracks.lock().unwrap() = tracks;
     }
 
     /// Rebuilds the output stream at a different buffer size (frames per
@@ -562,6 +595,7 @@ impl AudioEngine {
             self.tracks.clone(),
             self.master_effects.clone(),
             self.observed_buffer_frames.clone(),
+            self.automation_tracks.clone(),
         )?;
 
         self._stream = stream;
@@ -581,8 +615,8 @@ impl AudioEngine {
         }
     }
 
-    pub fn add_track(&self) -> Arc<TrackHandle> {
-        let handle = TrackHandle::new();
+    pub fn add_track(&self, id: u64) -> Arc<TrackHandle> {
+        let handle = TrackHandle::new(id);
         self.tracks.lock().unwrap().push(handle.clone());
         handle
     }
@@ -840,6 +874,7 @@ fn build_stream(
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
+    automation_tracks: Arc<Mutex<Vec<crate::automation::AutomationTrack>>>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -913,6 +948,7 @@ fn build_stream(
                     &mut oversamplers,
                     &cpu_load_bits,
                     &mut last_base_sample,
+                    &automation_tracks,
                 );
             },
             |err| eprintln!("audio stream error: {err}"),
@@ -948,6 +984,7 @@ fn mix_callback(
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
     cpu_load_bits: &AtomicU32,
     last_base_sample: &mut Option<i64>,
+    automation_tracks: &Mutex<Vec<crate::automation::AutomationTrack>>,
 ) {
     // How much of this block's own real-time budget (its wall-clock
     // duration at `sample_rate`) actually got used — the DAW-relevant
@@ -989,12 +1026,13 @@ fn mix_callback(
     let tempo = load_f32(tempo_bpm_bits).max(1.0);
     let master = load_f32(master_volume_bits) / 100.0;
     let sr = sample_rate as f32;
+    let song_pos_beats = base_sample as f64 / sr as f64 / 60.0 * tempo as f64;
     let transport = crate::instrument::TransportInfo {
         tempo_bpm: tempo,
         time_sig_num: time_sig_num.load(Ordering::Relaxed),
         time_sig_den: time_sig_den.load(Ordering::Relaxed),
         playing: is_playing,
-        song_pos_beats: base_sample as f64 / sr as f64 / 60.0 * tempo as f64,
+        song_pos_beats,
     };
 
     if track_scratch.len() != output.len() {
@@ -1002,6 +1040,55 @@ fn mix_callback(
     }
 
     if let Ok(tracks) = tracks.try_lock() {
+        // Track-bound automation (`automation::AutomationTrack`,
+        // `plans/D.Automation.md` section 2): evaluated fresh every
+        // block, only while actually playing (a stopped transport isn't
+        // "at" any particular position worth automating toward, and
+        // this keeps automation from fighting a manual knob edit made
+        // while stopped) — before any of this block's own mixing below,
+        // so the mix reflects whatever automation just wrote. Several
+        // automation tracks can target the same parameter at once: per
+        // section 2, that's `sum`, not last-write-wins, then hard-
+        // clamped into the target's own valid range — the same way an
+        // audio signal hard-clips past its headroom, not silently
+        // rescaled — evaluated in stable (track-list) order so the
+        // result is deterministic. `try_lock` (never blocks the audio
+        // thread) the same way every other cross-thread state here is
+        // read; a GUI-side edit to the automation list mid-block just
+        // waits for the next one.
+        if let Ok(automation_tracks) = automation_tracks.try_lock() {
+            if is_playing {
+                let mut writes: Vec<(crate::parameters::ParameterId, f32)> = Vec::new();
+                for auto_track in automation_tracks.iter() {
+                    let Some(target) = auto_track.target else { continue };
+                    let Some(value) = crate::automation::evaluate_track(auto_track, song_pos_beats as f32) else { continue };
+                    match writes.iter_mut().find(|(id, _)| *id == target) {
+                        Some((_, sum)) => *sum += value,
+                        None => writes.push((target, value)),
+                    }
+                }
+                for (target, value) in writes {
+                    match target {
+                        crate::parameters::ParameterId::TrackVolume(track_id) => {
+                            if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
+                                handle.set_output_gain(value.clamp(0.0, crate::VOLUME_MAX));
+                            }
+                        }
+                        crate::parameters::ParameterId::TrackPan(track_id) => {
+                            if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
+                                handle.set_pan(value.clamp(0.0, 100.0));
+                            }
+                        }
+                        // Plugin-parameter automation targets aren't
+                        // resolvable from the audio thread yet — see
+                        // `parameters.rs`'s own doc comment on why only
+                        // a track's built-in volume/pan are wired up so
+                        // far.
+                        crate::parameters::ParameterId::PluginParam(..) => {}
+                    }
+                }
+            }
+        }
         let n = tracks.len();
 
         // Every track can now route to every other (1-to-N fan-out, any
@@ -1589,6 +1676,7 @@ mod bus_routing_tests {
         master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
         last_base_sample: Mutex<Option<i64>>,
+        automation_tracks: Mutex<Vec<crate::automation::AutomationTrack>>,
     }
 
     impl MixHarness {
@@ -1614,6 +1702,7 @@ mod bus_routing_tests {
                 master_level_dba_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_effects: EffectChain::new(),
                 last_base_sample: Mutex::new(None),
+                automation_tracks: Mutex::new(Vec::new()),
             }
         }
 
@@ -1648,6 +1737,7 @@ mod bus_routing_tests {
                 &mut oversamplers,
                 &self.cpu_load_bits,
                 &mut self.last_base_sample.lock().unwrap(),
+                &self.automation_tracks,
             );
             output
         }
@@ -1659,13 +1749,13 @@ mod bus_routing_tests {
 
     #[test]
     fn track_routed_to_a_bus_reaches_master_through_it() {
-        let source = TrackHandle::new();
+        let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
         source.set_output_gain(100.0);
         source.set_pan(50.0);
 
-        let bus = TrackHandle::new();
+        let bus = TrackHandle::new(0);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
@@ -1683,13 +1773,13 @@ mod bus_routing_tests {
         // The 1-to-N case: a channel routed to both master directly *and*
         // a bus simultaneously (e.g. a normal send plus a sidechain-input
         // bus) should reach both, not just whichever was set last.
-        let source = TrackHandle::new();
+        let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
         source.set_output_gain(100.0);
         source.set_pan(50.0);
 
-        let bus = TrackHandle::new();
+        let bus = TrackHandle::new(0);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
@@ -1702,7 +1792,7 @@ mod bus_routing_tests {
         source.set_route_targets(vec![(bus.clone(), 100.0)]);
         source.set_routes_to_master(true);
 
-        let reference = TrackHandle::new();
+        let reference = TrackHandle::new(0);
         reference.set_instrument(Some(Box::new(ConstantInstrument)));
         reference.set_input_gain(100.0);
         reference.set_output_gain(100.0);
@@ -1722,7 +1812,7 @@ mod bus_routing_tests {
     #[test]
     fn starting_playback_mid_note_still_triggers_it() {
         let on = Arc::new(Mutex::new(Vec::new()));
-        let track = TrackHandle::new();
+        let track = TrackHandle::new(0);
         track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone() })));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
@@ -1746,7 +1836,7 @@ mod bus_routing_tests {
     #[test]
     fn mid_note_catch_up_does_not_repeat_on_later_blocks() {
         let on = Arc::new(Mutex::new(Vec::new()));
-        let track = TrackHandle::new();
+        let track = TrackHandle::new(0);
         track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone() })));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
@@ -1771,7 +1861,7 @@ mod bus_routing_tests {
     fn a_track_not_routed_anywhere_still_goes_straight_to_master() {
         // Guards the default path (no routing at all) against a
         // regression in the same rewrite that added bus routing.
-        let source = TrackHandle::new();
+        let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
         source.set_output_gain(100.0);
@@ -1784,13 +1874,13 @@ mod bus_routing_tests {
 
     #[test]
     fn muting_a_bus_silences_everything_routed_into_it() {
-        let source = TrackHandle::new();
+        let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
         source.set_output_gain(100.0);
         source.set_pan(50.0);
 
-        let bus = TrackHandle::new();
+        let bus = TrackHandle::new(0);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
@@ -1810,13 +1900,13 @@ mod bus_routing_tests {
         // (not a single shared knob on the destination) -- this pins down
         // that a zero edge gain is real attenuation, not a knob that does
         // nothing.
-        let source = TrackHandle::new();
+        let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
         source.set_output_gain(100.0);
         source.set_pan(50.0);
 
-        let bus = TrackHandle::new();
+        let bus = TrackHandle::new(0);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
@@ -1834,19 +1924,19 @@ mod bus_routing_tests {
         // The actual behavior this batch adds: each connection into a bus
         // carries its own gain, independent of every other connection
         // into that same bus.
-        let quiet_source = TrackHandle::new();
+        let quiet_source = TrackHandle::new(0);
         quiet_source.set_instrument(Some(Box::new(ConstantInstrument)));
         quiet_source.set_input_gain(100.0);
         quiet_source.set_output_gain(100.0);
         quiet_source.set_pan(50.0);
 
-        let loud_source = TrackHandle::new();
+        let loud_source = TrackHandle::new(0);
         loud_source.set_instrument(Some(Box::new(ConstantInstrument)));
         loud_source.set_input_gain(100.0);
         loud_source.set_output_gain(100.0);
         loud_source.set_pan(50.0);
 
-        let bus = TrackHandle::new();
+        let bus = TrackHandle::new(0);
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
@@ -1870,13 +1960,13 @@ mod bus_routing_tests {
         // past +-1.0 pre-clip — this is the realistic "too many loud
         // things stacked up" scenario the hard clip exists to protect
         // speakers/ears from.
-        let a = TrackHandle::new();
+        let a = TrackHandle::new(0);
         a.set_instrument(Some(Box::new(ConstantInstrument)));
         a.set_input_gain(100.0);
         a.set_output_gain(100.0);
         a.set_pan(50.0);
 
-        let b = TrackHandle::new();
+        let b = TrackHandle::new(0);
         b.set_instrument(Some(Box::new(ConstantInstrument)));
         b.set_input_gain(100.0);
         b.set_output_gain(100.0);
