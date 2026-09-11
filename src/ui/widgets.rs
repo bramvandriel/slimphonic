@@ -73,7 +73,7 @@ pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent { hundred
 
 impl KnobFormat {
     /// The live/drag popup's text, unit suffix included.
-    fn display(self, value: f32) -> String {
+    pub(crate) fn display(self, value: f32) -> String {
         match self {
             KnobFormat::Percent { hundred_percent_at } => format!("{:.0}%", percent_of(value, hundred_percent_at)),
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),

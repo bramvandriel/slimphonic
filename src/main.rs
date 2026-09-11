@@ -10,6 +10,7 @@ mod midi_file;
 mod name_color;
 mod oversampling;
 mod params;
+mod parameters;
 mod piano_roll;
 mod project;
 mod theme;
@@ -749,14 +750,12 @@ struct Track {
     id: u64,
     name: String,
     /// Track-row knob: input gain going into this track's own
-    /// instrument. Independent of `output_volume` — the two are separate
-    /// stages, not mirrored. Meaningless (and hidden) for a Bus track,
-    /// which has no instrument of its own; a bus's *incoming* connections
-    /// each carry their own gain instead — see `RouteEdge`.
+    /// instrument. Independent of the mixer's own output-gain knob — the
+    /// two are separate stages, not mirrored. Meaningless (and hidden)
+    /// for a Bus track, which has no instrument of its own; a bus's
+    /// *incoming* connections each carry their own gain instead — see
+    /// `RouteEdge`.
     input_volume: f32, // 0.0 ..= 100.0
-    /// Mixer-row knob: output gain to the master bus.
-    output_volume: f32, // 0.0 ..= 100.0
-    pan: f32, // 0.0 ..= 100.0 (50 = center)
     /// User-set mute (the Mute button's own toggle) — orange highlight
     /// whenever this *or* `daw_muted` is true. See `effective_muted` for
     /// what's actually sent to the audio engine.
@@ -773,9 +772,14 @@ struct Track {
     /// has `solo == true`, so soloing a second track on top of the first
     /// just widens what's audible rather than replacing it.
     solo: bool,
-    /// Shared with the audio engine's mixer thread; knob values are pushed
-    /// into it every frame and it owns the real decoded clip buffers and
-    /// (if any) the live instrument.
+    /// Shared with the audio engine's mixer thread; it owns the real
+    /// decoded clip buffers and (if any) the live instrument. Also the
+    /// canonical, single-source-of-truth storage for this track's mixer-
+    /// row output-gain/pan knobs (`output_gain()`/`pan()`,
+    /// `set_output_gain()`/`set_pan()`) — see `parameters::Parameter`'s
+    /// own doc comment for why those live here rather than as a separate
+    /// `f32` field on `Track` pushed into this every frame the way most
+    /// other per-track knob values still are (input gain, mute, ...).
     track: Arc<audio::TrackHandle>,
     slot: InstrumentSlot,
     /// `Bus`: deliberately empty — a group/bus track added via the Insts
@@ -851,8 +855,6 @@ impl Track {
             id,
             name: name.to_string(),
             input_volume: DEFAULT_VOLUME,
-            output_volume: DEFAULT_VOLUME,
-            pan: DEFAULT_PAN,
             muted: false,
             daw_muted: false,
             solo: false,
@@ -1119,6 +1121,12 @@ struct SlimphonyApp {
     /// nothing gets copied anywhere). Set by New/Open, used by Save.
     project_dir: Option<PathBuf>,
     folder_picker: Option<ui::FolderPicker>,
+    /// Whether the temporary "Parameters (debug)" window (`ui/top_bar.rs`)
+    /// is open — lists every `parameters::Parameter` currently in the
+    /// session, so the parameter abstraction (`plans/D.Automation.md`
+    /// phases 1-2) is visually verifiable before the real automation-
+    /// track UI exists. Remove this window once that UI lands.
+    show_parameters_debug: bool,
     /// JSON of the project state as of the last successful save/new/open —
     /// compared each frame against the current state to drive the
     /// unsaved-changes indicator (see `DirtySnapshot`).
@@ -1289,6 +1297,7 @@ impl SlimphonyApp {
             app_redo_stack: Vec::new(),
             project_dir: None,
             folder_picker: None,
+            show_parameters_debug: false,
             last_saved_snapshot: None,
             dirty: false,
             renaming_track: None,
@@ -2460,8 +2469,8 @@ impl SlimphonyApp {
                     id: c.id,
                     name: c.name.clone(),
                     input_volume: c.input_volume,
-                    output_volume: c.output_volume,
-                    pan: c.pan,
+                    output_volume: c.track.output_gain(),
+                    pan: c.track.pan(),
                     muted: c.muted,
                     solo: c.solo,
                     kind: c.kind,
@@ -2519,8 +2528,8 @@ impl SlimphonyApp {
             };
             let mut track = Track::new(&cs.name, track, cs.id);
             track.input_volume = cs.input_volume;
-            track.output_volume = cs.output_volume;
-            track.pan = cs.pan;
+            track.track.set_output_gain(cs.output_volume);
+            track.track.set_pan(cs.pan);
             track.muted = cs.muted;
             track.solo = cs.solo;
             track.kind = cs.kind;
@@ -2857,8 +2866,8 @@ impl SlimphonyApp {
                 .map(|c| TrackSnapshot {
                     name: c.name.clone(),
                     input_volume: c.input_volume,
-                    output_volume: c.output_volume,
-                    pan: c.pan,
+                    output_volume: c.track.output_gain(),
+                    pan: c.track.pan(),
                     muted: c.muted,
                     solo: c.solo,
                     midi_instances: c.midi_instances.iter().map(|inst| (inst.midi_id, inst.start_beat, inst.trim_start, inst.length)).collect(),
@@ -2982,8 +2991,8 @@ impl SlimphonyApp {
             }
             let Some(track) = self.tracks.get_mut(idx) else { continue };
             track.input_volume = cd.input_volume;
-            track.output_volume = cd.output_volume;
-            track.pan = cd.pan;
+            track.track.set_output_gain(cd.output_volume);
+            track.track.set_pan(cd.pan);
             track.muted = cd.muted;
             track.solo = cd.solo;
             track.kind = TrackKind::from_project_str(&cd.kind);
@@ -3087,8 +3096,8 @@ impl SlimphonyApp {
             track_data.push(project::ChannelData {
                 name: track.name.clone(),
                 input_volume: track.input_volume,
-                output_volume: track.output_volume,
-                pan: track.pan,
+                output_volume: track.track.output_gain(),
+                pan: track.track.pan(),
                 muted: track.muted,
                 solo: track.solo,
                 kind: track.kind.as_project_str().to_string(),
@@ -3396,6 +3405,7 @@ impl eframe::App for SlimphonyApp {
         self.draw_piano_roll_windows(ctx);
 
         self.draw_folder_picker_window(ctx);
+        self.draw_parameters_debug_window(ctx);
         self.draw_effect_windows(ctx);
 
         // Push every knob's current value — and the piano roll's notes —
@@ -3424,8 +3434,11 @@ impl eframe::App for SlimphonyApp {
         let mut sample_reloads_needed: Vec<(usize, u64)> = Vec::new();
         for (track_idx, track) in self.tracks.iter_mut().enumerate() {
             track.track.set_input_gain(track.input_volume);
-            track.track.set_output_gain(track.output_volume);
-            track.track.set_pan(track.pan);
+            // Output gain and pan are no longer pushed here — the mixer's
+            // knobs (`ui/mixer.rs`) read/write `track.track`'s own
+            // `output_gain()`/`pan()` directly now (see `parameters::
+            // Parameter`'s own doc comment), so there's no separate GUI-
+            // side copy left to push into it every frame.
             track.track.set_muted(track.effective_muted());
             let master_edge = track.route_targets.iter().find(|e| e.target == RouteTarget::Master);
             let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = track

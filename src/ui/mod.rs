@@ -22,7 +22,8 @@ pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizont
 pub(crate) use file_browser::{FileBrowser, LeftTab};
 pub(crate) use top_bar::FolderPicker;
 // Most `widgets` items are reached by sibling `ui` submodules directly
-// (`super::widgets::{...}`) rather than through this re-export — `KnobSize`
-// and `HOST_PERCENT_FORMAT` are the two actually referenced via
-// `crate::ui::...`, alongside `LeftTab` above.
-pub(crate) use widgets::{KnobSize, HOST_PERCENT_FORMAT};
+// (`super::widgets::{...}`) rather than through this re-export —
+// `KnobSize`/`KnobFormat`/`HOST_PERCENT_FORMAT`/`percent_of_control` are
+// the ones also needed from outside `ui` (`parameters.rs`, alongside
+// `LeftTab` above), so those get re-exported too.
+pub(crate) use widgets::{percent_of_control, KnobFormat, KnobSize, HOST_PERCENT_FORMAT};

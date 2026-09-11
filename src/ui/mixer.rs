@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::{blend_color, metering, name_color, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT};
+use crate::{blend_color, metering, name_color, parameters, row_frame, theme, DragPayload, MasterChartMode, SlimphonyApp, RouteEdge, RouteTarget, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT};
 
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
@@ -440,19 +440,42 @@ impl SlimphonyApp {
                             }
 
                             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                                knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut track.pan, 0.0, 100.0, KnobSize::L, crate::DEFAULT_PAN, crate::ui::HOST_PERCENT_FORMAT);
-                                vu_knob_ui(
+                                // Both knobs now read/write through
+                                // `parameters::Parameter` rather than a
+                                // separate `Track`-owned `f32` field — see
+                                // that module's own doc comment.
+                                // `knob_ui`/`vu_knob_ui` still need a
+                                // plain `&mut f32` lvalue to drag/scroll/
+                                // type into (egui's immediate-mode
+                                // widgets always do), so each one gets a
+                                // local copy of the `Parameter`'s current
+                                // value and writes it straight back
+                                // through the `Parameter` only if the
+                                // widget's own response says it actually
+                                // changed this frame.
+                                let pan_param = parameters::track_pan(track);
+                                let mut pan_value = pan_param.get();
+                                if knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut pan_value, pan_param.min, pan_param.max, KnobSize::L, pan_param.default, pan_param.format).changed() {
+                                    pan_param.set(pan_value);
+                                }
+                                let volume_param = parameters::track_volume(track);
+                                let mut volume_value = volume_param.get();
+                                if vu_knob_ui(
                                     ui,
                                     egui::Id::new(("mixer_vol", i)),
-                                    &mut track.output_volume,
-                                    0.0,
-                                    crate::VOLUME_MAX,
+                                    &mut volume_value,
+                                    volume_param.min,
+                                    volume_param.max,
                                     KnobSize::L,
-                                    crate::DEFAULT_VOLUME,
-                                    crate::ui::HOST_PERCENT_FORMAT,
+                                    volume_param.default,
+                                    volume_param.format,
                                     Some(vu_fill),
                                     vu_clipping,
-                                );
+                                )
+                                .changed()
+                                {
+                                    volume_param.set(volume_value);
+                                }
 
                                 let already_pulling = dragging_source_id == Some(track.id);
                                 let (endpoint_rect, pulling_cable) =

@@ -198,6 +198,18 @@ impl TrackHandle {
     pub fn set_pan(&self, v: f32) {
         store_f32(&self.pan_bits, v);
     }
+
+    /// This track's own output-gain (0..`crate::VOLUME_MAX`) and pan
+    /// (0..100, 50 = center) knobs' current live value — the single
+    /// source of truth `parameters::Parameter`'s `TrackVolume`/`TrackPan`
+    /// read and write directly (see that module's own doc comment), same
+    /// atomics the audio thread's own mix already reads every block.
+    pub fn output_gain(&self) -> f32 {
+        load_f32(&self.output_gain_bits)
+    }
+    pub fn pan(&self) -> f32 {
+        load_f32(&self.pan_bits)
+    }
     pub fn set_muted(&self, m: bool) {
         self.muted.store(m, Ordering::Relaxed);
     }
