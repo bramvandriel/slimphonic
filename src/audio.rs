@@ -470,7 +470,7 @@ pub struct AudioEngine {
     /// No automation-track UI exists yet (phase 4 of
     /// `plans/D.Automation.md`) — `set_automation_tracks` is the only way
     /// anything ends up in here today.
-    automation_tracks: Arc<Mutex<Vec<crate::automation::AutomationTrack>>>,
+    automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
 }
 
 impl AudioEngine {
@@ -498,7 +498,7 @@ impl AudioEngine {
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
-        let automation_tracks: Arc<Mutex<Vec<crate::automation::AutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
+        let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
 
         // 512 frames is the default request (rather than the device's own
         // "Default", which on some drivers can be surprisingly large) —
@@ -556,7 +556,7 @@ impl AudioEngine {
     /// way any exist right now, since there's no automation-track UI yet
     /// (`add`/`remove`-single-entry methods can come once phase 4 of
     /// `plans/D.Automation.md` actually needs them).
-    pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::AutomationTrack>) {
+    pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
         *self.automation_tracks.lock().unwrap() = tracks;
     }
 
@@ -874,7 +874,7 @@ fn build_stream(
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
-    automation_tracks: Arc<Mutex<Vec<crate::automation::AutomationTrack>>>,
+    automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -984,7 +984,7 @@ fn mix_callback(
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
     cpu_load_bits: &AtomicU32,
     last_base_sample: &mut Option<i64>,
-    automation_tracks: &Mutex<Vec<crate::automation::AutomationTrack>>,
+    automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
 ) {
     // How much of this block's own real-time budget (its wall-clock
     // duration at `sample_rate`) actually got used — the DAW-relevant
@@ -1040,7 +1040,7 @@ fn mix_callback(
     }
 
     if let Ok(tracks) = tracks.try_lock() {
-        // Track-bound automation (`automation::AutomationTrack`,
+        // Track-bound automation (`automation::PlacedAutomationTrack`,
         // `plans/D.Automation.md` section 2): evaluated fresh every
         // block, only while actually playing (a stopped transport isn't
         // "at" any particular position worth automating toward, and
@@ -1049,34 +1049,41 @@ fn mix_callback(
         // so the mix reflects whatever automation just wrote. Several
         // automation tracks can target the same parameter at once: per
         // section 2, that's `sum`, not last-write-wins, then hard-
-        // clamped into the target's own valid range — the same way an
-        // audio signal hard-clips past its headroom, not silently
-        // rescaled — evaluated in stable (track-list) order so the
-        // result is deterministic. `try_lock` (never blocks the audio
-        // thread) the same way every other cross-thread state here is
-        // read; a GUI-side edit to the automation list mid-block just
-        // waits for the next one.
+        // clamped into `0..100%` (an automation clip's own value is
+        // always a plain percentage — see `automation.rs`'s own doc
+        // comment on why it isn't stored in the target's native range)
+        // — the same way an audio signal hard-clips past its headroom,
+        // not silently rescaled — evaluated in stable (track-list)
+        // order so the result is deterministic, then scaled into
+        // whichever native range this specific target actually needs.
+        // `try_lock` (never blocks the audio thread) the same way every
+        // other cross-thread state here is read; a GUI-side edit to the
+        // automation list mid-block just waits for the next one.
         if let Ok(automation_tracks) = automation_tracks.try_lock() {
             if is_playing {
                 let mut writes: Vec<(crate::parameters::ParameterId, f32)> = Vec::new();
                 for auto_track in automation_tracks.iter() {
                     let Some(target) = auto_track.target else { continue };
-                    let Some(value) = crate::automation::evaluate_track(auto_track, song_pos_beats as f32) else { continue };
+                    let Some(value_percent) = crate::automation::evaluate_track(auto_track, song_pos_beats as f32) else { continue };
                     match writes.iter_mut().find(|(id, _)| *id == target) {
-                        Some((_, sum)) => *sum += value,
-                        None => writes.push((target, value)),
+                        Some((_, sum)) => *sum += value_percent,
+                        None => writes.push((target, value_percent)),
                     }
                 }
-                for (target, value) in writes {
+                for (target, value_percent) in writes {
+                    let value_percent = value_percent.clamp(0.0, 100.0);
                     match target {
                         crate::parameters::ParameterId::TrackVolume(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                handle.set_output_gain(value.clamp(0.0, crate::VOLUME_MAX));
+                                handle.set_output_gain(value_percent / 100.0 * crate::VOLUME_MAX);
                             }
                         }
                         crate::parameters::ParameterId::TrackPan(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                handle.set_pan(value.clamp(0.0, 100.0));
+                                // Pan's own native range is already
+                                // 0..100, so its "percent" already *is*
+                                // its native value — no rescale needed.
+                                handle.set_pan(value_percent);
                             }
                         }
                         // Plugin-parameter automation targets aren't
@@ -1676,7 +1683,7 @@ mod bus_routing_tests {
         master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
         last_base_sample: Mutex<Option<i64>>,
-        automation_tracks: Mutex<Vec<crate::automation::AutomationTrack>>,
+        automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     }
 
     impl MixHarness {

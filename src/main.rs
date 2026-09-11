@@ -355,6 +355,47 @@ struct SampleClipInstance {
     length_beats: f32,
 }
 
+/// One placement of a library automation clip (`automation::
+/// AutomationLibraryClip`) on an `AutomationTrack`'s lane — mirrors
+/// `MidiClipInstance`'s own relationship to `piano_roll::MidiClip`,
+/// minus the loop-point/pinned-length resizing that one supports and
+/// this doesn't need yet (an instance's on-lane length always just
+/// matches its library clip's own `length_beats` — see
+/// `ui/automation_ui.rs`'s own doc comment on why dragging to resize
+/// isn't wired up in this first pass).
+struct AutomationClipInstance {
+    /// Stable identity for this placement, independent of the clip it
+    /// references (several instances, on the same track or different
+    /// ones, can share one `clip_id` — placing the same clip on a
+    /// different track changes what it automates, since the clip itself
+    /// carries no parameter reference at all). Not read anywhere yet —
+    /// nothing removes or drag-relocates a placed instance in this first
+    /// pass (see this struct's own doc comment) — but every other
+    /// placement type in this app (`MidiClipInstance`, `SampleClipInstance`)
+    /// has one, so this does too rather than needing one retrofitted once
+    /// that lands.
+    #[allow(dead_code)]
+    id: u64,
+    clip_id: u64,
+    /// Where this instance starts in the song's absolute beats.
+    start_beat: f32,
+}
+
+/// A track-bound automation lane (`plans/D.Automation.md` phase 4).
+/// Deliberately *not* a `Track`/`TrackKind` variant: unlike an
+/// Instrument/Sample/Bus track, this has no instrument, no input/output
+/// gain, no mute/solo, and no mixer strip at all — just a `target`
+/// parameter (`parameters::ParameterId`, picked via `ui/automation_ui.
+/// rs`'s own "connect" control) and a lane of placed automation-clip
+/// instances, the same relationship an Instrument track has to its own
+/// `midi_instances`.
+struct AutomationTrack {
+    id: u64,
+    name: String,
+    target: Option<parameters::ParameterId>,
+    clips: Vec<AutomationClipInstance>,
+}
+
 /// Which library a shift-click-rename on a placed clip instance targets —
 /// see `SlimphonyApp::renaming_clip`. Carries the *library* id
 /// (`midi_id`/`sample_id`), not the placed instance's own id, since
@@ -1005,6 +1046,17 @@ struct SlimphonyApp {
 
     tracks: Vec<Track>,
     next_track_id: u64,
+    /// Track-bound automation lanes (`plans/D.Automation.md` phase 4) —
+    /// shown as their own rows at the bottom of the Tracks pane
+    /// (`ui/automation_ui.rs`), below the "+ Add" track slot.
+    automation_tracks: Vec<AutomationTrack>,
+    next_automation_track_id: u64,
+    next_automation_instance_id: u64,
+    /// The project's shared automation-clip library — see `automation::
+    /// AutomationLibraryClip`'s own doc comment for why this exists
+    /// (mirrors `midi_library`'s own relationship to `MidiClipInstance`).
+    automation_library: Vec<automation::AutomationLibraryClip>,
+    next_automation_clip_id: u64,
     /// Set by `remove_track` when the track being removed still has
     /// its own instrument editor window open — holds that track's id
     /// until the *next* frame, when `update` actually finishes the
@@ -1122,12 +1174,6 @@ struct SlimphonyApp {
     /// nothing gets copied anywhere). Set by New/Open, used by Save.
     project_dir: Option<PathBuf>,
     folder_picker: Option<ui::FolderPicker>,
-    /// Whether the temporary "Parameters (debug)" window (`ui/top_bar.rs`)
-    /// is open — lists every `parameters::Parameter` currently in the
-    /// session, so the parameter abstraction (`plans/D.Automation.md`
-    /// phases 1-2) is visually verifiable before the real automation-
-    /// track UI exists. Remove this window once that UI lands.
-    show_parameters_debug: bool,
     /// JSON of the project state as of the last successful save/new/open —
     /// compared each frame against the current state to drive the
     /// unsaved-changes indicator (see `DirtySnapshot`).
@@ -1270,6 +1316,11 @@ impl SlimphonyApp {
             playhead_beats: 0.0,
             tracks: Vec::new(),
             next_track_id: 0,
+            automation_tracks: Vec::new(),
+            next_automation_track_id: 0,
+            next_automation_instance_id: 0,
+            automation_library: Vec::new(),
+            next_automation_clip_id: 0,
             pending_track_removal: None,
             ui_time: 0.0,
             clip_preview: None,
@@ -1298,7 +1349,6 @@ impl SlimphonyApp {
             app_redo_stack: Vec::new(),
             project_dir: None,
             folder_picker: None,
-            show_parameters_debug: false,
             last_saved_snapshot: None,
             dirty: false,
             renaming_track: None,
@@ -1458,6 +1508,81 @@ impl SlimphonyApp {
                 self.renaming_midi = None;
             }
         }
+    }
+
+    /// Creates a new library automation clip (two points at `(0, 0%)`
+    /// and `(length_beats, 0%)` — see `automation::AutomationLibraryClip
+    /// ::new`) and opens its editor immediately. The low-level piece
+    /// `add_automation_clip_at` (the "click empty lane space" flow) and
+    /// project-load both build on, mirroring `create_midi_clip`.
+    fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
+        let id = self.next_automation_clip_id;
+        self.next_automation_clip_id += 1;
+        let mut clip = automation::AutomationLibraryClip::new(id, format!("Automation {}", id + 1), length_beats);
+        clip.show_editor = true;
+        self.automation_library.push(clip);
+        id
+    }
+
+    /// Places `clip_id` on `track_idx`'s automation lane at `start_beat`
+    /// — mirrors `create_midi_instance`.
+    fn create_automation_instance(&mut self, track_idx: usize, clip_id: u64, start_beat: f32) {
+        let id = self.next_automation_instance_id;
+        self.next_automation_instance_id += 1;
+        if let Some(track) = self.automation_tracks.get_mut(track_idx) {
+            track.clips.push(AutomationClipInstance { id, clip_id, start_beat });
+        }
+    }
+
+    /// Clicking empty automation-lane space: creates a fresh library
+    /// clip one bar long (the user's own "end-of-bar" default), places
+    /// it right there, and opens its editor — the automation-track
+    /// equivalent of `place_new_midi_at` + `create_midi_clip` +
+    /// `create_midi_instance` combined into one gesture, since (unlike a
+    /// MIDI clip) an automation clip is never meaningfully "empty" to
+    /// begin with, so there's no separate "create blank, maybe discard
+    /// later" step worth keeping apart.
+    fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
+        let length_beats = self.time_sig_num.max(1) as f32;
+        let clip_id = self.create_automation_clip(length_beats);
+        self.create_automation_instance(track_idx, clip_id, start_beat);
+    }
+
+    /// Closes a library automation clip's editor window — unlike
+    /// `close_piano_roll`, never discards the clip: an automation clip
+    /// always has at least two points (its editor's own point-count
+    /// floor — see `ui/automation_ui.rs`), so it's never "empty" the way
+    /// a just-created, never-touched MIDI clip can be.
+    fn close_automation_editor(&mut self, clip_id: u64) {
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            clip.show_editor = false;
+        }
+    }
+
+    /// Flattens every automation track's own library-clip placements
+    /// into the audio-engine-facing resolved shape (`automation::
+    /// PlacedAutomationTrack`) — mirrors `instance_notes`'s own MIDI
+    /// flattening: absolute session-time position, no library/instance
+    /// indirection left for the audio thread to resolve itself. Called
+    /// fresh every frame (`update`'s own per-frame push), same "cheap
+    /// enough at hobby-project scale" reasoning as everything else
+    /// pushed that way.
+    fn resolve_automation_tracks(&self) -> Vec<automation::PlacedAutomationTrack> {
+        self.automation_tracks
+            .iter()
+            .map(|track| {
+                let clips = track
+                    .clips
+                    .iter()
+                    .filter_map(|inst| {
+                        let lib = self.automation_library.iter().find(|c| c.id == inst.clip_id)?;
+                        let points = lib.points.iter().map(|p| automation::AutomationPoint { id: p.id, time_beats: p.time_beats + inst.start_beat, value: p.value, tension: p.tension }).collect();
+                        Some(automation::PlacedAutomationClip { start_beats: inst.start_beat, length_beats: lib.length_beats, points })
+                    })
+                    .collect();
+                automation::PlacedAutomationTrack { target: track.target, clips }
+            })
+            .collect()
     }
 
     /// Which track's instrument a piano roll's Space/Ctrl+Space preview
@@ -2657,6 +2782,19 @@ impl SlimphonyApp {
                 other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
             }
         }
+        // Any automation track bound to this one's volume/pan/plugin
+        // params goes back to "unbound" rather than pointing at a track
+        // that no longer exists — per the plan's own explicit edge case
+        // ("Plugin swapped out on a track that has automation pointing
+        // at one of its parameters") — the clip placements themselves
+        // are left untouched so re-connecting later doesn't lose them.
+        for auto_track in &mut self.automation_tracks {
+            let bound_to_this_track =
+                matches!(auto_track.target, Some(parameters::ParameterId::TrackVolume(id) | parameters::ParameterId::TrackPan(id) | parameters::ParameterId::PluginParam(id, _)) if id == track.id);
+            if bound_to_this_track {
+                auto_track.target = None;
+            }
+        }
         match self.selected_track {
             Some(sel) if sel == idx => self.selected_track = None,
             Some(sel) if sel > idx => self.selected_track = Some(sel - 1),
@@ -3289,6 +3427,7 @@ impl eframe::App for SlimphonyApp {
             audio.set_time_sig_den(self.time_sig_den);
             audio.set_loop_length_beats(self.song_length_bars() * self.time_sig_num.max(1) as f32);
             audio.set_oversampling_factor(self.oversampling_factor);
+            audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
@@ -3404,9 +3543,9 @@ impl eframe::App for SlimphonyApp {
         // single request (what used to happen here) isn't reliable
         // enough on its own.
         self.draw_piano_roll_windows(ctx);
+        self.draw_automation_editor_windows(ctx);
 
         self.draw_folder_picker_window(ctx);
-        self.draw_parameters_debug_window(ctx);
         self.draw_effect_windows(ctx);
 
         // Push every knob's current value — and the piano roll's notes —
