@@ -1,15 +1,16 @@
-//! Automation data model + real-time evaluation — phase 3 of
+//! Automation data model + real-time evaluation — phases 3-4 of
 //! `plans/D.Automation.md`. `AutomationTrack`/`AutomationClip`/
 //! `AutomationPoint` are the track-bound automation model from that
 //! plan's section 3-4.1; `evaluate_track` is the pure function
 //! `mix_callback` (`audio.rs`) calls once per block, per automation
 //! track, to find out whether it has anything to say at the current
-//! playhead position.
+//! playhead position. The editing UI itself (target picker, line-graph
+//! lane, point editing) lives in `ui/automation_ui.rs`, not here — this
+//! module only owns the data and its real-time evaluation.
 //!
-//! No UI exists yet for any of this (that's phase 4) — for now an
-//! `AutomationTrack` can only be built and bound in code. Clip-bound
-//! automation (section 4.2 — mod wheel/CC lanes stored on a `MidiClip`)
-//! is a separate mechanism entirely and isn't part of this module.
+//! Clip-bound automation (section 4.2 — mod wheel/CC lanes stored on a
+//! `MidiClip`) is a separate mechanism entirely and isn't part of this
+//! module.
 //!
 //! Deliberate deviation from the plan's own pseudocode: `time`/`start`/
 //! `length` are plain `f32` beats, not a wrapped `Beats` type — this app
@@ -30,11 +31,9 @@ pub(crate) enum CurveKind {
     Linear,
     /// Step function: stays flat at this point's own value until the
     /// next point, then jumps.
-    #[allow(dead_code)]
     Hold,
     /// Cosine-eased curve — smooth acceleration/deceleration in and out
     /// of each point, rather than a constant-rate ramp.
-    #[allow(dead_code)]
     Smooth,
 }
 
@@ -51,10 +50,8 @@ pub(crate) struct AutomationPoint {
 /// One drawn automation curve, positioned in absolute session time
 /// (`start_beats`/`length_beats`, same coordinate space `points` live
 /// in — unlike clip-bound automation, which is clip-relative).
+#[derive(Clone)]
 pub(crate) struct AutomationClip {
-    /// Stable identity for editing (moving/deleting this specific clip)
-    /// once phase 4's clip editor exists — not read anywhere yet.
-    #[allow(dead_code)]
     pub id: u64,
     pub start_beats: f32,
     pub length_beats: f32,
@@ -108,17 +105,11 @@ fn interpolate(a: &AutomationPoint, b: &AutomationPoint, time_beats: f32) -> f32
 /// `ParameterId`'s own "not for now, but keep the door open" note about
 /// 1-to-N targets) and a non-overlapping sequence of `clips`, same as an
 /// audio/MIDI track's own lane.
+#[derive(Clone)]
 pub(crate) struct AutomationTrack {
-    /// Stable identity, matching every other track kind's own `id` —
-    /// not read anywhere yet (nothing lists automation tracks by id
-    /// until phase 4's UI exists), but every other track-like thing in
-    /// this app has one, so this does too rather than needing one
-    /// retrofitted later.
-    #[allow(dead_code)]
+    /// Stable identity, matching every other track kind's own `id`.
     pub id: u64,
-    /// Shown as this row's label once phase 4's automation-track rows
-    /// exist (`plans/D.Automation.md` section 5) — not read yet.
-    #[allow(dead_code)]
+    /// Shown as this row's label (`ui/automation_ui.rs`).
     pub name: String,
     pub target: Option<ParameterId>,
     pub clips: Vec<AutomationClip>,

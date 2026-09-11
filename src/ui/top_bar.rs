@@ -214,17 +214,6 @@ impl SlimphonyApp {
 
                 ui.separator();
 
-                // Temporary, dev-only: toggles the "Parameters (debug)"
-                // window (see `draw_parameters_debug_window`) — lists
-                // every `parameters::Parameter` currently in the session
-                // so the automation plan's phase 1/2 parameter
-                // abstraction is visually verifiable ahead of the real
-                // automation-track UI. Remove this button (and the
-                // window it opens) once that UI exists.
-                ui.toggle_value(&mut self.show_parameters_debug, "Params").on_hover_text("Debug: list every automatable Parameter (temporary, remove once real automation UI exists)");
-
-                ui.separator();
-
                 ui.label("MIDI In:");
                 self.midi.auto_connect();
                 let current = self.midi.connected_port_name().unwrap_or("— none —").to_string();
@@ -288,66 +277,6 @@ impl SlimphonyApp {
                         ui.weak(format!("Loaded: {name} — click a track to place another instance"));
                     }
                 }
-            });
-        });
-    }
-
-    /// Temporary, dev-only: lists every `parameters::Parameter` currently
-    /// in the session (each track's own volume/pan, plus its instrument's
-    /// CLAP params if it hosts one) with its live value — see
-    /// `show_parameters_debug`'s own doc comment. Remove this window once
-    /// the real automation-track target picker (`plans/D.Automation.md`
-    /// phase 4) exists; it exists purely to make phase 1/2's parameter
-    /// abstraction visually verifiable before then.
-    pub(crate) fn draw_parameters_debug_window(&mut self, ctx: &egui::Context) {
-        if !self.show_parameters_debug {
-            return;
-        }
-        let params = crate::parameters::list_parameters(&self.tracks);
-        egui::Window::new("Parameters (debug)").open(&mut self.show_parameters_debug).default_width(360.0).show(ctx, |ui| {
-            if params.is_empty() {
-                ui.weak("No tracks yet — add one to see its parameters here.");
-                return;
-            }
-            // Phase 3's own "hardcode a target/clip in code and confirm a
-            // knob visibly moves on its own during playback" verification
-            // step (`plans/D.Automation.md`) — no automation-track UI
-            // exists yet, so this button is the only way to get one into
-            // the audio engine at all. Remove alongside the rest of this
-            // window once the real target picker/clip editor exist.
-            if ui.button("Install demo automation on first track's Volume").on_hover_text("Ramps the first track's mixer Volume knob 20% -> 120% -> 20% over the first 8 beats of playback (repeats if the project loops within that span)").clicked() {
-                if let (Some(audio), Some(first_track)) = (&self.audio, self.tracks.first()) {
-                    use crate::automation::{AutomationClip, AutomationPoint, AutomationTrack, CurveKind};
-                    let mut demo = AutomationTrack::new(1, "Demo: Volume ramp");
-                    demo.target = Some(crate::parameters::ParameterId::TrackVolume(first_track.id));
-                    demo.clips.push(AutomationClip {
-                        id: 1,
-                        start_beats: 0.0,
-                        length_beats: 8.0,
-                        points: vec![
-                            AutomationPoint { time_beats: 0.0, value: 20.0, curve: CurveKind::Linear },
-                            AutomationPoint { time_beats: 4.0, value: crate::VOLUME_MAX, curve: CurveKind::Linear },
-                            AutomationPoint { time_beats: 8.0, value: 20.0, curve: CurveKind::Linear },
-                        ],
-                    });
-                    audio.set_automation_tracks(vec![demo]);
-                    self.status_message = Some(format!("Demo automation installed on \"{}\" — press Play to see its Volume knob move on its own.", first_track.name));
-                }
-            }
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-                egui::Grid::new("parameters_debug_grid").num_columns(3).striped(true).show(ui, |ui| {
-                    ui.strong("Parameter");
-                    ui.strong("Value");
-                    ui.strong("Id");
-                    ui.end_row();
-                    for param in &params {
-                        ui.label(&param.display_name);
-                        ui.label(param.format.display(param.get()));
-                        ui.weak(format!("{:?}", param.id));
-                        ui.end_row();
-                    }
-                });
             });
         });
     }

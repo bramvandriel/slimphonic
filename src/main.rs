@@ -1005,6 +1005,15 @@ struct SlimphonyApp {
 
     tracks: Vec<Track>,
     next_track_id: u64,
+    /// Track-bound automation lanes (`plans/D.Automation.md` phase 4) —
+    /// shown as their own rows at the bottom of the Tracks pane
+    /// (`ui/automation_ui.rs`), below the "+ Add" track slot. Pushed
+    /// into the audio engine's own copy every frame (`AudioEngine::
+    /// set_automation_tracks`), same "cheap enough at hobby-project
+    /// scale" whole-list replace `TrackHandle::set_midi_notes` already
+    /// uses for piano-roll notes.
+    automation_tracks: Vec<automation::AutomationTrack>,
+    next_automation_track_id: u64,
     /// Set by `remove_track` when the track being removed still has
     /// its own instrument editor window open — holds that track's id
     /// until the *next* frame, when `update` actually finishes the
@@ -1122,12 +1131,6 @@ struct SlimphonyApp {
     /// nothing gets copied anywhere). Set by New/Open, used by Save.
     project_dir: Option<PathBuf>,
     folder_picker: Option<ui::FolderPicker>,
-    /// Whether the temporary "Parameters (debug)" window (`ui/top_bar.rs`)
-    /// is open — lists every `parameters::Parameter` currently in the
-    /// session, so the parameter abstraction (`plans/D.Automation.md`
-    /// phases 1-2) is visually verifiable before the real automation-
-    /// track UI exists. Remove this window once that UI lands.
-    show_parameters_debug: bool,
     /// JSON of the project state as of the last successful save/new/open —
     /// compared each frame against the current state to drive the
     /// unsaved-changes indicator (see `DirtySnapshot`).
@@ -1270,6 +1273,8 @@ impl SlimphonyApp {
             playhead_beats: 0.0,
             tracks: Vec::new(),
             next_track_id: 0,
+            automation_tracks: Vec::new(),
+            next_automation_track_id: 0,
             pending_track_removal: None,
             ui_time: 0.0,
             clip_preview: None,
@@ -1298,7 +1303,6 @@ impl SlimphonyApp {
             app_redo_stack: Vec::new(),
             project_dir: None,
             folder_picker: None,
-            show_parameters_debug: false,
             last_saved_snapshot: None,
             dirty: false,
             renaming_track: None,
@@ -2657,6 +2661,19 @@ impl SlimphonyApp {
                 other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
             }
         }
+        // Any automation track bound to this one's volume/pan/plugin
+        // params goes back to "unbound" rather than pointing at a track
+        // that no longer exists — per the plan's own explicit edge case
+        // (`plans/D.Automation.md`, "Plugin swapped out on a track that
+        // has automation pointing at one of its parameters"), the clip
+        // data itself is left untouched so re-connecting it later
+        // doesn't lose anything.
+        for auto_track in &mut self.automation_tracks {
+            let bound_to_this_track = matches!(auto_track.target, Some(parameters::ParameterId::TrackVolume(id) | parameters::ParameterId::TrackPan(id) | parameters::ParameterId::PluginParam(id, _)) if id == track.id);
+            if bound_to_this_track {
+                auto_track.target = None;
+            }
+        }
         match self.selected_track {
             Some(sel) if sel == idx => self.selected_track = None,
             Some(sel) if sel > idx => self.selected_track = Some(sel - 1),
@@ -3289,6 +3306,11 @@ impl eframe::App for SlimphonyApp {
             audio.set_time_sig_den(self.time_sig_den);
             audio.set_loop_length_beats(self.song_length_bars() * self.time_sig_num.max(1) as f32);
             audio.set_oversampling_factor(self.oversampling_factor);
+            // Cheap enough at hobby-project scale (a handful of tracks,
+            // a handful of clips/points each) — same whole-list-replace
+            // pattern `TrackHandle::set_midi_notes` already uses for
+            // piano-roll notes, not a diff.
+            audio.set_automation_tracks(self.automation_tracks.clone());
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
@@ -3406,7 +3428,6 @@ impl eframe::App for SlimphonyApp {
         self.draw_piano_roll_windows(ctx);
 
         self.draw_folder_picker_window(ctx);
-        self.draw_parameters_debug_window(ctx);
         self.draw_effect_windows(ctx);
 
         // Push every knob's current value — and the piano roll's notes —
