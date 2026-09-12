@@ -1,5 +1,6 @@
 mod audio;
 mod automation;
+mod biquad;
 mod clap_host;
 mod effects;
 mod embedded_gui;
