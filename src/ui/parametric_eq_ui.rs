@@ -26,10 +26,12 @@
 //! agree on the wider CLAP ABI without sharing source. Never reorder
 //! `FILTER_KIND_ORDER` here without reordering it there too.
 
+use std::sync::Arc;
+
 use eframe::egui;
 
-use crate::effects::EffectControl;
-use crate::{name_color, theme};
+use crate::effects::{EffectControl, SpectrumRing, SpectrumTap};
+use crate::{fft, name_color, theme};
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
 use super::widgets::{labeled_knob_control, KnobFormat, KnobSize};
@@ -48,6 +50,27 @@ const GAIN_MIN_DB: f32 = -24.0;
 const GAIN_MAX_DB: f32 = 24.0;
 const Q_MIN: f32 = 0.1;
 const Q_MAX: f32 = 18.0;
+
+/// FFT size for the spectrum analyzer (`plans/F.ParametricEq.md` phase
+/// 4) — inside the plan's own 2048–4096 range; 2048 keeps the per-frame
+/// FFT cheap since this runs on the GUI thread once per redraw, not on
+/// a fixed STFT hop.
+const SPECTRUM_FFT_SIZE: usize = 2048;
+/// A fixed visual gain applied only to the spectrum analyzer's own
+/// display, never to the underlying audio: broadband program material
+/// spreads its total energy across hundreds of bins, so its per-bin
+/// level reads tens of dB quieter than a single full-scale sine's own
+/// bin — which is what 0dB means on this axis, per `fft::
+/// magnitude_spectrum_db`'s own normalization. This just re-centers
+/// typical material within the same ±24dB axis the EQ curve already
+/// uses, rather than giving the analyzer a second, differently-scaled
+/// axis of its own.
+const SPECTRUM_DISPLAY_GAIN_DB: f32 = 36.0;
+/// Bounded, asymmetric ballistics for the displayed spectrum — instant
+/// attack (a new peak shows immediately), timed release (this many dB
+/// per second) so the trace doesn't flicker frame to frame. Same order
+/// of magnitude as `metering::VU_DECAY_DB_PER_SECOND`.
+const SPECTRUM_DECAY_DB_PER_SECOND: f32 = 20.0;
 
 const BAND_ZONE_NAMES: [&str; BAND_COUNT] = ["Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air"];
 /// Must match `FILTER_KIND_ORDER` in `plugins/slimphony_parametric_eq/
@@ -189,7 +212,89 @@ fn selected_band_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_selected_band", slot_id))
 }
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectControl], sample_rate: u32) {
+/// The spectrum analyzer's I/O monitor selector (`plans/F.ParametricEq.md`
+/// phase 4) — matches Parametric EQ 2's own off/pre/post toggle.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum MonitorMode {
+    #[default]
+    Off,
+    Pre,
+    Post,
+}
+
+fn monitor_mode_id(slot_id: u64) -> egui::Id {
+    egui::Id::new(("parametric_eq_monitor_mode", slot_id))
+}
+fn smoothed_spectrum_id(slot_id: u64) -> egui::Id {
+    egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id))
+}
+
+/// The Hann window used for every STFT frame, computed once rather than
+/// every redraw — cheap either way at this size, but there's no reason
+/// to redo it.
+fn spectrum_window() -> &'static [f32] {
+    static WINDOW: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    WINDOW.get_or_init(|| fft::hann_window(SPECTRUM_FFT_SIZE)).as_slice()
+}
+
+/// Pulls the latest `SPECTRUM_FFT_SIZE` samples out of `ring`, runs the
+/// FFT, and folds the result into `smoothed` with instant-attack/timed-
+/// release ballistics (`SPECTRUM_DECAY_DB_PER_SECOND`). Leaves
+/// `smoothed` untouched if the ring hasn't filled that far yet — only
+/// possible in the first fraction of a second after the tap is created.
+fn update_smoothed_spectrum(ring: &std::sync::Mutex<SpectrumRing>, smoothed: &mut Vec<f32>, dt: f32) {
+    let mut samples = vec![0.0_f32; SPECTRUM_FFT_SIZE];
+    let n = ring.lock().map(|r| r.copy_latest(&mut samples)).unwrap_or(0);
+    if n < SPECTRUM_FFT_SIZE {
+        return;
+    }
+    let raw = fft::magnitude_spectrum_db(&samples, spectrum_window());
+    if smoothed.len() != raw.len() {
+        *smoothed = raw;
+        return;
+    }
+    let decay = (SPECTRUM_DECAY_DB_PER_SECOND * dt).max(0.0);
+    for (s, r) in smoothed.iter_mut().zip(raw.iter()) {
+        *s = if *r > *s { *r } else { (*s - decay).max(*r) };
+    }
+}
+
+/// The pre/post spectrum analyzer overlay: a translucent filled area
+/// chart (each bin's magnitude down to the graph floor, same "quad per
+/// segment" mesh technique as the mixer's own Master loudness chart)
+/// plus a thin outline on top, drawn under the EQ curve so the curve
+/// stays readable over it.
+fn draw_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32], sample_rate: f32) {
+    if spectrum_db.len() < 2 {
+        return;
+    }
+    let bin_hz = sample_rate / SPECTRUM_FFT_SIZE as f32;
+    let fill = theme::palette().waveform_selected.gamma_multiply(0.35);
+    let stroke_color = theme::palette().waveform_selected.gamma_multiply(0.8);
+
+    // Bin 0 (DC) is skipped — it has no meaningful frequency to plot on
+    // a log axis.
+    let points: Vec<egui::Pos2> = (1..spectrum_db.len())
+        .map(|bin| {
+            let freq = bin as f32 * bin_hz;
+            egui::pos2(freq_to_x(freq, rect), db_to_y(spectrum_db[bin] + SPECTRUM_DISPLAY_GAIN_DB, rect))
+        })
+        .collect();
+
+    let mut mesh = egui::epaint::Mesh::default();
+    for pair in points.windows(2) {
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pair[0], fill);
+        mesh.colored_vertex(pair[1], fill);
+        mesh.colored_vertex(egui::pos2(pair[1].x, rect.bottom()), fill);
+        mesh.colored_vertex(egui::pos2(pair[0].x, rect.bottom()), fill);
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.0_f32, stroke_color)));
+}
+
+pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectControl], sample_rate: u32, spectrum_tap: Option<&Arc<SpectrumTap>>) {
     if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 2 {
         // A generic slider window's own fallback would look
         // ungracefully empty here too — this only happens if the
@@ -204,9 +309,40 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
 
     let mut selected: usize = ui.memory(|m| m.data.get_temp(selected_band_id(slot_id))).unwrap_or(0);
 
+    // --- spectrum analyzer: I/O monitor selector + ballistics update ---
+    let mut spectrum_to_draw: Option<Vec<f32>> = None;
+    if let Some(tap) = spectrum_tap {
+        let mut monitor_mode: MonitorMode = ui.memory(|m| m.data.get_temp(monitor_mode_id(slot_id))).unwrap_or_default();
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label("Analyzer:");
+            for (mode, label) in [(MonitorMode::Off, "Off"), (MonitorMode::Pre, "Pre"), (MonitorMode::Post, "Post")] {
+                if ui.selectable_label(monitor_mode == mode, label).clicked() {
+                    monitor_mode = mode;
+                }
+            }
+        });
+        ui.memory_mut(|m| m.data.insert_temp(monitor_mode_id(slot_id), monitor_mode));
+
+        if monitor_mode != MonitorMode::Off {
+            let dt = ui.input(|i| i.stable_dt).min(0.05);
+            let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id))).unwrap_or_default();
+            let ring = if monitor_mode == MonitorMode::Pre { &tap.pre } else { &tap.post };
+            update_smoothed_spectrum(ring, &mut smoothed, dt);
+            ui.memory_mut(|m| m.data.insert_temp(smoothed_spectrum_id(slot_id), smoothed.clone()));
+            // Keep repainting continuously while the analyzer is on, so
+            // its ballistics animate even with no other input driving a
+            // redraw — same pattern as a hosted native GUI's own
+            // `clap.timer-support` heartbeat (`ui/effects_ui.rs`).
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            spectrum_to_draw = Some(smoothed);
+        }
+    }
+
     ui.add_space(4.0);
     let (graph_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 360.0), egui::Sense::hover());
-    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls);
+    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls, spectrum_to_draw.as_deref());
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
 
     ui.add_space(8.0);
@@ -223,7 +359,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
     ui.add_space(6.0);
 }
 
-fn draw_graph(ui: &mut egui::Ui, rect: egui::Rect, bands: &[BandValues; BAND_COUNT], sample_rate: f32, selected: &mut usize, controls: &[EffectControl]) {
+#[allow(clippy::too_many_arguments)]
+fn draw_graph(ui: &mut egui::Ui, rect: egui::Rect, bands: &[BandValues; BAND_COUNT], sample_rate: f32, selected: &mut usize, controls: &[EffectControl], spectrum_db: Option<&[f32]>) {
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
@@ -245,6 +382,10 @@ fn draw_graph(ui: &mut egui::Ui, rect: egui::Rect, bands: &[BandValues; BAND_COU
         let stroke = if db == 0.0 { egui::Stroke::new(1.2_f32, visuals.weak_text_color()) } else { egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)) };
         painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
         painter.text(egui::pos2(rect.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, format!("{db:+.0}"), egui::FontId::proportional(9.0), visuals.weak_text_color());
+    }
+
+    if let Some(spectrum_db) = spectrum_db {
+        draw_spectrum(&painter, rect, spectrum_db, sample_rate);
     }
 
     // The combined response curve, one polyline sampled evenly across

@@ -61,12 +61,16 @@ pub struct EffectSlot {
     pub show_editor: AtomicBool,
     pub controls: Vec<EffectControl>,
     pub processor: Mutex<Box<dyn Effect>>,
+    /// `Some` for a slot whose dedicated GUI panel wants a pre/post
+    /// spectrum analyzer (only the Parametric EQ, today) — see
+    /// `SpectrumTap`.
+    pub spectrum_tap: Option<Arc<SpectrumTap>>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl EffectSlot {
-    pub fn new(display_name: String, plugin_id: Option<String>, controls: Vec<EffectControl>, processor: Box<dyn Effect>) -> Arc<Self> {
+    pub fn new(display_name: String, plugin_id: Option<String>, controls: Vec<EffectControl>, processor: Box<dyn Effect>, spectrum_tap: Option<Arc<SpectrumTap>>) -> Arc<Self> {
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
@@ -75,7 +79,80 @@ impl EffectSlot {
             show_editor: AtomicBool::new(false),
             controls,
             processor: Mutex::new(processor),
+            spectrum_tap,
         })
+    }
+}
+
+/// How many mono samples of history `SpectrumRing` keeps — generous
+/// next to `ui::parametric_eq_ui`'s STFT window (2048–4096 samples per
+/// `plans/F.ParametricEq.md`), so the GUI thread always finds a full,
+/// fresh window available no matter how the audio backend's own block
+/// size happens to land.
+pub const SPECTRUM_RING_CAPACITY: usize = 1 << 15;
+
+/// A fixed-capacity ring buffer of mono audio samples. Written from the
+/// audio thread (`try_lock`, appending one audio-callback block's worth
+/// at a time) and read from the GUI thread (`lock`, once per redraw) —
+/// see `SpectrumTap`.
+pub struct SpectrumRing {
+    data: Vec<f32>,
+    write_pos: usize,
+    filled: usize,
+}
+
+impl SpectrumRing {
+    fn new() -> Self {
+        Self { data: vec![0.0; SPECTRUM_RING_CAPACITY], write_pos: 0, filled: 0 }
+    }
+
+    fn push(&mut self, sample: f32) {
+        self.data[self.write_pos] = sample;
+        self.write_pos = (self.write_pos + 1) % SPECTRUM_RING_CAPACITY;
+        self.filled = (self.filled + 1).min(SPECTRUM_RING_CAPACITY);
+    }
+
+    /// Copies the most recently pushed `out.len()` samples into `out`,
+    /// oldest first, returning how many were actually available (fewer
+    /// than `out.len()` only in the first fraction of a second after
+    /// the tap is created, before the ring has ever filled that far).
+    pub fn copy_latest(&self, out: &mut [f32]) -> usize {
+        let n = out.len().min(self.filled);
+        let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
+        for (i, out_i) in out.iter_mut().enumerate().take(n) {
+            *out_i = self.data[(start + i) % SPECTRUM_RING_CAPACITY];
+        }
+        n
+    }
+}
+
+/// Mono-downmixed pre- and post-processing audio history for one effect
+/// slot's spectrum analyzer (`plans/F.ParametricEq.md` phase 4) —
+/// captured by `EffectChain::process`, around whichever single slot
+/// opted in, and consumed by that slot's own dedicated GUI panel
+/// (`ui::parametric_eq_ui::draw_panel`). Optional per slot: only the
+/// bundled Parametric EQ enables one today (any future first-party
+/// plugin's own dedicated panel could reuse the same mechanism), so an
+/// ordinary LADSPA/CLAP slot with no dedicated GUI pays nothing for it.
+pub struct SpectrumTap {
+    pub pre: Mutex<SpectrumRing>,
+    pub post: Mutex<SpectrumRing>,
+}
+
+impl SpectrumTap {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { pre: Mutex::new(SpectrumRing::new()), post: Mutex::new(SpectrumRing::new()) })
+    }
+}
+
+fn push_mono_downmix(ring: &Mutex<SpectrumRing>, buffer: &[f32], channels: usize) {
+    if channels == 0 {
+        return;
+    }
+    if let Ok(mut ring) = ring.try_lock() {
+        for frame in buffer.chunks_exact(channels) {
+            ring.push(frame.iter().sum::<f32>() / channels as f32);
+        }
     }
 }
 
@@ -97,8 +174,14 @@ impl EffectChain {
                 if slot.bypassed.load(Ordering::Relaxed) {
                     continue;
                 }
+                if let Some(tap) = &slot.spectrum_tap {
+                    push_mono_downmix(&tap.pre, buffer, channels);
+                }
                 if let Ok(mut processor) = slot.processor.try_lock() {
                     processor.process(buffer, channels, sample_rate);
+                }
+                if let Some(tap) = &slot.spectrum_tap {
+                    push_mono_downmix(&tap.post, buffer, channels);
                 }
             }
         }

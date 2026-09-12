@@ -6,6 +6,7 @@ mod automation;
 mod clap_host;
 mod effects;
 mod embedded_gui;
+mod fft;
 mod instrument;
 mod ladspa;
 mod metering;
@@ -2645,7 +2646,14 @@ impl SlimphonyApp {
         };
         match result {
             Ok((processor, controls)) => {
-                slots.push(effects::EffectSlot::new(plugin.name().to_string(), plugin.plugin_id().map(str::to_string), controls, processor));
+                let plugin_id = plugin.plugin_id().map(str::to_string);
+                // The Parametric EQ's own dedicated panel overlays a
+                // spectrum analyzer on its response graph — every other
+                // slot (LADSPA, third-party CLAP, no dedicated panel)
+                // has nothing to draw one on, so skip the (cheap but
+                // non-zero) tap for those.
+                let spectrum_tap = if plugin_id.as_deref() == Some(BUNDLED_PARAMETRIC_EQ_ID) { Some(effects::SpectrumTap::new()) } else { None };
+                slots.push(effects::EffectSlot::new(plugin.name().to_string(), plugin_id, controls, processor, spectrum_tap));
             }
             Err(e) => {
                 drop(slots);

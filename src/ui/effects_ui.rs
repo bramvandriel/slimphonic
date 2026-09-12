@@ -257,7 +257,7 @@ fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         egui::CentralPanel::default().show(ctx, |ui| {
             if is_parametric_eq {
-                super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate);
+                super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate, slot.spectrum_tap.as_ref());
             } else if slot.controls.is_empty() {
                 ui.weak("No adjustable parameters.");
             } else {
