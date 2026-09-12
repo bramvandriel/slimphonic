@@ -7,16 +7,34 @@ use eframe::egui;
 
 use crate::{clap_host, ladspa, name_color, settings, truncate_label, AnyPluginInfo, DragPayload, SlimphonyApp, LONG_PRESS_SECONDS};
 
+/// A query only starts actually filtering once it's at least this many
+/// characters — a single keystroke's worth of query matches so broadly
+/// (especially once a match is checked against every file name in a
+/// whole sample library, not just one folder) that showing its
+/// "results" reads as noise, not narrowing, and made every panel's
+/// first keystroke feel laggy for a filter that was about to be
+/// replaced by the very next one anyway.
+const MIN_SEARCH_CHARS: usize = 2;
+
+/// Whether `query` is long enough to actually filter anything — see
+/// `MIN_SEARCH_CHARS`. Shared by `filter_and_rank` and by the Samples
+/// tab's own recursive-search mode (`draw_sample_browser_body`), so
+/// both agree on the exact same threshold.
+fn search_active(query: &str) -> bool {
+    query.chars().count() >= MIN_SEARCH_CHARS
+}
+
 /// Filters `items` down to those whose `name_of` contains `query`
 /// (case-insensitive), ranked prefix matches first: everything matching
 /// `query*` (alphabetically among themselves), then everything else
-/// matching `*query*` (also alphabetically). An empty `query` returns
-/// every item, in its original order. Shared by every list the
-/// Browser's search box filters — Samples, Insts/Effects "Discovered"
-/// and "Browse for more", the Midi library and its own "Browse for
-/// more" — so they all rank results identically.
+/// matching `*query*` (also alphabetically). A `query` shorter than
+/// `MIN_SEARCH_CHARS` returns every item, in its original order, same
+/// as an empty one. Shared by every list the Browser's search box
+/// filters — Samples, Insts/Effects "Discovered" and "Browse for more",
+/// the Midi library and its own "Browse for more" — so they all rank
+/// results identically.
 fn filter_and_rank<'a, T>(items: &'a [T], query: &str, name_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
-    if query.is_empty() {
+    if !search_active(query) {
         return items.iter().collect();
     }
     let q = query.to_lowercase();
@@ -69,11 +87,30 @@ mod filter_and_rank_tests {
         let items = ["Zebra", "Apple"];
         assert!(filter_and_rank(&items, "xyz", |s| s).is_empty());
     }
+
+    /// A single-character query is too broad to be useful (it can match
+    /// almost anything) and was making the very first keystroke of a
+    /// search feel laggy for a result about to be replaced by the next
+    /// keystroke anyway — see `MIN_SEARCH_CHARS`. One character should
+    /// behave like an empty query: everything, unranked, no filtering
+    /// yet; two should start filtering as usual.
+    #[test]
+    fn a_single_character_query_does_not_filter_yet() {
+        let items = ["Kick", "Snare", "Hat"];
+        let ranked: Vec<&str> = filter_and_rank(&items, "K", |s| s).into_iter().copied().collect();
+        assert_eq!(ranked, vec!["Kick", "Snare", "Hat"], "one character shouldn't filter or reorder anything yet");
+
+        let ranked: Vec<&str> = filter_and_rank(&items, "Ki", |s| s).into_iter().copied().collect();
+        assert_eq!(ranked, vec!["Kick"], "two characters should start filtering as usual");
+    }
 }
 
-/// Browses the real filesystem for audio samples to load (see
-/// `is_supported_audio_file` for which formats), rooted wherever the app
-/// was launched from.
+/// Browses the real filesystem anywhere on disk, rooted wherever the app
+/// was launched from — used for the Insts/Effects tabs' own "find a
+/// plugin anywhere on disk" section (`plugin_entries`) and the Clips
+/// tab's MIDI-file import browser (`midi_entries`). The Samples tab
+/// doesn't use this any more: it only ever browses configured `ui::
+/// SampleLibrary` roots (`main.rs`'s own `sample_libraries`).
 pub(crate) struct FileBrowser {
     current_dir: PathBuf,
 }
@@ -85,32 +122,9 @@ impl FileBrowser {
         }
     }
 
-    /// Returns (subdirectories, sample files) in the current directory,
-    /// sorted — the Samples tab only ever shows folders to navigate and
-    /// files `is_supported_audio_file` recognizes; plugins and anything
-    /// else live in the Insts/Effects tabs instead.
-    fn entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let mut dirs = Vec::new();
-        let mut wavs = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if is_supported_audio_file(&path) {
-                    wavs.push(path);
-                }
-            }
-        }
-        dirs.sort();
-        wavs.sort();
-        (dirs, wavs)
-    }
-
     /// Returns (subdirectories, plugin files) in the current directory,
-    /// sorted — for browsing to a plugin anywhere on disk, same navigation
-    /// as `entries()` but filtered by `is_supported_plugin_file` instead
-    /// of `.wav`.
+    /// sorted — for browsing to a plugin anywhere on disk, filtered by
+    /// `is_supported_plugin_file`.
     fn plugin_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut plugins = Vec::new();
@@ -131,8 +145,7 @@ impl FileBrowser {
 
     /// Returns (subdirectories, MIDI files) in the current directory,
     /// sorted — for browsing to a `.mid`/`.midi` file anywhere on disk to
-    /// import into the library, same navigation as `entries()` but
-    /// filtered by `is_supported_midi_file`.
+    /// import into the library, filtered by `is_supported_midi_file`.
     fn midi_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut midis = Vec::new();
@@ -208,6 +221,42 @@ pub(crate) struct SampleLibraryManager {
 impl SampleLibraryManager {
     pub(crate) fn new() -> Self {
         Self { adding_from: None }
+    }
+
+    /// Opens straight into the "add a new library" sub-view, browsing
+    /// `start` — used by the Samples tab's own persistent "Add Sample
+    /// Libraries…" button, where the whole point of the click is to add
+    /// one, so there's no reason to make the user land on the plain
+    /// list first and click "+ Add Library…" a second time.
+    pub(crate) fn new_adding(start: PathBuf) -> Self {
+        Self { adding_from: Some(start) }
+    }
+}
+
+/// Every supported audio file anywhere under `root`, recursed through
+/// every subfolder — unlike `entries()`/`SampleLibrary::entries()` (one
+/// directory only, for plain up/down navigation), the Samples tab's
+/// search box needs to reach a file regardless of which subfolder the
+/// browser currently happens to be showing (see `draw_sample_browser_
+/// body`'s own search-mode branch, the only caller). Sorted; not
+/// cached, same as every other directory read in this module — the
+/// filesystem itself is the cache.
+fn all_audio_files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect_audio_files_under(root, &mut out);
+    out.sort();
+    out
+}
+
+fn collect_audio_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(read_dir) = std::fs::read_dir(dir) else { return };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_audio_files_under(&path, out);
+        } else if is_supported_audio_file(&path) {
+            out.push(path);
+        }
     }
 }
 
@@ -313,13 +362,23 @@ impl SlimphonyApp {
         // plugins live in the Insts/Effects tabs instead, and anything
         // else isn't shown here at all any more.
         let (dirs, wavs) = entries;
+        // A search searches every file anywhere in the library (or,
+        // with no configured library, anywhere under wherever the
+        // free-roaming browser is currently pointed), not just whatever
+        // one subfolder is currently open — folders themselves are
+        // never search results, only the files under them are.
+        let searching = search_active(&self.browser_filter);
+        let search_root: PathBuf = root_floor.map(Path::to_path_buf).unwrap_or_else(|| current_dir.clone());
+        let wavs: Vec<PathBuf> = if searching { all_audio_files_under(&search_root) } else { wavs };
         let wavs: Vec<PathBuf> = filter_and_rank(&wavs, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
         egui::ScrollArea::vertical().id_salt(("sample_browser_body", current_dir.as_os_str().to_owned())).show(ui, |ui| {
-            for dir in &dirs {
-                let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let label = format!("📁 {}", truncate_label(&name, 22));
-                if ui.selectable_label(false, label).on_hover_text(name).clicked() {
-                    *current_dir = dir.clone();
+            if !searching {
+                for dir in &dirs {
+                    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let label = format!("📁 {}", truncate_label(&name, 22));
+                    if ui.selectable_label(false, label).on_hover_text(name).clicked() {
+                        *current_dir = dir.clone();
+                    }
                 }
             }
             for wav in &wavs {
@@ -344,10 +403,15 @@ impl SlimphonyApp {
                 }
 
                 let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let label = format!("🎵 {}", truncate_label(&name, 22));
+                // While searching, results can come from anywhere under
+                // the library root, so show each one's own subfolder
+                // path (not just the bare filename) to tell apart
+                // same-named files living in different folders.
+                let display = if searching { wav.strip_prefix(&search_root).unwrap_or(wav).display().to_string() } else { name.clone() };
+                let label = format!("🎵 {}", truncate_label(&display, 28));
                 let response = ui
                     .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
-                    .on_hover_text("Click or drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.");
+                    .on_hover_text(if searching { display.clone() } else { "Click or drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.".to_string() });
                 if response.drag_started() {
                     self.dragging = Some(DragPayload::Wav(wav.clone()));
                 }
@@ -548,24 +612,47 @@ impl SlimphonyApp {
 
                 match self.left_tab {
                     LeftTab::Samples => {
-                        if let Some(dir) = self.project_dir.clone() {
-                            ui.add(egui::Label::new(dir.display().to_string()).truncate()).on_hover_text(dir.display().to_string());
-                            if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no track references anymore").clicked() {
-                                let removed = self.cleanup_unused_samples();
-                                self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
-                            }
-                            ui.separator();
-                        }
+                        // Always visible at the bottom of the tab,
+                        // whether or not any libraries are configured
+                        // yet — the one way (besides the "Samples" tab's
+                        // own right-click menu) to open the add flow.
+                        egui::TopBottomPanel::bottom("sample_libraries_add_button")
+                            .frame(egui::Frame::none())
+                            .show_separator_line(false)
+                            .show_inside(ui, |ui| {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    // 1px nudge so the hover/focus outline
+                                    // doesn't get clipped against the
+                                    // pane's own left edge.
+                                    ui.add_space(1.0);
+                                    if ui.button("Add sample libraries").clicked() {
+                                        let start = self.project_dir.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
+                                        self.sample_library_manager = Some(SampleLibraryManager::new_adding(start));
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            });
 
-                        if self.sample_libraries.is_empty() {
-                            ui.weak("No sample libraries configured.");
-                            ui.weak("Right-click \"Samples\" above to add one.");
-                            ui.separator();
-                            let (dirs, wavs) = self.file_browser.entries();
-                            let mut current_dir = self.file_browser.current_dir.clone();
-                            self.draw_sample_browser_body(ui, &mut current_dir, None, (dirs, wavs));
-                            self.file_browser.current_dir = current_dir;
-                        } else {
+                        egui::CentralPanel::default().frame(egui::Frame::none()).show_inside(ui, |ui| {
+                            if self.sample_libraries.is_empty() {
+                                // Nothing else — an empty Samples tab
+                                // shows only the persistent "Add Sample
+                                // Libraries…" button above, not a
+                                // placeholder message or the old free-
+                                // roaming fallback browser.
+                                return;
+                            }
+
+                            if let Some(dir) = self.project_dir.clone() {
+                                ui.add(egui::Label::new(dir.display().to_string()).truncate()).on_hover_text(dir.display().to_string());
+                                if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no track references anymore").clicked() {
+                                    let removed = self.cleanup_unused_samples();
+                                    self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
+                                }
+                                ui.separator();
+                            }
+
                             egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").show(ui, |ui| {
                                 for i in 0..self.sample_libraries.len() {
                                     let (dirs, wavs) = self.sample_libraries[i].entries();
@@ -578,7 +665,7 @@ impl SlimphonyApp {
                                     self.sample_libraries[i].current_dir = current_dir;
                                 }
                             });
-                        }
+                        });
                     }
 
                     LeftTab::Instruments => {
@@ -842,10 +929,16 @@ impl SlimphonyApp {
                                     if ui.add(egui::TextEdit::singleline(&mut lib.name).desired_width(140.0)).changed() {
                                         renamed = true;
                                     }
-                                    ui.add(egui::Label::new(lib.root.display().to_string()).truncate()).on_hover_text(lib.root.display().to_string());
+                                    // Before the path (not after) so it
+                                    // stays visible regardless of how
+                                    // long the path itself is — it used
+                                    // to sit at the end of the row,
+                                    // which could push it out of view
+                                    // for a deeply nested folder.
                                     if ui.button("Remove").clicked() {
                                         removed_idx = Some(i);
                                     }
+                                    ui.add(egui::Label::new(lib.root.display().to_string()).truncate()).on_hover_text(lib.root.display().to_string());
                                 });
                             }
                         });

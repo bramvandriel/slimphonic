@@ -71,13 +71,26 @@ impl SlimphonyApp {
                 // structural actions — see `AppSnapshot`). Ctrl+Z / Ctrl+Y
                 // do the same thing; each open piano roll has its own,
                 // separate undo history for note edits.
+                //
+                // Plain text labels, not the "↶"/"↷" glyphs this used to
+                // reach for — those aren't in egui's bundled font and
+                // rendered as blank tofu boxes no matter how the button
+                // around them was sized, which was the actual, repeated
+                // complaint (not the button's size/style). Text is
+                // guaranteed to render in any font, so it's the real fix.
+                // Same fixed-size-button trick `play_button_size` below
+                // uses (so a glyph swap can't resize the button out from
+                // under its neighbors) — here just to make the two read
+                // as a matched pair rather than each auto-sizing to its
+                // own label width.
+                let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
                 ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
-                    if ui.button("↶").on_hover_text("Undo (Ctrl+Z)").clicked() {
+                    if ui.add_sized(undo_redo_button_size, egui::Button::new("Undo")).on_hover_text("Undo (Ctrl+Z)").clicked() {
                         self.undo();
                     }
                 });
                 ui.add_enabled_ui(!self.app_redo_stack.is_empty(), |ui| {
-                    if ui.button("↷").on_hover_text("Redo (Ctrl+Y)").clicked() {
+                    if ui.add_sized(undo_redo_button_size, egui::Button::new("Redo")).on_hover_text("Redo (Ctrl+Y)").clicked() {
                         self.redo();
                     }
                 });
@@ -165,7 +178,7 @@ impl SlimphonyApp {
                 ui.separator();
 
                 ui.label("MIDI In:");
-                self.midi.auto_connect();
+                self.midi.auto_connect(self.preferred_midi_port.as_deref());
                 let current = self.midi.connected_port_name().unwrap_or("— none —").to_string();
                 egui::ComboBox::from_id_salt("midi_port_combo").selected_text(current).show_ui(ui, |ui| {
                     let ports = self.midi.available_ports();

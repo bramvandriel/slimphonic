@@ -5,7 +5,7 @@
 
 use eframe::egui;
 
-use crate::ui::{LeftTab, KnobSize};
+use crate::ui::KnobSize;
 use crate::{
     automation, blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
     theme, truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE,
@@ -640,6 +640,7 @@ impl SlimphonyApp {
         let mut place_new_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget, f32)> = Vec::new();
         let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
         let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
+        let mut ensure_default_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget)> = Vec::new();
         // Every clip whose piano roll (re)opened recently enough to still
         // be in its focus-retry window — sent *after* the loop below, so
         // each one's own `show_viewport_immediate` call has already run
@@ -741,6 +742,9 @@ impl SlimphonyApp {
                     if let Some(id) = panel_result.remove_automation_instance {
                         remove_midi_automation_instance.push((midi_id, id));
                     }
+                    if let Some(target) = panel_result.newly_selected_automation_target {
+                        ensure_default_midi_clip_automation.push((midi_id, target));
+                    }
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
@@ -779,7 +783,10 @@ impl SlimphonyApp {
             self.live_rename_midi_clip(id, &name);
         }
         for (midi_id, target, beat) in place_new_midi_clip_automation {
-            self.add_midi_clip_automation_at(midi_id, target, beat);
+            self.add_midi_clip_automation_at(midi_id, target, beat, self.time_sig_num.max(1) as f32);
+        }
+        for (midi_id, target) in ensure_default_midi_clip_automation {
+            self.ensure_default_midi_clip_automation(midi_id, target);
         }
         for id in open_midi_automation_editor_for {
             if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
@@ -815,24 +822,6 @@ impl SlimphonyApp {
         let mut focus_viewport: Option<egui::ViewportId> = None;
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Background click-catcher for the whole Tracks box: placed
-            // before anything else is drawn so every more specific widget
-            // added afterward (the heading is a plain, non-interactive
-            // label, but every row's knobs/name/mute/lane are real
-            // widgets) naturally wins hit-testing at its own position,
-            // leaving this to catch only genuinely empty space — the
-            // heading, gaps between rows, any margin to the right of a
-            // short track list. Clicking there has no action of its own
-            // defined, so it just surfaces the MIDI library tab — unlike
-            // clicking empty lane space on a specific track (below),
-            // there's no track/instrument at hand here to actually
-            // place a new clip on, so it doesn't create one.
-            let mut switch_to_midi_tab = false;
-            let background_rect = ui.available_rect_before_wrap();
-            if ui.interact(background_rect, ui.id().with("tracks_background"), egui::Sense::click()).clicked() {
-                switch_to_midi_tab = true;
-            }
-
             ui.add_space(4.0);
             ui.strong("Tracks");
             ui.separator();
@@ -1671,13 +1660,11 @@ impl SlimphonyApp {
                                                 place_loaded_midi_at = Some((i, beat, midi_id));
                                             } else {
                                                 place_new_midi_at = Some((i, beat));
-                                                switch_to_midi_tab = true;
                                             }
                                             select_track_idx = Some(i);
                                         }
                                         None => {
                                             select_track_idx = Some(i);
-                                            switch_to_midi_tab = true;
                                         }
                                     }
                                 }
@@ -2366,9 +2353,6 @@ impl SlimphonyApp {
                     c.name_edit = c.name.clone();
                     c.focus_until = Some(self.ui_time + crate::PIANO_ROLL_FOCUS_RETRY_SECS);
                 }
-            }
-            if switch_to_midi_tab {
-                self.left_tab = LeftTab::Clips;
             }
             if let Some((track_idx, instance_id)) = remove_midi_instance {
                 self.remove_midi_instance(track_idx, instance_id);

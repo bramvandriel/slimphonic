@@ -59,20 +59,25 @@ impl MidiManager {
         self.connected_port_name.as_deref()
     }
 
-    /// Connects to the best-guess real keyboard if nothing's connected yet:
-    /// the first port whose name doesn't look like a virtual loopback
-    /// ("Midi Through" and friends), never that loopback itself. No-op if
-    /// already connected or nothing's available.
-    pub fn auto_connect(&mut self) {
+    /// Connects to a device if nothing's connected yet — preferring
+    /// `preferred` (the last device the user actually had selected, per
+    /// `settings::load_last_midi_port`, read once at startup) if it's
+    /// among the ports available right now, on the assumption that
+    /// whatever they were playing with last session is still what they
+    /// want; otherwise falls back to the first port whose name doesn't
+    /// look like a virtual loopback ("Midi Through" and friends), never
+    /// that loopback itself. No-op if already connected or nothing's
+    /// available.
+    pub fn auto_connect(&mut self, preferred: Option<&str>) {
         if self.connected_port_name.is_some() {
             return;
         }
         let ports = self.available_ports();
-        let best = ports
-            .iter()
-            .find(|p| !p.to_lowercase().contains("through"))
-            .or_else(|| ports.first())
-            .cloned();
+        let best = preferred
+            .filter(|p| ports.iter().any(|port| port == p))
+            .map(str::to_string)
+            .or_else(|| ports.iter().find(|p| !p.to_lowercase().contains("through")).cloned())
+            .or_else(|| ports.first().cloned());
         if let Some(name) = best {
             let _ = self.select_port(&name);
         }
@@ -87,11 +92,18 @@ impl MidiManager {
     /// to a *previous* selection after a disconnect deliberately calls
     /// the plain `connect` below instead — restoring history isn't the
     /// same event as creating new history.
+    ///
+    /// Also persists `port_name` as the last-selected device
+    /// (`settings::save_last_midi_port`) so it's preferred again by
+    /// `auto_connect` next launch, if it's still around by then. A save
+    /// failure isn't surfaced here — same reasoning as the sample-
+    /// library settings' own save path, no user work is at risk.
     pub fn select_port(&mut self, port_name: &str) -> Result<(), String> {
         self.connect(port_name)?;
         if self.connect_stack.last().map(String::as_str) != Some(port_name) {
             self.connect_stack.push(port_name.to_string());
         }
+        let _ = crate::settings::save_last_midi_port(port_name);
         Ok(())
     }
 

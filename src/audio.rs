@@ -560,6 +560,12 @@ pub struct AudioEngine {
     /// their own whether anything is still alive to act on them, so nothing
     /// upstream of this would otherwise ever notice a dead stream.
     heartbeat: Arc<AtomicU64>,
+    /// Set by `mix_callback` whenever the playhead wraps due to looped
+    /// playback — see that function's own doc comment at its write site
+    /// for why the actual hard-reset-every-instrument response has to
+    /// happen off the audio thread. Read (and cleared) via `take_loop_
+    /// wrapped`, polled once per frame in `SlimphonyApp::update`.
+    loop_wrapped: Arc<AtomicBool>,
 }
 
 impl AudioEngine {
@@ -602,6 +608,7 @@ impl AudioEngine {
         let midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>> = Arc::new(Mutex::new(Vec::new()));
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
+        let loop_wrapped = Arc::new(AtomicBool::new(false));
 
         // 512 frames is the default request (rather than the device's own
         // "Default", which on some drivers can be surprisingly large) —
@@ -632,6 +639,7 @@ impl AudioEngine {
             midi_automation.clone(),
             heartbeat.clone(),
             pending_seek.clone(),
+            loop_wrapped.clone(),
         )?;
 
         Ok(Self {
@@ -660,7 +668,19 @@ impl AudioEngine {
             midi_automation,
             pending_seek,
             heartbeat,
+            loop_wrapped,
         })
+    }
+
+    /// Whether the callback has wrapped the playhead due to looped
+    /// playback since this was last checked — cleared as a side effect
+    /// of reading it, so each real wrap is only ever reported once.
+    /// Polled once per frame by `SlimphonyApp::update` — a wrap calls
+    /// `reset_all_instruments()` so a loop point behaves like a quick
+    /// stop+restart (see `mix_callback`'s own `loop_wrapped` doc comment
+    /// for why that reset can't happen on the audio thread itself).
+    pub fn take_loop_wrapped(&self) -> bool {
+        self.loop_wrapped.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the callback is still actually running — a plain counter
@@ -759,6 +779,7 @@ impl AudioEngine {
             self.midi_automation.clone(),
             self.heartbeat.clone(),
             self.pending_seek.clone(),
+            self.loop_wrapped.clone(),
         )?;
 
         self._stream = stream;
@@ -804,10 +825,22 @@ impl AudioEngine {
         // own advance-and-store and could leave the playhead wherever
         // whichever write happened to land last.
         *self.pending_seek.lock().unwrap() = Some(0);
-        // Hard-silence every track's instrument — release tails included —
-        // rather than just halting the transport, so nothing keeps
-        // ringing after Stop. Each instrument is immediately ready for
-        // fresh input right after (a reset voice is just an idle one).
+        self.reset_all_instruments();
+    }
+
+    /// Hard-silences every track's instrument — release tails included —
+    /// rather than just halting whatever's ringing. Each instrument is
+    /// immediately ready for fresh input right after (a reset voice is
+    /// just an idle one). Must only ever be called from the GUI/main
+    /// thread — see `TrackHandle::reset_instrument`'s own doc comment
+    /// for why (a blocking lock plus CLAP `note_off`, which is
+    /// `[main-thread]`-only per the CLAP spec).
+    ///
+    /// Used by `stop()`, and by `SlimphonyApp`'s per-frame poll of
+    /// `take_loop_wrapped` to give a looped playback wrap the same
+    /// "everything stops cleanly" guarantee a manual Stop already has,
+    /// without actually halting the transport.
+    pub fn reset_all_instruments(&self) {
         if let Ok(tracks) = self.tracks.lock() {
             for track in tracks.iter() {
                 track.reset_instrument();
@@ -1044,6 +1077,7 @@ fn build_stream(
     midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
     heartbeat: Arc<AtomicU64>,
     pending_seek: Arc<Mutex<Option<u64>>>,
+    loop_wrapped: Arc<AtomicBool>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -1136,6 +1170,7 @@ fn build_stream(
                         &automation_tracks,
                         &midi_automation,
                         &pending_seek,
+                        &loop_wrapped,
                     );
                 }));
                 if mixed.is_err() {
@@ -1179,6 +1214,7 @@ fn mix_callback(
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
+    loop_wrapped: &AtomicBool,
 ) {
     // How much of this block's own real-time budget (its wall-clock
     // duration at `sample_rate`) actually got used — the DAW-relevant
@@ -1679,6 +1715,17 @@ fn mix_callback(
         } else {
             new_pos
         };
+        // A real wrap happened this block if the position rolled past
+        // the loop's end — flagged for the GUI thread to notice next
+        // frame and hard-silence every instrument
+        // (`AudioEngine::reset_all_instruments`, the same thing
+        // `stop()` already does). Can't do that instrument reset here
+        // directly: it locks a `Mutex` blockingly and calls CLAP
+        // `note_off`, which is main-thread-only — not something this
+        // real-time callback is allowed to do.
+        if total_samples > 0 && new_pos >= total_samples {
+            loop_wrapped.store(true, Ordering::Relaxed);
+        }
         playhead_samples.store(wrapped, Ordering::Relaxed);
     }
 
@@ -1946,6 +1993,7 @@ mod bus_routing_tests {
         automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
         midi_automation: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
         pending_seek: Mutex<Option<u64>>,
+        loop_wrapped: AtomicBool,
     }
 
     impl MixHarness {
@@ -1974,6 +2022,7 @@ mod bus_routing_tests {
                 automation_tracks: Mutex::new(Vec::new()),
                 midi_automation: Mutex::new(Vec::new()),
                 pending_seek: Mutex::new(None),
+                loop_wrapped: AtomicBool::new(false),
             }
         }
 
@@ -2011,6 +2060,7 @@ mod bus_routing_tests {
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
+                &self.loop_wrapped,
             );
             output
         }
@@ -2274,6 +2324,29 @@ mod bus_routing_tests {
         harness.render_block();
         let after = harness.playhead_samples.load(Ordering::Relaxed);
         assert_eq!(after, 256 - 200, "expected the playhead to wrap at the 2-beat custom loop point, not run past it");
+    }
+
+    /// `AudioEngine::loop_wrapped` (via `take_loop_wrapped`) is how the
+    /// GUI thread notices a loop point was crossed and hard-silences
+    /// every instrument — see that field's own doc comment for why the
+    /// audio thread can't do the reset itself. Must be set exactly on a
+    /// real wrap, not on ordinary forward advance.
+    #[test]
+    fn loop_wrapped_flag_is_set_only_when_a_wrap_actually_happens() {
+        let harness = MixHarness::new(vec![]);
+        harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
+        harness.loop_length_beats_bits.store(2.0f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+
+        // Nowhere near the loop point — no wrap this block.
+        harness.playhead_samples.store(1000, Ordering::Relaxed);
+        harness.render_block();
+        assert!(!harness.loop_wrapped.load(Ordering::Relaxed), "expected no wrap flagged when playback is nowhere near the loop point");
+
+        // 200 samples before the loop point, so this block crosses it.
+        harness.playhead_samples.store(48000 - 200, Ordering::Relaxed);
+        harness.render_block();
+        assert!(harness.loop_wrapped.load(Ordering::Relaxed), "expected the wrap to be flagged when the playhead actually crosses the loop point");
     }
 
     /// plans/D.Automation.md section 2: "while a parameter is under

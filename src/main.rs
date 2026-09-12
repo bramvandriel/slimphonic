@@ -1166,11 +1166,10 @@ struct SlimphonyApp {
     /// previous drag last left it.
     drag_cable_visual_pos: Option<egui::Pos2>,
     drag_cable_velocity: egui::Vec2,
-    file_browser: ui::FileBrowser,
     /// Configured sample-library roots (persisted via `settings.rs`) —
-    /// the Samples tab shows one collapsible section per entry instead
-    /// of `file_browser`'s single free-roaming browser once at least
-    /// one exists. See `ui::SampleLibrary`.
+    /// one collapsible section per entry on the Samples tab; the tab
+    /// shows nothing else (just the persistent "Add Sample Libraries…"
+    /// button) until at least one exists. See `ui::SampleLibrary`.
     sample_libraries: Vec<ui::SampleLibrary>,
     /// The "Manage sample libraries" dialog (right-click the Samples
     /// tab), if open.
@@ -1346,12 +1345,32 @@ struct SlimphonyApp {
     /// "browse for more" section — finding a `.mid`/`.midi` file anywhere
     /// on disk to import into the shared library.
     midi_browser: ui::FileBrowser,
+    /// The MIDI input port last selected, per `settings::load_last_midi_
+    /// port` — read once at startup and handed to every `auto_connect`
+    /// call since (the top bar's own per-frame retry included, for a
+    /// preferred device that shows up a little after launch), rather
+    /// than re-reading settings off disk every frame.
+    preferred_midi_port: Option<String>,
 }
 
 impl SlimphonyApp {
     fn new(ctx: egui::Context, audio: Option<audio::AudioEngine>, audio_error: Option<String>) -> Self {
+        let preferred_midi_port = settings::load_last_midi_port();
+        #[cfg_attr(test, allow(unused_mut))]
         let mut midi = midi::MidiManager::new(ctx);
-        midi.auto_connect();
+        // Skipped in tests: `SlimphonyApp::new` is the constructor
+        // dozens of unrelated unit tests use just to get an app
+        // instance to exercise their own logic on, and this environment
+        // (like many Linux boxes/CI containers) genuinely has real ALSA
+        // sequencer ports available — auto-connecting for real here
+        // opened an actual MIDI device, and then persisted it as the
+        // "last used" one (see `MidiManager::select_port`), as a side
+        // effect of tests that have nothing to do with MIDI at all.
+        // That raced with `settings::tests`' own sandboxed writes and
+        // could silently touch the real user's settings file outside
+        // that sandbox.
+        #[cfg(not(test))]
+        midi.auto_connect(preferred_midi_port.as_deref());
         Self {
             project_name: "Untitled Project".to_string(),
             tempo_bpm: 120.0,
@@ -1389,7 +1408,6 @@ impl SlimphonyApp {
             rope_pluck_velocity: 0.0,
             drag_cable_visual_pos: None,
             drag_cable_velocity: egui::Vec2::ZERO,
-            file_browser: ui::FileBrowser::new(),
             sample_libraries: settings::load_sample_libraries().into_iter().map(|e| ui::SampleLibrary::new(e.name, e.path)).collect(),
             sample_library_manager: None,
             status_message: None,
@@ -1439,6 +1457,7 @@ impl SlimphonyApp {
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
             midi_browser: ui::FileBrowser::new(),
+            preferred_midi_port,
         }
     }
 
@@ -1458,14 +1477,6 @@ impl SlimphonyApp {
     fn select_track(&mut self, idx: usize) {
         self.selected_track = Some(idx);
         self.master_selected = false;
-        // A Sample track only ever takes samples — jump the Browser to
-        // where those live the moment one's activated, the sample-track
-        // counterpart to how clicking an Instrument track's empty lane
-        // switches the Browser to Clips (`switch_to_midi_tab` in
-        // `ui/tracks.rs`).
-        if self.tracks.get(idx).is_some_and(|t| t.kind == TrackKind::Sample) {
-            self.left_tab = ui::LeftTab::Samples;
-        }
     }
 
     /// Picks a name unique among current tracks: the instrument's plain
@@ -1608,10 +1619,14 @@ impl SlimphonyApp {
     /// Automation track: clicking empty space in the piano roll's own
     /// mini-timeline (`piano_roll::draw_panel`'s automation mode)
     /// creates a fresh library clip, opens its editor (`create_automation
-    /// _clip` already does both), and places it — clip-relative — on
-    /// `midi_id`'s `target` lane, creating that lane on first use.
-    fn add_midi_clip_automation_at(&mut self, midi_id: u64, target: piano_roll::MidiAutomationTarget, start_beat: f32) {
-        let length_beats = self.time_sig_num.max(1) as f32;
+    /// _clip` already does both), and places it — clip-relative, `length_
+    /// beats` long — on `midi_id`'s `target` lane, creating that lane on
+    /// first use. Shared by two callers with different length defaults:
+    /// `place_new_midi_clip_automation` (a deliberate click, one bar —
+    /// matches `add_automation_clip_at`'s own default) and `ensure_
+    /// default_midi_clip_automation` (auto-created on first selecting a
+    /// target at all, spanning the whole clip).
+    fn add_midi_clip_automation_at(&mut self, midi_id: u64, target: piano_roll::MidiAutomationTarget, start_beat: f32, length_beats: f32) {
         let clip_id = self.create_automation_clip(length_beats);
         let instance_id = self.next_automation_instance_id;
         self.next_automation_instance_id += 1;
@@ -1625,6 +1640,27 @@ impl SlimphonyApp {
             };
             lane.instances.push(AutomationClipInstance { id: instance_id, clip_id, start_beat });
         }
+    }
+
+    /// Auto-defaults a clip-bound automation lane the first time its
+    /// target is ever selected (`PanelResult::newly_selected_automation_
+    /// target`) — per the user's own spec, a single instance starting at
+    /// clip-relative `0.0` and spanning the whole clip's own length
+    /// (rounded up to bars, `MidiClip::length_beats`), so switching the
+    /// Vel pane to e.g. "Mod Wheel" immediately has a full-width curve
+    /// ready to edit instead of an empty lane requiring a manual click
+    /// first (which still works for adding *additional*, shorter
+    /// regions afterward). A no-op if that target already has at least
+    /// one instance, so reselecting an already-automated target doesn't
+    /// stomp it.
+    fn ensure_default_midi_clip_automation(&mut self, midi_id: u64, target: piano_roll::MidiAutomationTarget) {
+        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else { return };
+        if clip.automation_lanes.iter().any(|l| l.target == target && !l.instances.is_empty()) {
+            return;
+        }
+        let length_beats = clip.length_beats(beats_per_bar);
+        self.add_midi_clip_automation_at(midi_id, target, 0.0, length_beats);
     }
 
     /// Removes one placed instance from `midi_id`'s clip-bound automation
@@ -3939,6 +3975,17 @@ impl eframe::App for SlimphonyApp {
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
+            // A loop wrap gets the same "everything stops cleanly"
+            // guarantee a manual Stop already has — hard-silence every
+            // track's instrument (release tails included) right as
+            // playback crosses back to the top, without actually
+            // touching the transport (the callback already handled the
+            // wrap/playhead reset itself; see `AudioEngine::stop`'s own
+            // `reset_all_instruments` call for the reference behavior
+            // this mirrors).
+            if audio.take_loop_wrapped() {
+                audio.reset_all_instruments();
+            }
         }
         self.check_audio_watchdog();
         if self.playing {
@@ -4615,7 +4662,12 @@ mod track_kind_tests {
     }
 
     #[test]
-    fn selecting_a_sample_track_switches_the_browser_to_the_samples_tab() {
+    fn selecting_any_track_never_changes_the_browser_tab() {
+        // Regression test for a removed behavior: track selection (of
+        // any kind) used to jump the Browser to a "relevant" tab (Sample
+        // -> Samples, an Instrument track's empty-lane click -> Clips).
+        // The user's own correction: nothing done in the Tracks pane
+        // should ever change which Browser tab is showing.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
@@ -4623,10 +4675,8 @@ mod track_kind_tests {
 
         app.left_tab = ui::LeftTab::Clips;
         app.select_track(sample_idx);
-        assert_eq!(app.left_tab, ui::LeftTab::Samples, "activating a Sample track must jump the Browser to Samples");
+        assert_eq!(app.left_tab, ui::LeftTab::Clips, "selecting a Sample track must not disturb an unrelated tab choice");
 
-        // An Instrument track's own selection must not force any tab —
-        // only a Sample track's does.
         app.left_tab = ui::LeftTab::Clips;
         app.select_track(instrument_idx);
         assert_eq!(app.left_tab, ui::LeftTab::Clips, "selecting an Instrument track must not disturb an unrelated tab choice");

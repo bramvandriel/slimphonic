@@ -650,6 +650,16 @@ pub struct PanelResult {
     /// A placed instance's own id — right-clicked, so it should be
     /// removed from whichever lane it's on.
     pub remove_automation_instance: Option<u64>,
+    /// The Vel pane's mode popup just switched to this target — if it
+    /// has no placed instances yet, the caller should default one in
+    /// automatically (start at clip-relative `0.0`, spanning the whole
+    /// clip's own length rounded up to bars), rather than leaving the
+    /// user to click empty lane space themselves for what's almost
+    /// always going to be their very first move anyway (per the user's
+    /// own spec: "the Automation Clip will default to start at t=0 on
+    /// creation, and having a length of the midi (rounded up in
+    /// bars)"). A no-op if that target already has one.
+    pub newly_selected_automation_target: Option<MidiAutomationTarget>,
 }
 
 /// Draws the piano roll: pitch on rows (one per MIDI note, high at top),
@@ -1502,13 +1512,22 @@ pub fn draw_panel(
             if let Some(Some(anchor)) = ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id)) {
                 if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
                     let box_rect = egui::Rect::from_two_pos(anchor, cur);
-                    // "Notes whose start falls in the selection box" —
-                    // tested at the note's own row-center, so a box that
-                    // merely grazes a row still catches notes starting in
-                    // it exactly the way it visually looks like it should.
+                    // Any overlap with the note's own drawn rect selects
+                    // it — a box that only catches a note's tail (or
+                    // just clips its edge) still selects it, the same
+                    // way it visually looks like it should. Not just
+                    // "does the box contain the note's start point",
+                    // which used to miss a note whose head sat outside
+                    // the box but whose body still crossed into it.
                     let hit_ids: Vec<u64> = notes
                         .iter()
-                        .filter(|n| box_rect.contains(egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note) + ROW_H / 2.0)))
+                        .filter(|n| {
+                            let note_rect = egui::Rect::from_two_pos(
+                                egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note)),
+                                egui::pos2(view.beat_to_x(grid_rect, n.start_beat + n.length_beats), note_to_y(n.note) + ROW_H),
+                            );
+                            box_rect.intersects(note_rect)
+                        })
                         .map(|n| n.id)
                         .collect();
                     if shift_held {
@@ -1625,9 +1644,11 @@ pub fn draw_panel(
         }
         if ui.selectable_label(*active_automation_target == Some(MidiAutomationTarget::PitchBend), "Pitch Bend").clicked() {
             *active_automation_target = Some(MidiAutomationTarget::PitchBend);
+            result.newly_selected_automation_target = Some(MidiAutomationTarget::PitchBend);
         }
         if ui.selectable_label(*active_automation_target == Some(MidiAutomationTarget::ModWheel), "Mod Wheel").clicked() {
             *active_automation_target = Some(MidiAutomationTarget::ModWheel);
+            result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
         }
         ui.separator();
         // Whatever CC number was last selected (or 11 — "Expression",
@@ -1641,9 +1662,11 @@ pub fn draw_panel(
             let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
             if ui.selectable_label(is_cc, "CC").clicked() {
                 *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
             }
             if ui.add(egui::DragValue::new(&mut cc_number).range(0..=127)).changed() {
                 *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
             }
         });
     });
@@ -1711,13 +1734,14 @@ pub fn draw_panel(
             // library clip (the *same* shared library a track-bound
             // Automation track places clips from — see
             // `MidiClip::automation_lanes`'s own doc comment) placed
-            // clip-relative on whichever lane `target` names, created
-            // on first use. Deliberately simpler than a track row's own
-            // lane for now — no drag-to-move/Ctrl-drag-duplicate, just
-            // add/open/remove, matching this section's own "add an
-            // automation Clip and edit it" spec; nothing stops it
-            // growing the richer interaction later, same widgets either
-            // way.
+            // clip-relative on whichever lane `target` names. Shares the
+            // Automation track lane's own drag-to-move (body drag,
+            // primary button) — everything else (add/open/remove) is
+            // the same click/double-click/right-click vocabulary a
+            // track row's own lane uses too, just without edge-resize
+            // or Ctrl-drag-duplicate yet, matching where that lane
+            // itself currently stands (`ui/tracks.rs`'s own
+            // `is_automation_track` branch).
             let lane = automation_lanes.iter().find(|l| l.target == *target);
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
@@ -1742,6 +1766,26 @@ pub fn draw_panel(
                 lane_painter.add(egui::Shape::line(preview_points, egui::Stroke::new(1.0_f32, egui::Color32::WHITE)));
             }
 
+            // Drag-to-move: press on an existing instance's body starts
+            // it, tracked in `ui.memory` as (instance id, grab offset in
+            // beats) the same "remember what the press first grabbed"
+            // shape the note grid's own move drag uses. The primary-
+            // button gate matches that same drag's own reasoning:
+            // `Sense::click_and_drag()` doesn't itself distinguish which
+            // button started the drag.
+            let automation_drag_id = ui.id().with("piano_roll_automation_drag_state");
+            let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+            if lane_response.drag_started() && primary_drag {
+                if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
+                    let press_beat = view.x_to_beat(lane_grid_rect, pos.x);
+                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(instances, press_beat, automation_library) {
+                        if let Some(inst) = instances.iter().find(|c| c.id == id) {
+                            ui.memory_mut(|m| m.data.insert_temp(automation_drag_id, (id, press_beat - inst.start_beat)));
+                        }
+                    }
+                }
+            }
+
             if lane_response.double_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
@@ -1764,6 +1808,30 @@ pub fn draw_panel(
                         result.remove_automation_instance = Some(id);
                     }
                 }
+            }
+
+            // Applies the in-progress drag (if any) directly to
+            // `automation_lanes` — deliberately below every read of
+            // `instances` above (itself borrowed from `automation_lanes`),
+            // so this mutable borrow doesn't conflict with those. Real-
+            // time, in-place, same as a dragged note: no need to round-
+            // trip through `PanelResult` and wait a frame the way
+            // creation does (which needs id counters this function has
+            // no access to) — moving an *existing* instance needs none.
+            if lane_response.dragged() {
+                if let Some((id, grab_offset_beats)) = ui.memory(|m| m.data.get_temp::<(u64, f32)>(automation_drag_id)) {
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                        let new_start = (view.x_to_beat(lane_grid_rect, pos.x) - grab_offset_beats).max(0.0);
+                        if let Some(l) = automation_lanes.iter_mut().find(|l| l.target == *target) {
+                            if let Some(inst) = l.instances.iter_mut().find(|c| c.id == id) {
+                                inst.start_beat = new_start;
+                            }
+                        }
+                    }
+                }
+            }
+            if lane_response.drag_stopped() {
+                ui.memory_mut(|m| m.data.remove::<(u64, f32)>(automation_drag_id));
             }
         }
     }
