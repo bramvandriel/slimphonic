@@ -497,6 +497,17 @@ impl AudioEngine {
 
         let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
         let target_rate = pick_target_sample_rate(min_rate, max_rate);
+        // The device's own advertised rate range, not just what got
+        // picked — on a PipeWire/PulseAudio system the "default" ALSA
+        // device typically reports a wide range regardless of what the
+        // shared graph actually runs at internally (commonly 48kHz),
+        // so seeing e.g. "192000Hz (range 1..192000)" here is the clue
+        // that the top of that range was taken at face value rather
+        // than reflecting a rate the graph runs natively.
+        eprintln!(
+            "Audio device: {} — picked {target_rate}Hz (range {min_rate}..{max_rate})",
+            device.name().unwrap_or_else(|_| "<unknown>".to_string())
+        );
 
         let playing = Arc::new(AtomicBool::new(false));
         let playhead_samples = Arc::new(AtomicU64::new(0));
