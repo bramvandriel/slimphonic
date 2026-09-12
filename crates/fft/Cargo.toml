@@ -1,0 +1,17 @@
+[package]
+name = "fft"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone workspace root, deliberately: this crate is referenced by
+# path from two otherwise-unrelated Cargo projects (the main `slimphony`
+# binary, and `plugins/slimphony_parametric_eq`'s own independent
+# project, which needs the exact same FFT for its Linear Phase mode's
+# block-convolution engine — see that crate's own Cargo.toml comment
+# for why it isn't a member of the main workspace at all). Without an
+# explicit `[workspace]` here, Cargo would try to fold this crate into
+# whichever of those two projects happens to reference it first, which
+# breaks the moment the *other* one also does. Same reasoning as
+# `crates/biquad`'s own `[workspace]`.
+[workspace]

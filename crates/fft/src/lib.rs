@@ -1,12 +1,17 @@
-//! A minimal iterative radix-2 Cooley-Tukey FFT, used only by
-//! `ui::parametric_eq_ui`'s spectrum analyzer (`plans/F.ParametricEq.md`
-//! phase 4). Hand-rolled rather than pulling in a dependency (e.g.
-//! `rustfft`) for the same "minimal dependency" reason the CLAP/LADSPA
-//! hosts and the `biquad` DSP core are hand-rolled — a power-of-two,
-//! bounded-size (2048–4096 samples per the plan) real-signal FFT is a
+//! A minimal iterative radix-2 Cooley-Tukey FFT. Hand-rolled rather than
+//! pulling in a dependency (e.g. `rustfft`) for the same "minimal
+//! dependency" reason the CLAP/LADSPA hosts and the `biquad` DSP core
+//! are hand-rolled — a power-of-two, bounded-size real-signal FFT is a
 //! small, well-understood, self-contained piece of math, not something
-//! worth a new dependency for. Runs on the GUI thread only (once per
-//! redraw), never the audio thread, so its allocations are fine.
+//! worth a new dependency for.
+//!
+//! A standalone crate (not just a module), same reasoning as `biquad`'s
+//! own extraction: it's used both by `ui::parametric_eq_ui`'s spectrum
+//! analyzer (`plans/F.ParametricEq.md` phase 4, GUI thread only, once
+//! per redraw) and by `plugins/slimphony_parametric_eq`'s own Linear
+//! Phase mode (phase 6, its block-convolution engine — real-time audio
+//! thread, so callers there must pre-size every buffer and never call
+//! this from inside an allocation).
 
 /// In-place iterative radix-2 FFT (decimation in time), classic
 /// Cooley-Tukey with a bit-reversal permutation up front. `re`/`im` must
@@ -87,6 +92,40 @@ pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
             20.0 * magnitude.max(1e-9).log10()
         })
         .collect()
+}
+
+/// The real part of the inverse FFT of the complex spectrum `(re, im)`,
+/// written into `re` in place (`im` is left in an unspecified,
+/// meaningless state — only ever useful here for a spectrum that's
+/// known to represent a real time-domain signal, which is the only
+/// case any caller of this needs). Built on top of `fft_in_place`
+/// rather than a second, separate transform: for a real signal,
+/// `ifft(X)[n] = conj(DFT(conj(X))[n]) / N`, and since only the real
+/// part is ever wanted here, that's just "negate the imaginary part,
+/// run the ordinary forward FFT, divide the real part by N" — no
+/// separate inverse-transform implementation needed.
+pub fn ifft_real_in_place(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    assert_eq!(n, im.len(), "ifft_real_in_place: re/im length mismatch");
+    for x in im.iter_mut() {
+        *x = -*x;
+    }
+    fft_in_place(re, im);
+    let scale = 1.0 / n.max(1) as f32;
+    for x in re.iter_mut() {
+        *x *= scale;
+    }
+}
+
+/// The smallest power of two that is `>= n` (`n == 0` maps to `1`) —
+/// used to size an FFT buffer large enough for a given block-
+/// convolution's own combined length.
+pub fn next_pow2(n: usize) -> usize {
+    if n <= 1 {
+        1
+    } else {
+        1usize << (usize::BITS - (n - 1).leading_zeros())
+    }
 }
 
 #[cfg(test)]
@@ -185,5 +224,52 @@ mod tests {
         for &w in &window {
             assert!((0.0..=1.0).contains(&w));
         }
+    }
+
+    #[test]
+    fn ifft_of_fft_recovers_the_original_real_signal() {
+        let n = 64;
+        let original: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+        let mut re = original.clone();
+        let mut im = vec![0.0; n];
+        fft_in_place(&mut re, &mut im);
+        ifft_real_in_place(&mut re, &mut im);
+        for i in 0..n {
+            assert!((re[i] - original[i]).abs() < 1e-3, "sample {i}: got {}, expected {}", re[i], original[i]);
+        }
+    }
+
+    #[test]
+    fn ifft_of_a_real_even_symmetric_spectrum_is_real_and_even() {
+        // A magnitude-only (zero-phase) spectrum design — exactly the
+        // shape `plugins/slimphony_parametric_eq`'s own Linear Phase
+        // mode builds an impulse response from: real, and mirrored
+        // around the Nyquist bin.
+        let n = 16;
+        let mut re = vec![0.0_f32; n];
+        for k in 0..=n / 2 {
+            let mag = 1.0 + k as f32 * 0.1;
+            re[k] = mag;
+            if k > 0 && k < n / 2 {
+                re[n - k] = mag;
+            }
+        }
+        let mut im = vec![0.0; n];
+        ifft_real_in_place(&mut re, &mut im);
+        // Even-symmetric around 0 (equivalently, around n/2 after a
+        // circular shift): sample i and sample (n - i) must match.
+        for i in 1..n / 2 {
+            assert!((re[i] - re[n - i]).abs() < 1e-4, "expected an even-symmetric time-domain result at {i} vs {}", n - i);
+        }
+    }
+
+    #[test]
+    fn next_pow2_rounds_up_to_the_nearest_power_of_two() {
+        assert_eq!(next_pow2(0), 1);
+        assert_eq!(next_pow2(1), 1);
+        assert_eq!(next_pow2(2), 2);
+        assert_eq!(next_pow2(3), 4);
+        assert_eq!(next_pow2(1024), 1024);
+        assert_eq!(next_pow2(1025), 2048);
     }
 }

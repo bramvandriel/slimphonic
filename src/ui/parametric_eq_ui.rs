@@ -31,7 +31,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::effects::{EffectControl, SpectrumRing, SpectrumTap};
-use crate::{fft, name_color, theme};
+use crate::{name_color, theme};
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
 use super::widgets::{labeled_knob_control, KnobFormat, KnobSize};

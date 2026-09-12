@@ -6,7 +6,9 @@ mod automation;
 mod clap_host;
 mod effects;
 mod embedded_gui;
-mod fft;
+// `fft` is now a standalone crate (crates/fft), not a module here — see
+// its own doc comment for why (shared with the Parametric EQ plugin's
+// Linear Phase mode, same reasoning as `biquad`).
 mod instrument;
 mod ladspa;
 mod metering;
