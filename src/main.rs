@@ -1278,7 +1278,7 @@ struct SlimphonyApp {
     /// `oversampling`) — mirrors `audio.oversampling_factor()` the same
     /// way `buffer_size_frames` mirrors its own audio-engine
     /// counterpart, and pushed to it every frame the same way
-    /// `song_length_bars()` pushes the loop length.
+    /// `loop_length_bars()` pushes the loop length.
     oversampling_factor: u32,
     /// Ballistics for the top bar's CPU-load light (`vu_light_ui` in
     /// `ui/top_bar.rs`) — same `PeakHold` idea as `master_vu_peak_hold`,
@@ -3015,24 +3015,42 @@ impl SlimphonyApp {
             .flat_map(|track| {
                 let midi_ends = track.midi_instances.iter().map(|inst| inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar));
                 let sample_ends = track.sample_instances.iter().map(|inst| inst.start_beat + inst.length_beats);
-                midi_ends.chain(sample_ends)
+                let automation_ends = track
+                    .automation_instances
+                    .iter()
+                    .filter_map(|inst| self.automation_library.iter().find(|c| c.id == inst.clip_id).map(|c| inst.start_beat + c.length_beats));
+                midi_ends.chain(sample_ends).chain(automation_ends)
             })
             .fold(0.0_f32, f32::max)
     }
 
     /// `song_length_beats`, rounded up to the next full bar and floored
     /// at `audio::TIMELINE_BARS` — a bar count, not a raw beat count,
-    /// since both the playback loop and the ruler/grid always want to
-    /// end exactly on a bar line, never mid-bar. The audio engine's own
-    /// loop point uses this directly (see `update`'s per-frame sync);
-    /// the Tracks pane's scrollable range adds a few bars of overscroll
-    /// room on top of it (see `ui/tracks.rs`, `ui/timeline.rs`'s
-    /// `OVERSCROLL_BARS`) so there's still room to place something past
-    /// the song's current end.
+    /// since the ruler/grid always wants to end exactly on a bar line,
+    /// never mid-bar. Sizes the Tracks pane's scrollable range (which
+    /// adds a few bars of overscroll room on top — see `ui/tracks.rs`,
+    /// `ui/timeline.rs`'s `OVERSCROLL_BARS`), so there's still room to
+    /// place something past the song's current end even when it's short.
+    /// The playback loop point deliberately does *not* use this — see
+    /// `loop_length_bars` — a floor that makes sense for "how much empty
+    /// grid to show" would otherwise force even a 2-bar clip to sit
+    /// through several bars of silence before looping back.
     fn song_length_bars(&self) -> f32 {
         let beats_per_bar = self.time_sig_num.max(1) as f32;
         let bars = (self.song_length_beats() / beats_per_bar).ceil();
         bars.max(audio::TIMELINE_BARS as f32)
+    }
+
+    /// Where the transport actually loops back to `0` — the real content
+    /// length, rounded up to the end of the last bar anything is placed
+    /// in, floored only at one bar (not `song_length_bars`'s
+    /// `audio::TIMELINE_BARS`) so an entirely empty song still loops
+    /// something rather than the sub-beat sliver `set_loop_length_beats`
+    /// would otherwise clamp a literal `0.0` down to.
+    fn loop_length_bars(&self) -> f32 {
+        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let bars = (self.song_length_beats() / beats_per_bar).ceil();
+        bars.max(1.0)
     }
 
     /// Recomputes every track's `Track::daw_muted` from scratch off the
@@ -3515,11 +3533,31 @@ impl SlimphonyApp {
         if self.ui_time - self.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
             return;
         }
+        // Deliberately loud and impossible to miss — this is a recovery
+        // from a real failure the rest of the app can't otherwise show,
+        // not routine housekeeping. See this method's own doc comment:
+        // masking that failure entirely (a silent, "successful" auto-fix)
+        // is exactly what the user asked this *not* to do, since it
+        // would hide whatever actually stalled the callback instead of
+        // surfacing it.
+        let stalled_secs = self.ui_time - self.audio_last_heartbeat_seen_at;
         let frames = audio.buffer_size_frames;
-        eprintln!("audio watchdog: callback stalled for over {WATCHDOG_TIMEOUT_SECS}s, rebuilding stream");
+        let sample_rate = audio.sample_rate;
+        eprintln!(
+            "[{}] AUDIO WATCHDOG: callback stalled for {stalled_secs:.2}s (heartbeat stuck at {hb}) — rebuilding stream (buffer={frames:?} frames, {sample_rate}Hz, was_playing={}, playhead_beats={:.3})",
+            timestamp_str(),
+            self.playing,
+            self.playhead_beats,
+        );
         self.status_message = match audio.set_buffer_size(frames) {
-            Ok(()) => Some("Audio stream stalled — reconnected.".to_string()),
-            Err(e) => Some(format!("Audio stream stalled and could not reconnect: {e}")),
+            Ok(()) => {
+                eprintln!("[{}] AUDIO WATCHDOG: stream rebuilt successfully", timestamp_str());
+                Some("Audio stream stalled — reconnected (see terminal).".to_string())
+            }
+            Err(e) => {
+                eprintln!("[{}] AUDIO WATCHDOG: stream rebuild FAILED: {e}", timestamp_str());
+                Some(format!("Audio stream stalled and could not reconnect: {e}"))
+            }
         };
         // Fresh window regardless of outcome — a failed rebuild attempt
         // shouldn't retry every single frame; it'll try again after
@@ -3527,6 +3565,18 @@ impl SlimphonyApp {
         self.audio_last_heartbeat = audio.heartbeat();
         self.audio_last_heartbeat_seen_at = self.ui_time;
     }
+}
+
+/// A wall-clock timestamp for a log line meant to be found later in
+/// scrollback — `ui_time`/`Instant`-based timings elsewhere in this app
+/// are relative to process start, useless for lining a report up
+/// against "when did this happen" after the fact. No time-formatting
+/// crate is otherwise a dependency here, so this stays a plain
+/// `SECONDS.MILLIS` Unix timestamp rather than pulling one in just for
+/// a handful of watchdog log lines.
+fn timestamp_str() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("{}.{:03}", now.as_secs(), now.subsec_millis())
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -3603,7 +3653,7 @@ impl eframe::App for SlimphonyApp {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
-            audio.set_loop_length_beats(self.song_length_bars() * self.time_sig_num.max(1) as f32);
+            audio.set_loop_length_beats(self.loop_length_bars() * self.time_sig_num.max(1) as f32);
             audio.set_oversampling_factor(self.oversampling_factor);
             audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_master_volume(self.master_volume);
@@ -4729,6 +4779,33 @@ mod midi_instance_placement_tests {
         app.create_midi_instance(idx, midi_id, 0.0);
 
         assert!(app.song_length_bars() > audio::TIMELINE_BARS as f32, "expected the song's length to grow past the old fixed span to fit the placed note, got {} bars", app.song_length_bars());
+    }
+
+    /// `loop_length_bars` must track the actual last-placed content, not
+    /// `song_length_bars`'s `TIMELINE_BARS` floor — a short clip should
+    /// loop right back to `0` after its own last bar, not sit through
+    /// several bars of silence first (reported live: the transport
+    /// "rarely" looked like it looped at all on a short project, because
+    /// it was actually waiting out the rest of an 8-bar floor each time).
+    #[test]
+    fn loop_length_bars_tracks_real_content_not_the_timeline_bars_floor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        assert_eq!(app.loop_length_bars(), 1.0, "an empty song should still loop something, not a literal zero-length span");
+
+        let midi_id = app.create_midi_clip(Some(idx));
+        // A single one-beat note at the very start of bar 2 (4/4: beat
+        // 4.0) — its own bar ends at beat 8.0, well short of the 8-bar
+        // (32-beat) `TIMELINE_BARS` floor `song_length_bars` would
+        // otherwise impose.
+        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 4.0, length_beats: 1.0, velocity: 100 });
+        }
+        app.create_midi_instance(idx, midi_id, 0.0);
+
+        assert_eq!(app.loop_length_bars(), 2.0, "expected the loop point to end at the note's own bar, not wait out the TIMELINE_BARS floor");
+        assert_eq!(app.song_length_bars(), audio::TIMELINE_BARS as f32, "the Tracks pane's own displayed span should still keep its minimum floor");
     }
 }
 
