@@ -79,13 +79,25 @@ pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// `std::env::set_var` mutates process-wide state, but `cargo test`
+    /// runs every test in this binary in parallel by default — without
+    /// this, the three tests below race on the same `XDG_CONFIG_HOME`
+    /// var and intermittently see each other's temp dir (caught live:
+    /// flaky failures once other unrelated tests elsewhere in the
+    /// binary changed how these got scheduled). One process-wide lock,
+    /// held for the whole sandboxed section, serializes them.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Points `XDG_CONFIG_HOME` at a fresh temp dir for the duration of
     /// `f`, then restores whatever was there before — the settings
     /// module reads this env var fresh on every call, so tests can
     /// safely sandbox it without touching the real user config.
     fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("slimphony_settings_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
