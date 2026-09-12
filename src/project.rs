@@ -312,6 +312,31 @@ pub fn cleanup_unused_samples(project_dir: &Path, keep: &std::collections::HashS
     removed
 }
 
+/// Deletes every file in `<project_dir>/midi/` that isn't in `keep`
+/// (absolute, canonicalized paths) — same shape as `cleanup_unused_
+/// samples`, but run automatically at the end of every save rather than
+/// from a manual button: unlike a WAV, a `.mid` file is fully
+/// regenerated from a clip's own notes on every save (see
+/// `save_project`), so there's no irreplaceable content at risk in
+/// deleting one a rename or delete has just made stale. Returns how
+/// many files were removed.
+pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
+    let midi_dir = project_dir.join("midi");
+    let Ok(entries) = std::fs::read_dir(&midi_dir) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

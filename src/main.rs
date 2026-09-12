@@ -1,6 +1,8 @@
 mod audio;
 mod automation;
-mod biquad;
+// `biquad` is a real dependency (see Cargo.toml's own comment), not a
+// `mod` here — `crates/biquad`, shared with `plugins/slimphony_
+// parametric_eq`'s separate Cargo project.
 mod clap_host;
 mod effects;
 mod embedded_gui;
@@ -3510,12 +3512,24 @@ impl SlimphonyApp {
         std::fs::create_dir_all(&midi_dir).map_err(|e| e.to_string())?;
 
         let mut midi_library_data = Vec::with_capacity(self.midi_library.len());
+        // Every `.mid` filename this save actually (re)writes — swept
+        // against what's already on disk below, so a renamed or deleted
+        // clip's now-stale file doesn't linger forever (a `.mid` is
+        // fully regenerated from `clip.notes` every save, unlike a WAV,
+        // so there's nothing irreplaceable at risk in cleaning this up
+        // automatically rather than needing a manual button).
+        let mut kept_midi_paths = std::collections::HashSet::new();
         for clip in &self.midi_library {
             let file_name = format!("{}_{}.mid", sanitize_filename(&clip.name), clip.id);
             let path = midi_dir.join(&file_name);
             let smf_notes: Vec<midi_file::SmfNote> =
                 clip.notes.iter().map(|n| midi_file::SmfNote { note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity }).collect();
             midi_file::write_smf(&path, &smf_notes, self.tempo_bpm, self.time_sig_num).map_err(|e| e.to_string())?;
+            // Canonicalized *after* writing — the file must already
+            // exist on disk for this to succeed, which a brand-new or
+            // just-renamed clip's target filename isn't guaranteed to
+            // before `write_smf` runs.
+            kept_midi_paths.insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
             let automation_lanes = clip
                 .automation_lanes
                 .iter()
@@ -3530,6 +3544,9 @@ impl SlimphonyApp {
                 .collect();
             midi_library_data.push(project::MidiLibraryData { id: clip.id, name: clip.name.clone(), midi_file: project::relative_to(&dir, &path), automation_lanes });
         }
+        // Removes whatever a rename or `delete_midi_clip` left behind —
+        // see `kept_midi_paths`'s own doc comment above.
+        project::cleanup_unused_midi(&dir, &kept_midi_paths);
 
         let sample_library_data: Vec<project::SampleLibraryData> = self
             .sample_library
@@ -3632,7 +3649,8 @@ impl SlimphonyApp {
     }
 
     /// Deletes every file under `<project_dir>/samples/` that no current
-    /// track references. Returns how many were removed.
+    /// track *or sample-library clip* references. Returns how many were
+    /// removed.
     fn cleanup_unused_samples(&self) -> usize {
         let Some(dir) = &self.project_dir else { return 0 };
         let mut keep = std::collections::HashSet::new();
@@ -3645,16 +3663,27 @@ impl SlimphonyApp {
                 }
             }
         }
+        // `TrackKind::Sample` tracks never go through `InstrumentSlot::
+        // Clap` — their clips reference a `sample_library` entry
+        // directly (see `SampleClipInstance`/`create_sample_instance`),
+        // so those paths must be kept too, or this cleanup deletes WAVs
+        // that are still very much in use.
+        for clip in &self.sample_library {
+            if let Ok(c) = clip.path.canonicalize() {
+                keep.insert(c);
+            }
+        }
         project::cleanup_unused_samples(dir, &keep)
     }
 
     /// Renames a sample file on disk in place (`old_path`'s directory,
     /// new file name `desired` — extension included, same as any file
-    /// manager's rename). Updates any loaded track's `sample_path` that
-    /// currently points at `old_path` so an already-loaded sample doesn't
-    /// end up referencing a now-stale path. Leaves everything untouched
-    /// and returns `Err` if `desired` is empty, a file already exists
-    /// under that name, or the actual filesystem rename fails.
+    /// manager's rename). Updates any loaded track's `sample_path`, and
+    /// any `sample_library` clip's own `path`, that currently points at
+    /// `old_path` so neither ends up referencing a now-stale path.
+    /// Leaves everything untouched and returns `Err` if `desired` is
+    /// empty, a file already exists under that name, or the actual
+    /// filesystem rename fails.
     fn rename_sample_file(&mut self, old_path: &Path, desired: &str) -> Result<(), String> {
         let desired = desired.trim();
         if desired.is_empty() {
@@ -3677,6 +3706,11 @@ impl SlimphonyApp {
                 if sample_path.as_deref() == Some(old_path) {
                     *sample_path = Some(new_path.clone());
                 }
+            }
+        }
+        for clip in &mut self.sample_library {
+            if clip.path == old_path {
+                clip.path = new_path.clone();
             }
         }
         Ok(())
@@ -4854,6 +4888,75 @@ mod sample_clip_instance_tests {
 
         std::fs::remove_file(&path).ok();
     }
+
+    fn temp_project_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("slimphony_sample_library_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Regression test: `cleanup_unused_samples` used to build its
+    /// "still referenced" set only from `InstrumentSlot::Clap` handles,
+    /// never from `sample_library` — so a WAV placed only on a Sample
+    /// track (never loaded into any instrument's Sampler) looked
+    /// unreferenced and got deleted by the "Clean Up Unused WAVs"
+    /// button, even though a `SampleClipInstance` was still actively
+    /// using it.
+    #[test]
+    fn cleanup_unused_samples_keeps_a_wav_used_only_by_a_sample_track() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("cleanup_keeps_sample_track_wav", 44100, 4410);
+        app.create_sample_instance(idx, &path, 0.0);
+
+        let dir = temp_project_dir("cleanup");
+        app.project_dir = Some(dir.clone());
+        // Copies the dropped WAV into `<dir>/samples/` and repoints
+        // `sample_library[0].path` there — the same step a real save
+        // does, and the state `cleanup_unused_samples` actually runs
+        // against in practice.
+        app.save_project().expect("save should succeed");
+        let library_path = app.sample_library[0].path.clone();
+        assert!(library_path.exists(), "expected the sample to have been copied into the project's samples/ folder");
+
+        let removed = app.cleanup_unused_samples();
+
+        assert_eq!(removed, 0, "a WAV still referenced by a sample-track clip must not be deleted");
+        assert!(library_path.exists(), "the sample-library clip's own file must still be on disk after cleanup");
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Regression test: `rename_sample_file` used to patch only
+    /// `InstrumentSlot::Clap` handles' `sample_path`, leaving any
+    /// `sample_library` entry pointing at the same file with a now-
+    /// dangling path after the rename.
+    #[test]
+    fn renaming_a_sample_file_updates_the_sample_library_path_too() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("rename_updates_library", 44100, 4410);
+        app.create_sample_instance(idx, &path, 0.0);
+
+        let dir = temp_project_dir("rename");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("save should succeed");
+        let old_path = app.sample_library[0].path.clone();
+
+        app.rename_sample_file(&old_path, "renamed.wav").expect("rename should succeed");
+
+        let new_path = old_path.parent().unwrap().join("renamed.wav");
+        assert_eq!(app.sample_library[0].path, new_path, "the sample-library entry must follow the file to its new name");
+        assert!(new_path.exists());
+        assert!(!old_path.exists());
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
@@ -5298,6 +5401,75 @@ mod automation_persistence_tests {
         let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("reload should succeed");
         assert_eq!(reloaded.midi_library.len(), 1, "expected the created midi clip to survive save+reload, got {} clips", reloaded.midi_library.len());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod midi_orphan_cleanup_tests {
+    use super::*;
+
+    fn temp_project_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("slimphony_midi_orphan_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn midi_file_count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir.join("midi")).map(|entries| entries.flatten().filter(|e| e.path().is_file()).count()).unwrap_or(0)
+    }
+
+    /// Regression test for the "rename-orphan bug" named in
+    /// `plans/E.Collaboration.md`: `save_project` names each `.mid` file
+    /// after the clip's *current* name, so renaming a clip used to leave
+    /// its previous save's file behind forever. `save_project` now
+    /// sweeps `midi/` (via `project::cleanup_unused_midi`) against the
+    /// filenames it just wrote, so the stale one should be gone after
+    /// the very next save.
+    #[test]
+    fn renaming_a_midi_clip_removes_its_old_mid_file_on_next_save() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+
+        let dir = temp_project_dir("rename");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("first save should succeed");
+        assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
+
+        app.rename_midi_clip(midi_id, "Renamed Clip").expect("rename should succeed");
+        app.save_project().expect("second save should succeed");
+
+        assert_eq!(midi_file_count(&dir), 1, "renaming and re-saving must leave exactly one .mid file, not an old one plus a new one");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Companion regression: `delete_midi_clip` never touched the
+    /// filesystem at all, so a deleted clip's `.mid` file lingered
+    /// forever even though nothing in the project referenced it any
+    /// more — the same `cleanup_unused_midi` sweep in `save_project`
+    /// fixes this half of the bug too, since a deleted clip's filename
+    /// is simply never in the "just wrote this" keep set.
+    #[test]
+    fn deleting_a_midi_clip_removes_its_mid_file_on_next_save() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+
+        let dir = temp_project_dir("delete");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("first save should succeed");
+        assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
+
+        app.delete_midi_clip(midi_id);
+        app.save_project().expect("second save should succeed");
+
+        assert_eq!(midi_file_count(&dir), 0, "deleting the clip and re-saving must remove its now-orphaned .mid file");
 
         std::fs::remove_dir_all(&dir).ok();
     }

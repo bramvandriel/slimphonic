@@ -1,11 +1,3 @@
-// Phase 1 of plans/F.ParametricEq.md, deliberately standalone: nothing
-// outside this module's own tests calls into it yet (CLAP plugin
-// plumbing and hosting integration are phase 2). Silences the resulting
-// "never used" warnings across every public item here rather than one
-// at a time — same convention as `ui/widgets.rs`'s own
-// `pick_knob_size`, groundwork ahead of the call site that wires it up.
-#![allow(dead_code)]
-
 //! Biquad filter DSP core (RBJ Audio EQ Cookbook) — phase 1 of
 //! `plans/F.ParametricEq.md`: the pure DSP building block the
 //! parametric EQ's CLAP plugin (later phases) will host seven of, one
