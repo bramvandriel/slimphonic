@@ -142,6 +142,8 @@ impl SlimphonyApp {
 
                 self.draw_audio_settings_button(ui);
 
+                ui.separator();
+
                 // A round "light" reading how heavy the audio callback's
                 // own processing load is (`AudioEngine::cpu_load_percent`
                 // — the block's own wall-clock render time against its
@@ -157,6 +159,7 @@ impl SlimphonyApp {
                 let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
                 let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
                 let cpu_overloaded = held_cpu_load >= 100.0;
+                ui.label("CPU");
                 vu_light_ui(ui, egui::Id::new("cpu_load_light"), KnobSize::S, cpu_fill, cpu_overloaded).on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
 
                 ui.separator();
