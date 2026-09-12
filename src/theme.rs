@@ -18,7 +18,6 @@ struct RawPalette {
     clip_fill: String,
     clip_text: String,
     mute_active: String,
-    loudness_warning: String,
     record_active: String,
     status_error: String,
     drag_drop_highlight: String,
@@ -35,12 +34,6 @@ pub struct Palette {
     pub clip_fill: Color32,
     pub clip_text: Color32,
     pub mute_active: Color32,
-    /// The Master loudness chart's own mid-zone warning color
-    /// (`ui/mixer.rs`'s `loudness_gradient_color`) — split out from
-    /// `mute_active` (which it used to opportunistically reuse, back
-    /// when both happened to be the same orange) so retheming the mute
-    /// button doesn't also silently retheme the chart.
-    pub loudness_warning: Color32,
     pub record_active: Color32,
     pub status_error: Color32,
     pub drag_drop_highlight: Color32,
@@ -68,7 +61,6 @@ fn load() -> Palette {
         clip_fill: hex_to_color32(&raw.clip_fill),
         clip_text: hex_to_color32(&raw.clip_text),
         mute_active: hex_to_color32(&raw.mute_active),
-        loudness_warning: hex_to_color32(&raw.loudness_warning),
         record_active: hex_to_color32(&raw.record_active),
         status_error: hex_to_color32(&raw.status_error),
         drag_drop_highlight: hex_to_color32(&raw.drag_drop_highlight),
