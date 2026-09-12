@@ -17,6 +17,7 @@ mod params;
 mod parameters;
 mod piano_roll;
 mod project;
+mod settings;
 mod theme;
 mod ui;
 
@@ -1163,6 +1164,14 @@ struct SlimphonyApp {
     drag_cable_visual_pos: Option<egui::Pos2>,
     drag_cable_velocity: egui::Vec2,
     file_browser: ui::FileBrowser,
+    /// Configured sample-library roots (persisted via `settings.rs`) —
+    /// the Samples tab shows one collapsible section per entry instead
+    /// of `file_browser`'s single free-roaming browser once at least
+    /// one exists. See `ui::SampleLibrary`.
+    sample_libraries: Vec<ui::SampleLibrary>,
+    /// The "Manage sample libraries" dialog (right-click the Samples
+    /// tab), if open.
+    sample_library_manager: Option<ui::SampleLibraryManager>,
     left_tab: ui::LeftTab,
     /// `left_tab` as of the *previous* frame — compared each frame to
     /// detect a tab switch, which is when the Browser's search box
@@ -1378,6 +1387,8 @@ impl SlimphonyApp {
             drag_cable_visual_pos: None,
             drag_cable_velocity: egui::Vec2::ZERO,
             file_browser: ui::FileBrowser::new(),
+            sample_libraries: settings::load_sample_libraries().into_iter().map(|e| ui::SampleLibrary::new(e.name, e.path)).collect(),
+            sample_library_manager: None,
             status_message: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
@@ -4034,6 +4045,7 @@ impl eframe::App for SlimphonyApp {
         self.draw_automation_editor_windows(ctx);
 
         self.draw_folder_picker_window(ctx);
+        self.draw_sample_library_manager_window(ctx);
         self.draw_effect_windows(ctx);
 
         // Push every knob's current value — and the piano roll's notes —

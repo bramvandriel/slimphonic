@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::{clap_host, ladspa, name_color, truncate_label, AnyPluginInfo, DragPayload, SlimphonyApp, LONG_PRESS_SECONDS};
+use crate::{clap_host, ladspa, name_color, settings, truncate_label, AnyPluginInfo, DragPayload, SlimphonyApp, LONG_PRESS_SECONDS};
 
 /// Filters `items` down to those whose `name_of` contains `query`
 /// (case-insensitive), ranked prefix matches first: everything matching
@@ -152,6 +152,65 @@ impl FileBrowser {
     }
 }
 
+/// One configured sample-library root, shown on the Samples tab as its
+/// own collapsible folder/file browser once at least one exists (see
+/// `SlimphonyApp::sample_libraries`) — persisted via `settings::save_
+/// sample_libraries` (`name`/`root` only). `current_dir` is transient,
+/// never persisted: wherever this library's own browser is currently
+/// navigated to, always at or below `root` — its own "⬆" never climbs
+/// past `root`, since the whole point of a library is a bounded root,
+/// not a launchpad onto the rest of the filesystem the way the free-
+/// roaming `FileBrowser` (used when no libraries are configured yet) is.
+pub(crate) struct SampleLibrary {
+    pub(crate) name: String,
+    pub(crate) root: PathBuf,
+    current_dir: PathBuf,
+}
+
+impl SampleLibrary {
+    pub(crate) fn new(name: String, root: PathBuf) -> Self {
+        let current_dir = root.clone();
+        Self { name, root, current_dir }
+    }
+
+    /// (subdirectories, sample files) in `current_dir` — same shape as
+    /// `FileBrowser::entries`.
+    fn entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut dirs = Vec::new();
+        let mut wavs = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if is_supported_audio_file(&path) {
+                    wavs.push(path);
+                }
+            }
+        }
+        dirs.sort();
+        wavs.sort();
+        (dirs, wavs)
+    }
+}
+
+/// The "Manage sample libraries" dialog (right-click the Samples tab) —
+/// lists configured libraries (name editable in place, path shown
+/// read-only, a Remove button each), plus an "Add Library" flow that
+/// embeds a small folder browser directly in this same window rather
+/// than opening a second, nested one.
+pub(crate) struct SampleLibraryManager {
+    /// `Some(dir)` while the "add a new library" sub-view is showing,
+    /// currently browsing `dir`; `None` shows the plain list.
+    adding_from: Option<PathBuf>,
+}
+
+impl SampleLibraryManager {
+    pub(crate) fn new() -> Self {
+        Self { adding_from: None }
+    }
+}
+
 /// Whether `path`'s extension is an audio format `decode_audio_file`
 /// (via `symphonia`) can load — every extension here has a matching
 /// feature enabled in `Cargo.toml`, so this list and that one must be
@@ -218,6 +277,138 @@ fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, dragging: &mut Optio
 }
 
 impl SlimphonyApp {
+    /// One browsable folder + sample list — the body every Samples-tab
+    /// section shares, whether that's a configured `SampleLibrary` or
+    /// the fallback free-roaming `file_browser` shown when none are
+    /// configured yet. `root_floor`, if given, stops "⬆" from climbing
+    /// above it (a library's own root); `None` keeps the old unbounded
+    /// behavior. `current_dir` is a plain `&mut PathBuf` rather than
+    /// reached through `self` — this only ever gets called with a local
+    /// clone of whichever `current_dir` the caller actually owns
+    /// (`file_browser.current_dir` or one `sample_libraries[i]`'s own),
+    /// written back after, so this method is free to also take `&mut
+    /// self` for `renaming_sample`/`dragging`/etc. without a borrow
+    /// conflict.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sample_browser_body(&mut self, ui: &mut egui::Ui, current_dir: &mut PathBuf, root_floor: Option<&Path>, entries: (Vec<PathBuf>, Vec<PathBuf>)) {
+        ui.horizontal(|ui| {
+            let can_go_up = current_dir.parent().is_some() && root_floor != Some(current_dir.as_path());
+            ui.add_enabled_ui(can_go_up, |ui| {
+                if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                    if let Some(parent) = current_dir.parent() {
+                        *current_dir = parent.to_path_buf();
+                    }
+                }
+            });
+            // Only the current directory's own name, truncated with an
+            // ellipsis if needed — a full path can be arbitrarily long
+            // and was forcing this panel wider than it should ever need
+            // to be.
+            let dir_name = current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| current_dir.display().to_string());
+            ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(current_dir.display().to_string());
+        });
+        ui.separator();
+
+        // Only folders to navigate and recognized sample formats —
+        // plugins live in the Insts/Effects tabs instead, and anything
+        // else isn't shown here at all any more.
+        let (dirs, wavs) = entries;
+        let wavs: Vec<PathBuf> = filter_and_rank(&wavs, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
+        egui::ScrollArea::vertical().id_salt(("sample_browser_body", current_dir.as_os_str().to_owned())).show(ui, |ui| {
+            for dir in &dirs {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let label = format!("📁 {}", truncate_label(&name, 22));
+                if ui.selectable_label(false, label).on_hover_text(name).clicked() {
+                    *current_dir = dir.clone();
+                }
+            }
+            for wav in &wavs {
+                if self.renaming_sample.as_deref() == Some(wav.as_path()) {
+                    let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.sample_rename_buffer));
+                    if self.sample_rename_needs_focus {
+                        response.request_focus();
+                        self.sample_rename_needs_focus = false;
+                    }
+                    let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                    let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                    if response.lost_focus() && enter {
+                        let desired = self.sample_rename_buffer.clone();
+                        match self.rename_sample_file(wav, &desired) {
+                            Ok(()) => self.renaming_sample = None,
+                            Err(e) => self.status_message = Some(e),
+                        }
+                    } else if escape || (response.lost_focus() && !enter) {
+                        self.renaming_sample = None;
+                    }
+                    continue;
+                }
+
+                let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let label = format!("🎵 {}", truncate_label(&name, 22));
+                let response = ui
+                    .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
+                    .on_hover_text("Click or drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.");
+                if response.drag_started() {
+                    self.dragging = Some(DragPayload::Wav(wav.clone()));
+                }
+                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+                if response.clicked() && !shift_clicked {
+                    if self.tracks.is_empty() {
+                        self.status_message = Some("Add a track first".to_string());
+                    } else {
+                        let idx = self.selected_track.unwrap_or(0).min(self.tracks.len() - 1);
+                        self.load_wav_as_sampler(idx, wav);
+                    }
+                }
+                if shift_clicked {
+                    self.renaming_sample = Some(wav.clone());
+                    self.sample_rename_buffer = name.clone();
+                    self.sample_rename_needs_focus = true;
+                }
+                response.context_menu(|ui| {
+                    if ui.button("Rename").clicked() {
+                        self.renaming_sample = Some(wav.clone());
+                        self.sample_rename_buffer = name.clone();
+                        self.sample_rename_needs_focus = true;
+                        ui.close_menu();
+                    }
+                });
+
+                // Long-press (without dragging) to rename — same pattern
+                // as the MIDI tab's own long-press.
+                if response.is_pointer_button_down_on() && !response.dragged() {
+                    let now = ui.input(|i| i.time);
+                    match &self.sample_long_press {
+                        Some((p, start)) if p == wav => {
+                            if now - start >= LONG_PRESS_SECONDS {
+                                self.renaming_sample = Some(wav.clone());
+                                self.sample_rename_buffer = name.clone();
+                                self.sample_rename_needs_focus = true;
+                                self.sample_long_press = None;
+                            }
+                        }
+                        _ => self.sample_long_press = Some((wav.clone(), now)),
+                    }
+                } else if self.sample_long_press.as_ref().map(|(p, _)| p) == Some(wav) {
+                    self.sample_long_press = None;
+                }
+            }
+        });
+    }
+
+    /// Writes `self.sample_libraries` out to disk (see `settings.rs`) —
+    /// called after every add/rename/remove so a restart always sees
+    /// the current list. Best-effort: a failure just surfaces as a
+    /// status message rather than blocking whatever UI action triggered
+    /// it, since (unlike a project save) there's no user work at risk
+    /// of being lost.
+    fn persist_sample_libraries(&mut self) {
+        let entries: Vec<settings::SampleLibraryEntry> = self.sample_libraries.iter().map(|l| settings::SampleLibraryEntry { name: l.name.clone(), path: l.root.clone() }).collect();
+        if let Err(e) = settings::save_sample_libraries(&entries) {
+            self.status_message = Some(format!("Failed to save sample library settings: {e}"));
+        }
+    }
+
     /// The "browse anywhere on disk for a plugin" section shared by the
     /// Insts and Effects tabs — same navigable directory, same cache,
     /// just filtered by `want_instruments` so each tab only shows (and
@@ -332,7 +523,13 @@ impl SlimphonyApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
+                    let samples_tab_response = ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
+                    samples_tab_response.context_menu(|ui| {
+                        if ui.button("Manage sample libraries…").clicked() {
+                            self.sample_library_manager = Some(SampleLibraryManager::new());
+                            ui.close_menu();
+                        }
+                    });
                     ui.selectable_value(&mut self.left_tab, LeftTab::Instruments, "Insts");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Clips, "Clips");
@@ -360,115 +557,28 @@ impl SlimphonyApp {
                             ui.separator();
                         }
 
-                        ui.horizontal(|ui| {
-                            if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                                if let Some(parent) = self.file_browser.current_dir.parent() {
-                                    self.file_browser.current_dir = parent.to_path_buf();
+                        if self.sample_libraries.is_empty() {
+                            ui.weak("No sample libraries configured.");
+                            ui.weak("Right-click \"Samples\" above to add one.");
+                            ui.separator();
+                            let (dirs, wavs) = self.file_browser.entries();
+                            let mut current_dir = self.file_browser.current_dir.clone();
+                            self.draw_sample_browser_body(ui, &mut current_dir, None, (dirs, wavs));
+                            self.file_browser.current_dir = current_dir;
+                        } else {
+                            egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").show(ui, |ui| {
+                                for i in 0..self.sample_libraries.len() {
+                                    let (dirs, wavs) = self.sample_libraries[i].entries();
+                                    let root = self.sample_libraries[i].root.clone();
+                                    let name = self.sample_libraries[i].name.clone();
+                                    let mut current_dir = self.sample_libraries[i].current_dir.clone();
+                                    egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
+                                        self.draw_sample_browser_body(ui, &mut current_dir, Some(&root), (dirs, wavs));
+                                    });
+                                    self.sample_libraries[i].current_dir = current_dir;
                                 }
-                            }
-                            // Only the current directory's own name,
-                            // truncated with an ellipsis if needed — a
-                            // full path can be arbitrarily long and was
-                            // forcing this panel wider than it should
-                            // ever need to be.
-                            let dir_name = self
-                                .file_browser
-                                .current_dir
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| self.file_browser.current_dir.display().to_string());
-                            ui.add(egui::Label::new(dir_name).truncate())
-                                .on_hover_text(self.file_browser.current_dir.display().to_string());
-                        });
-                        ui.separator();
-
-                        // Only folders to navigate and recognized sample
-                        // formats — plugins live in the Insts/Effects tabs
-                        // instead, and anything else isn't shown here at
-                        // all any more.
-                        let (dirs, wavs) = self.file_browser.entries();
-                        let wavs: Vec<PathBuf> = filter_and_rank(&wavs, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for dir in &dirs {
-                                let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                let label = format!("📁 {}", truncate_label(&name, 22));
-                                if ui.selectable_label(false, label).on_hover_text(name).clicked() {
-                                    self.file_browser.current_dir = dir.clone();
-                                }
-                            }
-                            for wav in &wavs {
-                                if self.renaming_sample.as_deref() == Some(wav.as_path()) {
-                                    let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.sample_rename_buffer));
-                                    if self.sample_rename_needs_focus {
-                                        response.request_focus();
-                                        self.sample_rename_needs_focus = false;
-                                    }
-                                    let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                                    let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                                    if response.lost_focus() && enter {
-                                        let desired = self.sample_rename_buffer.clone();
-                                        match self.rename_sample_file(wav, &desired) {
-                                            Ok(()) => self.renaming_sample = None,
-                                            Err(e) => self.status_message = Some(e),
-                                        }
-                                    } else if escape || (response.lost_focus() && !enter) {
-                                        self.renaming_sample = None;
-                                    }
-                                    continue;
-                                }
-
-                                let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                let label = format!("🎵 {}", truncate_label(&name, 22));
-                                let response = ui
-                                    .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
-                                    .on_hover_text("Click or drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.");
-                                if response.drag_started() {
-                                    self.dragging = Some(DragPayload::Wav(wav.clone()));
-                                }
-                                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                                if response.clicked() && !shift_clicked {
-                                    if self.tracks.is_empty() {
-                                        self.status_message = Some("Add a track first".to_string());
-                                    } else {
-                                        let idx = self.selected_track.unwrap_or(0).min(self.tracks.len() - 1);
-                                        self.load_wav_as_sampler(idx, wav);
-                                    }
-                                }
-                                if shift_clicked {
-                                    self.renaming_sample = Some(wav.clone());
-                                    self.sample_rename_buffer = name.clone();
-                                    self.sample_rename_needs_focus = true;
-                                }
-                                response.context_menu(|ui| {
-                                    if ui.button("Rename").clicked() {
-                                        self.renaming_sample = Some(wav.clone());
-                                        self.sample_rename_buffer = name.clone();
-                                        self.sample_rename_needs_focus = true;
-                                        ui.close_menu();
-                                    }
-                                });
-
-                                // Long-press (without dragging) to rename
-                                // — same pattern as the MIDI tab's own
-                                // long-press.
-                                if response.is_pointer_button_down_on() && !response.dragged() {
-                                    let now = ui.input(|i| i.time);
-                                    match &self.sample_long_press {
-                                        Some((p, start)) if p == wav => {
-                                            if now - start >= LONG_PRESS_SECONDS {
-                                                self.renaming_sample = Some(wav.clone());
-                                                self.sample_rename_buffer = name.clone();
-                                                self.sample_rename_needs_focus = true;
-                                                self.sample_long_press = None;
-                                            }
-                                        }
-                                        _ => self.sample_long_press = Some((wav.clone(), now)),
-                                    }
-                                } else if self.sample_long_press.as_ref().map(|(p, _)| p) == Some(wav) {
-                                    self.sample_long_press = None;
-                                }
-                            }
-                        });
+                            });
+                        }
                     }
 
                     LeftTab::Instruments => {
@@ -695,6 +805,133 @@ impl SlimphonyApp {
         // doesn't register as a click here at all.
         if browser_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click()) {
             self.loaded_clip = None;
+        }
+    }
+
+    /// The "Manage sample libraries" dialog, if open (right-click the
+    /// Samples tab) — same "own OS window, explicitly confirmed/
+    /// cancelled rather than a transient view" behavior as `draw_folder_
+    /// picker_window`. Two sub-views in one window rather than a second
+    /// nested viewport: the plain list (rename in place, remove), or —
+    /// while `manager.adding_from` is `Some` — a small embedded folder
+    /// browser to pick a new library's root.
+    pub(crate) fn draw_sample_library_manager_window(&mut self, ctx: &egui::Context) {
+        let Some(manager) = &mut self.sample_library_manager else { return };
+        let adding = manager.adding_from.clone();
+        let builder = egui::ViewportBuilder::default().with_title("Manage Sample Libraries").with_inner_size([440.0, 400.0]);
+        let viewport_id = egui::ViewportId::from_hash_of("sample_library_manager");
+
+        let mut renamed = false;
+        let mut removed_idx: Option<usize> = None;
+        let mut close_dialog = false;
+        let mut start_adding: Option<PathBuf> = None;
+        let mut cancel_adding = false;
+        let mut confirm_add: Option<PathBuf> = None;
+        let mut browse_into: Option<PathBuf> = None;
+
+        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                match &adding {
+                    None => {
+                        if self.sample_libraries.is_empty() {
+                            ui.weak("No sample libraries configured yet.");
+                        }
+                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                            for (i, lib) in self.sample_libraries.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui.add(egui::TextEdit::singleline(&mut lib.name).desired_width(140.0)).changed() {
+                                        renamed = true;
+                                    }
+                                    ui.add(egui::Label::new(lib.root.display().to_string()).truncate()).on_hover_text(lib.root.display().to_string());
+                                    if ui.button("Remove").clicked() {
+                                        removed_idx = Some(i);
+                                    }
+                                });
+                            }
+                        });
+                        ui.separator();
+                        if ui.button("+ Add Library…").clicked() {
+                            let start = self.project_dir.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
+                            start_adding = Some(start);
+                        }
+                        ui.separator();
+                        if ui.button("Close").clicked() {
+                            close_dialog = true;
+                        }
+                    }
+                    Some(dir) => {
+                        ui.label("Choose a folder to add as a sample library:");
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                                if let Some(parent) = dir.parent() {
+                                    browse_into = Some(parent.to_path_buf());
+                                }
+                            }
+                            ui.add(egui::Label::new(dir.display().to_string()).truncate());
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            if let Ok(read_dir) = std::fs::read_dir(dir) {
+                                let mut dirs: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                                dirs.sort();
+                                for d in dirs {
+                                    let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                    if ui.selectable_label(false, format!("📁 {name}")).clicked() {
+                                        browse_into = Some(d);
+                                    }
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("Use This Folder").clicked() {
+                                confirm_add = Some(dir.clone());
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel_adding = true;
+                            }
+                        });
+                    }
+                }
+            });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close_dialog = true;
+            }
+        });
+
+        if renamed {
+            self.persist_sample_libraries();
+        }
+        if let Some(i) = removed_idx {
+            self.sample_libraries.remove(i);
+            self.persist_sample_libraries();
+        }
+        if let Some(dir) = start_adding {
+            if let Some(manager) = &mut self.sample_library_manager {
+                manager.adding_from = Some(dir);
+            }
+        }
+        if let Some(dir) = browse_into {
+            if let Some(manager) = &mut self.sample_library_manager {
+                manager.adding_from = Some(dir);
+            }
+        }
+        if cancel_adding {
+            if let Some(manager) = &mut self.sample_library_manager {
+                manager.adding_from = None;
+            }
+        }
+        if let Some(dir) = confirm_add {
+            let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dir.display().to_string());
+            self.sample_libraries.push(SampleLibrary::new(name, dir));
+            self.persist_sample_libraries();
+            if let Some(manager) = &mut self.sample_library_manager {
+                manager.adding_from = None;
+            }
+        }
+        if close_dialog {
+            self.sample_library_manager = None;
         }
     }
 }
