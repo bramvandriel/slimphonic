@@ -83,6 +83,20 @@ pub struct BiquadCoeffs {
     pub a2: f32,
 }
 
+/// The highest Q a Low/High Pass filter is ever actually built with,
+/// regardless of what its own `Q` parameter is set to — the Butterworth
+/// value, i.e. exactly the maximally-flat response with no resonant
+/// peak at all. Above this, a 2-pole resonant low/high-pass starts
+/// showing a peak right at its own cutoff before rolling off (real,
+/// correct RBJ-cookbook filter behavior, the same as any analog
+/// resonant filter with its own resonance pushed up) — deliberately
+/// designed out for these two types specifically, per the user's own
+/// call: a "make this louder right at the cutoff" resonance is a
+/// different, narrower tool (`Peaking`/`BandPass`, both still free to
+/// use the full `Q_MAX` range) from "shape how steeply this rolls off,"
+/// which is all Low/High Pass are for here.
+pub const MAX_LOWPASS_HIGHPASS_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
 impl BiquadCoeffs {
     /// Derives coefficients from `params` via the RBJ Audio EQ
     /// Cookbook's closed-form formulas — each filter type gets its own
@@ -97,8 +111,17 @@ impl BiquadCoeffs {
         // A Q of exactly 0 would divide-by-zero into an infinite alpha;
         // clamped instead of asserted, since a plugin parameter's own
         // range should be the thing preventing this in practice, not a
-        // panic deep in the DSP core.
-        let q = params.q.max(f32::EPSILON);
+        // panic deep in the DSP core. Low/High Pass additionally never
+        // exceed `MAX_LOWPASS_HIGHPASS_Q` — see that constant's own doc
+        // comment. This is the one place every caller (this plugin's
+        // own Standard-mode processing, its Linear Phase target design,
+        // and the host UI's graph curve) funnels through, so clamping
+        // here is what keeps the audio and the drawn curve honest with
+        // each other regardless of which of those called it.
+        let q = match params.kind {
+            FilterKind::LowPass | FilterKind::HighPass => params.q.clamp(f32::EPSILON, MAX_LOWPASS_HIGHPASS_Q),
+            _ => params.q.max(f32::EPSILON),
+        };
         let alpha = sin_w0 / (2.0 * q);
 
         match params.kind {
@@ -551,8 +574,12 @@ mod tests {
     const SR: f32 = 48_000.0;
     /// Butterworth Q — maximally flat passband, and the RBJ cookbook's
     /// own reference point for "cutoff is exactly -3dB" on a Low/High
-    /// Pass, which several tests below check against directly.
-    const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    /// Pass, which several tests below check against directly. Same
+    /// value as `MAX_LOWPASS_HIGHPASS_Q` (reused directly, not
+    /// redefined) — it's simultaneously "the highest Q with no resonant
+    /// peak" and "the standard reference Q," which is exactly why it
+    /// was picked as that clamp's own ceiling.
+    const BUTTERWORTH_Q: f32 = MAX_LOWPASS_HIGHPASS_Q;
 
     /// A `sin(2*pi*f*i/fs)` generator driven by complex rotation (each
     /// sample rotates a unit vector by one fixed step) instead of
@@ -688,6 +715,37 @@ mod tests {
             }
         }
     }
+
+    /// A Low/High Pass built with a Q well past `MAX_LOWPASS_HIGHPASS_Q`
+    /// must come out identical to one built at exactly that ceiling —
+    /// the whole point of clamping it is that a user can never actually
+    /// reach a resonant peak on these two types, no matter what value
+    /// their own `Q` parameter carries.
+    #[test]
+    fn low_and_high_pass_q_is_clamped_so_no_resonant_peak_is_reachable() {
+        for kind in [FilterKind::LowPass, FilterKind::HighPass] {
+            let at_ceiling = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: 1000.0, gain_db: 0.0, q: MAX_LOWPASS_HIGHPASS_Q }, SR);
+            for requested_q in [1.0, 5.0, Q_MAX_FOR_TEST] {
+                let clamped = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: 1000.0, gain_db: 0.0, q: requested_q }, SR);
+                assert_eq!(clamped, at_ceiling, "{kind:?} at requested Q {requested_q} must be clamped to the same coefficients as MAX_LOWPASS_HIGHPASS_Q");
+            }
+            // And directly: nothing above 0dB anywhere in the response
+            // — a resonant peak is, by definition, a point where the
+            // magnitude rises above the flat passband level.
+            let requested_high_q = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: 1000.0, gain_db: 0.0, q: Q_MAX_FOR_TEST }, SR);
+            for test_freq in [200.0, 500.0, 900.0, 1000.0, 1100.0, 1500.0] {
+                let db = requested_high_q.magnitude_response_db(test_freq, SR);
+                assert!(db < 0.5, "{kind:?}: expected no resonant peak even at a requested Q of {Q_MAX_FOR_TEST}, got {db:.2}dB at {test_freq}Hz");
+            }
+        }
+    }
+
+    /// A representative "user cranked the knob all the way" value —
+    /// this plugin's own real `Q_MAX` (`plugins/slimphony_parametric_eq/
+    /// src/lib.rs`) is 18.0, but this crate doesn't depend on that
+    /// constant, so the test above just picks something comfortably
+    /// past `MAX_LOWPASS_HIGHPASS_Q` instead of importing it.
+    const Q_MAX_FOR_TEST: f32 = 18.0;
 
     #[test]
     fn low_pass_passes_below_cutoff_and_attenuates_above_it() {

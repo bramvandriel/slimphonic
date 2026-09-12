@@ -1830,6 +1830,30 @@ mod parametric_eq_hosting_tests {
         assert_eq!(controls[38].name, "Precision");
     }
 
+    /// The user's own spec for a fresh instance's starting point: a
+    /// High Pass/Low Pass "bookend" pair clearing sub-bass rumble and
+    /// air/hiss, a High Shelf for the presence region, plain Peaking
+    /// everywhere in between — not every band defaulting to Peaking
+    /// regardless of its own zone.
+    #[test]
+    fn bands_default_to_the_users_own_starting_template() {
+        let Some(info) = find_parametric_eq() else {
+            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            return;
+        };
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        // FILTER_KIND_ORDER (plugin's own file): LowPass=1, HighPass=2,
+        // BandPass=3, Notch=4, Peaking=5, LowShelf=6, HighShelf=7 — see
+        // BandType::to_param_value.
+        let expected_type_param_value = [2.0, 5.0, 5.0, 5.0, 5.0, 7.0, 1.0];
+        for (band, &expected) in expected_type_param_value.iter().enumerate() {
+            let type_control = &controls[band * 5];
+            assert_eq!(type_control.name, format!("Band {} Type", band + 1));
+            assert_eq!(type_control.default, expected, "Band {}'s own default Type param value", band + 1);
+            assert_eq!(type_control.value.get(), expected, "Band {}'s own live Type value on a fresh instance", band + 1);
+        }
+    }
+
     #[test]
     fn a_low_shelf_boost_audibly_raises_a_low_frequency_tone() {
         let Some(info) = find_parametric_eq() else {
@@ -1839,7 +1863,7 @@ mod parametric_eq_hosting_tests {
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
 
-        // Band 1 defaults to Peaking at 40Hz — retarget it to a Low
+        // Band 1 defaults to High Pass at 40Hz — retarget it to a Low
         // Shelf with its own corner raised to 1kHz, so a 100Hz test
         // tone sits solidly *below* that corner, inside the shelf's own
         // boosted region (a low shelf boosts everything below its
@@ -1909,7 +1933,7 @@ mod parametric_eq_hosting_tests {
         let sample_rate = 48_000u32; // fs/4 = 12kHz
         let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
 
-        // Band 7 ("Air") defaults to Peaking at 10kHz — below the
+        // Band 7 ("Air") defaults to Low Pass at 10kHz — below the
         // threshold. Retarget it to a High Shelf with its own corner
         // pushed to 15kHz, comfortably above fs/4, so processing a block
         // makes the plugin engage oversampling.

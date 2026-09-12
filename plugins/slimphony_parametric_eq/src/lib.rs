@@ -295,6 +295,14 @@ impl AtomicF32 {
 const BAND_COUNT: usize = 7;
 const DEFAULT_BAND_FREQS_HZ: [f32; BAND_COUNT] = [40.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 10_000.0];
 const BAND_ZONE_NAMES: [&str; BAND_COUNT] = ["Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air"];
+/// This plugin's own default *type* per band on a fresh instance — the
+/// user's own spec: a high-pass "bookend" to clear sub-bass rumble, a
+/// low-pass "bookend" to clear air/hiss, a shelf for the presence
+/// region, and plain surgical/tonal Peaking for everything in between —
+/// a sensible general-purpose starting template rather than every band
+/// defaulting to Peaking regardless of its own zone.
+const DEFAULT_BAND_KINDS: [FilterKind; BAND_COUNT] =
+    [FilterKind::HighPass, FilterKind::Peaking, FilterKind::Peaking, FilterKind::Peaking, FilterKind::Peaking, FilterKind::HighShelf, FilterKind::LowPass];
 
 /// Upper bound on frames-per-block this plugin ever expects — matches
 /// `effects::MAX_BLOCK_FRAMES` on the host side (`src/effects.rs`), so
@@ -456,9 +464,9 @@ struct BandParams {
 }
 
 impl BandParams {
-    fn new(freq_hz: f32) -> Self {
+    fn new(freq_hz: f32, kind: FilterKind) -> Self {
         Self {
-            band_type: AtomicF32::new(BandType::Filter(FilterKind::Peaking).to_param_value() as f32),
+            band_type: AtomicF32::new(BandType::Filter(kind).to_param_value() as f32),
             freq_hz: AtomicF32::new(freq_hz),
             gain_db: AtomicF32::new(0.0),
             q: AtomicF32::new(DEFAULT_Q),
@@ -568,12 +576,12 @@ impl PluginInstance {
         Self {
             host,
             sample_rate: 48_000.0,
-            band_params: std::array::from_fn(|i| BandParams::new(DEFAULT_BAND_FREQS_HZ[i])),
+            band_params: std::array::from_fn(|i| BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])),
             input_gain_db: AtomicF32::new(0.0),
             output_gain_db: AtomicF32::new(0.0),
             bands_l: None,
             bands_r: None,
-            last_band_type: [BandType::Filter(FilterKind::Peaking); BAND_COUNT],
+            last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
             last_slope_stages: [1; BAND_COUNT],
             oversample_l: Oversample2x::new(),
             oversample_r: Oversample2x::new(),
@@ -1170,7 +1178,7 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
             info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
             info.min_value = 0.0;
             info.max_value = FILTER_KIND_ORDER.len() as f64;
-            info.default_value = BandType::Filter(FilterKind::Peaking).to_param_value();
+            info.default_value = BandType::Filter(DEFAULT_BAND_KINDS[band]).to_param_value();
         }
         SLOT_FREQ => {
             write_c_string(&mut info.name, &format!("Band {} Freq", band + 1));
