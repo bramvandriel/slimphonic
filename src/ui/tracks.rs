@@ -243,6 +243,63 @@ pub(crate) fn track_color(track: &Track) -> egui::Color32 {
     name_color::color_for_name(&track.name)
 }
 
+/// Whether this kind's row draws a real input-gain knob (an Instrument
+/// track's only — a Bus/Sample/Automation track has nothing of its own
+/// to trim the input of, see the knob-or-spacer call site's own comment)
+/// or just reserves the same width. One of the small, named
+/// capability toggles a specific `TrackKind` opts into on top of the
+/// shared row primitives below — see `draw_track_name_button`'s own doc
+/// comment for the bigger piece of that same idea.
+fn track_shows_input_knob(kind: crate::TrackKind) -> bool {
+    kind == crate::TrackKind::Instrument
+}
+
+/// Whether this kind's row draws real Mute/Solo buttons or just reserves
+/// the same width — every kind except Automation, which makes no sound
+/// of its own to mute or solo.
+fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
+    kind != crate::TrackKind::Automation
+}
+
+/// The color `draw_track_name_button` fills with once this track is the
+/// selected one — every kind's own per-name hue (`track_color`) *except*
+/// an empty Instrument slot, which has no instrument yet to actually be
+/// "the active one lit up in its own color": a plain neutral grey (the
+/// same one the Mute button sits at by default) instead, so it doesn't
+/// look like a loaded, nameable instrument until it actually is one.
+fn track_name_highlight_color(ui: &egui::Ui, track: &Track) -> egui::Color32 {
+    let is_empty_instrument = track.kind == crate::TrackKind::Instrument && matches!(track.slot, InstrumentSlot::Empty);
+    if is_empty_instrument {
+        ui.visuals().widgets.inactive.bg_fill
+    } else {
+        track_color(track)
+    }
+}
+
+/// The generic track-row "name" primitive every `TrackKind` renders
+/// through, rather than each kind styling its own: a `[NAME_COL_WIDTH,
+/// KNOB_SIZE]` button whose text *is* the track's name, filled with
+/// `highlight` only while `selected`. Deliberately an
+/// `egui::SelectableLabel`, not a plain `egui::Button` — a `Button`
+/// always paints its own chrome regardless of selection state, which is
+/// exactly what an early Automation-track implementation used on its
+/// own and what made it stand out with a permanent grey box while every
+/// other kind's name only lit up on selection. What clicking it *does*
+/// (open an instrument editor, a connect picker, start a rename, ...)
+/// is still each kind's own concern, decided by the caller from the
+/// returned `Response` — this function only owns the shared look and
+/// the highlight-when-selected behavior itself, same spirit as
+/// `draw_lane` owning the shared timeline instead of each kind drawing
+/// its own.
+fn draw_track_name_button(ui: &mut egui::Ui, selected: bool, highlight: egui::Color32, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().selection.bg_fill = highlight;
+        ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
+        ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::SelectableLabel::new(selected, label))
+    })
+    .inner
+}
+
 /// A track row's timeline lane: a beat/bar grid with finer snap-grid
 /// subdivisions, placed MIDI instances (colored and labeled by their
 /// referenced library clip's name), placed sample clips (a Sample track
@@ -989,7 +1046,13 @@ impl SlimphonyApp {
                                 select_track_idx = Some(i);
                             }
 
-                            if track.kind == crate::TrackKind::Bus || track.kind == crate::TrackKind::Sample || track.kind == crate::TrackKind::Automation {
+                            if track_shows_input_knob(track.kind) {
+                                let knob_response =
+                                    knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT);
+                                if knob_response.clicked() {
+                                    select_track_idx = Some(i);
+                                }
+                            } else {
                                 // Neither a Bus nor a Sample track has an
                                 // instrument to trim the input of (a
                                 // Sample track just plays its placed
@@ -1001,12 +1064,6 @@ impl SlimphonyApp {
                                 // knob to draw or interact with here.
                                 let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
                                 if resp.clicked() {
-                                    select_track_idx = Some(i);
-                                }
-                            } else {
-                                let knob_response =
-                                    knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT);
-                                if knob_response.clicked() {
                                     select_track_idx = Some(i);
                                 }
                             }
@@ -1044,28 +1101,26 @@ impl SlimphonyApp {
                             } else if track.kind == crate::TrackKind::Automation {
                                 // An Automation track has no instrument
                                 // name button at all — its own name *is*
-                                // the button, the same `[NAME_COL_WIDTH,
-                                // KNOB_SIZE]`-sized widget every other
-                                // kind's name uses (a plain `Label`
-                                // wrapped in `allocate_ui_with_layout`,
-                                // like the previous version of this had,
-                                // doesn't actually stay pinned to that
-                                // width once its content needs more room
-                                // — that's what was throwing this row's
-                                // lane out of alignment with every other
-                                // one; `add_sized` on a real `Button`
-                                // doesn't have that problem, same as the
-                                // Instrument branch below already relies
-                                // on). Clicking it opens the "connect"
-                                // picker directly — no separate icon for
-                                // now.
+                                // the button, drawn through the same
+                                // generic `draw_track_name_button`
+                                // primitive every other kind uses (see
+                                // that function's own doc comment for why
+                                // it's a `SelectableLabel`, not a plain
+                                // `Button` — a `Button` always paints its
+                                // own chrome, which is what used to leave
+                                // this row's name in a permanent grey box
+                                // whether it was selected or not, unlike
+                                // every other kind). Clicking it opens the
+                                // "connect" picker directly — no separate
+                                // icon for now.
                                 let target_label = match track.automation_target.and_then(|id| automation_target_params.iter().find(|p| p.id == id)) {
                                     Some(p) => p.display_name.clone(),
                                     None if track.automation_target.is_some() => "(missing)".to_string(),
                                     None => "Not connected".to_string(),
                                 };
                                 let popup_id = egui::Id::new(("automation_connect_popup", track.id));
-                                let name_response = ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::Button::new(truncate_label(&track.name, NAME_MAX_CHARS)));
+                                let highlight = track_name_highlight_color(ui, track);
+                                let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 if name_response.clicked() {
                                     ui.memory_mut(|m| m.toggle_popup(popup_id));
                                     select_track_idx = Some(i);
@@ -1088,40 +1143,19 @@ impl SlimphonyApp {
                                 });
                                 name_response.on_hover_text(format!("Connected to: {target_label}"));
                             } else {
-                                // Only an Instrument track's name doubles as
-                                // the "this is the active instrument" light
-                                // — a Bus or Sample track has no instrument
-                                // editor for that bright fill to be opening,
-                                // so it stays plain floating text (still
-                                // clickable/selectable/renameable exactly
-                                // like an Instrument track's, just without
-                                // the colored-button look that would imply
-                                // there's an editor behind it).
-                                let name_response = if track.kind == crate::TrackKind::Instrument {
-                                    // An empty slot has no instrument to
-                                    // actually be "the active one lit up
-                                    // in its own color" — a plain neutral
-                                    // grey (the same one the Mute button
-                                    // sits at by default) rather than a
-                                    // real per-name hue, so it doesn't
-                                    // look like a loaded, nameable
-                                    // instrument until it actually is one.
-                                    let highlight = if matches!(track.slot, InstrumentSlot::Empty) { ui.visuals().widgets.inactive.bg_fill } else { track_color(track) };
-                                    ui.scope(|ui| {
-                                        ui.visuals_mut().selection.bg_fill = highlight;
-                                        ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
-                                        ui.add_sized(
-                                            [NAME_COL_WIDTH, KNOB_SIZE],
-                                            egui::SelectableLabel::new(selected == Some(i), truncate_label(&track.name, NAME_MAX_CHARS)),
-                                        )
-                                    })
-                                    .inner
-                                } else {
-                                    ui.add_sized(
-                                        [NAME_COL_WIDTH, KNOB_SIZE],
-                                        egui::Label::new(truncate_label(&track.name, NAME_MAX_CHARS)).sense(egui::Sense::click()),
-                                    )
-                                };
+                                // Instrument, Bus, and Sample all draw
+                                // their name through the same generic
+                                // `draw_track_name_button` primitive
+                                // Automation uses above — only an
+                                // Instrument track's highlight color ever
+                                // falls back to neutral grey (an empty
+                                // slot has no instrument yet to be "the
+                                // active one lit up in its own color");
+                                // Bus and Sample always get their real
+                                // per-name hue, same as a loaded
+                                // Instrument track, once selected.
+                                let highlight = track_name_highlight_color(ui, track);
+                                let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 // An Instrument track with nothing loaded
                                 // yet has no editor to open and nothing
                                 // to rename meaningfully — its name
@@ -1244,7 +1278,7 @@ impl SlimphonyApp {
                             // this is *not* an early return (unlike the
                             // Bus check just below): an Automation track
                             // still has a real lane to draw after this.
-                            if track.kind == crate::TrackKind::Automation {
+                            if !track_shows_mute_solo(track.kind) {
                                 ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
                             } else {
                                 ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
