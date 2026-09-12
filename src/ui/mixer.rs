@@ -9,6 +9,17 @@ use crate::{blend_color, metering, name_color, parameters, row_frame, theme, Dra
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
 
+/// The "under automation" indicator plans/D.Automation.md section 5
+/// asks for on a Volume/Pan knob currently targeted by an Automation
+/// track — a plain ring just outside the knob's own circle (not
+/// overlapping its ring/indicator), rather than anything fancier, per
+/// that section's own "doesn't need to be fancy for v1" spec. Reuses
+/// the same green `active_note` already means "this is actively
+/// engaged" elsewhere (Solo's own lit state), rather than a new color.
+fn draw_under_automation_ring(ui: &egui::Ui, knob_rect: egui::Rect) {
+    ui.painter().circle_stroke(knob_rect.center(), knob_rect.width() / 2.0 + 2.0, egui::Stroke::new(1.5_f32, theme::palette().active_note));
+}
+
 /// How a mixer strip's routing endpoint paints itself — its interactive
 /// behavior (drag-to-adjust, cable-pull, drop target) never changes, only
 /// what it looks like at rest, so the mixer reads at a glance without
@@ -286,6 +297,34 @@ impl SlimphonyApp {
         // requesting repaints — no continuous redraw burning CPU/GPU for
         // a mixer that's just sitting there silent.
         let mut any_vu_signal = self.playing;
+        // Every track id currently targeted by at least one Automation
+        // track's own "connect" — computed once here (can't borrow
+        // `self.tracks` immutably from inside the per-row loop below,
+        // which already holds `self.tracks.iter_mut()`) and used to draw
+        // the "under automation" ring plans/D.Automation.md section 5
+        // asks for: "the user needs to be able to tell 'why is this knob
+        // moving on its own'". Shown whenever a target is connected at
+        // all, not just while an automation clip is actively covering
+        // the current playhead position — simpler, and still answers
+        // the same question even while paused or between clips.
+        let automated_volume_tracks: std::collections::HashSet<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == crate::TrackKind::Automation)
+            .filter_map(|t| match t.automation_target {
+                Some(parameters::ParameterId::TrackVolume(id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let automated_pan_tracks: std::collections::HashSet<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == crate::TrackKind::Automation)
+            .filter_map(|t| match t.automation_target {
+                Some(parameters::ParameterId::TrackPan(id)) => Some(id),
+                _ => None,
+            })
+            .collect();
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         let side_panel_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
@@ -469,12 +508,26 @@ impl SlimphonyApp {
                                 // changed this frame.
                                 let pan_param = parameters::track_pan(track);
                                 let mut pan_value = pan_param.get();
-                                if knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut pan_value, pan_param.min, pan_param.max, KnobSize::L, pan_param.default, pan_param.format).changed() {
+                                let pan_response = knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut pan_value, pan_param.min, pan_param.max, KnobSize::L, pan_param.default, pan_param.format);
+                                if pan_response.changed() {
                                     pan_param.set(pan_value);
+                                }
+                                // A manual drag wins over automation for
+                                // as long as it lasts — see
+                                // `TrackHandle::pan_user_controlled`'s own
+                                // doc comment (plans/D.Automation.md
+                                // section 2).
+                                if pan_response.drag_started() {
+                                    track.track.set_pan_user_controlled(true);
+                                } else if pan_response.drag_stopped() {
+                                    track.track.set_pan_user_controlled(false);
+                                }
+                                if automated_pan_tracks.contains(&track.id) {
+                                    draw_under_automation_ring(ui, pan_response.rect);
                                 }
                                 let volume_param = parameters::track_volume(track);
                                 let mut volume_value = volume_param.get();
-                                if vu_knob_ui(
+                                let volume_response = vu_knob_ui(
                                     ui,
                                     egui::Id::new(("mixer_vol", i)),
                                     &mut volume_value,
@@ -485,10 +538,17 @@ impl SlimphonyApp {
                                     volume_param.format,
                                     Some(vu_fill),
                                     vu_clipping,
-                                )
-                                .changed()
-                                {
+                                );
+                                if volume_response.changed() {
                                     volume_param.set(volume_value);
+                                }
+                                if volume_response.drag_started() {
+                                    track.track.set_volume_user_controlled(true);
+                                } else if volume_response.drag_stopped() {
+                                    track.track.set_volume_user_controlled(false);
+                                }
+                                if automated_volume_tracks.contains(&track.id) {
+                                    draw_under_automation_ring(ui, volume_response.rect);
                                 }
 
                                 let already_pulling = dragging_source_id == Some(track.id);

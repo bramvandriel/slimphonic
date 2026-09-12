@@ -95,6 +95,19 @@ pub struct TrackHandle {
     input_gain_bits: AtomicU32,
     output_gain_bits: AtomicU32,
     pan_bits: AtomicU32,
+    /// Set for as long as the user is actively dragging the mixer's own
+    /// Volume/Pan knob for this track (drag-start to drag-release —
+    /// see `ui/mixer.rs`'s own knob call sites) — checked by
+    /// `mix_callback`'s automation-evaluation pass so a manual edit
+    /// wins for the duration of the drag instead of automation
+    /// overwriting it on the very next block (plans/D.Automation.md
+    /// section 2: "while a parameter is under automation and the user
+    /// grabs its knob directly, the manual edit should win for as long
+    /// as they're interacting with it"). Cleared on release, at which
+    /// point automation resumes driving it on the next block, per that
+    /// same spec.
+    volume_user_controlled: AtomicBool,
+    pan_user_controlled: AtomicBool,
     muted: AtomicBool,
     /// This channel's piano-roll notes, resynced wholesale from the GUI
     /// every frame (cheap enough at hobby-project note counts) rather than
@@ -163,6 +176,8 @@ impl TrackHandle {
             input_gain_bits: AtomicU32::new(100f32.to_bits()),
             output_gain_bits: AtomicU32::new(100f32.to_bits()),
             pan_bits: AtomicU32::new(50f32.to_bits()),
+            volume_user_controlled: AtomicBool::new(false),
+            pan_user_controlled: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             midi_notes: Mutex::new(Vec::new()),
             sample_notes: Mutex::new(Vec::new()),
@@ -207,6 +222,23 @@ impl TrackHandle {
     }
     pub fn set_pan(&self, v: f32) {
         store_f32(&self.pan_bits, v);
+    }
+
+    /// See `volume_user_controlled`'s own doc comment. Set/cleared from
+    /// the Volume knob's own drag-start/drag-release, per
+    /// plans/D.Automation.md section 2.
+    pub fn set_volume_user_controlled(&self, v: bool) {
+        self.volume_user_controlled.store(v, Ordering::Relaxed);
+    }
+    pub fn is_volume_user_controlled(&self) -> bool {
+        self.volume_user_controlled.load(Ordering::Relaxed)
+    }
+    /// Same idea as `set_volume_user_controlled`, for the Pan knob.
+    pub fn set_pan_user_controlled(&self, v: bool) {
+        self.pan_user_controlled.store(v, Ordering::Relaxed);
+    }
+    pub fn is_pan_user_controlled(&self) -> bool {
+        self.pan_user_controlled.load(Ordering::Relaxed)
     }
 
     /// This track's own output-gain (0..`crate::VOLUME_MAX`) and pan
@@ -1253,7 +1285,14 @@ fn mix_callback(
                     match target {
                         crate::parameters::ParameterId::TrackVolume(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                handle.set_output_gain(value_percent / 100.0 * crate::VOLUME_MAX);
+                                // A manual knob-drag in progress wins for
+                                // as long as it lasts, per
+                                // plans/D.Automation.md section 2 — see
+                                // `TrackHandle::volume_user_controlled`'s
+                                // own doc comment.
+                                if !handle.is_volume_user_controlled() {
+                                    handle.set_output_gain(value_percent / 100.0 * crate::VOLUME_MAX);
+                                }
                             }
                         }
                         crate::parameters::ParameterId::TrackPan(track_id) => {
@@ -1261,7 +1300,9 @@ fn mix_callback(
                                 // Pan's own native range is already
                                 // 0..100, so its "percent" already *is*
                                 // its native value — no rescale needed.
-                                handle.set_pan(value_percent);
+                                if !handle.is_pan_user_controlled() {
+                                    handle.set_pan(value_percent);
+                                }
                             }
                         }
                         // Plugin-parameter automation targets aren't
@@ -2233,6 +2274,49 @@ mod bus_routing_tests {
         harness.render_block();
         let after = harness.playhead_samples.load(Ordering::Relaxed);
         assert_eq!(after, 256 - 200, "expected the playhead to wrap at the 2-beat custom loop point, not run past it");
+    }
+
+    /// plans/D.Automation.md section 2: "while a parameter is under
+    /// automation and the user grabs its knob directly, the manual edit
+    /// should win for as long as they're interacting with it... When
+    /// the user releases the knob, automation resumes driving it on the
+    /// next block."
+    #[test]
+    fn manual_volume_drag_wins_over_automation_until_released() {
+        let track = TrackHandle::new(1);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.playhead_samples.store(0, Ordering::Relaxed);
+        *harness.automation_tracks.lock().unwrap() = vec![crate::automation::PlacedAutomationTrack {
+            target: Some(crate::parameters::ParameterId::TrackVolume(1)),
+            clips: vec![crate::automation::PlacedAutomationClip {
+                start_beats: 0.0,
+                length_beats: 100.0,
+                points: vec![
+                    crate::automation::AutomationPoint { id: 1, time_beats: 0.0, value: 80.0, tension: 0.0 },
+                    crate::automation::AutomationPoint { id: 2, time_beats: 100.0, value: 80.0, tension: 0.0 },
+                ],
+            }],
+        }];
+
+        harness.render_block();
+        let automated_gain = track.output_gain();
+        assert!((automated_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01, "expected automation to drive the volume to 80%, got {automated_gain}");
+
+        // Simulate a manual knob drag in progress: automation must not
+        // touch the parameter again until the drag ends, even though
+        // its own clip still covers this position.
+        track.set_volume_user_controlled(true);
+        track.set_output_gain(30.0);
+        harness.render_block();
+        assert_eq!(track.output_gain(), 30.0, "a manual drag in progress must win over automation, not get overwritten on the very next block");
+
+        // Released: automation resumes driving it on the next block.
+        track.set_volume_user_controlled(false);
+        harness.render_block();
+        let resumed_gain = track.output_gain();
+        assert!((resumed_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01, "expected automation to resume driving the volume once the drag ended, got {resumed_gain}");
     }
 }
 
