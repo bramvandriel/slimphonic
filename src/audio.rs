@@ -352,25 +352,36 @@ impl TrackHandle {
     }
 }
 
-/// Picks the highest well-known professional sample rate `[min_rate,
-/// max_rate]` actually covers — highest first, rather than an old
-/// 48kHz/44.1kHz-first preference, so a real high-rate interface runs
-/// at its own native clock instead of us needlessly resampling on the
-/// way out (the user's own explicit call: "the highest Sample Rate
-/// that fits the Audio interface well, to avoid resampling in between
-/// our output and the Audio Interface"). Still a list of *known*
-/// rates, not the raw `max_rate` outright — some devices/drivers
-/// advertise a sample rate far above anything sensible (e.g. 384kHz)
-/// purely because their range is wide open, which doesn't reflect a
-/// rate the hardware actually natively runs at; chasing that number
-/// would just mean software-resampled padding, not a real no-
-/// resampling win, so it's excluded rather than trusted. Falls back to
+/// Picks a well-known sample rate `[min_rate, max_rate]` actually
+/// covers, preferring 48kHz. This reverses an earlier version of this
+/// function's own "always pick the highest rate available" policy,
+/// chosen specifically so a real high-rate interface would run at its
+/// own native clock instead of being needlessly resampled on the way
+/// out — a reasonable goal, but one that turned out not to hold on a
+/// PipeWire/PulseAudio desktop (confirmed live, and the far more common
+/// setup than a bare-ALSA/JACK one): the "default" device those layers
+/// expose advertises an artificially wide range (seen in practice:
+/// `1..384000Hz`) regardless of what their own shared graph actually
+/// runs at internally (commonly 48kHz) — always maximizing against
+/// that reported range doesn't avoid resampling at all, it just forces
+/// the graph to either resample our stream continuously or repeatedly
+/// renegotiate its own rate to match, which is exactly what was
+/// causing frequent, otherwise-unexplained audio-callback stalls
+/// (observed live, independent of whether the app was actually doing
+/// anything — i.e. not a real CPU-load problem). 48kHz is also
+/// PipeWire's own default native rate, so on that setup this is now
+/// the *actual* no-resampling choice, not the highest number in the
+/// reported range. Still a list of known rates, not the raw `max_rate`
+/// outright, for the same reason as before (some devices/drivers
+/// report a maximum no real hardware clock runs at); falls back to
 /// `max_rate` itself only if the range doesn't contain any known rate
-/// at all. Extracted as its own pure function so this policy is
-/// testable without a real `cpal::Device`.
+/// at all, and still climbs through the other well-known rates
+/// (highest first) for an interface that genuinely doesn't support
+/// 48kHz/44.1kHz at all. Extracted as its own pure function so this
+/// policy is testable without a real `cpal::Device`.
 fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
-    const STANDARD_SAMPLE_RATES_HIGH_TO_LOW: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
-    STANDARD_SAMPLE_RATES_HIGH_TO_LOW.into_iter().find(|r| (min_rate..=max_rate).contains(r)).unwrap_or(max_rate)
+    const PREFERRED_SAMPLE_RATES: [u32; 6] = [48_000, 44_100, 192_000, 176_400, 96_000, 88_200];
+    PREFERRED_SAMPLE_RATES.into_iter().find(|r| (min_rate..=max_rate).contains(r)).unwrap_or(max_rate)
 }
 
 /// The oversampling factor (see `oversampling`) a fresh engine starts
@@ -382,12 +393,19 @@ fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
 /// | Sample Rate | Default oversampling |
 /// |---|---|
 /// | 192 kHz, 176.4 kHz, 96 kHz | 1x |
-/// | 88.2 kHz, 48 kHz | 2x |
-/// | 44.1 kHz, anything else | 4x |
+/// | 88.2 kHz | 2x |
+/// | 48 kHz, 44.1 kHz, anything else | 4x |
+///
+/// 48kHz sits in the 4x bucket, not 2x, specifically because
+/// `pick_target_sample_rate` now prefers it as the *default* rate on
+/// most systems (see that function's own doc comment) — the same
+/// absolute headroom above Nyquist a 192kHz/1x setup enjoys is worth
+/// keeping at 48kHz too, now that it's the common case rather than the
+/// fallback for a 44.1kHz-only device.
 pub fn default_oversampling_factor(sample_rate: u32) -> u32 {
     match sample_rate {
         192_000 | 176_400 | 96_000 => 1,
-        88_200 | 48_000 => 2,
+        88_200 => 2,
         _ => 4,
     }
 }
@@ -2106,26 +2124,31 @@ mod sample_rate_selection_tests {
     use super::*;
 
     #[test]
-    fn picks_the_highest_standard_rate_within_range() {
-        // A typical wide-open consumer/pro interface range.
-        assert_eq!(pick_target_sample_rate(8_000, 192_000), 192_000);
+    fn prefers_48khz_in_a_wide_open_range() {
+        // A typical wide-open consumer/pro interface range — including
+        // one shaped exactly like PipeWire/PulseAudio's own "default"
+        // ALSA device (seen in practice: 1..384000Hz), which advertises
+        // essentially anything regardless of what its own shared graph
+        // actually runs natively (commonly 48kHz). 48kHz should win
+        // over the range's own much higher top.
+        assert_eq!(pick_target_sample_rate(8_000, 192_000), 48_000);
     }
 
     #[test]
-    fn picks_the_highest_standard_rate_the_range_actually_reaches() {
-        // Common "up to 96kHz" interface — shouldn't reach for 192k/176.4k,
-        // which aren't in range.
-        assert_eq!(pick_target_sample_rate(8_000, 96_000), 96_000);
+    fn prefers_48khz_even_when_a_lower_top_is_available() {
+        // Common "up to 96kHz" interface — 48kHz still wins over
+        // reaching for the range's own top.
+        assert_eq!(pick_target_sample_rate(8_000, 96_000), 48_000);
     }
 
     #[test]
     fn does_not_blindly_chase_an_absurd_reported_maximum() {
         // A range whose top (200kHz) isn't itself a standard rate at
         // all — the old behavior of just taking `max_rate` would land
-        // on a number no real interface's own clock runs at; this
-        // should fall back to the highest *standard* rate actually
-        // covered instead.
-        assert_eq!(pick_target_sample_rate(44_100, 200_000), 192_000);
+        // on a number no real interface's own clock runs at; 48kHz
+        // (itself inside this range) should win over both that and any
+        // higher standard rate.
+        assert_eq!(pick_target_sample_rate(44_100, 200_000), 48_000);
     }
 
     #[test]
@@ -2139,5 +2162,15 @@ mod sample_rate_selection_tests {
     #[test]
     fn common_44_1k_only_interface_still_gets_44_1k() {
         assert_eq!(pick_target_sample_rate(44_100, 44_100), 44_100);
+    }
+
+    #[test]
+    fn an_interface_without_48k_or_44_1k_still_gets_its_own_highest_rate() {
+        // A professional-only interface fixed to a narrow high-rate
+        // range — neither of the two preferred "safe default" rates is
+        // available at all, so this should still climb to the highest
+        // standard rate the range actually covers, same as the old
+        // always-maximize policy did for every device.
+        assert_eq!(pick_target_sample_rate(88_200, 96_000), 96_000);
     }
 }
