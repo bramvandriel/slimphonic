@@ -179,6 +179,25 @@ pub(crate) struct PlacedAutomationTrack {
     pub clips: Vec<PlacedAutomationClip>,
 }
 
+/// One clip-bound automation lane (plans/D.Automation.md section 4.2),
+/// fully resolved to absolute session time — the audio thread's own
+/// eyes-only view, built fresh every frame by
+/// `SlimphonyApp::resolve_midi_automation` the same way
+/// `PlacedAutomationTrack` is for track-bound automation. Addressed by
+/// which track's *instrument* receives the resulting MIDI message
+/// (`track_id`) and which MIDI concept it drives (`target`) rather than
+/// a `ParameterId` — a clip-bound lane is deliberately never resolved
+/// through the `ParameterId`/`Parameter` machinery at all (see that
+/// section's own reasoning). `track`'s own `target` field is always
+/// `None` and ignored here: it's reused purely as the vehicle for
+/// `evaluate_track`'s curve/hold-last-value logic, which never actually
+/// reads that field itself.
+pub(crate) struct PlacedMidiAutomation {
+    pub track_id: u64,
+    pub target: crate::piano_roll::MidiAutomationTarget,
+    pub track: PlacedAutomationTrack,
+}
+
 /// This track's own value at `time_beats` (absolute session time), or
 /// `None` if nothing has happened yet (no clip has ever covered a
 /// position at or before `time_beats`) — in which case the caller should

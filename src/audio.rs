@@ -502,10 +502,16 @@ pub struct AudioEngine {
     /// evaluated once per block, per entry, against the current playhead
     /// position (`mix_callback`'s own automation-evaluation pass), and
     /// written into whichever `parameters::ParameterId` each one targets.
-    /// No automation-track UI exists yet (phase 4 of
-    /// `plans/D.Automation.md`) — `set_automation_tracks` is the only way
-    /// anything ends up in here today.
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
+    /// Every clip-bound automation lane currently in the session
+    /// (plans/D.Automation.md section 4.2) — evaluated once per block,
+    /// per entry, and emitted as a MIDI CC/pitch-bend message into
+    /// whichever track's own instrument it names, alongside that
+    /// track's ordinary note scheduling. See
+    /// `crate::automation::PlacedMidiAutomation`'s own doc comment for
+    /// why this is a separate mechanism from `automation_tracks` rather
+    /// than resolved through `parameters::ParameterId`.
+    midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
     /// A pending `stop()`/`seek()` position, applied by the callback
     /// itself as the first thing it does each block — see `mix_callback`'s
     /// own comment at its read site for why this (not a direct GUI-thread
@@ -561,6 +567,7 @@ impl AudioEngine {
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
         let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
+        let midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>> = Arc::new(Mutex::new(Vec::new()));
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
 
@@ -590,6 +597,7 @@ impl AudioEngine {
             master_effects.clone(),
             observed_buffer_frames.clone(),
             automation_tracks.clone(),
+            midi_automation.clone(),
             heartbeat.clone(),
             pending_seek.clone(),
         )?;
@@ -617,6 +625,7 @@ impl AudioEngine {
             tracks,
             master_effects,
             automation_tracks,
+            midi_automation,
             pending_seek,
             heartbeat,
         })
@@ -635,6 +644,12 @@ impl AudioEngine {
     /// `plans/D.Automation.md` actually needs them).
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
         *self.automation_tracks.lock().unwrap() = tracks;
+    }
+
+    /// Replaces the full set of clip-bound automation lanes — see
+    /// `crate::automation::PlacedMidiAutomation`'s own doc comment.
+    pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
+        *self.midi_automation.lock().unwrap() = lanes;
     }
 
     /// This device's own advertised `[min, max]` sample-rate range — see
@@ -709,6 +724,7 @@ impl AudioEngine {
             self.master_effects.clone(),
             self.observed_buffer_frames.clone(),
             self.automation_tracks.clone(),
+            self.midi_automation.clone(),
             self.heartbeat.clone(),
             self.pending_seek.clone(),
         )?;
@@ -993,6 +1009,7 @@ fn build_stream(
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
+    midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
     heartbeat: Arc<AtomicU64>,
     pending_seek: Arc<Mutex<Option<u64>>>,
 ) -> Result<(cpal::Stream, u32), String> {
@@ -1085,6 +1102,7 @@ fn build_stream(
                         &cpu_load_bits,
                         &mut last_base_sample,
                         &automation_tracks,
+                        &midi_automation,
                         &pending_seek,
                     );
                 }));
@@ -1127,6 +1145,7 @@ fn mix_callback(
     cpu_load_bits: &AtomicU32,
     last_base_sample: &mut Option<i64>,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
+    midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
 ) {
     // How much of this block's own real-time budget (its wall-clock
@@ -1255,6 +1274,47 @@ fn mix_callback(
                 }
             }
         }
+
+        // Clip-bound automation (`automation::PlacedMidiAutomation`,
+        // `plans/D.Automation.md` section 4.2): same per-block
+        // evaluate-while-playing shape as track-bound automation just
+        // above, but resolved straight to a MIDI CC/pitch-bend message
+        // on the named track's own instrument instead of a
+        // `ParameterId` write — ordinary MIDI data riding alongside
+        // that same instrument's note scheduling below, per that
+        // section's own spec, never through the `ParameterId`/
+        // `Parameter` machinery at all. A percentage of `0..100` maps
+        // to a CC value of `0..127` directly; pitch bend instead centers
+        // `50%` on the 14-bit range's own center (`8192`) so a freshly
+        // created, still-flat automation clip (default value `0%`)
+        // doesn't yank pitch down to its floor before the user has
+        // drawn anything.
+        if let Ok(midi_automation) = midi_automation.try_lock() {
+            if is_playing {
+                for entry in midi_automation.iter() {
+                    let Some(value_percent) = crate::automation::evaluate_track(&entry.track, song_pos_beats as f32) else { continue };
+                    let value_percent = value_percent.clamp(0.0, 100.0);
+                    let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else { continue };
+                    if let Ok(mut instrument) = handle.instrument.try_lock() {
+                        if let Some(instrument) = instrument.as_mut() {
+                            match entry.target {
+                                crate::piano_roll::MidiAutomationTarget::Cc(cc) => {
+                                    instrument.control_change(cc, (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u8);
+                                }
+                                crate::piano_roll::MidiAutomationTarget::ModWheel => {
+                                    instrument.control_change(1, (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u8);
+                                }
+                                crate::piano_roll::MidiAutomationTarget::PitchBend => {
+                                    let bend = (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0).round().clamp(0.0, 16383.0) as u16;
+                                    instrument.pitch_bend(bend);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let n = tracks.len();
 
         // Every track can now route to every other (1-to-N fan-out, any
@@ -1843,6 +1903,7 @@ mod bus_routing_tests {
         master_effects: EffectChain,
         last_base_sample: Mutex<Option<i64>>,
         automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
+        midi_automation: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
         pending_seek: Mutex<Option<u64>>,
     }
 
@@ -1870,6 +1931,7 @@ mod bus_routing_tests {
                 master_effects: EffectChain::new(),
                 last_base_sample: Mutex::new(None),
                 automation_tracks: Mutex::new(Vec::new()),
+                midi_automation: Mutex::new(Vec::new()),
                 pending_seek: Mutex::new(None),
             }
         }
@@ -1906,6 +1968,7 @@ mod bus_routing_tests {
                 &self.cpu_load_bits,
                 &mut self.last_base_sample.lock().unwrap(),
                 &self.automation_tracks,
+                &self.midi_automation,
                 &self.pending_seek,
             );
             output

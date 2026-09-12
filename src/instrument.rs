@@ -21,6 +21,16 @@ pub struct TransportInfo {
 pub trait Instrument: Send {
     fn note_on(&mut self, note: u8, velocity: u8);
     fn note_off(&mut self, note: u8);
+    /// A MIDI CC message (0..127 controller number, 0..127 value) —
+    /// clip-bound automation's own MIDI-native emission
+    /// (plans/D.Automation.md section 4.2) rides in alongside notes
+    /// through this, not the `ParameterId`/`Parameter` machinery. A
+    /// default no-op so every instrument doesn't have to implement it;
+    /// `clap_host::ClapInstrument` is the one real implementor that does.
+    fn control_change(&mut self, _cc: u8, _value: u8) {}
+    /// A pitch-bend message, 14-bit (`0..=16383`, `8192` = center) — same
+    /// reasoning as `control_change`.
+    fn pitch_bend(&mut self, _value_14bit: u16) {}
     /// Renders `output.len() / out_channels` frames, *adding* into
     /// `output` (never overwriting) so it composes with anything else the
     /// track mixes in. `gain_l`/`gain_r` are the track's own gain/pan,

@@ -12,7 +12,7 @@
 mod top_bar;
 mod file_browser;
 mod mixer;
-mod tracks;
+pub(crate) mod tracks;
 mod effects_ui;
 mod widgets;
 mod timeline;

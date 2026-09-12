@@ -48,7 +48,7 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
 /// is needed (unlike `hit_test_sample_instance`) since an instance's own
 /// on-lane length is always its referenced library clip's `length_beats`,
 /// not something the instance carries directly.
-fn hit_test_automation_instance(instances: &[AutomationClipInstance], beat: f32, automation_library: &[automation::AutomationLibraryClip]) -> Option<u64> {
+pub(crate) fn hit_test_automation_instance(instances: &[AutomationClipInstance], beat: f32, automation_library: &[automation::AutomationLibraryClip]) -> Option<u64> {
     instances
         .iter()
         .find(|c| automation_library.iter().find(|lib| lib.id == c.clip_id).is_some_and(|lib| beat >= c.start_beat && beat < c.start_beat + lib.length_beats))
@@ -585,6 +585,7 @@ impl SlimphonyApp {
     pub(crate) fn draw_piano_roll_windows(&mut self, ctx: &egui::Context) {
         let time_sig_num = self.time_sig_num;
         let tracks = &self.tracks;
+        let automation_library = &self.automation_library;
         let ghost_map = self.compute_ghost_clips();
         // Precomputed per open clip (can't call `self.resolved_preview_
         // track_id`/borrow `self.tracks` from inside the loop below,
@@ -607,6 +608,16 @@ impl SlimphonyApp {
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
         let mut renames: Vec<(u64, String)> = Vec::new();
+        // Clip-bound automation's own deferred actions (plans/
+        // D.Automation.md section 4.2) — `piano_roll::draw_panel` only
+        // ever borrows one `MidiClip`, never `self` as a whole, so
+        // anything needing id counters or another field entirely (a
+        // fresh library clip, opening/removing a placed instance) is
+        // collected here and applied once this loop's `self.midi_
+        // library.iter_mut()` borrow ends, same reasoning as `renames`.
+        let mut place_new_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget, f32)> = Vec::new();
+        let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
+        let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
         // Every clip whose piano roll (re)opened recently enough to still
         // be in its focus-retry window — sent *after* the loop below, so
         // each one's own `show_viewport_immediate` call has already run
@@ -675,12 +686,13 @@ impl SlimphonyApp {
                     }
                     let preview_track_on = preview_track.clone();
                     let preview_track_off = preview_track.clone();
-                    if let Some(name) = piano_roll::draw_panel(
+                    let panel_result = piano_roll::draw_panel(
                         ui,
                         clip,
                         time_sig_num,
                         &ghosts,
                         playhead_beat,
+                        automation_library,
                         |note| tracks.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
                         move |pitch, vel| {
                             if let Some(t) = &preview_track_on {
@@ -692,8 +704,20 @@ impl SlimphonyApp {
                                 t.note_off(pitch);
                             }
                         },
-                    ) {
+                    );
+                    if let Some(name) = panel_result.name_committed {
                         renames.push((midi_id, name));
+                    }
+                    if let Some(beat) = panel_result.place_new_automation_at {
+                        if let Some(target) = clip.active_automation_target {
+                            place_new_midi_clip_automation.push((midi_id, target, beat));
+                        }
+                    }
+                    if let Some(id) = panel_result.open_automation_editor_for {
+                        open_midi_automation_editor_for.push(id);
+                    }
+                    if let Some(id) = panel_result.remove_automation_instance {
+                        remove_midi_automation_instance.push((midi_id, id));
                     }
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
@@ -731,6 +755,17 @@ impl SlimphonyApp {
         // via the no-undo-entry path (see `live_rename_midi_clip`).
         for (id, name) in renames {
             self.live_rename_midi_clip(id, &name);
+        }
+        for (midi_id, target, beat) in place_new_midi_clip_automation {
+            self.add_midi_clip_automation_at(midi_id, target, beat);
+        }
+        for id in open_midi_automation_editor_for {
+            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
+                clip.show_editor = true;
+            }
+        }
+        for (midi_id, instance_id) in remove_midi_automation_instance {
+            self.remove_midi_clip_automation_instance(midi_id, instance_id);
         }
         for id in closed_ids {
             self.close_piano_roll(id);

@@ -32,6 +32,12 @@ pub struct ProjectFile {
     /// tracks existed.
     #[serde(default)]
     pub sample_library: Vec<SampleLibraryData>,
+    /// Every track-bound automation clip in the project's shared
+    /// library, independent of which Automation channel(s) place an
+    /// instance of it — see `AutomationLibraryData`. Defaulted for a
+    /// project saved before automation existed.
+    #[serde(default)]
+    pub automation_library: Vec<AutomationLibraryData>,
     pub channels: Vec<ChannelData>,
 }
 
@@ -62,6 +68,17 @@ pub struct ChannelData {
     /// the same backward-compatibility reason as `kind`.
     #[serde(default)]
     pub sample_instances: Vec<SampleInstanceData>,
+    /// This channel's own automation "connect" target — only ever
+    /// meaningful for an `"automation"`-kind channel. Defaulted for a
+    /// project saved before automation existed.
+    #[serde(default)]
+    pub automation_target: Option<AutomationTargetData>,
+    /// Automation clips placed on this channel's lane — only ever
+    /// non-empty for an `"automation"`-kind channel. See
+    /// `AutomationInstanceData`. Defaulted for the same reason as
+    /// `automation_target`.
+    #[serde(default)]
+    pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
 }
 
@@ -98,6 +115,31 @@ pub struct MidiLibraryData {
     /// Relative path (e.g. "midi/Bass Loop.mid") to this clip's notes, a
     /// real standalone Standard MIDI File.
     pub midi_file: String,
+    /// Clip-bound automation lanes (plans/D.Automation.md section 4.2)
+    /// — see `MidiAutomationLaneData`. Defaulted for a project saved
+    /// before clip-bound automation existed.
+    #[serde(default)]
+    pub automation_lanes: Vec<MidiAutomationLaneData>,
+}
+
+/// Same idea as `AutomationTargetData`, for a clip-bound automation
+/// lane — see `piano_roll::MidiAutomationTarget`. No `channel_index`
+/// (or any track/plugin reference at all): a clip-bound lane must never
+/// point at a specific track/plugin, only a MIDI-protocol concept every
+/// instrument understands the same way, per that section's own spec.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum MidiAutomationTargetData {
+    Cc { number: u8 },
+    PitchBend,
+    ModWheel,
+}
+
+/// One clip-bound automation lane — see `piano_roll::MidiAutomationLane`.
+#[derive(Serialize, Deserialize)]
+pub struct MidiAutomationLaneData {
+    pub target: MidiAutomationTargetData,
+    pub instances: Vec<AutomationInstanceData>,
 }
 
 /// One placement of a library clip (`midi_id`) on a channel's lane: where
@@ -115,6 +157,53 @@ pub struct MidiInstanceData {
     /// rather than a fixed saved value. See
     /// `MidiClipInstance::effective_length`.
     pub length: Option<f32>,
+}
+
+/// A track-bound automation clip in the project's shared library — see
+/// `automation::AutomationLibraryClip` on the Rust-side model this
+/// mirrors. Defaulted for a project saved before automation existed.
+#[derive(Serialize, Deserialize)]
+pub struct AutomationLibraryData {
+    pub id: u64,
+    pub name: String,
+    pub points: Vec<AutomationPointData>,
+    pub length_beats: f32,
+}
+
+/// See `automation::AutomationPoint`.
+#[derive(Serialize, Deserialize)]
+pub struct AutomationPointData {
+    pub id: u64,
+    pub time_beats: f32,
+    pub value: f32,
+    pub tension: f32,
+}
+
+/// One placement of a library automation clip (`clip_id`) on an
+/// Automation channel's lane — see `AutomationClipInstance` on the
+/// Rust-side model this mirrors.
+#[derive(Serialize, Deserialize)]
+pub struct AutomationInstanceData {
+    pub clip_id: u64,
+    pub start_beat: f32,
+}
+
+/// What an Automation channel's own "connect" target actually is. Saved
+/// by *position* in this file's own `channels` array (`channel_index`),
+/// not the runtime `Track::id` — this format has no persisted stable
+/// per-track id at all yet (channel identity here has always been
+/// positional; see e.g. how `channels` itself round-trips), and position
+/// is stable across a save/load round-trip since `channels` always
+/// reconstructs its tracks in the exact order it was written in.
+/// `PluginParam` has no variant here on purpose: plugin-parameter
+/// automation isn't wired up on the audio thread or reachable from the
+/// UI at all yet (see `parameters.rs`'s own doc comment), so there's
+/// nothing meaningful to save for it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum AutomationTargetData {
+    TrackVolume { channel_index: usize },
+    TrackPan { channel_index: usize },
 }
 
 /// A channel's loaded instrument — every instrument, bundled (Sampler,
@@ -247,26 +336,60 @@ mod tests {
             snap_enabled: false,
             master_volume: 90.0,
             master_pan: 55.0,
-            midi_library: vec![MidiLibraryData { id: 1, name: "Bass Loop".to_string(), midi_file: "midi/Bass Loop.mid".to_string() }],
-            sample_library: vec![SampleLibraryData { id: 1, name: "Kick".to_string(), path: "samples/kick.wav".to_string(), natural_length_beats: 2.0 }],
-            channels: vec![ChannelData {
-                name: "0. Sampler".to_string(),
-                input_volume: 80.0,
-                output_volume: 75.0,
-                pan: 40.0,
-                muted: true,
-                solo: false,
-                kind: "instrument".to_string(),
-                midi_instances: vec![MidiInstanceData { midi_id: 1, start_beat: 0.0, trim_start: 0.0, length: Some(4.0) }],
-                sample_instances: vec![SampleInstanceData { sample_id: 1, start_beat: 8.0, trim_start: 0.0, length_beats: 2.0 }],
-                instrument: InstrumentData::Clap {
-                    plugin_path: "/opt/plugins/sampler.clap".to_string(),
-                    plugin_id: "com.slimphony.sampler".to_string(),
-                    display_name: "Sampler".to_string(),
-                    params: vec![("Decay Tension".to_string(), 0.2)],
-                    sample_path: Some("samples/kick.wav".to_string()),
-                },
+            midi_library: vec![MidiLibraryData {
+                id: 1,
+                name: "Bass Loop".to_string(),
+                midi_file: "midi/Bass Loop.mid".to_string(),
+                automation_lanes: vec![MidiAutomationLaneData { target: MidiAutomationTargetData::Cc { number: 74 }, instances: vec![AutomationInstanceData { clip_id: 1, start_beat: 1.0 }] }],
             }],
+            sample_library: vec![SampleLibraryData { id: 1, name: "Kick".to_string(), path: "samples/kick.wav".to_string(), natural_length_beats: 2.0 }],
+            automation_library: vec![AutomationLibraryData {
+                id: 1,
+                name: "Fade".to_string(),
+                points: vec![
+                    AutomationPointData { id: 1, time_beats: 0.0, value: 0.0, tension: 0.0 },
+                    AutomationPointData { id: 2, time_beats: 4.0, value: 100.0, tension: 0.5 },
+                ],
+                length_beats: 4.0,
+            }],
+            channels: vec![
+                ChannelData {
+                    name: "0. Sampler".to_string(),
+                    input_volume: 80.0,
+                    output_volume: 75.0,
+                    pan: 40.0,
+                    muted: true,
+                    solo: false,
+                    kind: "instrument".to_string(),
+                    midi_instances: vec![MidiInstanceData { midi_id: 1, start_beat: 0.0, trim_start: 0.0, length: Some(4.0) }],
+                    sample_instances: vec![SampleInstanceData { sample_id: 1, start_beat: 8.0, trim_start: 0.0, length_beats: 2.0 }],
+                    automation_target: None,
+                    automation_instances: Vec::new(),
+                    instrument: InstrumentData::Clap {
+                        plugin_path: "/opt/plugins/sampler.clap".to_string(),
+                        plugin_id: "com.slimphony.sampler".to_string(),
+                        display_name: "Sampler".to_string(),
+                        params: vec![("Decay Tension".to_string(), 0.2)],
+                        sample_path: Some("samples/kick.wav".to_string()),
+                    },
+                },
+                ChannelData {
+                    name: "Automation".to_string(),
+                    input_volume: 0.0,
+                    output_volume: 0.0,
+                    pan: 50.0,
+                    muted: false,
+                    solo: false,
+                    kind: "automation".to_string(),
+                    midi_instances: Vec::new(),
+                    sample_instances: Vec::new(),
+                    // Targets channel 0 (the Sampler above) by position —
+                    // see `AutomationTargetData`'s own doc comment.
+                    automation_target: Some(AutomationTargetData::TrackVolume { channel_index: 0 }),
+                    automation_instances: vec![AutomationInstanceData { clip_id: 1, start_beat: 0.0 }],
+                    instrument: InstrumentData::Empty,
+                },
+            ],
         };
 
         write(&dir, &file).unwrap();
@@ -279,10 +402,16 @@ mod tests {
         assert_eq!(read_back.time_sig_num, 3);
         assert_eq!(read_back.midi_library.len(), 1);
         assert_eq!(read_back.midi_library[0].name, "Bass Loop");
+        assert_eq!(read_back.midi_library[0].automation_lanes.len(), 1);
+        match &read_back.midi_library[0].automation_lanes[0].target {
+            MidiAutomationTargetData::Cc { number } => assert_eq!(*number, 74),
+            _ => panic!("expected Cc{{number: 74}}"),
+        }
+        assert_eq!(read_back.midi_library[0].automation_lanes[0].instances[0].clip_id, 1);
         assert_eq!(read_back.sample_library.len(), 1);
         assert_eq!(read_back.sample_library[0].name, "Kick");
         assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
-        assert_eq!(read_back.channels.len(), 1);
+        assert_eq!(read_back.channels.len(), 2);
         assert_eq!(read_back.channels[0].name, "0. Sampler");
         assert_eq!(read_back.channels[0].kind, "instrument");
         assert_eq!(read_back.channels[0].sample_instances.len(), 1);
@@ -292,6 +421,19 @@ mod tests {
         assert_eq!(read_back.channels[0].midi_instances.len(), 1);
         assert_eq!(read_back.channels[0].midi_instances[0].midi_id, 1);
         assert!((read_back.channels[0].midi_instances[0].length.unwrap() - 4.0).abs() < 0.001);
+
+        assert_eq!(read_back.automation_library.len(), 1);
+        assert_eq!(read_back.automation_library[0].name, "Fade");
+        assert_eq!(read_back.automation_library[0].points.len(), 2);
+        assert!((read_back.automation_library[0].points[1].tension - 0.5).abs() < 0.001);
+
+        assert_eq!(read_back.channels[1].kind, "automation");
+        assert_eq!(read_back.channels[1].automation_instances.len(), 1);
+        assert_eq!(read_back.channels[1].automation_instances[0].clip_id, 1);
+        match &read_back.channels[1].automation_target {
+            Some(AutomationTargetData::TrackVolume { channel_index }) => assert_eq!(*channel_index, 0),
+            other => panic!("expected TrackVolume{{channel_index: 0}}, got {other:?}"),
+        }
         match &read_back.channels[0].instrument {
             InstrumentData::Clap { sample_path, params, plugin_id, .. } => {
                 assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));

@@ -1568,6 +1568,42 @@ impl SlimphonyApp {
         self.create_automation_instance(track_idx, clip_id, start_beat);
     }
 
+    /// Same idea as `add_automation_clip_at`, for a clip-bound automation
+    /// lane (plans/D.Automation.md section 4.2) instead of a track-bound
+    /// Automation track: clicking empty space in the piano roll's own
+    /// mini-timeline (`piano_roll::draw_panel`'s automation mode)
+    /// creates a fresh library clip, opens its editor (`create_automation
+    /// _clip` already does both), and places it — clip-relative — on
+    /// `midi_id`'s `target` lane, creating that lane on first use.
+    fn add_midi_clip_automation_at(&mut self, midi_id: u64, target: piano_roll::MidiAutomationTarget, start_beat: f32) {
+        let length_beats = self.time_sig_num.max(1) as f32;
+        let clip_id = self.create_automation_clip(length_beats);
+        let instance_id = self.next_automation_instance_id;
+        self.next_automation_instance_id += 1;
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            let lane = match clip.automation_lanes.iter().position(|l| l.target == target) {
+                Some(idx) => &mut clip.automation_lanes[idx],
+                None => {
+                    clip.automation_lanes.push(piano_roll::MidiAutomationLane { target, instances: Vec::new() });
+                    clip.automation_lanes.last_mut().expect("just pushed")
+                }
+            };
+            lane.instances.push(AutomationClipInstance { id: instance_id, clip_id, start_beat });
+        }
+    }
+
+    /// Removes one placed instance from `midi_id`'s clip-bound automation
+    /// lanes by instance id — the library clip itself is untouched
+    /// (same "unbind/detach, never delete the shared clip" reasoning as
+    /// `remove_automation_instance` for track-bound automation).
+    fn remove_midi_clip_automation_instance(&mut self, midi_id: u64, instance_id: u64) {
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            for lane in &mut clip.automation_lanes {
+                lane.instances.retain(|inst| inst.id != instance_id);
+            }
+        }
+    }
+
     /// Closes a library automation clip's editor window — unlike
     /// `close_piano_roll`, never discards the clip: an automation clip
     /// always has at least two points (its editor's own point-count
@@ -1604,6 +1640,46 @@ impl SlimphonyApp {
                 automation::PlacedAutomationTrack { target: track.automation_target, clips }
             })
             .collect()
+    }
+
+    /// Same idea as `resolve_automation_tracks`, for clip-bound
+    /// automation (plans/D.Automation.md section 4.2) instead of
+    /// track-bound: every MIDI clip instance placed on any track, for
+    /// each of its clip's own `automation_lanes`, flattened to absolute
+    /// session time and grouped by `(track_id, target)` — several
+    /// instances of the same clip (or several placed automation clips
+    /// within one lane) targeting the same MIDI concept on the same
+    /// track's instrument fold into one `PlacedMidiAutomation` entry's
+    /// `clips`, the same "several clips on one timeline" shape
+    /// `evaluate_track` already handles for a track-bound Automation
+    /// track's own lane.
+    fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
+        let mut result: Vec<automation::PlacedMidiAutomation> = Vec::new();
+        for track in &self.tracks {
+            for instance in &track.midi_instances {
+                let Some(clip) = self.midi_library.iter().find(|c| c.id == instance.midi_id) else { continue };
+                for lane in &clip.automation_lanes {
+                    let placed_clips: Vec<automation::PlacedAutomationClip> = lane
+                        .instances
+                        .iter()
+                        .filter_map(|inst| {
+                            let lib = self.automation_library.iter().find(|c| c.id == inst.clip_id)?;
+                            let start_beats = instance.start_beat + inst.start_beat;
+                            let points = lib.points.iter().map(|p| automation::AutomationPoint { id: p.id, time_beats: p.time_beats + start_beats, value: p.value, tension: p.tension }).collect();
+                            Some(automation::PlacedAutomationClip { start_beats, length_beats: lib.length_beats, points })
+                        })
+                        .collect();
+                    if placed_clips.is_empty() {
+                        continue;
+                    }
+                    match result.iter_mut().find(|p| p.track_id == track.id && p.target == lane.target) {
+                        Some(existing) => existing.track.clips.extend(placed_clips),
+                        None => result.push(automation::PlacedMidiAutomation { track_id: track.id, target: lane.target, track: automation::PlacedAutomationTrack { target: None, clips: placed_clips } }),
+                    }
+                }
+            }
+        }
+        result
     }
 
     /// Which track's instrument a piano roll's Space/Ctrl+Space preview
@@ -3249,6 +3325,7 @@ impl SlimphonyApp {
         for mld in project_file.midi_library {
             max_clip_id = max_clip_id.max(mld.id + 1);
             let abs = dir.join(&mld.midi_file);
+            let automation_lanes_data = mld.automation_lanes;
             match midi_file::read_smf(&abs) {
                 Ok((notes, _tempo)) => {
                     let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
@@ -3259,6 +3336,26 @@ impl SlimphonyApp {
                         .map(|(i, n)| piano_roll::MidiNote { id: i as u64 + 1, note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity })
                         .collect();
                     clip.next_note_id = clip.notes.len() as u64 + 1;
+                    clip.automation_lanes = automation_lanes_data
+                        .into_iter()
+                        .map(|lane_data| {
+                            let target = match lane_data.target {
+                                project::MidiAutomationTargetData::Cc { number } => piano_roll::MidiAutomationTarget::Cc(number),
+                                project::MidiAutomationTargetData::PitchBend => piano_roll::MidiAutomationTarget::PitchBend,
+                                project::MidiAutomationTargetData::ModWheel => piano_roll::MidiAutomationTarget::ModWheel,
+                            };
+                            let instances = lane_data
+                                .instances
+                                .into_iter()
+                                .map(|ad| {
+                                    let id = self.next_automation_instance_id;
+                                    self.next_automation_instance_id += 1;
+                                    AutomationClipInstance { id, clip_id: ad.clip_id, start_beat: ad.start_beat }
+                                })
+                                .collect();
+                            piano_roll::MidiAutomationLane { target, instances }
+                        })
+                        .collect();
                     self.midi_library.push(clip);
                 }
                 Err(e) => self.status_message = Some(format!("Failed to load {}: {e}", abs.display())),
@@ -3280,6 +3377,36 @@ impl SlimphonyApp {
             self.sample_library.push(SampleLibraryClip { id: sld.id, name: sld.name, path: abs_path, natural_length_beats: sld.natural_length_beats, waveform_peaks });
         }
         self.next_sample_clip_id = max_sample_clip_id;
+
+        let mut max_automation_clip_id = self.next_automation_clip_id;
+        for ald in project_file.automation_library {
+            max_automation_clip_id = max_automation_clip_id.max(ald.id + 1);
+            let points: Vec<automation::AutomationPoint> =
+                ald.points.into_iter().map(|p| automation::AutomationPoint { id: p.id, time_beats: p.time_beats, value: p.value, tension: p.tension }).collect();
+            let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
+            self.automation_library.push(automation::AutomationLibraryClip {
+                id: ald.id,
+                name: ald.name,
+                points,
+                length_beats: ald.length_beats,
+                show_editor: false,
+                next_point_id,
+                needs_scroll_reset: true,
+                visible_bars: 4.0,
+                scroll_beats: 0.0,
+            });
+        }
+        self.next_automation_clip_id = max_automation_clip_id;
+
+        // `project::AutomationTargetData::TrackVolume`/`TrackPan` name
+        // the target track by its position among `project_file.channels`
+        // (see that type's own doc comment) — a *different* channel's
+        // position may not have its `Track` created yet at the point a
+        // given channel is loaded below (a target can point at a track
+        // later in the file), so every `(owning track index, requested
+        // target)` pair is only recorded here and resolved in one pass
+        // once every channel below has been turned into a real `Track`.
+        let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> = Vec::new();
 
         for cd in project_file.channels {
             let idx = self.add_track_with_name(cd.name);
@@ -3305,6 +3432,24 @@ impl SlimphonyApp {
                 let id = self.next_sample_instance_id;
                 self.next_sample_instance_id += 1;
                 track.sample_instances.push(SampleClipInstance { id, sample_id: sd.sample_id, start_beat: sd.start_beat, trim_start: sd.trim_start, length_beats: sd.length_beats });
+            }
+            for ad in cd.automation_instances {
+                let id = self.next_automation_instance_id;
+                self.next_automation_instance_id += 1;
+                track.automation_instances.push(AutomationClipInstance { id, clip_id: ad.clip_id, start_beat: ad.start_beat });
+            }
+            if let Some(target) = cd.automation_target {
+                pending_automation_targets.push((idx, target));
+            }
+        }
+
+        for (owner_idx, target) in pending_automation_targets {
+            let resolved = match target {
+                project::AutomationTargetData::TrackVolume { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackVolume(t.id)),
+                project::AutomationTargetData::TrackPan { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackPan(t.id)),
+            };
+            if let Some(track) = self.tracks.get_mut(owner_idx) {
+                track.automation_target = resolved;
             }
         }
 
@@ -3354,7 +3499,19 @@ impl SlimphonyApp {
             let smf_notes: Vec<midi_file::SmfNote> =
                 clip.notes.iter().map(|n| midi_file::SmfNote { note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity }).collect();
             midi_file::write_smf(&path, &smf_notes, self.tempo_bpm, self.time_sig_num).map_err(|e| e.to_string())?;
-            midi_library_data.push(project::MidiLibraryData { id: clip.id, name: clip.name.clone(), midi_file: project::relative_to(&dir, &path) });
+            let automation_lanes = clip
+                .automation_lanes
+                .iter()
+                .map(|lane| project::MidiAutomationLaneData {
+                    target: match lane.target {
+                        piano_roll::MidiAutomationTarget::Cc(number) => project::MidiAutomationTargetData::Cc { number },
+                        piano_roll::MidiAutomationTarget::PitchBend => project::MidiAutomationTargetData::PitchBend,
+                        piano_roll::MidiAutomationTarget::ModWheel => project::MidiAutomationTargetData::ModWheel,
+                    },
+                    instances: lane.instances.iter().map(|inst| project::AutomationInstanceData { clip_id: inst.clip_id, start_beat: inst.start_beat }).collect(),
+                })
+                .collect();
+            midi_library_data.push(project::MidiLibraryData { id: clip.id, name: clip.name.clone(), midi_file: project::relative_to(&dir, &path), automation_lanes });
         }
 
         let sample_library_data: Vec<project::SampleLibraryData> = self
@@ -3362,6 +3519,32 @@ impl SlimphonyApp {
             .iter()
             .map(|clip| project::SampleLibraryData { id: clip.id, name: clip.name.clone(), path: project::relative_to(&dir, &clip.path), natural_length_beats: clip.natural_length_beats })
             .collect();
+
+        let automation_library_data: Vec<project::AutomationLibraryData> = self
+            .automation_library
+            .iter()
+            .map(|clip| project::AutomationLibraryData {
+                id: clip.id,
+                name: clip.name.clone(),
+                points: clip.points.iter().map(|p| project::AutomationPointData { id: p.id, time_beats: p.time_beats, value: p.value, tension: p.tension }).collect(),
+                length_beats: clip.length_beats,
+            })
+            .collect();
+        // `ParameterId::TrackVolume(track_id)`/`TrackPan(track_id)` name a
+        // *runtime* track id, which isn't itself persisted anywhere (see
+        // `project::AutomationTargetData`'s own doc comment) — resolve it
+        // to the target track's own position in `self.tracks` instead,
+        // which is what actually gets saved. A target whose track was
+        // since removed (shouldn't happen — removal unbinds it — but
+        // cheap to guard) is just dropped rather than saving a dangling
+        // reference.
+        let automation_target_data = |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
+            match target? {
+                parameters::ParameterId::TrackVolume(id) => self.tracks.iter().position(|t| t.id == id).map(|channel_index| project::AutomationTargetData::TrackVolume { channel_index }),
+                parameters::ParameterId::TrackPan(id) => self.tracks.iter().position(|t| t.id == id).map(|channel_index| project::AutomationTargetData::TrackPan { channel_index }),
+                parameters::ParameterId::PluginParam(..) => None,
+            }
+        };
 
         // `project::ChannelData`/`ProjectFile::channels` keep their old
         // names on purpose, unlike the in-app `Channel` → `Track` rename —
@@ -3380,6 +3563,8 @@ impl SlimphonyApp {
                 .iter()
                 .map(|inst| project::SampleInstanceData { sample_id: inst.sample_id, start_beat: inst.start_beat, trim_start: inst.trim_start, length_beats: inst.length_beats })
                 .collect();
+            let automation_instances =
+                track.automation_instances.iter().map(|inst| project::AutomationInstanceData { clip_id: inst.clip_id, start_beat: inst.start_beat }).collect();
 
             let instrument = match &track.slot {
                 InstrumentSlot::Empty => project::InstrumentData::Empty,
@@ -3402,6 +3587,8 @@ impl SlimphonyApp {
                 kind: track.kind.as_project_str().to_string(),
                 midi_instances,
                 sample_instances,
+                automation_target: automation_target_data(track.automation_target),
+                automation_instances,
                 instrument,
             });
         }
@@ -3418,6 +3605,7 @@ impl SlimphonyApp {
             master_pan: self.master_pan,
             midi_library: midi_library_data,
             sample_library: sample_library_data,
+            automation_library: automation_library_data,
             channels: track_data,
         };
 
@@ -3656,6 +3844,7 @@ impl eframe::App for SlimphonyApp {
             audio.set_loop_length_beats(self.loop_length_bars() * self.time_sig_num.max(1) as f32);
             audio.set_oversampling_factor(self.oversampling_factor);
             audio.set_automation_tracks(self.resolve_automation_tracks());
+            audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
@@ -5017,6 +5206,103 @@ mod midi_default_naming_tests {
         assert_eq!(app.floor_to_bar(4.0), 4.0);
         assert_eq!(app.floor_to_bar(5.7), 4.0);
         assert_eq!(app.floor_to_bar(11.99), 8.0);
+    }
+}
+
+#[cfg(test)]
+mod automation_persistence_tests {
+    use super::*;
+
+    fn temp_project_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("slimphony_automation_persist_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// End-to-end save/reload coverage for the app-level wiring
+    /// `project.rs`'s own schema test can't reach: an Automation track's
+    /// `automation_target` names another track by *runtime* id, which is
+    /// freshly reassigned on every load — this exercises the actual
+    /// channel-index resolution (`save_project`'s `automation_target_
+    /// data`, `open_project`'s `pending_automation_targets`), not just
+    /// that the JSON itself round-trips.
+    #[test]
+    fn automation_target_and_clip_survive_save_and_reload() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let synth_idx = app.add_track(InstrumentKind::Sampler);
+        let synth_id = app.tracks[synth_idx].id;
+
+        let auto_idx = app.add_automation_track();
+        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::TrackVolume(synth_id));
+        app.add_automation_clip_at(auto_idx, 4.0);
+
+        let dir = temp_project_dir("basic");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("save should succeed");
+
+        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+        reloaded.open_project(dir.clone()).expect("reload should succeed");
+
+        let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
+        assert_eq!(reloaded_auto.automation_instances.len(), 1, "the placed automation clip instance should survive reload");
+        assert_eq!(reloaded_auto.automation_instances[0].start_beat, 4.0);
+        assert_eq!(reloaded.automation_library.len(), 1, "the library clip itself should survive reload");
+
+        let reloaded_synth_id = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload").id;
+        assert_eq!(
+            reloaded_auto.automation_target,
+            Some(parameters::ParameterId::TrackVolume(reloaded_synth_id)),
+            "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod clip_bound_automation_tests {
+    use super::*;
+
+    /// `resolve_midi_automation`'s own flattening: a clip-bound
+    /// automation lane's placed instance must land at the *sum* of the
+    /// MIDI clip instance's own placement on the track and the
+    /// automation instance's placement within the clip — clip-relative,
+    /// per plans/D.Automation.md section 4.2, so dragging the MIDI clip
+    /// in time carries its automation with it automatically.
+    #[test]
+    fn placement_is_midi_instance_start_plus_automation_instance_start() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let track_idx = app.add_track(InstrumentKind::Sampler);
+        let track_id = app.tracks[track_idx].id;
+
+        let midi_id = app.create_midi_clip(Some(track_idx));
+        app.create_midi_instance(track_idx, midi_id, 8.0);
+
+        let lib_id = app.create_automation_clip(4.0);
+        if let Some(lib) = app.automation_library.iter_mut().find(|c| c.id == lib_id) {
+            lib.points[0].value = 60.0;
+        }
+        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.automation_lanes.push(piano_roll::MidiAutomationLane {
+                target: piano_roll::MidiAutomationTarget::Cc(74),
+                instances: vec![AutomationClipInstance { id: 1, clip_id: lib_id, start_beat: 2.0 }],
+            });
+        }
+
+        let resolved = app.resolve_midi_automation();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].track_id, track_id);
+        assert_eq!(resolved[0].target, piano_roll::MidiAutomationTarget::Cc(74));
+        // 8.0 (midi instance placement) + 2.0 (automation instance
+        // placement within the clip) + 0.0 (the point's own clip-
+        // relative time) = 10.0.
+        assert_eq!(automation::evaluate_track(&resolved[0].track, 10.0), Some(60.0));
+        // Well before the clip starts (session time), nothing has
+        // happened yet.
+        assert_eq!(automation::evaluate_track(&resolved[0].track, 5.0), None);
     }
 }
 

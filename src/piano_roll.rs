@@ -125,6 +125,56 @@ pub struct MidiClip {
     /// instead. Set whenever `show_piano_roll` transitions to true,
     /// whichever call site does that.
     pub focus_until: Option<f64>,
+    /// Clip-bound automation lanes (plans/D.Automation.md section 4.2) —
+    /// MIDI CC/pitch-bend/mod-wheel curves that travel with this clip
+    /// (clip-relative, re-routed automatically with whatever instrument
+    /// the clip's current track plays through) rather than being bound
+    /// to a specific track/plugin parameter the way a track-bound
+    /// Automation track's clips are. Each lane places instances of a
+    /// clip from the *same* shared `SlimphonyApp::automation_library` a
+    /// track-bound Automation track places — same curve data, same
+    /// editor window, only the binding mechanism differs.
+    pub automation_lanes: Vec<MidiAutomationLane>,
+    /// Which lane the bottom pane currently shows in place of Velocity —
+    /// `None` is Velocity, the pane's original/default mode. Selecting a
+    /// target not yet present in `automation_lanes` creates an empty one
+    /// on demand (see `SlimphonyApp::midi_automation_lane_mut`).
+    pub active_automation_target: Option<MidiAutomationTarget>,
+}
+
+/// Which MIDI-protocol concept a clip-bound automation lane drives —
+/// deliberately *not* a `ParameterId`: a MIDI clip must never point at a
+/// specific track/plugin, only a MIDI concept every instrument
+/// understands the same way (or harmlessly ignores, if it doesn't map
+/// it) — see plans/D.Automation.md section 4.2. `ModWheel` is its own
+/// variant rather than folded into `Cc(1)` purely so the picker can
+/// offer it as a named, one-click option the way a synth's own mod
+/// wheel is universally CC1 in practice, while `Cc` still reaches any
+/// other CC number explicitly.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MidiAutomationTarget {
+    Cc(u8),
+    PitchBend,
+    ModWheel,
+}
+
+impl MidiAutomationTarget {
+    pub fn label(&self) -> String {
+        match self {
+            MidiAutomationTarget::Cc(n) => format!("CC {n}"),
+            MidiAutomationTarget::PitchBend => "Pitch Bend".to_string(),
+            MidiAutomationTarget::ModWheel => "Mod Wheel".to_string(),
+        }
+    }
+}
+
+/// One clip-bound automation lane: which MIDI concept it drives, and
+/// where its own placed clip(s) sit, clip-relative — see
+/// `MidiClip::automation_lanes`'s own doc comment.
+#[derive(Clone)]
+pub(crate) struct MidiAutomationLane {
+    pub target: MidiAutomationTarget,
+    pub instances: Vec<crate::AutomationClipInstance>,
 }
 
 impl MidiClip {
@@ -155,6 +205,8 @@ impl MidiClip {
             show_shortcuts_help: false,
             name_needs_focus: false,
             focus_until: None,
+            automation_lanes: Vec::new(),
+            active_automation_target: None,
         }
     }
 
@@ -578,6 +630,28 @@ enum ResizeEdge {
     Right,
 }
 
+/// Everything `draw_panel` can't apply itself (it only ever borrows
+/// `clip: &mut MidiClip`, never the whole `SlimphonyApp`) and hands back
+/// to its caller instead — `name_committed` is the pre-existing one of
+/// these; the three `automation_*` fields are its clip-bound-automation
+/// counterpart of `ui/tracks.rs`'s own deferred `place_new_automation_at`
+/// / `open_automation_editor_for` / `remove_automation_instance`.
+#[derive(Default)]
+pub struct PanelResult {
+    pub name_committed: Option<String>,
+    /// Clip-relative beat a click on empty automation-lane space landed
+    /// on, while `MidiClip::active_automation_target` was `Some` — the
+    /// caller creates the library clip and places it (needs id counters
+    /// `draw_panel` has no access to).
+    pub place_new_automation_at: Option<f32>,
+    /// A placed instance's own library clip id — double-clicked, so its
+    /// editor should open.
+    pub open_automation_editor_for: Option<u64>,
+    /// A placed instance's own id — right-clicked, so it should be
+    /// removed from whichever lane it's on.
+    pub remove_automation_instance: Option<u64>,
+}
+
 /// Draws the piano roll: pitch on rows (one per MIDI note, high at top),
 /// time on columns (beats over the song's usual bar count), with its own
 /// snap-grid resolution independent of the main window's, a velocity lane
@@ -624,10 +698,11 @@ pub fn draw_panel(
     time_sig_num: u32,
     ghost_clips: &[GhostClip],
     playhead_beat: Option<f32>,
+    automation_library: &[crate::automation::AutomationLibraryClip],
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),
-) -> Option<String> {
+) -> PanelResult {
     let MidiClip {
         notes,
         default_length,
@@ -645,9 +720,11 @@ pub fn draw_panel(
         show_shortcuts_help,
         name_edit,
         name_needs_focus,
+        automation_lanes,
+        active_automation_target,
         ..
     } = clip;
-    let mut name_committed: Option<String> = None;
+    let mut result = PanelResult::default();
 
     // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo/redo note edits, scoped to
     // this clip's own history only — doesn't touch any other clip's
@@ -710,7 +787,7 @@ pub fn draw_panel(
         // a passing collision with another clip's name just gets silently
         // suffixed rather than blocked.
         if output.response.changed() {
-            name_committed = Some(name_edit.clone());
+            result.name_committed = Some(name_edit.clone());
         }
         ui.separator();
         if ui.button("⌨").on_hover_text("Keyboard shortcuts (F1)").clicked() {
@@ -1527,16 +1604,51 @@ pub fn draw_panel(
     let lane_grid_rect = egui::Rect::from_min_max(egui::pos2(lane_rect.left() + KEY_COL_WIDTH, lane_rect.top()), lane_rect.max);
     let visuals = ui.visuals().clone();
 
-    let painter = ui.painter();
-    painter.rect_filled(lane_keys_rect, 0.0, visuals.faint_bg_color);
-    painter.text(
-        lane_keys_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "Vel",
-        egui::FontId::proportional(10.0),
-        visuals.weak_text_color(),
-    );
-    let lane_painter = painter.with_clip_rect(lane_grid_rect);
+    // The pane's own mode button — "Vel" used to be a plain, static
+    // label here; it's now the button that switches this whole pane
+    // between editing Velocity and a clip-bound automation lane
+    // (plans/D.Automation.md section 4.2), same "the label is the
+    // button" idea `ui/tracks.rs`'s track rows already use.
+    let mode_popup_id = ui.id().with("piano_roll_vel_mode_popup");
+    let mode_label = match active_automation_target {
+        None => "Vel".to_string(),
+        Some(t) => t.label(),
+    };
+    let mode_button = ui.put(lane_keys_rect, egui::Button::new(egui::RichText::new(mode_label).size(10.0)).frame(false).fill(visuals.faint_bg_color));
+    if mode_button.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
+    }
+    egui::popup::popup_below_widget(ui, mode_popup_id, &mode_button, egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.set_min_width(120.0);
+        if ui.selectable_label(active_automation_target.is_none(), "Velocity").clicked() {
+            *active_automation_target = None;
+        }
+        if ui.selectable_label(*active_automation_target == Some(MidiAutomationTarget::PitchBend), "Pitch Bend").clicked() {
+            *active_automation_target = Some(MidiAutomationTarget::PitchBend);
+        }
+        if ui.selectable_label(*active_automation_target == Some(MidiAutomationTarget::ModWheel), "Mod Wheel").clicked() {
+            *active_automation_target = Some(MidiAutomationTarget::ModWheel);
+        }
+        ui.separator();
+        // Whatever CC number was last selected (or 11 — "Expression",
+        // a common general-purpose default), so reopening this menu
+        // doesn't lose track of which CC the user was just on.
+        let mut cc_number = match active_automation_target {
+            Some(MidiAutomationTarget::Cc(n)) => *n,
+            _ => 11,
+        };
+        ui.horizontal(|ui| {
+            let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
+            if ui.selectable_label(is_cc, "CC").clicked() {
+                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+            }
+            if ui.add(egui::DragValue::new(&mut cc_number).range(0..=127)).changed() {
+                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+            }
+        });
+    });
+
+    let lane_painter = ui.painter().with_clip_rect(lane_grid_rect);
     lane_painter.rect_filled(lane_grid_rect, 0.0, visuals.extreme_bg_color);
     for beat in 0..=total_lines {
         let x = view.beat_to_x(lane_grid_rect, beat as f32);
@@ -1545,46 +1657,111 @@ pub fn draw_panel(
             lane_painter.line_segment([egui::pos2(x, lane_grid_rect.top()), egui::pos2(x, lane_grid_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
         }
     }
-    let accent = crate::theme::palette().clip_fill;
-    let selected_color = crate::theme::palette().selected_note;
-    for n in notes.iter() {
-        let x = view.beat_to_x(lane_grid_rect, n.start_beat);
-        if x < lane_grid_rect.left() - 4.0 || x > lane_grid_rect.right() + 4.0 {
-            continue;
-        }
-        let h = (n.velocity as f32 / 127.0).clamp(0.0, 1.0) * VELOCITY_LANE_HEIGHT;
-        let selected = selected_notes.contains(&n.id);
-        let color = if selected { selected_color } else { accent };
-        let bar = egui::Rect::from_min_max(egui::pos2(x - 2.0, lane_grid_rect.bottom() - h), egui::pos2(x + 2.0, lane_grid_rect.bottom()));
-        lane_painter.rect_filled(bar, 1.0, color);
-    }
-    painter.line_segment(
+    ui.painter().line_segment(
         [egui::pos2(lane_keys_rect.right(), lane_rect.top()), egui::pos2(lane_keys_rect.right(), lane_rect.bottom())],
         egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
     );
 
-    // Covers a plain click (no motion at all), a real drag, and every
-    // frame the button is simply held down on this widget — belt and
-    // braces, since what matters is that *some* velocity gets painted
-    // for every kind of press, not just the ones that technically
-    // register as a "drag".
-    let lane_interacting = lane_response.clicked() || lane_response.dragged() || lane_response.is_pointer_button_down_on();
-    if lane_response.drag_started() || lane_response.clicked() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
-    }
-    if lane_interacting {
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-            if pos.x >= lane_grid_rect.left() {
-                let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                let t = ((lane_grid_rect.bottom() - pos.y) / VELOCITY_LANE_HEIGHT).clamp(0.0, 1.0);
-                let target_velocity = (t * 127.0).round().clamp(0.0, 127.0) as u8;
-                let has_selection = !selected_notes.is_empty();
-                for n in notes.iter_mut() {
-                    let within = beat >= n.start_beat && beat < n.start_beat + n.length_beats;
-                    let applies = if has_selection { selected_notes.contains(&n.id) && within } else { within };
-                    if applies {
-                        n.velocity = target_velocity;
-                        *default_velocity = target_velocity;
+    match active_automation_target {
+        None => {
+            let accent = crate::theme::palette().clip_fill;
+            let selected_color = crate::theme::palette().selected_note;
+            for n in notes.iter() {
+                let x = view.beat_to_x(lane_grid_rect, n.start_beat);
+                if x < lane_grid_rect.left() - 4.0 || x > lane_grid_rect.right() + 4.0 {
+                    continue;
+                }
+                let h = (n.velocity as f32 / 127.0).clamp(0.0, 1.0) * VELOCITY_LANE_HEIGHT;
+                let selected = selected_notes.contains(&n.id);
+                let color = if selected { selected_color } else { accent };
+                let bar = egui::Rect::from_min_max(egui::pos2(x - 2.0, lane_grid_rect.bottom() - h), egui::pos2(x + 2.0, lane_grid_rect.bottom()));
+                lane_painter.rect_filled(bar, 1.0, color);
+            }
+
+            // Covers a plain click (no motion at all), a real drag, and
+            // every frame the button is simply held down on this widget
+            // — belt and braces, since what matters is that *some*
+            // velocity gets painted for every kind of press, not just
+            // the ones that technically register as a "drag".
+            let lane_interacting = lane_response.clicked() || lane_response.dragged() || lane_response.is_pointer_button_down_on();
+            if lane_response.drag_started() || lane_response.clicked() {
+                push_undo(notes, selected_notes, undo_stack, redo_stack);
+            }
+            if lane_interacting {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    if pos.x >= lane_grid_rect.left() {
+                        let beat = view.x_to_beat(lane_grid_rect, pos.x);
+                        let t = ((lane_grid_rect.bottom() - pos.y) / VELOCITY_LANE_HEIGHT).clamp(0.0, 1.0);
+                        let target_velocity = (t * 127.0).round().clamp(0.0, 127.0) as u8;
+                        let has_selection = !selected_notes.is_empty();
+                        for n in notes.iter_mut() {
+                            let within = beat >= n.start_beat && beat < n.start_beat + n.length_beats;
+                            let applies = if has_selection { selected_notes.contains(&n.id) && within } else { within };
+                            if applies {
+                                n.velocity = target_velocity;
+                                *default_velocity = target_velocity;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(target) => {
+            // The clip-bound automation mini-timeline: instances of a
+            // library clip (the *same* shared library a track-bound
+            // Automation track places clips from — see
+            // `MidiClip::automation_lanes`'s own doc comment) placed
+            // clip-relative on whichever lane `target` names, created
+            // on first use. Deliberately simpler than a track row's own
+            // lane for now — no drag-to-move/Ctrl-drag-duplicate, just
+            // add/open/remove, matching this section's own "add an
+            // automation Clip and edit it" spec; nothing stops it
+            // growing the richer interaction later, same widgets either
+            // way.
+            let lane = automation_lanes.iter().find(|l| l.target == *target);
+            let empty_instances = Vec::new();
+            let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
+            for inst in instances {
+                let Some(lib_clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else { continue };
+                let start_x = view.beat_to_x(lane_grid_rect, inst.start_beat);
+                let end_x = view.beat_to_x(lane_grid_rect, inst.start_beat + lib_clip.length_beats);
+                if end_x < lane_grid_rect.left() || start_x > lane_grid_rect.right() {
+                    continue;
+                }
+                let box_rect = egui::Rect::from_min_max(egui::pos2(start_x.max(lane_grid_rect.left()), lane_grid_rect.top()), egui::pos2(end_x.min(lane_grid_rect.right()), lane_grid_rect.bottom()));
+                lane_painter.rect_filled(box_rect, 2.0, crate::name_color::color_for_name(&lib_clip.name));
+                const PREVIEW_SAMPLES: usize = 16;
+                let preview_points: Vec<egui::Pos2> = (0..PREVIEW_SAMPLES)
+                    .map(|i| {
+                        let t = i as f32 / (PREVIEW_SAMPLES - 1) as f32;
+                        let beat = t * lib_clip.length_beats;
+                        let value = crate::automation::evaluate_curve(&lib_clip.points, beat).unwrap_or(0.0) / 100.0;
+                        egui::pos2(start_x + t * (end_x - start_x), box_rect.bottom() - value.clamp(0.0, 1.0) * box_rect.height())
+                    })
+                    .collect();
+                lane_painter.add(egui::Shape::line(preview_points, egui::Stroke::new(1.0_f32, egui::Color32::WHITE)));
+            }
+
+            if lane_response.double_clicked() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    let beat = view.x_to_beat(lane_grid_rect, pos.x);
+                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(instances, beat, automation_library) {
+                        result.open_automation_editor_for = Some(id);
+                    }
+                }
+            } else if lane_response.clicked() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    let beat = view.x_to_beat(lane_grid_rect, pos.x).max(0.0);
+                    if crate::ui::tracks::hit_test_automation_instance(instances, beat, automation_library).is_none() {
+                        result.place_new_automation_at = Some(beat);
+                    }
+                }
+            }
+            if lane_response.secondary_clicked() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    let beat = view.x_to_beat(lane_grid_rect, pos.x);
+                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(instances, beat, automation_library) {
+                        result.remove_automation_instance = Some(id);
                     }
                 }
             }
@@ -1608,7 +1785,7 @@ pub fn draw_panel(
     let scrollbar_rect = egui::Rect::from_min_max(egui::pos2(scrollbar_row_rect.left() + KEY_COL_WIDTH, scrollbar_row_rect.top()), scrollbar_row_rect.max);
     draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
 
-    name_committed
+    result
 }
 
 #[cfg(test)]

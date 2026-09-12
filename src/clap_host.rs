@@ -214,6 +214,20 @@ const CLAP_EVENT_NOTE_OFF: u16 = 1;
 // track" — verbatim the CLAP spec's own example for this, and exactly
 // `ClapInstrument::reset`'s use of it below (transport Stop).
 const CLAP_EVENT_NOTE_CHOKE: u16 = 2;
+// Raw MIDI passthrough — this host's own vehicle for clip-bound
+// automation's CC/pitch-bend emission (plans/D.Automation.md section
+// 4.2): a plain 3-byte MIDI message (status + 2 data bytes), exactly
+// like `clap_event_midi` in the real CLAP SDK. Every CLAP instrument
+// that responds to CC/pitch-bend at all understands this regardless of
+// whether it otherwise prefers `CLAP_EVENT_NOTE_*` for notes.
+const CLAP_EVENT_MIDI: u16 = 10;
+
+#[repr(C)]
+struct ClapEventMidi {
+    header: ClapEventHeader,
+    port_index: u16,
+    data: [u8; 3],
+}
 
 #[repr(C)]
 struct ClapEventNote {
@@ -1144,6 +1158,11 @@ pub struct ClapInstrument {
     /// reached through the same outer `Mutex` in `TrackHandle`, which
     /// already serializes them.
     pending_notes: Vec<(u8, u8, bool)>,
+    /// Raw 3-byte MIDI messages queued by `control_change`/`pitch_bend`
+    /// since the last `render` call — same reasoning/safety as
+    /// `pending_notes` (both only ever reached through the same outer
+    /// `TrackHandle` mutex).
+    pending_midi_bytes: Vec<[u8; 3]>,
     /// Set by `reset` (transport Stop), consumed by the next `render` call
     /// — a `CLAP_EVENT_NOTE_CHOKE` delivered through the normal event
     /// queue, same as `pending_notes`, rather than anything synchronous:
@@ -1190,6 +1209,18 @@ impl crate::instrument::Instrument for ClapInstrument {
 
     fn note_off(&mut self, note: u8) {
         self.pending_notes.push((note, 0, false));
+    }
+
+    fn control_change(&mut self, cc: u8, value: u8) {
+        // 0xB0 = Control Change, channel 0.
+        self.pending_midi_bytes.push([0xB0, cc & 0x7F, value & 0x7F]);
+    }
+
+    fn pitch_bend(&mut self, value_14bit: u16) {
+        // 0xE0 = Pitch Bend, channel 0 — 14-bit value split LSB-first
+        // per the MIDI spec.
+        let v = value_14bit.min(0x3FFF);
+        self.pending_midi_bytes.push([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]);
     }
 
     fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, transport: &crate::instrument::TransportInfo) {
@@ -1259,6 +1290,13 @@ impl crate::instrument::Instrument for ClapInstrument {
                 channel: 0,
                 key: note as i16,
                 velocity: velocity as f64 / 127.0,
+            });
+        }
+        for data in self.pending_midi_bytes.drain(..) {
+            events.push(ClapEventMidi {
+                header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
+                port_index: 0,
+                data,
             });
         }
         if self.pending_choke {
@@ -1725,6 +1763,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             param_names,
             last_values,
             pending_notes: Vec::new(),
+            pending_midi_bytes: Vec::new(),
             pending_choke: false,
             steady_time: 0,
             max_block,
