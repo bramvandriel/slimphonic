@@ -294,8 +294,17 @@ fn draw_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32],
     painter.add(egui::Shape::line(points, egui::Stroke::new(1.0_f32, stroke_color)));
 }
 
+/// `controls` indices past the 7 bands' own — Input Gain, Output Gain,
+/// then phase 6's Mode/Precision, matching `lib.rs`'s own
+/// `GLOBAL_PARAM_IDS` order.
+const PARAM_INPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND;
+const PARAM_OUTPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 1;
+const PARAM_MODE_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 2;
+const PARAM_PRECISION_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 3;
+const PRECISION_LABELS: [&str; 3] = ["Low", "Med", "High"];
+
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectControl], sample_rate: u32, spectrum_tap: Option<&Arc<SpectrumTap>>) {
-    if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 2 {
+    if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 4 {
         // A generic slider window's own fallback would look
         // ungracefully empty here too — this only happens if the
         // hosted plugin's own param list ever drifts from what this
@@ -352,9 +361,49 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
     ui.separator();
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        labeled_knob_control(ui, "Input Gain", ("eq_input_gain", slot_id), &controls[BAND_COUNT * SLOTS_PER_BAND], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+        labeled_knob_control(ui, "Input Gain", ("eq_input_gain", slot_id), &controls[PARAM_INPUT_GAIN_INDEX], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
         ui.add_space(16.0);
-        labeled_knob_control(ui, "Output Gain", ("eq_output_gain", slot_id), &controls[BAND_COUNT * SLOTS_PER_BAND + 1], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+        labeled_knob_control(ui, "Output Gain", ("eq_output_gain", slot_id), &controls[PARAM_OUTPUT_GAIN_INDEX], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+        ui.add_space(24.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        // Standard/Linear Phase (`plans/F.ParametricEq.md` phase 6) —
+        // deliberately deferred here rather than added alongside phases
+        // 2/3's own global controls, per the plan's own scope note.
+        let mode_control = &controls[PARAM_MODE_INDEX];
+        let is_linear_phase = mode_control.value.get() >= 0.5;
+        ui.vertical(|ui| {
+            ui.label("Mode");
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!is_linear_phase, "Standard").clicked() {
+                    mode_control.value.set(0.0);
+                }
+                if ui.selectable_label(is_linear_phase, "Linear Phase").on_hover_text("FFT block convolution — zero phase distortion, at the cost of added latency and a tendency toward pre-ringing on steep settings.").clicked() {
+                    mode_control.value.set(1.0);
+                }
+            });
+        });
+
+        // The precision/window-size sub-setting only means anything
+        // once Linear Phase is actually selected — hidden otherwise
+        // rather than shown disabled, since Standard mode has no
+        // concept of it at all.
+        if is_linear_phase {
+            ui.add_space(16.0);
+            let precision_control = &controls[PARAM_PRECISION_INDEX];
+            let current_precision = precision_control.value.get().round() as i32;
+            ui.vertical(|ui| {
+                ui.label("Precision").on_hover_text("Longer = lower latency's opposite: better low-frequency accuracy, at the cost of more added latency.");
+                ui.horizontal(|ui| {
+                    for (i, &label) in PRECISION_LABELS.iter().enumerate() {
+                        if ui.selectable_label(current_precision == i as i32, label).clicked() {
+                            precision_control.value.set(i as f32);
+                        }
+                    }
+                });
+            });
+        }
     });
     ui.add_space(6.0);
 }

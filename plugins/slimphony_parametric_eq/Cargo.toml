@@ -13,6 +13,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 biquad = { path = "../../crates/biquad" }
+# Linear Phase mode's own block-convolution engine (phase 6) — same
+# shared FFT the host UI's spectrum analyzer uses.
+fft = { path = "../../crates/fft" }
 
 [profile.release]
 # Matches the main `slimphony` binary's own choice (its Cargo.toml) —
