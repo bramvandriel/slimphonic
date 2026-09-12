@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::widgets::{vu_light_ui, KnobSize};
-use crate::{name_color, theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
+use crate::{audio, name_color, theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
@@ -140,60 +140,7 @@ impl SlimphonyApp {
 
                 ui.separator();
 
-                // Lets a plugin-heavy chain (or just a slower machine) get
-                // more headroom per callback — cpal rebuilds the whole
-                // stream on change, but every track/effect/transport Arc
-                // carries straight over untouched, so nothing resets.
-                ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns");
-                let buffer_label = match self.buffer_size_frames {
-                    Some(n) => format!("{n}"),
-                    // "Default" was requested — show the size it actually
-                    // resolved to (measured from the running stream) once
-                    // known, rather than the meaningless word "Default".
-                    None => match self.audio.as_ref().and_then(|a| a.observed_buffer_frames()) {
-                        Some(n) => format!("{n} (Default)"),
-                        None => "Default".to_string(),
-                    },
-                };
-                egui::ComboBox::from_id_salt("buffer_size_combo").width(64.0).selected_text(buffer_label).show_ui(ui, |ui| {
-                    for option in BUFFER_SIZE_OPTIONS {
-                        let label = match option {
-                            Some(n) => format!("{n}"),
-                            None => "Default".to_string(),
-                        };
-                        if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
-                            if let Some(audio) = &mut self.audio {
-                                match audio.set_buffer_size(option) {
-                                    Ok(()) => {
-                                        self.buffer_size_frames = audio.buffer_size_frames;
-                                        self.status_message = None;
-                                    }
-                                    Err(e) => self.status_message = Some(format!("Failed to change buffer size: {e}")),
-                                }
-                            }
-                        }
-                    }
-                });
-
-                // No label, per the user's own spec — just the value
-                // and a hover tooltip explaining it. Placed here, next
-                // to Buffer, since there's no separate "sample rate"
-                // dropdown for it to sit beside (the sample rate itself
-                // is auto-picked at startup — see
-                // `audio::pick_target_sample_rate` — not a user-facing
-                // control).
-                egui::ComboBox::from_id_salt("oversampling_combo")
-                    .width(40.0)
-                    .selected_text(format!("{}x", self.oversampling_factor))
-                    .show_ui(ui, |ui| {
-                        for option in [1, 2, 4, 8] {
-                            if ui.selectable_label(self.oversampling_factor == option, format!("{option}x")).clicked() {
-                                self.oversampling_factor = option;
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("DAW audio processing quality (oversampling)");
+                self.draw_audio_settings_button(ui);
 
                 // A round "light" reading how heavy the audio callback's
                 // own processing load is (`AudioEngine::cpu_load_percent`
@@ -279,6 +226,109 @@ impl SlimphonyApp {
                         ui.weak(format!("Loaded: {name} — click a track to place another instance"));
                     }
                 }
+            });
+        });
+    }
+
+    /// The top bar's "Audio" button and the settings popup it opens —
+    /// Sample Rate, Oversampling, and Buffer size, previously three
+    /// separate always-visible controls crowding the top bar directly.
+    /// Uses the same `popup_below_widget` pattern as every other
+    /// "click a button, get a small panel of more controls" spot in
+    /// this app (the automation track's connect picker, an empty
+    /// Instrument track's instrument picker, ...) rather than
+    /// `egui::menu_button` — nesting a `ComboBox` inside a menu's own
+    /// popup is a known source of premature-close glitches in egui,
+    /// which this sidesteps entirely.
+    fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
+        let popup_id = ui.make_persistent_id("audio_settings_popup");
+        let button = ui.button("Audio").on_hover_text("Sample rate, oversampling, and buffer size");
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+        egui::popup::popup_below_widget(ui, popup_id, &button, egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_min_width(220.0);
+            ui.strong("Audio Settings");
+            ui.separator();
+
+            egui::Grid::new("audio_settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                // The sample rate itself is otherwise auto-picked at
+                // startup — see `audio::pick_target_sample_rate`'s own
+                // doc comment for why it now prefers 48kHz rather than
+                // always maximizing — this is the one place it becomes
+                // a user-facing control, for the rarer case a
+                // different rate genuinely suits a specific interface
+                // or workflow better.
+                ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
+                let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
+                egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
+                    let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
+                        Some(a) => {
+                            let (min, max) = a.sample_rate_range();
+                            (Some(a.sample_rate), audio::KNOWN_SAMPLE_RATES.into_iter().filter(|r| (min..=max).contains(r)).collect())
+                        }
+                        None => (None, Vec::new()),
+                    };
+                    for rate in options {
+                        if ui.selectable_label(current == Some(rate), format!("{rate}")).clicked() && current != Some(rate) {
+                            if let Some(audio) = &mut self.audio {
+                                self.status_message = match audio.set_sample_rate(rate) {
+                                    Ok(()) => None,
+                                    Err(e) => Some(format!("Failed to change sample rate: {e}")),
+                                };
+                            }
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Oversampling").on_hover_text("DAW audio processing quality (oversampling)");
+                egui::ComboBox::from_id_salt("settings_oversampling_combo").width(90.0).selected_text(format!("{}x", self.oversampling_factor)).show_ui(ui, |ui| {
+                    for option in [1, 2, 4, 8] {
+                        if ui.selectable_label(self.oversampling_factor == option, format!("{option}x")).clicked() {
+                            self.oversampling_factor = option;
+                        }
+                    }
+                });
+                ui.end_row();
+
+                // Lets a plugin-heavy chain (or just a slower machine)
+                // get more headroom per callback — cpal rebuilds the
+                // whole stream on change, but every track/effect/
+                // transport Arc carries straight over untouched, so
+                // nothing resets.
+                ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns");
+                let buffer_label = match self.buffer_size_frames {
+                    Some(n) => format!("{n}"),
+                    // "Default" was requested — show the size it
+                    // actually resolved to (measured from the running
+                    // stream) once known, rather than the meaningless
+                    // word "Default".
+                    None => match self.audio.as_ref().and_then(|a| a.observed_buffer_frames()) {
+                        Some(n) => format!("{n} (Default)"),
+                        None => "Default".to_string(),
+                    },
+                };
+                egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
+                    for option in BUFFER_SIZE_OPTIONS {
+                        let label = match option {
+                            Some(n) => format!("{n}"),
+                            None => "Default".to_string(),
+                        };
+                        if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
+                            if let Some(audio) = &mut self.audio {
+                                match audio.set_buffer_size(option) {
+                                    Ok(()) => {
+                                        self.buffer_size_frames = audio.buffer_size_frames;
+                                        self.status_message = None;
+                                    }
+                                    Err(e) => self.status_message = Some(format!("Failed to change buffer size: {e}")),
+                                }
+                            }
+                        }
+                    }
+                });
+                ui.end_row();
             });
         });
     }

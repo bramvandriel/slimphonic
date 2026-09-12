@@ -425,9 +425,26 @@ fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConf
     f32_configs.into_iter().next().ok_or_else(|| "output device has no f32 stream format".to_string())
 }
 
+/// Every well-known sample rate this app understands, in natural
+/// high-to-low display order — what the Settings dialog's own Sample
+/// Rate dropdown offers (filtered down to whatever `AudioEngine::
+/// sample_rate_range` reports the current device actually supports),
+/// independent of `pick_target_sample_rate`'s own different *preference*
+/// order for which one to reach for automatically at startup.
+pub const KNOWN_SAMPLE_RATES: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
+
 pub struct AudioEngine {
     _stream: cpal::Stream,
     pub sample_rate: u32,
+    /// The device's own advertised `[min, max]` sample-rate range, as
+    /// last queried (`new()`, and refreshed by `set_sample_rate`/
+    /// `set_buffer_size` on every rebuild in case the default device
+    /// changed) — lets the Settings dialog only ever offer a rate the
+    /// device actually claims to support, same reasoning as
+    /// `pick_target_sample_rate` not blindly trusting an inflated
+    /// reported maximum (see that function's own doc comment).
+    sample_rate_min: u32,
+    sample_rate_max: u32,
     /// The buffer size the user last asked for via `set_buffer_size` —
     /// `None` means "device default". Cpal doesn't expose what a Default
     /// request actually resolves to, so this reflects the request, not a
@@ -580,6 +597,8 @@ impl AudioEngine {
         Ok(Self {
             _stream: stream,
             sample_rate,
+            sample_rate_min: min_rate,
+            sample_rate_max: max_rate,
             buffer_size_frames: Some(512),
             observed_buffer_frames,
             playing,
@@ -618,6 +637,14 @@ impl AudioEngine {
         *self.automation_tracks.lock().unwrap() = tracks;
     }
 
+    /// This device's own advertised `[min, max]` sample-rate range — see
+    /// `sample_rate_min`/`sample_rate_max`'s own doc comment. Used by the
+    /// Settings dialog to filter `KNOWN_SAMPLE_RATES` down to whatever
+    /// this device actually claims to support.
+    pub fn sample_rate_range(&self) -> (u32, u32) {
+        (self.sample_rate_min, self.sample_rate_max)
+    }
+
     /// Rebuilds the output stream at a different buffer size (frames per
     /// callback) — `None` for the device's own default. Every track,
     /// effect, and transport state is untouched (all shared via `Arc`
@@ -625,9 +652,37 @@ impl AudioEngine {
     /// so a channel that glitches under a plugin-heavy chain can be given
     /// more headroom without losing anything.
     pub fn set_buffer_size(&mut self, frames: Option<u32>) -> Result<(), String> {
+        let rate = self.sample_rate;
+        self.rebuild_stream(rate, frames)?;
+        self.buffer_size_frames = frames;
+        Ok(())
+    }
+
+    /// Rebuilds the output stream at a different sample rate — the
+    /// Settings dialog's own Sample Rate dropdown, offering whatever of
+    /// `KNOWN_SAMPLE_RATES` falls inside `sample_rate_range()`. Keeps
+    /// the buffer size (and every other track/effect/transport state)
+    /// untouched, same as `set_buffer_size` keeps the sample rate
+    /// untouched — deliberately *not* also resetting oversampling back
+    /// to `default_oversampling_factor`'s own pick for the new rate: a
+    /// manual change to one setting shouldn't silently overwrite a
+    /// different one the user may have already tuned by hand.
+    pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), String> {
+        let frames = self.buffer_size_frames;
+        self.rebuild_stream(rate, frames)
+    }
+
+    /// The shared rebuild both `set_buffer_size` and `set_sample_rate`
+    /// are thin wrappers over — re-queries the device (in case the
+    /// system default changed since `new()`) and tears down/recreates
+    /// just the `cpal::Stream`, leaving every `Arc`-shared track/effect/
+    /// transport untouched.
+    fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         let host = cpal::default_host();
         let device = host.default_output_device().ok_or("no default output device")?;
         let range = pick_output_config(&device)?;
+        self.sample_rate_min = range.min_sample_rate().0;
+        self.sample_rate_max = range.max_sample_rate().0;
 
         // A fresh atomic, not the old one, so a stale observed size from
         // the previous stream can't briefly linger under the new one.
@@ -635,7 +690,7 @@ impl AudioEngine {
         let (stream, sample_rate) = build_stream(
             &device,
             &range,
-            self.sample_rate,
+            rate,
             frames,
             self.playing.clone(),
             self.playhead_samples.clone(),
@@ -660,7 +715,6 @@ impl AudioEngine {
 
         self._stream = stream;
         self.sample_rate = sample_rate;
-        self.buffer_size_frames = frames;
         Ok(())
     }
 
