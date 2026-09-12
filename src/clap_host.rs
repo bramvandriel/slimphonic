@@ -1886,4 +1886,75 @@ mod parametric_eq_hosting_tests {
             "expected a +12dB low-shelf boost to audibly raise a 100Hz tone's peak level well above the flat (0dB) case, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
         );
     }
+
+    /// Phase 5: pushing a band's own frequency above roughly fs/4 makes
+    /// the plugin switch to running its whole cascade at 2x internally
+    /// (`plugins/slimphony_parametric_eq/src/oversample.rs`) — this
+    /// doesn't (and can't, without host-side `clap.latency` support this
+    /// app doesn't have yet) verify the reported latency value itself,
+    /// but it does exercise the real oversampled code path end to end
+    /// through the actual hosted plugin: stable, finite, audibly-
+    /// filtering output, including across the engage/disengage
+    /// transition itself (a fresh filter rebuild, per that module's own
+    /// doc comment on `Oversample2x::reset`).
+    #[test]
+    fn a_band_above_fs_over_4_still_filters_correctly_once_oversampling_engages() {
+        let Some(info) = find_parametric_eq() else {
+            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            return;
+        };
+        let sample_rate = 48_000u32; // fs/4 = 12kHz
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+
+        // Band 7 ("Air") defaults to Peaking at 10kHz — below the
+        // threshold. Retarget it to a High Shelf with its own corner
+        // pushed to 15kHz, comfortably above fs/4, so processing a block
+        // makes the plugin engage oversampling.
+        if let Some(c) = controls.iter().find(|c| c.name == "Band 7 Type") {
+            c.value.set(7.0); // HighShelf — see FILTER_KIND_ORDER in the other test above
+        }
+        if let Some(c) = controls.iter().find(|c| c.name == "Band 7 Freq") {
+            c.value.set(15_000.0);
+        }
+        let gain_control = controls.iter().find(|c| c.name == "Band 7 Gain").expect("Band 7 Gain must exist");
+
+        let frames = 2048;
+        let tone = |freq_hz: f32, gain_db: f32| -> Vec<f32> {
+            gain_control.value.set(gain_db);
+            let mut buffer = vec![0.0f32; frames * 2];
+            for i in 0..frames {
+                let t = i as f32 / sample_rate as f32;
+                let s = (2.0 * std::f32::consts::PI * freq_hz * t).sin();
+                buffer[i * 2] = s;
+                buffer[i * 2 + 1] = s;
+            }
+            buffer
+        };
+
+        // First block: plain (below-threshold default) params — no
+        // oversampling engaged yet.
+        let mut warm_up = tone(1000.0, 0.0);
+        effect.process(&mut warm_up, 2, sample_rate);
+        assert!(warm_up.iter().all(|s| s.is_finite()));
+
+        // Second block: the retargeted Band 7 now sits above fs/4 —
+        // this call is exactly where the engage transition happens.
+        let mut flat = tone(16_000.0, 0.0);
+        effect.process(&mut flat, 2, sample_rate);
+        assert!(flat.iter().all(|s| s.is_finite()), "expected finite output right through the oversampling engage transition");
+        let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+
+        // Third block: still oversampling, now with the shelf boosted —
+        // exercises the steady-state oversampled path, not just the
+        // transition.
+        let mut boosted = tone(16_000.0, 12.0);
+        effect.process(&mut boosted, 2, sample_rate);
+        assert!(boosted.iter().all(|s| s.is_finite()), "expected finite output from the steady-state oversampled path");
+        let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+
+        assert!(
+            boosted_peak > flat_peak * 1.5,
+            "expected a +12dB high-shelf boost above its own corner to audibly raise a 16kHz tone's peak level, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
+        );
+    }
 }
