@@ -1807,6 +1807,24 @@ mod parametric_eq_hosting_tests {
         assert!(controls.iter().any(|c| c.name == "Band 1 Freq"), "expected a \"Band 1 Freq\" parameter among {:?}", controls.iter().map(|c| &c.name).collect::<Vec<_>>());
         assert!(controls.iter().any(|c| c.name == "Input Gain"));
         assert!(controls.iter().any(|c| c.name == "Output Gain"));
+
+        // `ui/parametric_eq_ui.rs`'s own custom panel doesn't look up a
+        // control by name at all — it indexes `controls[band*5+slot]`
+        // directly (see that file's own doc comment for why it can't
+        // share the plugin's `SLOT_*`/`FILTER_KIND_ORDER` constants
+        // across the crate boundary), so *this* is the assumption that
+        // actually has to hold, not just "the right names exist
+        // somewhere in the list."
+        for band in 0..7 {
+            let expect = |slot: usize, suffix: &str| assert_eq!(controls[band * 5 + slot].name, format!("Band {} {suffix}", band + 1), "controls[{}] (band {}, slot {slot})", band * 5 + slot, band + 1);
+            expect(0, "Type");
+            expect(1, "Freq");
+            expect(2, "Gain");
+            expect(3, "Q");
+            expect(4, "Slope");
+        }
+        assert_eq!(controls[35].name, "Input Gain");
+        assert_eq!(controls[36].name, "Output Gain");
     }
 
     #[test]

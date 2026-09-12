@@ -244,17 +244,21 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
 /// Space was pressed in this window (see `draw_effect_windows`) — this
 /// pop-out is its own OS window, so the main window's own Space-bar
 /// check never sees a key press that landed here.
-fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> bool {
+fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>, sample_rate: u32) -> bool {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return false;
     }
+    let is_parametric_eq = slot.plugin_id.as_deref() == Some(crate::BUNDLED_PARAMETRIC_EQ_ID);
     let viewport_id = effect_viewport_id(slot.id);
-    let builder = egui::ViewportBuilder::default().with_title(slot.display_name.clone()).with_inner_size([300.0, 400.0]);
+    let size = if is_parametric_eq { [760.0, 620.0] } else { [300.0, 400.0] };
+    let builder = egui::ViewportBuilder::default().with_title(slot.display_name.clone()).with_inner_size(size);
     let mut close_requested = false;
     let mut space_toggled = false;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            if slot.controls.is_empty() {
+            if is_parametric_eq {
+                super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate);
+            } else if slot.controls.is_empty() {
                 ui.weak("No adjustable parameters.");
             } else {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -628,11 +632,12 @@ impl SlimphonyApp {
     /// caller (which has `&mut self`) applies `toggle_playback` for it,
     /// since this method itself only needs `&self`.
     pub(crate) fn draw_effect_windows(&self, ctx: &egui::Context) -> bool {
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000);
         let mut space_toggled = false;
         for track in &self.tracks {
             let slots: Vec<Arc<effects::EffectSlot>> = track.track.effects.slots.lock().unwrap().clone();
             for slot in &slots {
-                if draw_effect_editor_window(ctx, slot) {
+                if draw_effect_editor_window(ctx, slot, sample_rate) {
                     space_toggled = true;
                 }
             }
@@ -640,7 +645,7 @@ impl SlimphonyApp {
         if let Some(audio) = &self.audio {
             let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock().unwrap().clone();
             for slot in &slots {
-                if draw_effect_editor_window(ctx, slot) {
+                if draw_effect_editor_window(ctx, slot, sample_rate) {
                     space_toggled = true;
                 }
             }

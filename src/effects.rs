@@ -48,6 +48,14 @@ pub struct EffectControl {
 pub struct EffectSlot {
     pub id: u64,
     pub display_name: String,
+    /// A CLAP plugin's own stable id (`None` for a LADSPA effect, which
+    /// has no equivalent concept) — lets the UI dispatch a specific
+    /// bundled plugin to its own dedicated editor panel instead of the
+    /// generic slider fallback, the same `plugin_id`-matching pattern
+    /// `ui/effects_ui.rs`'s `draw_instrument_panel` already uses for
+    /// TriWave on the instrument side (see
+    /// `crate::BUNDLED_PARAMETRIC_EQ_ID`).
+    pub plugin_id: Option<String>,
     pub bypassed: AtomicBool,
     /// Whether this slot's parameter-editor OS window is currently open.
     pub show_editor: AtomicBool,
@@ -58,10 +66,11 @@ pub struct EffectSlot {
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl EffectSlot {
-    pub fn new(display_name: String, controls: Vec<EffectControl>, processor: Box<dyn Effect>) -> Arc<Self> {
+    pub fn new(display_name: String, plugin_id: Option<String>, controls: Vec<EffectControl>, processor: Box<dyn Effect>) -> Arc<Self> {
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
+            plugin_id,
             bypassed: AtomicBool::new(false),
             show_editor: AtomicBool::new(false),
             controls,

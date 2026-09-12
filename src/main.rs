@@ -419,6 +419,15 @@ impl AnyPluginInfo {
             AnyPluginInfo::Clap(p) => p.is_instrument,
         }
     }
+    /// A CLAP plugin's own stable id — `None` for LADSPA, which has no
+    /// equivalent concept. See `effects::EffectSlot::plugin_id`'s own
+    /// doc comment for what this is used for.
+    fn plugin_id(&self) -> Option<&str> {
+        match self {
+            AnyPluginInfo::Ladspa(_) => None,
+            AnyPluginInfo::Clap(p) => Some(&p.plugin_id),
+        }
+    }
     fn hover_text(&self) -> String {
         match self {
             AnyPluginInfo::Ladspa(p) => format!(
@@ -486,6 +495,15 @@ const BUNDLED_SAMPLER_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins
 const BUNDLED_SAMPLER_ID: &str = "com.slimphony.sampler";
 const BUNDLED_TRIWAVE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave/triwave.clap");
 const BUNDLED_TRIWAVE_ID: &str = "com.slimphony.triwave_synth";
+/// The Parametric EQ (`plugins/slimphony_parametric_eq`) — unlike
+/// Sampler/TriWave this isn't a "Basic" quick-add instrument (it's an
+/// effect, discovered generically from `clap_host::default_search_
+/// paths` the same way a third-party effect is), so there's no
+/// matching `_PATH` constant to go with it — this id exists purely for
+/// `ui/effects_ui.rs`'s dedicated-panel dispatch, matching
+/// `BUNDLED_TRIWAVE_ID`'s own role on the instrument side. Must match
+/// `PLUGIN_ID` in `plugins/slimphony_parametric_eq/src/lib.rs` exactly.
+const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphony.parametric-eq";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
 /// and `TriWave` are real bundled CLAP plugins (see
@@ -2616,7 +2634,7 @@ impl SlimphonyApp {
         };
         match result {
             Ok((processor, controls)) => {
-                slots.push(effects::EffectSlot::new(plugin.name().to_string(), controls, processor));
+                slots.push(effects::EffectSlot::new(plugin.name().to_string(), plugin.plugin_id().map(str::to_string), controls, processor));
             }
             Err(e) => {
                 drop(slots);
