@@ -3020,6 +3020,22 @@ impl SlimphonyApp {
         }
     }
 
+    /// A Bus track's own "Clear incoming connections" context-menu
+    /// action: unbinds every *other* track currently routed into
+    /// `track_id`, same reasoning/fallback as the routing cleanup
+    /// `finish_remove_track` already does when a track disappears
+    /// entirely — a track left with nowhere to go falls back to Master
+    /// rather than going silently silent.
+    fn clear_incoming_connections(&mut self, track_id: u64) {
+        self.push_app_undo();
+        for other in &mut self.tracks {
+            other.route_targets.retain(|e| e.target != RouteTarget::Track(track_id));
+            if other.route_targets.is_empty() {
+                other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
+            }
+        }
+    }
+
     /// Winds down every loaded instrument in three distinct, paced
     /// phases — stop making sound, stop running, terminate — rather than
     /// letting every plugin instance tear itself down back-to-back in
@@ -5256,6 +5272,31 @@ mod automation_persistence_tests {
             Some(parameters::ParameterId::TrackVolume(reloaded_synth_id)),
             "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Regression coverage distinct from `project_json_round_trips`
+    /// (`project.rs`) and `automation_target_and_clip_survive_save_and_
+    /// reload` above: neither exercises a MIDI clip with *no notes yet*
+    /// (the state a freshly created, still-open clip is actually in) —
+    /// this confirms one still shows up in the library after a save and
+    /// reload, not just that a clip with real content does.
+    #[test]
+    fn freshly_created_note_less_midi_clip_survives_save_and_reload() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+        app.create_midi_instance(idx, midi_id, 0.0);
+
+        let dir = temp_project_dir("midiclip_note_less");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("save should succeed");
+
+        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+        reloaded.open_project(dir.clone()).expect("reload should succeed");
+        assert_eq!(reloaded.midi_library.len(), 1, "expected the created midi clip to survive save+reload, got {} clips", reloaded.midi_library.len());
 
         std::fs::remove_dir_all(&dir).ok();
     }

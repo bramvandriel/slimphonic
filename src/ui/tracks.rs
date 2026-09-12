@@ -300,6 +300,28 @@ fn draw_track_name_button(ui: &mut egui::Ui, selected: bool, highlight: egui::Co
     .inner
 }
 
+/// The generic right-click menu every `TrackKind` gets on its name
+/// button — Rename and Remove Track are identical everywhere; a kind
+/// with more to offer appends its own items via `extra` (which owns
+/// drawing its own leading separator, so a kind with nothing to add —
+/// Sample, Automation, today — contributes a plain no-op and the menu
+/// ends cleanly after Remove Track, no stray empty separator). Same
+/// spirit as `draw_track_name_button`: one shared primitive, instead of
+/// each kind wiring its own copy of Rename/Remove.
+fn draw_track_context_menu(response: &egui::Response, on_rename: impl FnOnce(), on_remove: impl FnOnce(), extra: impl FnOnce(&mut egui::Ui)) {
+    response.context_menu(|ui| {
+        if ui.button("Rename").clicked() {
+            on_rename();
+            ui.close_menu();
+        }
+        if ui.button("Remove Track").clicked() {
+            on_remove();
+            ui.close_menu();
+        }
+        extra(ui);
+    });
+}
+
 /// A track row's timeline lane: a beat/bar grid with finer snap-grid
 /// subdivisions, placed MIDI instances (colored and labeled by their
 /// referenced library clip's name), placed sample clips (a Sample track
@@ -912,6 +934,12 @@ impl SlimphonyApp {
             let mut duplicate_automation_to_create: Option<(usize, u64, AutomationClipInstance)> = None;
             let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
             let mut remove_track_idx: Option<usize> = None;
+            // A Bus's own "Clear incoming connections" context-menu item
+            // — deferred like `remove_track_idx`, since it needs to walk
+            // and mutate every *other* track's `route_targets` while
+            // this loop already holds a `&mut Track` borrow of just the
+            // one row.
+            let mut clear_incoming_connections_for: Option<u64> = None;
             let mut reorder_target: Option<(usize, usize)> = None;
             // Set inside the row loop (which already holds a mutable
             // borrow of `self.tracks` via `iter_mut()`) and applied
@@ -1176,6 +1204,17 @@ impl SlimphonyApp {
                                         }
                                     }
                                 });
+                                draw_track_context_menu(
+                                    &name_response,
+                                    || {
+                                        self.renaming_track = Some(i);
+                                        self.rename_buffer = track.name.clone();
+                                        self.rename_needs_focus = true;
+                                    },
+                                    || remove_track_idx = Some(i),
+                                    // No extra options for Automation yet.
+                                    |_ui| {},
+                                );
                                 name_response.on_hover_text(format!("Connected to: {target_label}"));
                             } else {
                                 // Instrument, Bus, and Sample all draw
@@ -1236,21 +1275,39 @@ impl SlimphonyApp {
                                         instrument_picker_ui(ui, &self.available_plugins, false, |slot| change_instrument_action = Some((i, slot)));
                                     });
                                 }
-                                name_response.context_menu(|ui| {
-                                    if ui.button("Rename").clicked() {
+                                draw_track_context_menu(
+                                    &name_response,
+                                    || {
                                         self.renaming_track = Some(i);
                                         self.rename_buffer = track.name.clone();
                                         self.rename_needs_focus = true;
-                                        ui.close_menu();
-                                    }
-                                    ui.menu_button("Change Instrument", |ui| {
-                                        instrument_picker_ui(ui, &self.available_plugins, true, |slot| change_instrument_action = Some((i, slot)));
-                                    });
-                                    if ui.button("Remove Instrument and Track").clicked() {
-                                        remove_track_idx = Some(i);
-                                        ui.close_menu();
-                                    }
-                                });
+                                    },
+                                    || remove_track_idx = Some(i),
+                                    |ui| match track.kind {
+                                        // Bus and Sample can both be picked
+                                        // from here too (`show_bus_and_
+                                        // sample: true`) — repurposing an
+                                        // Instrument track wholesale is a
+                                        // legitimate reason to reach for
+                                        // them, per `instrument_picker_ui`'s
+                                        // own doc comment.
+                                        crate::TrackKind::Instrument => {
+                                            ui.separator();
+                                            ui.menu_button("Change Instrument", |ui| {
+                                                instrument_picker_ui(ui, &self.available_plugins, true, |slot| change_instrument_action = Some((i, slot)));
+                                            });
+                                        }
+                                        crate::TrackKind::Bus => {
+                                            ui.separator();
+                                            if ui.button("Clear incoming connections").on_hover_text("Unbind every other track currently routed into this bus").clicked() {
+                                                clear_incoming_connections_for = Some(track.id);
+                                                ui.close_menu();
+                                            }
+                                        }
+                                        // Sample has nothing extra for now.
+                                        _ => {}
+                                    },
+                                );
                                 // Long-press (without dragging) to rename
                                 // — same pattern as the MIDI tab's own
                                 // long-press.
@@ -2197,6 +2254,9 @@ impl SlimphonyApp {
             }
             if let Some(idx) = remove_track_idx {
                 self.remove_track(idx);
+            }
+            if let Some(track_id) = clear_incoming_connections_for {
+                self.clear_incoming_connections(track_id);
             }
             if push_undo_for_reorder {
                 self.push_app_undo();
