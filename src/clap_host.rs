@@ -506,12 +506,13 @@ fn default_search_paths() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr/lib/clap"),
         PathBuf::from("/usr/local/lib/clap"),
-        // The bundled Sampler/TriWave live here, not in a system
-        // CLAP dir — scanning it too means they (and any other plugin
-        // dropped alongside them) show up in the generic Plugins browser,
-        // not just via their special-cased "Basic" entries.
+        // The bundled Sampler/TriWave/Parametric EQ live here, not in a
+        // system CLAP dir — scanning it too means they (and any other
+        // plugin dropped alongside them) show up in the generic Plugins
+        // browser, not just via their special-cased "Basic" entries.
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_parametric_eq")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -1770,5 +1771,101 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         };
 
         Ok((Box::new(instrument) as Box<dyn crate::instrument::Instrument>, controls))
+    }
+}
+
+#[cfg(test)]
+mod parametric_eq_hosting_tests {
+    use super::*;
+
+    /// End-to-end verification for `plans/F.ParametricEq.md` phase 2's
+    /// own acceptance criterion — "verify by hosting it in Slimphony and
+    /// confirming parameter changes ... audibly affect playback
+    /// correctly" — run for real through this same host's own
+    /// `scan_plugins`/`instantiate`, the exact path a dropped effect
+    /// takes in the running app, not a hand-rolled substitute. Skips
+    /// itself (rather than failing) if the plugin hasn't been built yet
+    /// (`plugins/slimphony_parametric_eq/parametric_eq.clap` is a
+    /// committed prebuilt binary, same as the Sampler/TriWave, but a
+    /// clean checkout before the first `cargo build --release` there
+    /// wouldn't have it).
+    fn find_parametric_eq() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ")
+    }
+
+    #[test]
+    fn loads_and_exposes_every_declared_parameter() {
+        let Some(info) = find_parametric_eq() else {
+            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            return;
+        };
+        assert!(!info.is_instrument, "a 7-band EQ is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
+
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        // 7 bands x (Type, Freq, Gain, Q, Slope) + Input Gain + Output Gain.
+        assert_eq!(controls.len(), 37, "expected 37 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(controls.iter().any(|c| c.name == "Band 1 Freq"), "expected a \"Band 1 Freq\" parameter among {:?}", controls.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(controls.iter().any(|c| c.name == "Input Gain"));
+        assert!(controls.iter().any(|c| c.name == "Output Gain"));
+    }
+
+    #[test]
+    fn a_low_shelf_boost_audibly_raises_a_low_frequency_tone() {
+        let Some(info) = find_parametric_eq() else {
+            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+
+        // Band 1 defaults to Peaking at 40Hz — retarget it to a Low
+        // Shelf with its own corner raised to 1kHz, so a 100Hz test
+        // tone sits solidly *below* that corner, inside the shelf's own
+        // boosted region (a low shelf boosts everything below its
+        // corner, passes everything above it unchanged — see
+        // `biquad`'s own `low_shelf_applies_its_own_gain_below_corner_
+        // and_nothing_above` test).
+        if let Some(type_control) = controls.iter().find(|c| c.name == "Band 1 Type") {
+            // FILTER_KIND_ORDER (that plugin's own file): LowPass=1,
+            // HighPass=2, BandPass=3, Notch=4, Peaking=5, LowShelf=6,
+            // HighShelf=7 — see BandType::to_param_value.
+            type_control.value.set(6.0);
+        }
+        if let Some(freq_control) = controls.iter().find(|c| c.name == "Band 1 Freq") {
+            freq_control.value.set(1000.0);
+        }
+        let gain_control = controls.iter().find(|c| c.name == "Band 1 Gain").expect("Band 1 Gain must exist");
+
+        // Interleaved stereo, matching `Effect::process`'s own buffer
+        // shape — long enough (4096 frames, ~85ms @ 48kHz) to comfortably
+        // clear the ~10ms smoothing time constant a parameter change
+        // glides over before this test measures anything.
+        let frames = 4096;
+        let tone = |gain_db: f32| -> Vec<f32> {
+            gain_control.value.set(gain_db);
+            let mut buffer = vec![0.0f32; frames * 2];
+            for i in 0..frames {
+                let t = i as f32 / sample_rate as f32;
+                let s = (2.0 * std::f32::consts::PI * 100.0 * t).sin();
+                buffer[i * 2] = s;
+                buffer[i * 2 + 1] = s;
+            }
+            buffer
+        };
+
+        let mut flat = tone(0.0);
+        effect.process(&mut flat, 2, sample_rate);
+        assert!(flat.iter().all(|s| s.is_finite()), "expected finite output from a flat (0dB) low shelf, got a NaN/inf sample");
+        let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+
+        let mut boosted = tone(12.0);
+        effect.process(&mut boosted, 2, sample_rate);
+        assert!(boosted.iter().all(|s| s.is_finite()), "expected finite output from a +12dB low shelf, got a NaN/inf sample");
+        let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+
+        assert!(
+            boosted_peak > flat_peak * 1.5,
+            "expected a +12dB low-shelf boost to audibly raise a 100Hz tone's peak level well above the flat (0dB) case, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
+        );
     }
 }

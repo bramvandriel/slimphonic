@@ -1,0 +1,32 @@
+[package]
+name = "slimphony_parametric_eq"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
+# `clap_entry` in — same shape as `plugins/slimphony_sampler`/
+# `plugins/slimphony_triwave`, just authored in Rust instead of C (see
+# `src/lib.rs`'s own doc comment for why).
+crate-type = ["cdylib"]
+
+[dependencies]
+biquad = { path = "../../crates/biquad" }
+
+[profile.release]
+# Matches the main `slimphony` binary's own choice (its Cargo.toml) —
+# no reason for a plugin built from the same DSP code to pick a
+# different optimization tradeoff.
+opt-level = 2
+
+# Standalone workspace root — this project is intentionally *not* a
+# member of the main `slimphony` package's build (see this crate's own
+# `src/lib.rs` doc comment: built and committed as a prebuilt binary,
+# the same way the C-based bundled plugins are, so `cargo build`/`test`
+# from the main project root never needs to touch it). Declaring
+# `[workspace]` here (rather than letting Cargo infer one) is what lets
+# both this crate and the main `slimphony` package depend on
+# `../../crates/biquad` by path without fighting over which workspace
+# owns it.
+[workspace]
