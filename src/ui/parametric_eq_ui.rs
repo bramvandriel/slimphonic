@@ -26,7 +26,8 @@
 //! agree on the wider CLAP ABI without sharing source. Never reorder
 //! `FILTER_KIND_ORDER` here without reordering it there too.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
@@ -229,6 +230,21 @@ fn smoothed_spectrum_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id))
 }
 
+/// How the spectrum analyzer renders once it's on (`plans/
+/// F.ParametricEq.md` phase 7's own "heatmap/histogram analyzer display
+/// variants") — matches Parametric EQ 2's own display-mode menu.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum DisplayMode {
+    #[default]
+    Curve,
+    Histogram,
+    Heatmap,
+}
+
+fn display_mode_id(slot_id: u64) -> egui::Id {
+    egui::Id::new(("parametric_eq_display_mode", slot_id))
+}
+
 /// The Hann window used for every STFT frame, computed once rather than
 /// every redraw — cheap either way at this size, but there's no reason
 /// to redo it.
@@ -264,7 +280,7 @@ fn update_smoothed_spectrum(ring: &std::sync::Mutex<SpectrumRing>, smoothed: &mu
 /// segment" mesh technique as the mixer's own Master loudness chart)
 /// plus a thin outline on top, drawn under the EQ curve so the curve
 /// stays readable over it.
-fn draw_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32], sample_rate: f32) {
+fn draw_curve_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32], sample_rate: f32) {
     if spectrum_db.len() < 2 {
         return;
     }
@@ -294,6 +310,170 @@ fn draw_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32],
     painter.add(egui::Shape::line(points, egui::Stroke::new(1.0_f32, stroke_color)));
 }
 
+/// Reads `spectrum_db` (indexed by FFT bin, linear in Hz) at an
+/// arbitrary `freq_hz` via linear interpolation between its two nearest
+/// bins — the histogram and heatmap display modes both need to resample
+/// onto log-spaced frequency buckets rather than the FFT's own linear
+/// bin spacing, and interpolating (rather than picking the single
+/// nearest bin) keeps that resampling smooth even in the bass, where
+/// several buckets can fall inside one FFT bin's own width.
+fn spectrum_db_at(spectrum_db: &[f32], sample_rate: f32, freq_hz: f32) -> f32 {
+    if spectrum_db.len() < 2 {
+        return spectrum_db.first().copied().unwrap_or(f32::NEG_INFINITY);
+    }
+    let bin_hz = sample_rate / SPECTRUM_FFT_SIZE as f32;
+    let pos = (freq_hz / bin_hz).clamp(0.0, (spectrum_db.len() - 1) as f32);
+    let lo = pos.floor() as usize;
+    let hi = (lo + 1).min(spectrum_db.len() - 1);
+    let frac = pos - lo as f32;
+    spectrum_db[lo] * (1.0 - frac) + spectrum_db[hi] * frac
+}
+
+/// How many log-spaced frequency buckets the Histogram and Heatmap
+/// display modes resample the spectrum into — few enough to read as
+/// distinct bars/columns rather than a blur, many enough to still trace
+/// the curve's own shape reasonably closely.
+const DISPLAY_BUCKET_COUNT: usize = 72;
+
+/// Resamples `spectrum_db` onto `DISPLAY_BUCKET_COUNT` buckets, evenly
+/// spaced in x (equivalently, log-spaced in Hz — see `freq_to_x`),
+/// written into `out`.
+fn bucket_spectrum_for_display(spectrum_db: &[f32], sample_rate: f32, rect: egui::Rect, out: &mut [f32; DISPLAY_BUCKET_COUNT]) {
+    for (i, o) in out.iter_mut().enumerate() {
+        let x = rect.left() + (i as f32 + 0.5) / DISPLAY_BUCKET_COUNT as f32 * rect.width();
+        let freq = x_to_freq(x, rect);
+        *o = spectrum_db_at(spectrum_db, sample_rate, freq);
+    }
+}
+
+/// The Histogram display mode: the spectrum resampled onto
+/// `DISPLAY_BUCKET_COUNT` log-spaced bars (Parametric EQ 2's own
+/// alternate analyzer display, alongside the default filled curve).
+fn draw_histogram(painter: &egui::Painter, rect: egui::Rect, buckets: &[f32; DISPLAY_BUCKET_COUNT]) {
+    let fill = theme::palette().waveform_selected.gamma_multiply(0.55);
+    let bar_width = rect.width() / DISPLAY_BUCKET_COUNT as f32;
+    for (i, &db) in buckets.iter().enumerate() {
+        let x0 = rect.left() + i as f32 * bar_width;
+        // A small gap between bars (80% fill) so they read as discrete
+        // bars rather than a solid block.
+        let x1 = x0 + bar_width * 0.8;
+        let y = db_to_y(db + SPECTRUM_DISPLAY_GAIN_DB, rect);
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, rect.bottom())), 0.0, fill);
+    }
+}
+
+/// How many rows of magnitude history the Heatmap display mode keeps,
+/// and how often (in seconds) a fresh row is pushed — together, roughly
+/// how many seconds of scrolling history the heatmap spans
+/// (`HEATMAP_HISTORY_ROWS * HEATMAP_ROW_INTERVAL_SECONDS`).
+const HEATMAP_HISTORY_ROWS: usize = 64;
+const HEATMAP_ROW_INTERVAL_SECONDS: f32 = 0.05;
+
+/// The Heatmap display mode's own state: a scrolling history of
+/// already-bucketed magnitude rows, newest last. Wrapped in `Arc<Mutex<..>>`
+/// (rather than storing the `VecDeque` bare) so persisting it in
+/// `ui.memory` — which always `Clone`s on read — only ever bumps a
+/// refcount instead of copying the whole history every frame.
+#[derive(Clone)]
+struct HeatmapHistory(Arc<Mutex<HeatmapHistoryInner>>);
+
+struct HeatmapHistoryInner {
+    rows: VecDeque<[f32; DISPLAY_BUCKET_COUNT]>,
+    seconds_since_last_row: f32,
+}
+
+impl HeatmapHistory {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(HeatmapHistoryInner { rows: VecDeque::with_capacity(HEATMAP_HISTORY_ROWS), seconds_since_last_row: HEATMAP_ROW_INTERVAL_SECONDS })))
+    }
+
+    /// Pushes `buckets` as a new row if enough time has passed since
+    /// the last one, dropping the oldest row past `HEATMAP_HISTORY_
+    /// ROWS`. Called once per redraw; harmless (just does nothing) on
+    /// the frames in between two actual pushes.
+    fn maybe_push_row(&self, buckets: [f32; DISPLAY_BUCKET_COUNT], dt: f32) {
+        let Ok(mut inner) = self.0.lock() else { return };
+        inner.seconds_since_last_row += dt;
+        if inner.seconds_since_last_row < HEATMAP_ROW_INTERVAL_SECONDS {
+            return;
+        }
+        inner.seconds_since_last_row = 0.0;
+        if inner.rows.len() >= HEATMAP_HISTORY_ROWS {
+            inner.rows.pop_front();
+        }
+        inner.rows.push_back(buckets);
+    }
+}
+
+fn heatmap_history_id(slot_id: u64) -> egui::Id {
+    egui::Id::new(("parametric_eq_heatmap_history", slot_id))
+}
+
+/// A dark-to-red "hot" colormap for the Heatmap display mode — `t` is
+/// `0.0..=1.0`, already normalized against the graph's own dB axis
+/// (`GAIN_MIN_DB..GAIN_MAX_DB`, `SPECTRUM_DISPLAY_GAIN_DB`-shifted, the
+/// same normalization the curve and histogram both already use).
+fn heat_color(t: f32) -> egui::Color32 {
+    const STOPS: [(f32, egui::Color32); 5] = [
+        (0.0, egui::Color32::from_rgb(12, 14, 26)),
+        (0.25, egui::Color32::from_rgb(35, 42, 130)),
+        (0.5, egui::Color32::from_rgb(20, 165, 175)),
+        (0.75, egui::Color32::from_rgb(235, 205, 45)),
+        (1.0, egui::Color32::from_rgb(235, 55, 40)),
+    ];
+    let t = t.clamp(0.0, 1.0);
+    for pair in STOPS.windows(2) {
+        let (t0, c0) = pair[0];
+        let (t1, c1) = pair[1];
+        if t <= t1 {
+            let local = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+            let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * local).round() as u8;
+            return egui::Color32::from_rgb(lerp(c0.r(), c1.r()), lerp(c0.g(), c1.g()), lerp(c0.b(), c1.b()));
+        }
+    }
+    STOPS[STOPS.len() - 1].1
+}
+
+/// The Heatmap display mode: a scrolling spectrogram-style waterfall —
+/// each history row (oldest at the top, newest at the bottom, matching
+/// how time reads top-to-bottom in a waterfall) drawn as one strip of
+/// `DISPLAY_BUCKET_COUNT` colored cells, one quad per cell via the same
+/// mesh technique `draw_curve_spectrum`/the mixer's own loudness chart
+/// use.
+fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHistoryInner) {
+    if history.rows.is_empty() {
+        return;
+    }
+    let row_h = rect.height() / HEATMAP_HISTORY_ROWS as f32;
+    let col_w = rect.width() / DISPLAY_BUCKET_COUNT as f32;
+    let mut mesh = egui::epaint::Mesh::default();
+    // Newest row anchored at the bottom; older rows stack upward — a
+    // fixed per-slot height (not `rect.height() / rows.len()`) so
+    // existing rows don't visually stretch as the history fills up from
+    // empty.
+    for (age, row) in history.rows.iter().rev().enumerate() {
+        let row_from_bottom = age as f32;
+        if row_from_bottom >= HEATMAP_HISTORY_ROWS as f32 {
+            break;
+        }
+        let y1 = rect.bottom() - row_from_bottom * row_h;
+        let y0 = y1 - row_h;
+        for (col, &db) in row.iter().enumerate() {
+            let x0 = rect.left() + col as f32 * col_w;
+            let x1 = x0 + col_w;
+            let norm = ((db + SPECTRUM_DISPLAY_GAIN_DB) - GAIN_MIN_DB) / (GAIN_MAX_DB - GAIN_MIN_DB);
+            let color = heat_color(norm);
+            let base = mesh.vertices.len() as u32;
+            mesh.colored_vertex(egui::pos2(x0, y0), color);
+            mesh.colored_vertex(egui::pos2(x1, y0), color);
+            mesh.colored_vertex(egui::pos2(x1, y1), color);
+            mesh.colored_vertex(egui::pos2(x0, y1), color);
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// `controls` indices past the 7 bands' own — Input Gain, Output Gain,
 /// then phase 6's Mode/Precision, matching `lib.rs`'s own
 /// `GLOBAL_PARAM_IDS` order.
@@ -318,8 +498,11 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
 
     let mut selected: usize = ui.memory(|m| m.data.get_temp(selected_band_id(slot_id))).unwrap_or(0);
 
-    // --- spectrum analyzer: I/O monitor selector + ballistics update ---
+    // --- spectrum analyzer: I/O monitor + display-mode selectors, ballistics update ---
     let mut spectrum_to_draw: Option<Vec<f32>> = None;
+    let mut display_mode = DisplayMode::default();
+    let mut heatmap: Option<HeatmapHistory> = None;
+    let dt = ui.input(|i| i.stable_dt).min(0.05);
     if let Some(tap) = spectrum_tap {
         let mut monitor_mode: MonitorMode = ui.memory(|m| m.data.get_temp(monitor_mode_id(slot_id))).unwrap_or_default();
         ui.add_space(4.0);
@@ -331,11 +514,21 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
                     monitor_mode = mode;
                 }
             }
+            if monitor_mode != MonitorMode::Off {
+                ui.add_space(16.0);
+                ui.label("Display:");
+                display_mode = ui.memory(|m| m.data.get_temp(display_mode_id(slot_id))).unwrap_or_default();
+                for (mode, label) in [(DisplayMode::Curve, "Curve"), (DisplayMode::Histogram, "Histogram"), (DisplayMode::Heatmap, "Heatmap")] {
+                    if ui.selectable_label(display_mode == mode, label).clicked() {
+                        display_mode = mode;
+                    }
+                }
+                ui.memory_mut(|m| m.data.insert_temp(display_mode_id(slot_id), display_mode));
+            }
         });
         ui.memory_mut(|m| m.data.insert_temp(monitor_mode_id(slot_id), monitor_mode));
 
         if monitor_mode != MonitorMode::Off {
-            let dt = ui.input(|i| i.stable_dt).min(0.05);
             let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id))).unwrap_or_default();
             let ring = if monitor_mode == MonitorMode::Pre { &tap.pre } else { &tap.post };
             update_smoothed_spectrum(ring, &mut smoothed, dt);
@@ -346,12 +539,18 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
             // `clap.timer-support` heartbeat (`ui/effects_ui.rs`).
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             spectrum_to_draw = Some(smoothed);
+
+            if display_mode == DisplayMode::Heatmap {
+                let history: HeatmapHistory = ui.memory(|m| m.data.get_temp(heatmap_history_id(slot_id))).unwrap_or_else(HeatmapHistory::new);
+                ui.memory_mut(|m| m.data.insert_temp(heatmap_history_id(slot_id), history.clone()));
+                heatmap = Some(history);
+            }
         }
     }
 
     ui.add_space(4.0);
     let (graph_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 360.0), egui::Sense::hover());
-    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls, spectrum_to_draw.as_deref());
+    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls, spectrum_to_draw.as_deref(), display_mode, heatmap.as_ref(), dt);
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
 
     ui.add_space(8.0);
@@ -409,7 +608,18 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_graph(ui: &mut egui::Ui, rect: egui::Rect, bands: &[BandValues; BAND_COUNT], sample_rate: f32, selected: &mut usize, controls: &[EffectControl], spectrum_db: Option<&[f32]>) {
+fn draw_graph(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    bands: &[BandValues; BAND_COUNT],
+    sample_rate: f32,
+    selected: &mut usize,
+    controls: &[EffectControl],
+    spectrum_db: Option<&[f32]>,
+    display_mode: DisplayMode,
+    heatmap: Option<&HeatmapHistory>,
+    dt: f32,
+) {
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
@@ -434,7 +644,24 @@ fn draw_graph(ui: &mut egui::Ui, rect: egui::Rect, bands: &[BandValues; BAND_COU
     }
 
     if let Some(spectrum_db) = spectrum_db {
-        draw_spectrum(&painter, rect, spectrum_db, sample_rate);
+        match display_mode {
+            DisplayMode::Curve => draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate),
+            DisplayMode::Histogram => {
+                let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
+                bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
+                draw_histogram(&painter, rect, &buckets);
+            }
+            DisplayMode::Heatmap => {
+                if let Some(history) = heatmap {
+                    let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
+                    bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
+                    history.maybe_push_row(buckets, dt);
+                    if let Ok(inner) = history.0.lock() {
+                        draw_heatmap(&painter, rect, &inner);
+                    }
+                }
+            }
+        }
     }
 
     // The combined response curve, one polyline sampled evenly across
