@@ -204,7 +204,26 @@ impl BiquadCoeffs {
         let den_im = self.a1 * im_z1 + self.a2 * im_z2;
 
         let num_mag_sq = num_re * num_re + num_im * num_im;
-        let den_mag_sq = (den_re * den_re + den_im * den_im).max(f32::EPSILON);
+        // Guards only against a literal divide-by-zero (`den_re`/`den_im`
+        // both exactly `0.0`, which shouldn't happen for any stable
+        // filter but isn't worth a panic if it ever did) — NOT a
+        // "treat anything this small as noise" floor. `f32::EPSILON`
+        // (~1.19e-7) used to sit here, but that constant means "the gap
+        // between 1.0 and the next representable f32" — a *relative*
+        // precision bound with no connection to this magnitude-squared
+        // quantity's own legitimate scale. It was silently clamping
+        // `den_mag_sq` upward (suppressing the computed gain toward
+        // -15dB) for perfectly ordinary Low/High Pass evaluations too:
+        // `den_mag_sq` legitimately runs several orders of magnitude
+        // below `f32::EPSILON` for any cutoff well below Nyquist (a
+        // 60Hz Butterworth low-pass evaluated at 10Hz has a true
+        // `den_mag_sq` around 4e-9 — comfortably real and computable
+        // in f32, just smaller than `f32::EPSILON` itself), which is
+        // exactly the "wrong below ~100Hz" symptom this was caught
+        // from. `1e-24` is still many orders of magnitude below any
+        // value that arises from a real, valid filter, so it only ever
+        // fires for genuinely degenerate coefficients.
+        let den_mag_sq = (den_re * den_re + den_im * den_im).max(1e-24);
         10.0 * (num_mag_sq / den_mag_sq).log10()
     }
 }
@@ -635,6 +654,37 @@ mod tests {
                 let measured = measure_response_db(coeffs, test_freq, SR);
                 let analytical = coeffs.magnitude_response_db(test_freq, SR);
                 assert_close_db(measured, analytical, 0.5, &format!("{:?} at {test_freq}Hz", params.kind));
+            }
+        }
+    }
+
+    /// Regression test for a real bug: `magnitude_response_db`'s own
+    /// `den_mag_sq` used to be floored at `f32::EPSILON` (~1.19e-7) to
+    /// guard against a literal divide-by-zero — but that's a *relative*
+    /// precision constant (the gap between 1.0 and the next
+    /// representable f32), unrelated in scale to this magnitude-squared
+    /// quantity's own legitimate range. For a low cutoff relative to the
+    /// sample rate, `den_mag_sq` legitimately runs well below that floor
+    /// even deep in the passband — a 60Hz Butterworth low-pass evaluated
+    /// at 10Hz had a true `den_mag_sq` around 4e-9, which the old floor
+    /// silently clamped up to 1.19e-7, corrupting the computed gain to a
+    /// flat, wrong ~-15dB everywhere below roughly its own cutoff
+    /// instead of the correct near-0dB passband — exactly the "the graph
+    /// looks wrong below 100Hz" symptom this was caught from. Any band
+    /// whose own frequency sits in the Sub/Bass zone (well under 100Hz)
+    /// exercises this every time, which is why it wasn't caught by the
+    /// other tests here (they all use cutoffs at 200Hz or above, where
+    /// `den_mag_sq` never got small enough to hit the old bad floor).
+    #[test]
+    fn a_low_cutoff_reads_near_unity_gain_well_within_its_own_passband() {
+        for freq_hz in [30.0, 60.0, 80.0] {
+            let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowPass, freq_hz, gain_db: 0.0, q: BUTTERWORTH_Q }, SR);
+            for test_freq in [10.0, 15.0, 20.0] {
+                let db = coeffs.magnitude_response_db(test_freq, SR);
+                assert!(
+                    db > -1.0,
+                    "a {freq_hz}Hz low-pass evaluated at {test_freq}Hz (well inside its own passband) should read near 0dB, got {db:.2}dB — looks like the den_mag_sq epsilon-floor bug is back"
+                );
             }
         }
     }
