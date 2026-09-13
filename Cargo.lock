@@ -706,6 +706,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_abi"
+version = "0.1.0"
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3158,6 +3162,7 @@ name = "slimphony"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "clap_abi",
  "cpal",
  "eframe",
  "egui",

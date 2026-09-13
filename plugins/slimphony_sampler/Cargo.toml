@@ -24,6 +24,9 @@ sample_asset = { path = "../../crates/sample_asset" }
 # section 7's explicit "keep the already broad format support" decision
 # applies to this plugin's own file loading, not just the host app's.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
+# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
+# `src/clap_host.rs` and `plugins/slimphony_parametric_eq`'s own build.
+clap_abi = { path = "../../crates/clap_abi" }
 
 [profile.release]
 # Matches the main `slimphony` binary and the other Rust-authored

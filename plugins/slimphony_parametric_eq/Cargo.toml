@@ -16,6 +16,9 @@ biquad = { path = "../../crates/biquad" }
 # Linear Phase mode's own block-convolution engine (phase 6) — same
 # shared FFT the host UI's spectrum analyzer uses.
 fft = { path = "../../crates/fft" }
+# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
+# `src/clap_host.rs` and `plugins/slimphony_sampler`'s own build.
+clap_abi = { path = "../../crates/clap_abi" }
 
 [profile.release]
 # Matches the main `slimphony` binary's own choice (its Cargo.toml) —
