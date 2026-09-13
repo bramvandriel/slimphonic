@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{effects, theme, ClapInstrumentHandle};
+use crate::{effects, name_color, theme, ClapInstrumentHandle};
 use super::widgets::{
     compute_waveform_peaks, compute_waveform_peaks_with, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized, waveform_frame_ui, waveform_marker_ui,
     waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
@@ -295,7 +295,20 @@ fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectCon
 /// (`ui.horizontal`), so there's no unbounded-container risk to guard
 /// against in the first place.
 fn auto_width_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
-    ui.vertical_centered(|ui| {
+    // Plain `ui.vertical` (`Layout::top_down(Align::Min)`), not
+    // `vertical_centered` — `Align::Center` needs an explicit reference
+    // frame to center within, and without one (this column is
+    // deliberately unbounded, sized to whichever of the label/knob is
+    // wider — see this function's own name) egui's placer "pretends"
+    // the *whole remaining row* was used (`Placer::advance_after_rects`'s
+    // own doc comment), so each knob in a row of them silently claimed
+    // most of the row instead of just its own content width — exactly
+    // the "floating in strange positions" the user reported. `Align::
+    // Min` needs no such frame: it just left-aligns the label/knob to
+    // the column's own natural width, which is also what the user
+    // explicitly asked for here (Coarse left-aligned, Fine right next
+    // to it) rather than each one centered as its own little island.
+    ui.vertical(|ui| {
         ui.label(label);
         let mut value = control.value.get();
         if knob_ui(ui, egui::Id::new(salt), &mut value, control.min, control.max, size, control.default, format).changed() {
@@ -323,12 +336,16 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
         ui.painter().text(plot_rect.center(), egui::Align2::CENTER_CENTER, "No sample loaded", egui::FontId::default(), visuals.weak_text_color());
     } else {
         // The original file's own trace, dimmed almost into the
-        // background — the panel's own background fill (not the
-        // waveform box's own darker `extreme_bg_color`, which it's
+        // background — close to the panel's own background fill (not
+        // the waveform box's own darker `extreme_bg_color`, which it's
         // already drawn on top of), so it reads as a faint shadow of
         // the raw file rather than competing with the edit-applied
-        // trace on top of it.
-        waveform_peaks_ui(ui, plot_rect, &cache.raw_peaks, ui.visuals().panel_fill);
+        // trace on top of it. Nudged a little lighter than the bare
+        // panel fill (the user's own follow-up call after the previous
+        // "match the background" pass turned out a shade too dark to
+        // actually read as a shadow) rather than all the way back to a
+        // flat grey.
+        waveform_peaks_ui(ui, plot_rect, &cache.raw_peaks, name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2));
         waveform_peaks_ui(ui, plot_rect, &cache.edited_peaks, ui.visuals().widgets.inactive.fg_stroke.color);
     }
 
@@ -443,6 +460,22 @@ fn read_adsr_params(handle: &ClapInstrumentHandle) -> Option<resampling::AdsrPar
 }
 
 fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
+    // Coarse/Fine Tune (knobs, not sliders) sit on their own row, above
+    // Root Key — the user's own explicit call, after `auto_width_knob`'s
+    // vertically-centered column let them read as floating oddly when
+    // sharing a row with Interpolation's differently-shaped label+
+    // dropdown stack. `auto_width_knob` is still what they use (their
+    // own labels are wider than an `M`-sized knob's usual bounded
+    // column — see that function's own doc comment) rather than
+    // `labeled_knob_control`.
+    ui.horizontal(|ui| {
+        if let Some(c) = control_by_name(handle, "Coarse Tune") {
+            auto_width_knob(ui, "Coarse", (Arc::as_ptr(handle), "coarse_tune"), c, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
+        }
+        if let Some(c) = control_by_name(handle, "Fine Tune") {
+            auto_width_knob(ui, "Fine", (Arc::as_ptr(handle), "fine_tune"), c, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "\u{a2}" });
+        }
+    });
     ui.horizontal(|ui| {
         if let Some(c) = control_by_name(handle, "Root Key") {
             ui.horizontal(|ui| {
@@ -457,13 +490,6 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             control_checkbox(ui, "Keyboard Tracking", c);
         }
     });
-    // Coarse/Fine Tune (knobs, not sliders) share a row with
-    // Interpolation. Coarse/Fine use `auto_width_knob` (their own
-    // labels are wider than an `M`-sized knob's usual bounded column —
-    // see that function's own doc comment) rather than
-    // `labeled_knob_control`. Interpolation's own dropdown sits under
-    // its label (not beside it), which is what leaves it room to be
-    // wider than a same-row layout would allow.
     // Polyphony is deliberately not shown at all — it's a CPU-safety
     // ceiling (`plugins/slimphony_sampler`'s own `DEFAULT_POLYPHONY`/
     // `MAX_POLYPHONY` doc comments), not a control a user needs to
@@ -472,12 +498,6 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     // underneath (project files/automation/a host's generic editor can
     // still see and set it), just not surfaced in this dedicated panel.
     ui.horizontal(|ui| {
-        if let Some(c) = control_by_name(handle, "Coarse Tune") {
-            auto_width_knob(ui, "Coarse", (Arc::as_ptr(handle), "coarse_tune"), c, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
-        }
-        if let Some(c) = control_by_name(handle, "Fine Tune") {
-            auto_width_knob(ui, "Fine", (Arc::as_ptr(handle), "fine_tune"), c, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "\u{a2}" });
-        }
         if let Some(c) = control_by_name(handle, "Interpolation") {
             ui.vertical(|ui| {
                 ui.label("Interpolation");

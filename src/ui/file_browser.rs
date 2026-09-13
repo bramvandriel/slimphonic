@@ -76,7 +76,7 @@ const MIN_SEARCH_CHARS: usize = 2;
 
 /// Whether `query` is long enough to actually filter anything — see
 /// `MIN_SEARCH_CHARS`. Shared by `filter_and_rank` and by the Samples
-/// tab's own recursive-search mode (`draw_sample_browser_body`), so
+/// tab's own recursive-search mode (`draw_sample_library_body`), so
 /// both agree on the exact same threshold.
 fn search_active(query: &str) -> bool {
     query.chars().count() >= MIN_SEARCH_CHARS
@@ -224,45 +224,47 @@ impl FileBrowser {
 }
 
 /// One configured sample-library root, shown on the Samples tab as its
-/// own collapsible folder/file browser once at least one exists (see
+/// own collapsible folder/file tree once at least one exists (see
 /// `SlimphonyApp::sample_libraries`) — persisted via `settings::save_
-/// sample_libraries` (`name`/`root` only). `current_dir` is transient,
-/// never persisted: wherever this library's own browser is currently
-/// navigated to, always at or below `root` — its own "⬆" never climbs
-/// past `root`, since the whole point of a library is a bounded root,
-/// not a launchpad onto the rest of the filesystem the way the free-
-/// roaming `FileBrowser` (used when no libraries are configured yet) is.
+/// sample_libraries` (`name`/`root` only). `expanded` is transient,
+/// never persisted: the set of this library's own subfolders (by
+/// absolute path, any depth) currently expanded in place — the tree
+/// always shows every row from `root` downward; a folder not in this set
+/// just has its own children collapsed out of view, same idea as any
+/// ordinary file-tree widget. The root itself has no row of its own and
+/// is implicitly always "expanded".
 pub(crate) struct SampleLibrary {
     pub(crate) name: String,
     pub(crate) root: PathBuf,
-    current_dir: PathBuf,
+    expanded: std::collections::HashSet<PathBuf>,
 }
 
 impl SampleLibrary {
     pub(crate) fn new(name: String, root: PathBuf) -> Self {
-        let current_dir = root.clone();
-        Self { name, root, current_dir }
+        Self { name, root, expanded: std::collections::HashSet::new() }
     }
+}
 
-    /// (subdirectories, sample files) in `current_dir` — same shape as
-    /// `FileBrowser::entries`.
-    fn entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let mut dirs = Vec::new();
-        let mut wavs = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if is_supported_audio_file(&path) {
-                    wavs.push(path);
-                }
+/// (subdirectories, sample files) directly inside `dir`, sorted — one
+/// tree node's worth, not `dir`'s whole subtree. Shared by the Samples
+/// tab's own recursive tree renderer and by whatever needs to know a
+/// freshly-expanded/collapsed-into folder's own first row.
+fn dir_audio_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut dirs = Vec::new();
+    let mut wavs = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(dir) {
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if is_supported_audio_file(&path) {
+                wavs.push(path);
             }
         }
-        dirs.sort();
-        wavs.sort();
-        (dirs, wavs)
     }
+    dirs.sort();
+    wavs.sort();
+    (dirs, wavs)
 }
 
 /// The "Manage sample libraries" dialog (right-click the Samples tab) —
@@ -391,220 +393,230 @@ fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, drag
 
 impl SlimphonyApp {
     /// Which configured sample library `path` (a folder or file
-    /// currently shown in the Samples tab) lives under — the longest-
-    /// matching root, in the unlikely case two libraries' roots nest.
-    /// `draw_sample_browser_body` itself already gets handed the right
-    /// library's own `current_dir` directly (it's called once per
-    /// library), but the keyboard-driven drill-in/go-up actions fire
-    /// *after* that per-library loop has finished, against the flattened
-    /// cross-library selection, so they need to look the owning library
-    /// back up by path instead.
+    /// currently shown in the Samples tab's tree) lives under — the
+    /// longest-matching root, in the unlikely case two libraries' roots
+    /// nest. The keyboard-driven expand/collapse actions fire *after*
+    /// the whole tree has been drawn, against the flattened cross-
+    /// library selection, so they need to look the owning library back
+    /// up by path instead of already having it in hand.
     fn sample_library_index_for(&self, path: &Path) -> Option<usize> {
         self.sample_libraries.iter().enumerate().filter(|(_, lib)| path.starts_with(&lib.root)).max_by_key(|(_, lib)| lib.root.as_os_str().len()).map(|(i, _)| i)
     }
 
-    /// "Expands" a folder row: makes `dir` (one level under whichever
-    /// library it belongs to's current view) that library's own current
-    /// directory — the same effect a click already has, reached here
-    /// from the keyboard (Enter or Right-arrow on a selected folder).
-    /// Clears the keyboard selection since nothing in the freshly-
-    /// entered listing corresponds to the folder just drilled into.
-    fn enter_sample_dir(&mut self, dir: &Path) {
-        if let Some(i) = self.sample_library_index_for(dir) {
-            self.sample_libraries[i].current_dir = dir.to_path_buf();
+    /// "Expands" a folder row in place (its children appear indented
+    /// right below it, every other row on screen staying put — see
+    /// `SampleLibrary::expanded`) and moves the keyboard selection onto
+    /// its own first row (a subfolder if it has one, else its first
+    /// sample file) — reached from the keyboard (Enter or Right-arrow on
+    /// a selected folder), same as a click. Already-expanded is fine
+    /// too: Right/Enter then just moves onto the first child, the same
+    /// place Down would also reach — the user's own explicit call, so
+    /// diving one level deeper never requires backtracking through
+    /// Down first. Leaves the selection untouched if the folder turns
+    /// out empty.
+    fn expand_sample_dir(&mut self, dir: &Path) {
+        let Some(i) = self.sample_library_index_for(dir) else { return };
+        self.sample_libraries[i].expanded.insert(dir.to_path_buf());
+        let (dirs, wavs) = dir_audio_entries(dir);
+        if let Some(first) = dirs.into_iter().next().or_else(|| wavs.into_iter().next()) {
+            self.browser_selected_sample = Some(first);
         }
-        self.browser_selected_sample = None;
     }
 
-    /// "Collapses" the folder currently open in whichever library `path`
-    /// (a selected folder row *or* a selected sample file — both live
-    /// directly under that library's current directory) belongs to —
-    /// the same effect the "⬆" button already has. A no-op once that
-    /// library is already showing its own root.
-    fn go_up_from_sample_path(&mut self, path: &Path) {
-        if let Some(i) = self.sample_library_index_for(path) {
-            let root = self.sample_libraries[i].root.clone();
-            let current = self.sample_libraries[i].current_dir.clone();
-            if current != root {
-                if let Some(parent) = current.parent() {
-                    self.sample_libraries[i].current_dir = parent.to_path_buf();
-                }
+    /// "Collapses" one folder — reached from the keyboard (Left-arrow).
+    /// `path` is whatever's currently selected: if it's itself an
+    /// expanded folder, that folder collapses in place and the selection
+    /// stays put (its children just disappear from view). Otherwise
+    /// (a sample file, or an already-collapsed folder — neither has
+    /// anything of its own left to collapse) the folder it *lives in*
+    /// collapses instead, and the selection moves onto that enclosing
+    /// folder's own row — the user's own explicit call, so Left always
+    /// reads as "step back out to where I came from", never "reset to
+    /// the top of the list". A no-op once `path` is already a root-level
+    /// row (the library's own root has no row of its own to land on).
+    fn collapse_sample_dir(&mut self, path: &Path) {
+        let Some(i) = self.sample_library_index_for(path) else { return };
+        if self.sample_libraries[i].expanded.remove(path) {
+            return;
+        }
+        let root = self.sample_libraries[i].root.clone();
+        if let Some(parent) = path.parent() {
+            if parent != root {
+                self.sample_libraries[i].expanded.remove(parent);
+                self.browser_selected_sample = Some(parent.to_path_buf());
             }
         }
-        self.browser_selected_sample = None;
     }
 
-    /// One browsable folder + sample list — the body every Samples-tab
-    /// section shares, whether that's a configured `SampleLibrary` or
-    /// the fallback free-roaming `file_browser` shown when none are
-    /// configured yet. `root_floor`, if given, stops "⬆" from climbing
-    /// above it (a library's own root); `None` keeps the old unbounded
-    /// behavior. `current_dir` is a plain `&mut PathBuf` rather than
-    /// reached through `self` — this only ever gets called with a local
-    /// clone of whichever `current_dir` the caller actually owns
-    /// (`file_browser.current_dir` or one `sample_libraries[i]`'s own),
-    /// written back after, so this method is free to also take `&mut
-    /// self` for `renaming_sample`/`dragging`/etc. without a borrow
-    /// conflict.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_sample_browser_body(&mut self, ui: &mut egui::Ui, current_dir: &mut PathBuf, root_floor: Option<&Path>, entries: (Vec<PathBuf>, Vec<PathBuf>), order: &mut Vec<PathBuf>) {
-        ui.horizontal(|ui| {
-            let can_go_up = current_dir.parent().is_some() && root_floor != Some(current_dir.as_path());
-            ui.add_enabled_ui(can_go_up, |ui| {
-                if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                    if let Some(parent) = current_dir.parent() {
-                        *current_dir = parent.to_path_buf();
+    /// A configured library's whole tree (search mode: a flat, ranked
+    /// list of every matching file anywhere under it instead — folders
+    /// are never search results, only the files under them are) or its
+    /// real folder/file tree, expand state persisted per library (see
+    /// `SampleLibrary::expanded`).
+    fn draw_sample_library_body(&mut self, ui: &mut egui::Ui, library_index: usize, order: &mut Vec<PathBuf>) {
+        let root = self.sample_libraries[library_index].root.clone();
+        let searching = search_active(&self.browser_filter);
+        egui::ScrollArea::vertical().id_salt(("sample_browser_body", library_index)).show(ui, |ui| {
+            if searching {
+                // `all_audio_files_under` recurses the whole library
+                // tree — cheap once, but this whole panel redraws every
+                // frame egui repaints, and re-walking the filesystem on
+                // every one of those frames (not just when the query
+                // text actually changes) is what made typing in the
+                // filter box feel sluggish. Cached the same way
+                // `plugin_browser_cache` already caches its own
+                // directory read, keyed on the root being searched —
+                // recomputed only when that root changes, never per-
+                // keystroke or per-frame.
+                if self.sample_search_cache.0 != root {
+                    self.sample_search_cache = (root.clone(), all_audio_files_under(&root));
+                }
+                let wavs: Vec<PathBuf> =
+                    filter_and_rank(&self.sample_search_cache.1, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
+                for wav in &wavs {
+                    // Results can come from anywhere under the library
+                    // root, so show each one's own subfolder path (not
+                    // just the bare filename) to tell apart same-named
+                    // files living in different folders.
+                    let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
+                    self.draw_sample_file_row(ui, wav, order, 0.0, &display, &display);
+                }
+            } else {
+                // Taken out of `self` for the duration of the (recursive,
+                // `&mut self`) tree walk, then put back — same pattern
+                // the per-library loop above already uses for `current_
+                // dir`, just for a `HashSet` instead of a `PathBuf`.
+                let mut expanded = std::mem::take(&mut self.sample_libraries[library_index].expanded);
+                self.draw_sample_tree_node(ui, &root, 0, &mut expanded, order);
+                self.sample_libraries[library_index].expanded = expanded;
+            }
+        });
+    }
+
+    /// One level of a library's folder tree: `dir`'s own subfolders
+    /// (each indented `depth` steps, an expand/collapse arrow ahead of
+    /// its name, its own children drawn recursively right below it while
+    /// `expanded` — every sibling folder staying exactly where it is,
+    /// never replaced by drilling into one of them, unlike the old
+    /// single-current-directory drill-down this replaced) followed by
+    /// `dir`'s own sample files. Both push onto the same flattened,
+    /// top-to-bottom keyboard-nav `order` a folder or file's own row is
+    /// drawn in, so Up/Down walks the whole visible tree in one
+    /// continuous sequence regardless of how many folders happen to be
+    /// expanded right now.
+    fn draw_sample_tree_node(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, expanded: &mut std::collections::HashSet<PathBuf>, order: &mut Vec<PathBuf>) {
+        const INDENT_PX: f32 = 14.0;
+        let indent = depth as f32 * INDENT_PX;
+        let (dirs, wavs) = dir_audio_entries(dir);
+        for child in &dirs {
+            order.push(child.clone());
+            let is_expanded = expanded.contains(child);
+            let is_selected = self.browser_selected_sample.as_deref() == Some(child.as_path());
+            let name = child.file_name().unwrap_or_default().to_string_lossy().to_string();
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                let arrow = if is_expanded { "▼" } else { "▶" };
+                let label = format!("{arrow} 📁 {}", truncate_label(&name, 22));
+                if ui.selectable_label(is_selected, label).on_hover_text(&name).clicked() {
+                    self.browser_selected_sample = Some(child.clone());
+                    if is_expanded {
+                        expanded.remove(child.as_path());
+                    } else {
+                        expanded.insert(child.clone());
                     }
                 }
             });
-            // Only the current directory's own name, truncated with an
-            // ellipsis if needed — a full path can be arbitrarily long
-            // and was forcing this panel wider than it should ever need
-            // to be.
-            let dir_name = current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| current_dir.display().to_string());
-            ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(current_dir.display().to_string());
-        });
-        ui.separator();
-
-        // Only folders to navigate and recognized sample formats —
-        // plugins live in the Insts/Effects tabs instead, and anything
-        // else isn't shown here at all any more.
-        let (dirs, wavs) = entries;
-        // A search searches every file anywhere in the library (or,
-        // with no configured library, anywhere under wherever the
-        // free-roaming browser is currently pointed), not just whatever
-        // one subfolder is currently open — folders themselves are
-        // never search results, only the files under them are.
-        let searching = search_active(&self.browser_filter);
-        let search_root: PathBuf = root_floor.map(Path::to_path_buf).unwrap_or_else(|| current_dir.clone());
-        // `all_audio_files_under` recurses the whole library tree — cheap
-        // once, but this whole panel redraws every frame egui repaints,
-        // and re-walking the filesystem on every one of those frames
-        // (not just when the query text actually changes) is what made
-        // typing in the filter box feel sluggish. Cached the same way
-        // `plugin_browser_cache` already caches its own directory read,
-        // keyed on the root being searched — recomputed only when that
-        // root changes, never per-keystroke or per-frame.
-        let wavs: Vec<PathBuf> = if searching {
-            if self.sample_search_cache.0 != search_root {
-                self.sample_search_cache = (search_root.clone(), all_audio_files_under(&search_root));
+            if is_expanded {
+                self.draw_sample_tree_node(ui, child, depth + 1, expanded, order);
             }
-            self.sample_search_cache.1.clone()
-        } else {
-            wavs
-        };
-        let wavs: Vec<PathBuf> = filter_and_rank(&wavs, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
-        egui::ScrollArea::vertical().id_salt(("sample_browser_body", current_dir.as_os_str().to_owned())).show(ui, |ui| {
-            if !searching {
-                for dir in &dirs {
-                    // Folders share the same flattened keyboard-nav
-                    // `order`/`browser_selected_sample` as the sample
-                    // rows below — Up/Down walks over both, and Enter/
-                    // Right-arrow on a folder "expands" it (drills in,
-                    // same as a click) exactly the way Left "collapses"
-                    // back out — see the caller's own post-navigation
-                    // handling.
-                    order.push(dir.clone());
-                    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    let label = format!("📁 {}", truncate_label(&name, 22));
-                    let is_selected = self.browser_selected_sample.as_deref() == Some(dir.as_path());
-                    if ui.selectable_label(is_selected, label).on_hover_text(name).clicked() {
-                        *current_dir = dir.clone();
-                        // Nothing in the freshly-entered directory's own
-                        // listing corresponds to the folder just clicked
-                        // (it's the new view's root now, not one of its
-                        // children) — clear rather than leave a stale
-                        // selection that matches nothing on screen.
-                        self.browser_selected_sample = None;
-                    }
-                }
-            }
-            for wav in &wavs {
-                order.push(wav.clone());
-                if self.renaming_sample.as_deref() == Some(wav.as_path()) {
-                    let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.sample_rename_buffer));
-                    if self.sample_rename_needs_focus {
-                        response.request_focus();
-                        self.sample_rename_needs_focus = false;
-                    }
-                    let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                    let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                    if response.lost_focus() && enter {
-                        let desired = self.sample_rename_buffer.clone();
-                        match self.rename_sample_file(wav, &desired) {
-                            Ok(()) => self.renaming_sample = None,
-                            Err(e) => self.status_message = Some(e),
-                        }
-                    } else if escape || (response.lost_focus() && !enter) {
-                        self.renaming_sample = None;
-                    }
-                    continue;
-                }
+        }
+        for wav in &wavs {
+            let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let hover = format!(
+                "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename."
+            );
+            self.draw_sample_file_row(ui, wav, order, indent, &name, &hover);
+        }
+    }
 
-                let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
-                // While searching, results can come from anywhere under
-                // the library root, so show each one's own subfolder
-                // path (not just the bare filename) to tell apart
-                // same-named files living in different folders.
-                let display = if searching { wav.strip_prefix(&search_root).unwrap_or(wav).display().to_string() } else { name.clone() };
-                let label = format!("🎵 {}", truncate_label(&display, 28));
-                let is_selected = self.browser_selected_sample.as_deref() == Some(wav.as_path());
-                let bg_idx = ui.painter().add(egui::Shape::Noop);
-                let response = ui
-                    .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
-                    .on_hover_text(if searching {
-                        display.clone()
-                    } else {
-                        format!(
-                            "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename."
-                        )
-                    });
-                if is_selected {
-                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+    /// One sample-file row — shared by the tree (`display`/`hover_text`
+    /// are the bare filename, `indent` its tree depth) and search mode
+    /// (`display`/`hover_text` are the path relative to the library
+    /// root, `indent` always `0.0` — search results aren't nested).
+    fn draw_sample_file_row(&mut self, ui: &mut egui::Ui, wav: &Path, order: &mut Vec<PathBuf>, indent: f32, display: &str, hover_text: &str) {
+        order.push(wav.to_path_buf());
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            if self.renaming_sample.as_deref() == Some(wav) {
+                let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.sample_rename_buffer));
+                if self.sample_rename_needs_focus {
+                    response.request_focus();
+                    self.sample_rename_needs_focus = false;
                 }
-                if response.drag_started() {
-                    self.dragging = Some(DragPayload::Wav(wav.clone()));
+                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                if response.lost_focus() && enter {
+                    let desired = self.sample_rename_buffer.clone();
+                    match self.rename_sample_file(wav, &desired) {
+                        Ok(()) => self.renaming_sample = None,
+                        Err(e) => self.status_message = Some(e),
+                    }
+                } else if escape || (response.lost_focus() && !enter) {
+                    self.renaming_sample = None;
                 }
-                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                if response.double_clicked() {
-                    self.browser_selected_sample = Some(wav.clone());
-                    self.add_instrument_track_with_sample(wav);
-                } else if response.clicked() && !shift_clicked {
-                    self.browser_selected_sample = Some(wav.clone());
-                    self.preview_sample(wav);
-                }
-                if shift_clicked {
-                    self.renaming_sample = Some(wav.clone());
+                return;
+            }
+
+            let name = wav.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let label = format!("🎵 {}", truncate_label(display, 28));
+            let is_selected = self.browser_selected_sample.as_deref() == Some(wav);
+            let bg_idx = ui.painter().add(egui::Shape::Noop);
+            let response = ui.add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false)).on_hover_text(hover_text);
+            if is_selected {
+                ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+            }
+            if response.drag_started() {
+                self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
+            }
+            let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+            if response.double_clicked() {
+                self.browser_selected_sample = Some(wav.to_path_buf());
+                self.add_instrument_track_with_sample(wav);
+            } else if response.clicked() && !shift_clicked {
+                self.browser_selected_sample = Some(wav.to_path_buf());
+                self.preview_sample(wav);
+            }
+            if shift_clicked {
+                self.renaming_sample = Some(wav.to_path_buf());
+                self.sample_rename_buffer = name.clone();
+                self.sample_rename_needs_focus = true;
+            }
+            response.context_menu(|ui| {
+                if ui.button("Rename").clicked() {
+                    self.renaming_sample = Some(wav.to_path_buf());
                     self.sample_rename_buffer = name.clone();
                     self.sample_rename_needs_focus = true;
+                    ui.close_menu();
                 }
-                response.context_menu(|ui| {
-                    if ui.button("Rename").clicked() {
-                        self.renaming_sample = Some(wav.clone());
-                        self.sample_rename_buffer = name.clone();
-                        self.sample_rename_needs_focus = true;
-                        ui.close_menu();
-                    }
-                });
+            });
 
-                // Long-press (without dragging) to rename — same pattern
-                // as the MIDI tab's own long-press.
-                if response.is_pointer_button_down_on() && !response.dragged() {
-                    let now = ui.input(|i| i.time);
-                    match &self.sample_long_press {
-                        Some((p, start)) if p == wav => {
-                            if now - start >= LONG_PRESS_SECONDS {
-                                self.renaming_sample = Some(wav.clone());
-                                self.sample_rename_buffer = name.clone();
-                                self.sample_rename_needs_focus = true;
-                                self.sample_long_press = None;
-                            }
+            // Long-press (without dragging) to rename — same pattern as
+            // the MIDI tab's own long-press.
+            if response.is_pointer_button_down_on() && !response.dragged() {
+                let now = ui.input(|i| i.time);
+                match &self.sample_long_press {
+                    Some((p, start)) if p.as_path() == wav => {
+                        if now - start >= LONG_PRESS_SECONDS {
+                            self.renaming_sample = Some(wav.to_path_buf());
+                            self.sample_rename_buffer = name.clone();
+                            self.sample_rename_needs_focus = true;
+                            self.sample_long_press = None;
                         }
-                        _ => self.sample_long_press = Some((wav.clone(), now)),
                     }
-                } else if self.sample_long_press.as_ref().map(|(p, _)| p) == Some(wav) {
-                    self.sample_long_press = None;
+                    _ => self.sample_long_press = Some((wav.to_path_buf(), now)),
                 }
+            } else if self.sample_long_press.as_ref().map(|(p, _)| p.as_path()) == Some(wav) {
+                self.sample_long_press = None;
             }
         });
     }
@@ -620,6 +632,27 @@ impl SlimphonyApp {
         if let Err(e) = settings::save_sample_libraries(&entries) {
             self.status_message = Some(format!("Failed to save sample library settings: {e}"));
         }
+    }
+
+    /// After moving `self.plugin_browser.current_dir` to a freshly-
+    /// entered folder, picks what the keyboard selection should land on:
+    /// that folder's own first subfolder if it has one, else its first
+    /// plugin matching `want_instruments` — refreshing `plugin_browser_
+    /// cache` right away (rather than waiting for `draw_plugin_browser`'s
+    /// own lazy check next frame) so that plugin is actually known here.
+    /// `None` if the folder is empty (of the half this tab cares about).
+    fn first_item_in_current_plugin_dir(&mut self, want_instruments: bool) -> Option<NavItem<AnyPluginInfo>> {
+        let (dirs, _) = self.plugin_browser.plugin_entries();
+        if let Some(dir) = dirs.into_iter().next() {
+            return Some(NavItem::Dir(dir));
+        }
+        let current_dir = self.plugin_browser.current_dir.clone();
+        if self.plugin_browser_cache.0 != current_dir {
+            let (_, files) = self.plugin_browser.plugin_entries();
+            let plugins = files.iter().flat_map(|f| any_plugins_in_file(f)).collect();
+            self.plugin_browser_cache = (current_dir, plugins);
+        }
+        self.plugin_browser_cache.1.iter().find(|p| p.is_instrument() == want_instruments).cloned().map(NavItem::Item)
     }
 
     /// The "browse anywhere on disk for a plugin" section shared by the
@@ -837,35 +870,33 @@ impl SlimphonyApp {
                             let mut order: Vec<PathBuf> = Vec::new();
                             egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").show(ui, |ui| {
                                 for i in 0..self.sample_libraries.len() {
-                                    let (dirs, wavs) = self.sample_libraries[i].entries();
-                                    let root = self.sample_libraries[i].root.clone();
                                     let name = self.sample_libraries[i].name.clone();
-                                    let mut current_dir = self.sample_libraries[i].current_dir.clone();
                                     egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
-                                        self.draw_sample_browser_body(ui, &mut current_dir, Some(&root), (dirs, wavs), &mut order);
+                                        self.draw_sample_library_body(ui, i, &mut order);
                                     });
-                                    self.sample_libraries[i].current_dir = current_dir;
                                 }
                             });
 
                             // Up/Down walk the flattened, top-to-bottom
                             // order across every library section above —
-                            // folder rows and sample rows alike —
-                            // previewing each newly-selected sample as
-                            // it's landed on; Space toggles play/pause of
-                            // whichever sample is currently selected,
-                            // from the start each time it (re)starts.
-                            // Enter/Right-arrow on a folder expands it
-                            // (same as a click); Left-arrow collapses
-                            // whichever folder is currently open, whether
-                            // a folder or a sample within it is selected.
+                            // folder rows and sample rows alike, any
+                            // number of them expanded at once — previewing
+                            // each newly-selected sample as it's landed
+                            // on; Space toggles play/pause of whichever
+                            // sample is currently selected, from the
+                            // start each time it (re)starts. Enter/Right-
+                            // arrow on a folder expands it in place and
+                            // moves onto its own first row; Left-arrow
+                            // collapses whichever folder is now enclosing
+                            // the selection (itself, if a folder is what's
+                            // selected) and lands on it.
                             let had_selection = self.browser_selected_sample.clone();
                             let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample);
                             let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
                             if let Some(path) = self.browser_selected_sample.clone() {
                                 if path.is_dir() {
                                     if enter_pressed || right_pressed {
-                                        self.enter_sample_dir(&path);
+                                        self.expand_sample_dir(&path);
                                     }
                                 } else if enter_pressed {
                                     self.add_instrument_track_with_sample(&path);
@@ -873,7 +904,7 @@ impl SlimphonyApp {
                                     self.preview_sample(&path);
                                 }
                                 if left_pressed {
-                                    self.go_up_from_sample_path(&path);
+                                    self.collapse_sample_dir(&path);
                                 }
                             }
                             if !ui.ctx().wants_keyboard_input() && ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) {
@@ -950,7 +981,25 @@ impl SlimphonyApp {
                                 self.browser_selected_instrument = None;
                                 if enter_pressed || right_pressed {
                                     self.plugin_browser.current_dir = dir;
-                                    self.browser_selected_instrument_dir = None;
+                                    // Land on the freshly-entered folder's
+                                    // own first row (a subfolder, else its
+                                    // first instrument) rather than losing
+                                    // the selection outright — empty stays
+                                    // empty.
+                                    match self.first_item_in_current_plugin_dir(true) {
+                                        Some(NavItem::Dir(d)) => {
+                                            self.browser_selected_instrument_dir = Some(d);
+                                            self.browser_selected_instrument = None;
+                                        }
+                                        Some(NavItem::Item(p)) => {
+                                            self.browser_selected_instrument = Some(p);
+                                            self.browser_selected_instrument_dir = None;
+                                        }
+                                        None => {
+                                            self.browser_selected_instrument_dir = None;
+                                            self.browser_selected_instrument = None;
+                                        }
+                                    }
                                 }
                             }
                             Some(NavItem::Item(plugin)) => {
@@ -963,11 +1012,15 @@ impl SlimphonyApp {
                             None => {}
                         }
                         if left_pressed {
-                            if let Some(parent) = self.plugin_browser.current_dir.parent() {
+                            // Step back out onto the folder just left —
+                            // it's one of the new (parent) listing's own
+                            // rows — rather than resetting to the top.
+                            let previous_dir = self.plugin_browser.current_dir.clone();
+                            if let Some(parent) = previous_dir.parent() {
                                 self.plugin_browser.current_dir = parent.to_path_buf();
+                                self.browser_selected_instrument_dir = Some(previous_dir);
+                                self.browser_selected_instrument = None;
                             }
-                            self.browser_selected_instrument_dir = None;
-                            self.browser_selected_instrument = None;
                         }
                         if let Some(AnyPluginInfo::Clap(info)) = &activate {
                             self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
@@ -1030,7 +1083,20 @@ impl SlimphonyApp {
                                 self.browser_selected_effect = None;
                                 if enter_pressed || right_pressed {
                                     self.plugin_browser.current_dir = dir;
-                                    self.browser_selected_effect_dir = None;
+                                    match self.first_item_in_current_plugin_dir(false) {
+                                        Some(NavItem::Dir(d)) => {
+                                            self.browser_selected_effect_dir = Some(d);
+                                            self.browser_selected_effect = None;
+                                        }
+                                        Some(NavItem::Item(p)) => {
+                                            self.browser_selected_effect = Some(p);
+                                            self.browser_selected_effect_dir = None;
+                                        }
+                                        None => {
+                                            self.browser_selected_effect_dir = None;
+                                            self.browser_selected_effect = None;
+                                        }
+                                    }
                                 }
                             }
                             Some(NavItem::Item(plugin)) => {
@@ -1043,11 +1109,12 @@ impl SlimphonyApp {
                             None => {}
                         }
                         if left_pressed {
-                            if let Some(parent) = self.plugin_browser.current_dir.parent() {
+                            let previous_dir = self.plugin_browser.current_dir.clone();
+                            if let Some(parent) = previous_dir.parent() {
                                 self.plugin_browser.current_dir = parent.to_path_buf();
+                                self.browser_selected_effect_dir = Some(previous_dir);
+                                self.browser_selected_effect = None;
                             }
-                            self.browser_selected_effect_dir = None;
-                            self.browser_selected_effect = None;
                         }
                         if let Some(plugin) = activate {
                             self.add_effect_to_current_chain(&plugin);
@@ -1344,7 +1411,12 @@ impl SlimphonyApp {
                                 self.browser_selected_automation_clip = None;
                                 if enter_pressed || right_pressed {
                                     self.midi_browser.current_dir = dir;
-                                    self.browser_selected_midi_browse = None;
+                                    // Land on the freshly-entered folder's
+                                    // own first row instead of losing the
+                                    // selection outright — empty stays
+                                    // empty.
+                                    let (dirs, files) = self.midi_browser.midi_entries();
+                                    self.browser_selected_midi_browse = dirs.into_iter().next().or_else(|| files.into_iter().next());
                                 }
                             }
                             Some(ClipsNavItem::File(file)) => {
@@ -1371,11 +1443,17 @@ impl SlimphonyApp {
                             // The only "folder" in this combined list is
                             // MIDI's own "Browse for more" — collapse
                             // whichever directory it currently has open,
-                            // same as clicking its own "⬆" button.
-                            if let Some(parent) = self.midi_browser.current_dir.parent() {
+                            // same as clicking its own "⬆" button, and
+                            // land the selection on the folder just
+                            // stepped back out of rather than resetting
+                            // to the top.
+                            let previous_dir = self.midi_browser.current_dir.clone();
+                            if let Some(parent) = previous_dir.parent() {
                                 self.midi_browser.current_dir = parent.to_path_buf();
+                                self.browser_selected_midi_browse = Some(previous_dir);
+                                self.browser_selected_midi_clip = None;
+                                self.browser_selected_automation_clip = None;
                             }
-                            self.browser_selected_midi_browse = None;
                         }
 
                         if let Some(id) = open_automation_id {

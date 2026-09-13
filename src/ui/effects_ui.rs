@@ -761,8 +761,25 @@ impl SlimphonyApp {
                     // from what's actually drawn (not wide enough, too
                     // tall), leaving the window sized loosely around the
                     // panes instead of tightly.
+                    //
+                    // `measure_panel_size`'s own probe wraps that draw
+                    // call in an `egui::CentralPanel::default()`, same as
+                    // the real window below — so `content` is the size
+                    // drawn *inside* that panel's own default inner
+                    // margin, not the margin included. Handing `content`
+                    // straight to `with_inner_size` let the real
+                    // window's own `CentralPanel` inset it a *second*
+                    // time, silently shrinking the actual content area
+                    // by `2 * CENTRAL_PANEL_MARGIN` per axis versus what
+                    // was measured — exactly the "still missing a dozen-
+                    // odd pixels, in both directions, no matter how much
+                    // margin I add inside the panel itself" the user hit
+                    // after already fixing the Amp Envelope box's own
+                    // height. Same `2.0 * CENTRAL_PANEL_MARGIN` add-back
+                    // `wrapper_size_for_native` already does for a native
+                    // GUI's own reported size, for the identical reason.
                     let content = super::triwave_ui::measure_panel_size(handle, &track.track);
-                    [content.x, content.y + WRAPPER_BAR_HEIGHT]
+                    [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
                 } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
                     // The Sampler's own dedicated panel (`sampler_ui`) —
                     // wide/tall enough for the Envelope/AHDSR/Gain row

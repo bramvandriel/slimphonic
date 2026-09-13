@@ -1063,6 +1063,18 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
         }
     }
 
+    /* -6dB output trim: summing several unison voices (or several
+     * oscillators/octaves at once) clips the master bus far too easily
+     * at TriWave's own raw level — the user's own explicit call for
+     * more headroom, applied once here at the very end of this block's
+     * generation rather than as a per-voice scale, so it's exactly
+     * equivalent to trimming the finished mix. */
+    const float output_trim = 0.5011872336272722f; /* 10^(-6/20) */
+    for (uint32_t f = 0; f < frame_count; f++) {
+        out_l[f] *= output_trim;
+        out_r[f] *= output_trim;
+    }
+
     return CLAP_PROCESS_CONTINUE;
 }
 

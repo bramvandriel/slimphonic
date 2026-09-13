@@ -53,10 +53,12 @@ const Q_MIN: f32 = 0.1;
 const Q_MAX: f32 = 18.0;
 
 /// FFT size for the spectrum analyzer (`plans/F.ParametricEq.md` phase
-/// 4) — inside the plan's own 2048–4096 range; 2048 keeps the per-frame
-/// FFT cheap since this runs on the GUI thread once per redraw, not on
-/// a fixed STFT hop.
-const SPECTRUM_FFT_SIZE: usize = 2048;
+/// 4) — inside the plan's own 2048–4096 range; the top of that range
+/// now, doubling the analyzer's own frequency resolution (half the Hz-
+/// per-bin of 2048) per the user's own "not fine-grained enough" call —
+/// still cheap enough on the GUI thread once per redraw, not a fixed
+/// STFT hop.
+const SPECTRUM_FFT_SIZE: usize = 4096;
 /// A fixed visual gain applied only to the spectrum analyzer's own
 /// display, never to the underlying audio: broadband program material
 /// spreads its total energy across hundreds of bins, so its per-bin
@@ -332,8 +334,9 @@ fn spectrum_db_at(spectrum_db: &[f32], sample_rate: f32, freq_hz: f32) -> f32 {
 /// How many log-spaced frequency buckets the Histogram and Heatmap
 /// display modes resample the spectrum into — few enough to read as
 /// distinct bars/columns rather than a blur, many enough to still trace
-/// the curve's own shape reasonably closely.
-const DISPLAY_BUCKET_COUNT: usize = 72;
+/// the curve's own shape reasonably closely. Doubled from the original
+/// 72 per the user's own "not fine-grained enough" call.
+const DISPLAY_BUCKET_COUNT: usize = 144;
 
 /// Resamples `spectrum_db` onto `DISPLAY_BUCKET_COUNT` buckets, evenly
 /// spaced in x (equivalently, log-spaced in Hz — see `freq_to_x`),
@@ -668,8 +671,12 @@ fn draw_graph(
     // the graph's own pixel width (log-frequency spacing, not linear —
     // sampling in x directly is what makes the curve's own screen-space
     // resolution roughly constant everywhere, unlike sampling evenly in
-    // Hz, which would waste most of its points above a few kHz).
-    const CURVE_SAMPLES: usize = 240;
+    // Hz, which would waste most of its points above a few kHz). Doubled
+    // from the original 240 per the user's own "Curve Display isn't
+    // fine-grained enough" call — a plain per-sample `combined_response_
+    // db` evaluation, cheap enough to double with no visible cost even
+    // at the panel's own widest (760px).
+    const CURVE_SAMPLES: usize = 480;
     let points: Vec<egui::Pos2> = (0..CURVE_SAMPLES)
         .map(|i| {
             let x = rect.left() + i as f32 / (CURVE_SAMPLES - 1) as f32 * rect.width();

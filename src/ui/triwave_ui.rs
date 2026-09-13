@@ -187,7 +187,7 @@ pub(crate) fn draw_triwave_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
 /// into the content space, needing more room, not less. Small enough
 /// that the window still reads as "tight around the panes", the actual
 /// ask this exists to satisfy.
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 2.0;
+const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
 /// This panel's real content size — the wrapper window's own default
 /// size (`effects_ui.rs`) is derived from this instead of a hand-typed
@@ -250,8 +250,8 @@ fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Option<f32>, 
     // through the darkening, so every pane read as faintly blue-grey
     // rather than colorless. Spread between the three stops narrowed a
     // touch too, per the user's own "reduce the gradient depth a bit".
-    let light = egui::Color32::from_gray(68);
-    let mid = egui::Color32::from_gray(58);
+    let light = egui::Color32::from_gray(58);
+    let mid = egui::Color32::from_gray(54);
     let dark = egui::Color32::from_gray(50);
     let mut mesh = egui::epaint::Mesh::default();
     mesh.colored_vertex(final_rect.left_top(), light);
@@ -284,7 +284,7 @@ fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Option<f32>, 
 /// mechanism entirely: it only ever reports the space actually used,
 /// content overflow included, never manufacturing extra.
 fn push_to_floor(ui: &mut egui::Ui, content_height: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let gap = (ui.available_height() - content_height).max(0.0);
+    let gap = (ui.available_height() - content_height - 1.0).max(0.0);
     ui.add_space(gap);
     add_contents(ui);
 }
