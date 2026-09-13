@@ -21,18 +21,17 @@
 //! missing/renamed control just makes that one row disappear rather
 //! than panicking.
 //!
-//! No zoom/scroll on the waveform, no zero-crossing-snap buttons, and
-//! no tempo/grid background behind the waveform (all three listed in
-//! `plans/G.BetterSampler.md` section 5 — the grid item specifically
-//! says to reuse "a widened version of the existing widget from the
-//! track") — deferred rather than half-built; the peaks-based static
-//! full view, draggable loop markers, playhead, and envelope overlay
-//! are the load-bearing part of "see what this plugin is actually
-//! doing." If that grid background gets built later, `ui/timeline.rs::
-//! TimelineView` (already shared by `piano_roll.rs`/`ui/tracks.rs`/
-//! `ui/automation_ui.rs`) is the "existing widget" the plan means —
-//! this view doesn't currently have a beat/bar axis of its own to
-//! reuse it against at all.
+//! Zoom/scroll (Ctrl+scroll, middle-drag, and a scrollbar under the
+//! waveform — the same three gestures `ui/timeline.rs` already gives
+//! the Tracks pane and piano roll, reused here via that module's own
+//! unit-agnostic `span_to_x`/`apply_span_zoom_gesture`/`apply_span_pan_
+//! gesture`/`draw_span_scrollbar`, just with plain seconds as the unit
+//! instead of beats), zero-crossing-snap buttons next to the loop
+//! markers (`sample_asset::snap_to_zero_crossing`), and a tempo/bar
+//! grid drawn behind the waveform (computed fresh from the project's
+//! live tempo every frame, so retuning the song moves the grid
+//! immediately) round out `plans/G.BetterSampler.md` section 5's three
+//! previously-deferred items.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,9 +39,10 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::{effects, name_color, theme, ClapInstrumentHandle};
+use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar, span_to_x};
 use super::widgets::{
-    compute_waveform_peaks, compute_waveform_peaks_with, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized, waveform_frame_ui, waveform_marker_ui,
-    waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    compute_waveform_peaks_with, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
+    waveform_playhead_ui, waveform_region_ui, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
 };
 
 /// GUI-side decoded copy of whatever `handle.sample_path` currently
@@ -58,10 +58,35 @@ pub(crate) struct WaveformCache {
     /// The untouched original file's own peaks — drawn as a dim
     /// background trace, per the user's own request: always show what
     /// the sample originally was, with the edit-applied state on top of
-    /// it.
+    /// it. Bucketed over the *currently visible* window (`scroll_secs
+    /// ..scroll_secs+visible_secs`), not the whole file — re-bucketing
+    /// on zoom/pan is what actually reveals more detail as you zoom in,
+    /// rather than just stretching the same handful of buckets wider.
     raw_peaks: Vec<(f32, f32)>,
     edited_peaks: Vec<(f32, f32)>,
     applied_edits: Option<EditsSnapshot>,
+    /// The waveform's own zoom/pan window, in seconds — deliberately
+    /// *not* beats: this is scrolling through *audio*, not musical
+    /// time, so the window a user has zoomed into shouldn't jump around
+    /// just because the project's tempo changes. The tempo/bar grid
+    /// drawn on top of the waveform is computed fresh from the live
+    /// tempo every frame regardless of this window (see `draw_waveform_
+    /// and_loop_section`'s own grid-drawing code).
+    visible_secs: f32,
+    scroll_secs: f32,
+    /// `(applied_edits, (scroll_secs, visible_secs))` the peaks above
+    /// were last computed for — recomputed whenever either half
+    /// changes; see `ensure_waveform_cache`.
+    applied_view: Option<(f32, f32)>,
+    /// Whether dragging a loop marker snaps to the nearest beat of the
+    /// tempo grid (`draw_tempo_grid`) — the Sampler's own toggle,
+    /// deliberately independent of the main transport's own `snap_
+    /// enabled` (which governs clip placement on the Tracks pane, a
+    /// different kind of snapping entirely). Off by default: most
+    /// loaded samples aren't tempo-locked material, so snapping loop
+    /// points to a grid that may have nothing to do with the sample
+    /// would more often surprise than help.
+    snap_to_grid: bool,
 }
 
 /// Peaks are computed once per loaded file at this many buckets —
@@ -70,6 +95,17 @@ pub(crate) struct WaveformCache {
 /// file.
 const WAVEFORM_BUCKET_COUNT: usize = 512;
 const WAVEFORM_HEIGHT: f32 = 110.0;
+/// How far in you can zoom the waveform, in seconds — small enough to
+/// clearly see individual ripples/zero-crossings for snapping, not so
+/// small that the view can collapse to a single sample and divide by
+/// zero anywhere downstream.
+const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
+const WAVEFORM_SCROLLBAR_HEIGHT: f32 = 10.0;
+/// How far outward (in frames, both directions) `snap_to_zero_crossing`
+/// searches from a loop marker's current position — generous enough to
+/// find a genuine crossing nearby without scanning the whole file; at a
+/// typical 44.1/48kHz rate this is on the order of 40ms either side.
+const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
 /// A resample target used purely so `audio::load_audio_file_resampled`
 /// has one to work with — the waveform is a visual peaks plot, so the
 /// exact rate doesn't affect what it looks like, only how many raw
@@ -150,6 +186,11 @@ fn normalize_mode_from_index(i: i32) -> Option<sample_asset::NormalizeMode> {
     }
 }
 
+/// Whole-sample length in seconds — `0.0` with no asset loaded.
+fn cache_total_secs(cache: &WaveformCache) -> f32 {
+    cache.asset.as_ref().map(|a| a.frame_count() as f32 / a.sample_rate as f32).unwrap_or(0.0)
+}
+
 fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandle, sample_path: &Option<PathBuf>) {
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
@@ -157,14 +198,21 @@ fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandl
             Ok(buffer) => Some(sample_asset::SampleAsset::new(2, WAVEFORM_DECODE_SAMPLE_RATE, buffer.samples.clone())),
             Err(_) => None,
         });
-        cache.raw_peaks = cache.asset.as_ref().map(|a| compute_waveform_peaks(a.raw_data(), a.channels, WAVEFORM_BUCKET_COUNT)).unwrap_or_default();
+        // A freshly (re)loaded sample always opens fully zoomed out —
+        // whatever zoom/pan a *previous* sample was left at has no
+        // meaning for a different file's own length.
+        cache.visible_secs = cache_total_secs(cache).max(0.001);
+        cache.scroll_secs = 0.0;
+        cache.raw_peaks.clear();
         cache.edited_peaks.clear();
         cache.applied_edits = None;
+        cache.applied_view = None;
     }
 
     let Some(asset) = cache.asset.as_mut() else { return };
     let snapshot = current_edits_snapshot(handle);
-    if cache.applied_edits == Some(snapshot) {
+    let view = (cache.scroll_secs, cache.visible_secs);
+    if cache.applied_edits == Some(snapshot) && cache.applied_view == Some(view) {
         return;
     }
     asset.edits.reverse = snapshot.reverse;
@@ -173,12 +221,31 @@ fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandl
     asset.edits.normalize = normalize_mode_from_index(snapshot.normalize_mode);
     asset.recompute_caches();
     let gain = db_to_linear(snapshot.output_gain_db);
-    let edited = compute_waveform_peaks_with(asset.frame_count(), asset.channels, WAVEFORM_BUCKET_COUNT, |ch, frame| asset.read_edited(ch, frame) * gain);
-    cache.edited_peaks = edited;
+
+    // Bucket both traces over the currently *visible* frame range only
+    // (see `WaveformCache::raw_peaks`'s own doc comment) — clamped to
+    // the asset's real bounds since the view's own clamping happens
+    // against `cache_total_secs` every frame in `draw_waveform_and_
+    // loop_section`, but a stale view read here (same frame edits
+    // changed and the asset just got shorter somehow) shouldn't panic.
+    let sr = asset.sample_rate as f32;
+    let frame_count = asset.frame_count() as i64;
+    let start_frame = ((cache.scroll_secs * sr).round() as i64).clamp(0, frame_count);
+    let end_frame = (((cache.scroll_secs + cache.visible_secs) * sr).round() as i64).clamp(start_frame, frame_count);
+    let visible_frame_count = (end_frame - start_frame).max(0) as usize;
+
+    let raw_channels = asset.channels.max(1) as usize;
+    let raw_data = asset.raw_data();
+    cache.raw_peaks = compute_waveform_peaks_with(visible_frame_count, asset.channels, WAVEFORM_BUCKET_COUNT, |ch, frame| {
+        let idx = (frame + start_frame) as usize * raw_channels + ch;
+        raw_data.get(idx).copied().unwrap_or(0.0)
+    });
+    cache.edited_peaks = compute_waveform_peaks_with(visible_frame_count, asset.channels, WAVEFORM_BUCKET_COUNT, |ch, frame| asset.read_edited(ch, frame + start_frame) * gain);
     cache.applied_edits = Some(snapshot);
+    cache.applied_view = Some(view);
 }
 
-pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, waveform_cache: &mut WaveformCache) {
+pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, waveform_cache: &mut WaveformCache, tempo_bpm: f32, beats_per_bar: u32) {
     let sample_path = handle.sample_path.lock().unwrap().clone();
     ensure_waveform_cache(waveform_cache, handle, &sample_path);
 
@@ -251,7 +318,7 @@ pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
         ui.separator();
     }
 
-    draw_waveform_and_loop_section(ui, handle, track, waveform_cache);
+    draw_waveform_and_loop_section(ui, handle, track, waveform_cache, tempo_bpm, beats_per_bar);
     ui.separator();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -334,26 +401,132 @@ fn auto_width_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, c
 /// `_CROSSFADE` doc comments), exactly the plot's own x-axis, so no unit
 /// conversion is needed between "where the user dragged" and "what the
 /// param means."
-fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, cache: &WaveformCache) {
+/// Converts a normalized `0.0..=1.0` position across the *whole*
+/// sample into a `0.0..=1.0` fraction of the *currently visible*
+/// `plot_rect` — the piece every marker/region/playhead call below
+/// needs now that the plot can be zoomed/panned to show only part of
+/// the sample. `total_secs <= 0.0` (no asset) returns `whole_frac`
+/// unchanged, matching the pre-zoom behavior for that degenerate case.
+fn whole_frac_to_visible_frac(whole_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
+    if total_secs <= 0.0 {
+        return whole_frac;
+    }
+    let time_secs = whole_frac * total_secs;
+    (time_secs - scroll_secs) / visible_secs.max(0.0001)
+}
+
+/// The inverse of [`whole_frac_to_visible_frac`] — used to write a
+/// dragged marker's new on-screen position back into whichever control
+/// stores it as a fraction of the whole sample.
+fn visible_frac_to_whole_frac(visible_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
+    if total_secs <= 0.0 {
+        return visible_frac;
+    }
+    let time_secs = scroll_secs + visible_frac * visible_secs;
+    (time_secs / total_secs).clamp(0.0, 1.0)
+}
+
+/// Whether a whole-sample-relative marker is at least partly within the
+/// current zoom window (with a small margin) — markers that have
+/// scrolled entirely out of view are skipped rather than drawn pinned
+/// to whichever edge they overshot, which would otherwise misleadingly
+/// read as "the marker is right here."
+fn marker_is_visible(visible_frac: f32) -> bool {
+    (-0.02..=1.02).contains(&visible_frac)
+}
+
+/// Rounds a whole-sample-relative position to the nearest beat of the
+/// tempo grid (`draw_tempo_grid`'s own finest line) — used when a loop
+/// marker is dragged while `WaveformCache::snap_to_grid` is on. `whole_
+/// frac` unchanged if there's no meaningful grid to snap to (nothing
+/// loaded, or a non-positive tempo).
+fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
+    if total_secs <= 0.0 || tempo_bpm <= 0.0 {
+        return whole_frac;
+    }
+    let secs_per_beat = 60.0 / tempo_bpm;
+    let time_secs = whole_frac * total_secs;
+    let snapped_secs = (time_secs / secs_per_beat).round() * secs_per_beat;
+    (snapped_secs / total_secs).clamp(0.0, 1.0)
+}
+
+/// Bar lines (numbered, more prominent) and beat lines (thin,
+/// unlabeled, only drawn once they're far enough apart on screen to
+/// read as separate marks rather than noise) across the waveform's
+/// *currently visible* window — computed fresh from `tempo_bpm`/
+/// `beats_per_bar` every call, never cached, so a live tempo change in
+/// the main transport moves this grid on the very next frame.
+fn draw_tempo_grid(ui: &mut egui::Ui, plot_rect: egui::Rect, tempo_bpm: f32, beats_per_bar: u32, scroll_secs: f32, visible_secs: f32) {
+    if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
+        return;
+    }
+    let beats_per_bar = beats_per_bar.max(1);
+    let secs_per_beat = 60.0 / tempo_bpm;
+    let secs_per_bar = secs_per_beat * beats_per_bar as f32;
+    let visuals = ui.visuals();
+    let painter = ui.painter().with_clip_rect(plot_rect);
+
+    let px_per_beat = plot_rect.width() * secs_per_beat / visible_secs;
+    if px_per_beat >= 6.0 {
+        let first_beat = (scroll_secs / secs_per_beat).floor() as i64;
+        let last_beat = ((scroll_secs + visible_secs) / secs_per_beat).ceil() as i64;
+        for beat in first_beat.max(0)..=last_beat.max(0) {
+            if beat % beats_per_bar as i64 == 0 {
+                continue; // bar lines below are drawn more prominently
+            }
+            let x = span_to_x(plot_rect, beat as f32 * secs_per_beat, scroll_secs, visible_secs);
+            painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)));
+        }
+    }
+
+    let first_bar = (scroll_secs / secs_per_bar).floor() as i64;
+    let last_bar = ((scroll_secs + visible_secs) / secs_per_bar).ceil() as i64;
+    for bar in first_bar.max(0)..=last_bar.max(0) {
+        let x = span_to_x(plot_rect, bar as f32 * secs_per_bar, scroll_secs, visible_secs);
+        painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6)));
+        painter.text(egui::pos2(x + 2.0, plot_rect.top() + 1.0), egui::Align2::LEFT_TOP, format!("{}", bar + 1), egui::FontId::proportional(9.0), visuals.weak_text_color());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, cache: &mut WaveformCache, tempo_bpm: f32, beats_per_bar: u32) {
+    let total_secs = cache_total_secs(cache);
+
     let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
     let plot_rect = frame_response.rect;
+
+    // Ctrl+scroll to zoom (anchored under the cursor), middle-drag to
+    // pan — the exact same two gestures `ui/timeline.rs` already gives
+    // the Tracks pane/piano roll, just with seconds as the unit instead
+    // of beats. No-op with nothing loaded.
+    if total_secs > 0.0 {
+        apply_span_zoom_gesture(ui.ctx(), plot_rect, total_secs, WAVEFORM_MIN_VISIBLE_SECS, &mut cache.visible_secs, &mut cache.scroll_secs);
+        apply_span_pan_gesture(ui.ctx(), plot_rect, total_secs, cache.visible_secs, &mut cache.scroll_secs);
+    }
+    let (scroll_secs, visible_secs) = (cache.scroll_secs, cache.visible_secs);
 
     if cache.raw_peaks.is_empty() {
         let visuals = ui.visuals();
         ui.painter().text(plot_rect.center(), egui::Align2::CENTER_CENTER, "No sample loaded", egui::FontId::default(), visuals.weak_text_color());
     } else {
-        // The original file's own trace, dimmed almost into the
-        // background — close to the panel's own background fill (not
-        // the waveform box's own darker `extreme_bg_color`, which it's
-        // already drawn on top of), so it reads as a faint shadow of
-        // the raw file rather than competing with the edit-applied
-        // trace on top of it. Nudged a little lighter than the bare
-        // panel fill (the user's own follow-up call after the previous
-        // "match the background" pass turned out a shade too dark to
-        // actually read as a shadow) rather than all the way back to a
-        // flat grey.
+        // The tempo/bar grid sits behind the waveform itself, computed
+        // fresh from the *live* project tempo every frame (no caching)
+        // so retuning the song moves it immediately — never baked into
+        // anything persisted. Muted enough to read as a background
+        // reference, not compete with the waveform on top of it.
+        draw_tempo_grid(ui, plot_rect, tempo_bpm, beats_per_bar, scroll_secs, visible_secs);
         waveform_peaks_ui(ui, plot_rect, &cache.raw_peaks, name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2));
         waveform_peaks_ui(ui, plot_rect, &cache.edited_peaks, ui.visuals().widgets.inactive.fg_stroke.color);
+    }
+
+    // The always-visible scrollbar/zoom-range indicator right under the
+    // waveform — same reasoning `ui/timeline.rs::draw_horizontal_
+    // scrollbar`'s own doc comment gives: Ctrl+scroll/middle-drag alone
+    // is purely gesture-driven, with no visual sign of where you are or
+    // how far you can go.
+    if total_secs > 0.0 {
+        let scrollbar_rect = ui.allocate_exact_size(egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT), egui::Sense::hover()).0;
+        draw_span_scrollbar(ui, (Arc::as_ptr(handle), "waveform_scrollbar"), scrollbar_rect, total_secs, cache.visible_secs, &mut cache.scroll_secs);
     }
 
     let (Some(loop_start), Some(loop_end), Some(crossfade)) = (control_by_name(handle, "Loop Start"), control_by_name(handle, "Loop End"), control_by_name(handle, "Loop Crossfade")) else { return };
@@ -365,7 +538,9 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
 
     let colors = theme::palette();
     if loop_len > 0.0 && crossfade_frac > 0.0 {
-        waveform_region_ui(ui, plot_rect, end - crossfade_frac, end, colors.waveform_selected.gamma_multiply(0.5));
+        let region_start = whole_frac_to_visible_frac(end - crossfade_frac, total_secs, scroll_secs, visible_secs);
+        let region_end = whole_frac_to_visible_frac(end, total_secs, scroll_secs, visible_secs);
+        waveform_region_ui(ui, plot_rect, region_start, region_end, colors.waveform_selected.gamma_multiply(0.5));
     }
 
     // The envelope curve, drawn relative to the loaded sample's own
@@ -374,25 +549,52 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     // "AHDSR-curve, incl. effect of tension, plotted accurately on the
     // waveform." Only drawn while the Envelope toggle is on; a fixed
     // gate envelope (the "off" state) has nothing meaningful to show.
+    // Still plotted across the sample's *whole* length regardless of
+    // zoom — same "convert then clip to the visible window" the peaks
+    // and markers use, just done implicitly by `envelope_curve_overlay_
+    // ui` drawing into `plot_rect` at whatever fraction each point
+    // lands at; points outside `0.0..=1.0` (zoomed in past the part of
+    // the curve that's currently in view) just fall outside the rect
+    // and don't paint, same as any other overflowed shape.
     let envelope_on = control_by_name(handle, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
     if envelope_on {
         if let Some(params) = read_adsr_params(handle) {
             if let Some(asset) = &cache.asset {
-                let total_secs = asset.frame_count() as f32 / asset.sample_rate as f32;
-                let release_at = (total_secs - params.release_secs).max(0.0);
-                let points = envelope_curve_points(params, total_secs, release_at, WAVEFORM_BUCKET_COUNT);
-                envelope_curve_overlay_ui(ui, plot_rect, &points, colors.playhead.gamma_multiply(0.8));
+                let asset_total_secs = asset.frame_count() as f32 / asset.sample_rate as f32;
+                let release_at = (asset_total_secs - params.release_secs).max(0.0);
+                let points = envelope_curve_points(params, asset_total_secs, release_at, WAVEFORM_BUCKET_COUNT);
+                let visible_points: Vec<_> = points
+                    .into_iter()
+                    .map(|p| super::widgets::EnvelopePoint { x: whole_frac_to_visible_frac(p.x, total_secs, scroll_secs, visible_secs), level: p.level })
+                    .collect();
+                envelope_curve_overlay_ui(ui, plot_rect, &visible_points, colors.playhead.gamma_multiply(0.8));
             }
         }
     }
 
+    let start_visible = whole_frac_to_visible_frac(start, total_secs, scroll_secs, visible_secs);
+    let end_visible = whole_frac_to_visible_frac(end, total_secs, scroll_secs, visible_secs);
     let start_id = egui::Id::new((Arc::as_ptr(handle), "loop_start_marker"));
     let end_id = egui::Id::new((Arc::as_ptr(handle), "loop_end_marker"));
-    if waveform_marker_ui(ui, start_id, plot_rect, &mut start, colors.loop_point, "Loop Start (drag)") {
-        loop_start.value.set(start.min(end));
+    if marker_is_visible(start_visible) {
+        let mut v = start_visible;
+        if waveform_marker_ui(ui, start_id, plot_rect, &mut v, colors.loop_point, "Loop Start (drag)") {
+            start = visible_frac_to_whole_frac(v, total_secs, scroll_secs, visible_secs);
+            if cache.snap_to_grid {
+                start = snap_frac_to_grid(start, total_secs, tempo_bpm);
+            }
+            loop_start.value.set(start.min(end));
+        }
     }
-    if waveform_marker_ui(ui, end_id, plot_rect, &mut end, colors.loop_point, "Loop End (drag)") {
-        loop_end.value.set(end.max(start));
+    if marker_is_visible(end_visible) {
+        let mut v = end_visible;
+        if waveform_marker_ui(ui, end_id, plot_rect, &mut v, colors.loop_point, "Loop End (drag)") {
+            end = visible_frac_to_whole_frac(v, total_secs, scroll_secs, visible_secs);
+            if cache.snap_to_grid {
+                end = snap_frac_to_grid(end, total_secs, tempo_bpm);
+            }
+            loop_end.value.set(end.max(start));
+        }
     }
 
     // A live playhead — `track.with_clap_instrument_mut` reaches
@@ -403,7 +605,10 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     // animates, same idea as the native-GUI-embedding code's own
     // "keep repainting while something is animating off-screen" timer.
     if let Some(position) = track.with_clap_instrument_mut(|inst| inst.sampler_playhead()).flatten() {
-        waveform_playhead_ui(ui, plot_rect, position, colors.playhead);
+        let position_visible = whole_frac_to_visible_frac(position, total_secs, scroll_secs, visible_secs);
+        if marker_is_visible(position_visible) {
+            waveform_playhead_ui(ui, plot_rect, position_visible, colors.playhead);
+        }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
 
@@ -418,7 +623,36 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
         if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true)).changed() {
             crossfade.value.set(v);
         }
+        ui.add_space(12.0);
+        // This Sampler's own snap toggle — deliberately independent of
+        // the main transport's `snap_enabled` (Tracks-pane clip
+        // placement), which governs a different kind of snapping
+        // entirely; see `WaveformCache::snap_to_grid`'s own doc comment.
+        ui.checkbox(&mut cache.snap_to_grid, "Snap to Grid").on_hover_text("Snap dragged loop markers to the nearest beat of the tempo grid above — independent of the main window's own Snap to Grid");
     });
+
+    // "Snap to nearest zero crossing" for each loop marker independently
+    // — `plans/G.BetterSampler.md` section 5's own quick action, reading
+    // through `sample_asset::snap_to_zero_crossing` (already applies
+    // current edits via `SampleAsset::read_edited`, so this snaps to
+    // what's actually heard, not the raw file).
+    if let Some(asset) = &cache.asset {
+        let frame_count = asset.frame_count();
+        if frame_count > 0 {
+            ui.horizontal(|ui| {
+                if ui.small_button("Snap Start to Zero-Crossing").clicked() {
+                    let from = (start * frame_count as f32).round() as usize;
+                    let snapped = sample_asset::snap_to_zero_crossing(asset, 0, from, ZERO_CROSSING_SEARCH_RADIUS);
+                    loop_start.value.set((snapped as f32 / frame_count as f32).clamp(0.0, 1.0).min(end));
+                }
+                if ui.small_button("Snap End to Zero-Crossing").clicked() {
+                    let from = (end * frame_count as f32).round() as usize;
+                    let snapped = sample_asset::snap_to_zero_crossing(asset, 0, from, ZERO_CROSSING_SEARCH_RADIUS);
+                    loop_end.value.set((snapped as f32 / frame_count as f32).clamp(0.0, 1.0).max(start));
+                }
+            });
+        }
+    }
 
     ui.horizontal(|ui| {
         if let Some(c) = control_by_name(handle, "Reverse") {

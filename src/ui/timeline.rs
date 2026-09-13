@@ -6,6 +6,16 @@
 //! that being where it originated — since `piano_roll.rs` shares every
 //! piece of it too, and a file named after tracks isn't an honest home for
 //! something the piano roll depends on just as much.
+//!
+//! The underlying "visible span + scroll offset -> x" math (`span_to_x`/
+//! `x_to_span`), and the zoom/pan gesture handling built on it
+//! (`apply_span_zoom_gesture`/`apply_span_pan_gesture`), are unit-
+//! agnostic — `TimelineView` and the bar-flavored `apply_timeline_zoom`/
+//! `apply_timeline_pan`/`draw_horizontal_scrollbar` below are thin
+//! beats-and-bars wrappers over them. The Sampler's own zoomable
+//! waveform (`ui/sampler_ui.rs`, `plans/G.BetterSampler.md` section 5)
+//! calls the generic versions directly with plain seconds as its unit,
+//! rather than a second, parallel implementation of the same math.
 
 use eframe::egui;
 
@@ -35,16 +45,68 @@ impl TimelineView {
         Self { visible_beats: (visible_bars * beats_per_bar).max(0.01), scroll_beats }
     }
     pub(crate) fn beat_to_x(&self, rect: egui::Rect, beat: f32) -> f32 {
-        rect.left() + (beat - self.scroll_beats) / self.visible_beats * rect.width()
+        span_to_x(rect, beat, self.scroll_beats, self.visible_beats)
     }
     pub(crate) fn x_to_beat(&self, rect: egui::Rect, x: f32) -> f32 {
-        (self.scroll_beats + (x - rect.left()) / rect.width().max(1.0) * self.visible_beats).max(0.0)
+        x_to_span(rect, x, self.scroll_beats, self.visible_beats).max(0.0)
     }
     /// How many beats one pixel-width's worth of drag delta corresponds
     /// to, at the current zoom level.
     pub(crate) fn visible_beats(&self) -> f32 {
         self.visible_beats
     }
+}
+
+/// The pure "visible span + scroll offset -> x" mapping every zoomable
+/// timeline-shaped widget in this app reduces to, independent of
+/// whatever unit `scroll`/`visible` are actually counted in — beats,
+/// for `TimelineView` above; plain seconds, for the Sampler's own
+/// waveform view. Pulled out so that math (and the zoom/pan gesture
+/// handling built on it, below) only has to exist once.
+pub(crate) fn span_to_x(rect: egui::Rect, value: f32, scroll: f32, visible: f32) -> f32 {
+    rect.left() + (value - scroll) / visible.max(0.0001) * rect.width()
+}
+pub(crate) fn x_to_span(rect: egui::Rect, x: f32, scroll: f32, visible: f32) -> f32 {
+    scroll + (x - rect.left()) / rect.width().max(1.0) * visible
+}
+
+/// Ctrl+scroll zoom, generalized over whatever unit `visible`/`scroll`/
+/// `total` are counted in — see this module's own doc comment. Zooms
+/// around whatever's currently under the pointer, so that point stays
+/// fixed on screen rather than the view recentering underneath you.
+pub(crate) fn apply_span_zoom_gesture(ctx: &egui::Context, area: egui::Rect, total: f32, min_visible: f32, visible: &mut f32, scroll: &mut f32) {
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    if !area.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
+        return;
+    }
+    let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
+    if scroll_y == 0.0 {
+        return;
+    }
+    ctx.input_mut(|i| i.raw_scroll_delta.y = 0.0);
+
+    let frac = ((pos.x - area.left()) / area.width().max(1.0)).clamp(0.0, 1.0);
+    let anchor = *scroll + frac * *visible;
+    let zoom_factor = (scroll_y * 0.003).exp();
+    let new_visible = (*visible / zoom_factor).clamp(min_visible, total.max(min_visible));
+    *scroll = (anchor - frac * new_visible).clamp(0.0, (total - new_visible).max(0.0));
+    *visible = new_visible;
+}
+
+/// Middle-mouse-drag panning, generalized the same way as
+/// [`apply_span_zoom_gesture`] — see this module's own doc comment.
+pub(crate) fn apply_span_pan_gesture(ctx: &egui::Context, area: egui::Rect, total: f32, visible: f32, scroll: &mut f32) {
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    if !area.contains(pos) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
+        return;
+    }
+    ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    let delta_x = ctx.input(|i| i.pointer.delta().x);
+    if delta_x == 0.0 {
+        return;
+    }
+    let delta = -delta_x / area.width().max(1.0) * visible;
+    *scroll = (*scroll + delta).clamp(0.0, (total - visible).max(0.0));
 }
 
 /// Applies a Ctrl+scroll zoom gesture to `(visible_bars, scroll_beats)` if
@@ -61,45 +123,19 @@ pub(crate) fn apply_timeline_zoom(
     visible_bars: &mut f32,
     scroll_beats: &mut f32,
 ) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    if !area.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
-        return;
-    }
-    let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
-    if scroll_y == 0.0 {
-        return;
-    }
-    ctx.input_mut(|i| i.raw_scroll_delta.y = 0.0);
-
     let total_beats = total_bars * beats_per_bar;
-    let old_visible_beats = (*visible_bars * beats_per_bar).max(0.01);
-    let frac = ((pos.x - area.left()) / area.width().max(1.0)).clamp(0.0, 1.0);
-    let anchor_beat = *scroll_beats + frac * old_visible_beats;
-
-    let zoom_factor = (scroll_y * 0.003).exp();
-    let new_visible_bars = (*visible_bars / zoom_factor).clamp(min_bars, total_bars);
-    let new_visible_beats = new_visible_bars * beats_per_bar;
-    *scroll_beats = (anchor_beat - frac * new_visible_beats).clamp(0.0, (total_beats - new_visible_beats).max(0.0));
-    *visible_bars = new_visible_bars;
+    let mut visible_beats = (*visible_bars * beats_per_bar).max(0.01);
+    apply_span_zoom_gesture(ctx, area, total_beats, min_bars * beats_per_bar, &mut visible_beats, scroll_beats);
+    *visible_bars = visible_beats / beats_per_bar;
 }
 
 /// Middle-mouse-drag panning: while the pointer is over `area` and the
 /// middle button is held, dragging scrolls the timeline horizontally —
 /// the mouse becomes a "grab the timeline and pull" hand tool.
 pub(crate) fn apply_timeline_pan(ctx: &egui::Context, area: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    if !area.contains(pos) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
-        return;
-    }
-    ctx.set_cursor_icon(egui::CursorIcon::Grab);
-    let delta_x = ctx.input(|i| i.pointer.delta().x);
-    if delta_x == 0.0 {
-        return;
-    }
     let total_beats = total_bars * beats_per_bar;
     let visible_beats = (visible_bars * beats_per_bar).max(0.01);
-    let delta_beats = -delta_x / area.width().max(1.0) * visible_beats;
-    *scroll_beats = (*scroll_beats + delta_beats).clamp(0.0, (total_beats - visible_beats).max(0.0));
+    apply_span_pan_gesture(ctx, area, total_beats, visible_beats, scroll_beats);
 }
 
 /// A short, static fade trailing the playhead on its left (the direction
@@ -167,26 +203,26 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32,
 }
 
 /// A thin, hand-drawn horizontal scrollbar: a draggable thumb whose
-/// position/width represents `scroll_beats`/`visible_bars` within
-/// `[0, total_bars)`. Dragging it pans the same `scroll_beats` state
-/// Ctrl+scroll/middle-drag already do — this is purely a second,
-/// always-visible handle onto that state, not a separate source of
-/// truth, so the three stay perfectly in sync with each other. Added
-/// for both the Tracks pane and the piano roll, which had no visual
-/// indication of scroll position/range at all before this — purely
-/// gesture-driven, blind panning.
-pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
-    let total_beats = (total_bars * beats_per_bar).max(0.01);
-    let visible_beats = (visible_bars * beats_per_bar).clamp(0.01, total_beats);
-    let id = ui.id().with(("h_scrollbar", rect.min.x as i32, rect.min.y as i32));
+/// position/width represents `scroll`/`visible` within `[0, total)`, in
+/// whatever unit those are counted in — see this module's own doc
+/// comment on `span_to_x` for why that's generic. Dragging it pans the
+/// same scroll state Ctrl+scroll/middle-drag already do — this is
+/// purely a second, always-visible handle onto that state, not a
+/// separate source of truth, so all of them stay perfectly in sync.
+/// `id_salt` keeps multiple scrollbars (one per Sampler window, say)
+/// from colliding on id.
+pub(crate) fn draw_span_scrollbar(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, rect: egui::Rect, total: f32, visible: f32, scroll: &mut f32) {
+    let total = total.max(0.01);
+    let visible = visible.clamp(0.01, total);
+    let id = ui.id().with(id_salt);
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
 
     // A minimum thumb width so it never shrinks into an unclickable
     // sliver at a deep zoom-out — same idea as every native scrollbar.
     const MIN_THUMB_FRAC: f32 = 0.03;
-    let thumb_frac = (visible_beats / total_beats).max(MIN_THUMB_FRAC);
-    let max_scroll_beats = (total_beats - visible_beats).max(0.0);
-    let start_frac = if max_scroll_beats > 0.0 { (*scroll_beats / max_scroll_beats * (1.0 - thumb_frac)).clamp(0.0, 1.0 - thumb_frac) } else { 0.0 };
+    let thumb_frac = (visible / total).max(MIN_THUMB_FRAC);
+    let max_scroll = (total - visible).max(0.0);
+    let start_frac = if max_scroll > 0.0 { (*scroll / max_scroll * (1.0 - thumb_frac)).clamp(0.0, 1.0 - thumb_frac) } else { 0.0 };
     let thumb_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + start_frac * rect.width(), rect.top()),
         egui::pos2(rect.left() + (start_frac + thumb_frac) * rect.width(), rect.bottom()),
@@ -194,7 +230,7 @@ pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, tot
 
     if response.dragged() {
         let delta_frac = response.drag_delta().x / rect.width().max(1.0);
-        *scroll_beats = (*scroll_beats + delta_frac * total_beats).clamp(0.0, max_scroll_beats);
+        *scroll = (*scroll + delta_frac * total).clamp(0.0, max_scroll);
     } else if response.clicked() {
         // Clicked the track outside the thumb — jump so the thumb's
         // center lands under the pointer, same convention most native
@@ -202,7 +238,7 @@ pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, tot
         // page step).
         if let Some(pos) = response.interact_pointer_pos() {
             let clicked_frac = ((pos.x - rect.left()) / rect.width().max(1.0) - thumb_frac / 2.0).clamp(0.0, 1.0 - thumb_frac);
-            *scroll_beats = if max_scroll_beats > 0.0 { clicked_frac / (1.0 - thumb_frac).max(0.0001) * max_scroll_beats } else { 0.0 };
+            *scroll = if max_scroll > 0.0 { clicked_frac / (1.0 - thumb_frac).max(0.0001) * max_scroll } else { 0.0 };
         }
     }
 
@@ -217,6 +253,17 @@ pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, tot
         visuals.widgets.inactive.bg_fill
     };
     painter.rect_filled(thumb_rect, 2.0, thumb_color);
+}
+
+/// Bars/beats-flavored wrapper over [`draw_span_scrollbar`] for the
+/// Tracks pane and piano roll — added for both, which had no visual
+/// indication of scroll position/range at all before this — purely
+/// gesture-driven, blind panning.
+pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
+    let total_beats = total_bars * beats_per_bar;
+    let visible_beats = visible_bars * beats_per_bar;
+    let id_salt = ("h_scrollbar", rect.min.x as i32, rect.min.y as i32);
+    draw_span_scrollbar(ui, id_salt, rect, total_beats, visible_beats, scroll_beats);
 }
 
 /// The snap-grid resolution dropdown ("1/N"), shared verbatim by the top

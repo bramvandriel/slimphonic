@@ -808,26 +808,22 @@ fn nested_knob_control(
 // implementation.
 // ============================================================
 
-/// Downsamples `samples` (interleaved, `channels`-wide, any channel
-/// count — extra channels beyond stereo are averaged in) into
-/// `bucket_count` `(min, max)` pairs, one per horizontal pixel column a
-/// zoomed-out waveform plot draws as a single vertical bar — the
-/// standard technique for showing a whole (possibly multi-million-
-/// sample) waveform without rendering every individual sample.
-/// `bucket_count == 0` or empty `samples` both return an empty `Vec`.
-pub(crate) fn compute_waveform_peaks(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
-    let channels_n = channels.max(1) as usize;
-    let frame_count = samples.len() / channels_n;
-    compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| samples[frame as usize * channels_n + ch])
-}
-
-/// Same bucketing as [`compute_waveform_peaks`], but reads through a
-/// closure (`read(channel, frame) -> sample`) instead of indexing a
-/// plain interleaved slice directly — what lets the Sampler's own
-/// "effective/edited" waveform trace read through `sample_asset::
-/// SampleAsset::read_edited` (reverse/swap-stereo/DC/normalize already
-/// applied) instead of needing a second, materialized buffer just to
-/// draw from.
+/// Downsamples `frame_count` frames, read through `read(channel, frame)
+/// -> sample` (any channel count — extra channels beyond stereo are
+/// averaged in), into `bucket_count` `(min, max)` pairs, one per
+/// horizontal pixel column a zoomed-out waveform plot draws as a single
+/// vertical bar — the standard technique for showing a whole (possibly
+/// multi-million-sample) waveform without rendering every individual
+/// sample. Reading through a closure rather than indexing a plain
+/// interleaved slice directly is what lets the Sampler's own waveform
+/// (`ui/sampler_ui.rs`) bucket an arbitrary *sub-range* of a loaded
+/// file (whatever's currently zoomed into) by offsetting the frame
+/// index in the closure, and separately lets its "effective/edited"
+/// trace read through `sample_asset::SampleAsset::read_edited`
+/// (reverse/swap-stereo/DC/normalize already applied) instead of
+/// needing a second, materialized buffer just to draw from.
+/// `bucket_count == 0` or `frame_count == 0` both return an empty
+/// `Vec`.
 pub(crate) fn compute_waveform_peaks_with(frame_count: usize, channels: u16, bucket_count: usize, read: impl Fn(usize, i64) -> f32) -> Vec<(f32, f32)> {
     let channels = channels.max(1) as usize;
     if bucket_count == 0 || frame_count == 0 {
@@ -869,7 +865,7 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Respons
     response
 }
 
-/// Draws `peaks` (from [`compute_waveform_peaks`]/`_with`) as a filled
+/// Draws `peaks` (from [`compute_waveform_peaks_with`]) as a filled
 /// min/max bar per bucket, in `color`, into `rect` (from a prior
 /// [`waveform_frame_ui`] call) — the layerable half of drawing a
 /// waveform, so a caller can stack more than one trace (a dim original
@@ -1128,17 +1124,29 @@ mod envelope_curve_points_tests {
 mod waveform_peaks_tests {
     use super::*;
 
+    /// Thin helper matching the old, now-removed `compute_waveform_
+    /// peaks` convenience wrapper's own shape (a plain interleaved
+    /// slice) — every real call site reads through a closure instead
+    /// (an offset sub-range, or `SampleAsset::read_edited`), but these
+    /// tests are exercising the bucketing algorithm itself, which is
+    /// simplest to express against a flat slice.
+    fn peaks_of(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
+        let channels_n = channels.max(1) as usize;
+        let frame_count = samples.len() / channels_n;
+        compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| samples[frame as usize * channels_n + ch])
+    }
+
     #[test]
     fn empty_input_produces_no_peaks() {
-        assert!(compute_waveform_peaks(&[], 1, 10).is_empty());
-        assert!(compute_waveform_peaks(&[1.0, 2.0], 1, 0).is_empty());
+        assert!(peaks_of(&[], 1, 10).is_empty());
+        assert!(peaks_of(&[1.0, 2.0], 1, 0).is_empty());
     }
 
     #[test]
     fn mono_peaks_capture_min_and_max_per_bucket() {
         // 8 mono frames split into 2 buckets of 4 each.
         let samples = [0.1, -0.5, 0.9, 0.2, -0.9, 0.3, 0.1, 0.0];
-        let peaks = compute_waveform_peaks(&samples, 1, 2);
+        let peaks = peaks_of(&samples, 1, 2);
         assert_eq!(peaks.len(), 2);
         assert!((peaks[0].0 - -0.5).abs() < 1e-6 && (peaks[0].1 - 0.9).abs() < 1e-6);
         assert!((peaks[1].0 - -0.9).abs() < 1e-6 && (peaks[1].1 - 0.3).abs() < 1e-6);
@@ -1148,14 +1156,14 @@ mod waveform_peaks_tests {
     fn stereo_channels_are_averaged() {
         // One stereo frame: L=1.0, R=-1.0 -> averaged to 0.0.
         let samples = [1.0, -1.0];
-        let peaks = compute_waveform_peaks(&samples, 2, 1);
+        let peaks = peaks_of(&samples, 2, 1);
         assert_eq!(peaks, vec![(0.0, 0.0)]);
     }
 
     #[test]
     fn bucket_count_larger_than_frame_count_still_covers_every_frame() {
         let samples = [0.5, -0.5];
-        let peaks = compute_waveform_peaks(&samples, 1, 10);
+        let peaks = peaks_of(&samples, 1, 10);
         assert_eq!(peaks.len(), 10);
         // Every frame still ends up in *some* bucket — the overall min/max
         // across all buckets should match the data's own.

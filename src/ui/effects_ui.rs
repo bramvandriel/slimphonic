@@ -64,11 +64,19 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
 /// instrument still uses, by exact plugin id — not name, so a
 /// third-party plugin happening to also call itself "TriWave"/"Sampler"
 /// can't accidentally trigger either dedicated panel.
-fn draw_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool, sampler_waveform_cache: &mut super::sampler_ui::WaveformCache) {
+fn draw_instrument_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    test_note_held: &mut bool,
+    sampler_waveform_cache: &mut super::sampler_ui::WaveformCache,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+) {
     if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
         super::triwave_ui::draw_triwave_panel(ui, handle, track, test_note_held);
     } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
-        super::sampler_ui::draw_sampler_panel(ui, handle, track, sampler_waveform_cache);
+        super::sampler_ui::draw_sampler_panel(ui, handle, track, sampler_waveform_cache, tempo_bpm, beats_per_bar);
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
     }
@@ -671,6 +679,12 @@ impl SlimphonyApp {
         // doc comment on `any_gui_destroyed_at` for why this is
         // deliberately not per-track.
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
+        // Read once, outside the loop, for the Sampler's own tempo/bar
+        // grid (`sampler_ui::draw_waveform_and_loop_section`) — a plain
+        // `f32`/`u32` copy, not a borrow, so retuning the song is
+        // visible on the very next frame with no extra plumbing.
+        let tempo_bpm = self.tempo_bpm;
+        let beats_per_bar = self.time_sig_num;
         // The main window's own outer rect, captured once here (this
         // function runs directly from `update`, so `ctx` is still the
         // root viewport's context — one level up from the
@@ -1096,7 +1110,7 @@ impl SlimphonyApp {
                                 // repaint.
                                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                             } else {
-                                draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache);
+                                draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar);
                             }
                         } else {
                             // Switched away from the Native tab (or this
@@ -1113,7 +1127,7 @@ impl SlimphonyApp {
                                 track_handle.with_clap_instrument_mut(|inst| inst.gui_hide());
                                 *gui_hidden_since = Some(ctx.input(|i| i.time));
                             }
-                            draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache);
+                            draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar);
                         }
                     }
                     InstrumentSlot::Empty => {
