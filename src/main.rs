@@ -406,6 +406,25 @@ enum AnyPluginInfo {
     Clap(Arc<clap_host::ClapPluginInfo>),
 }
 
+/// Identity, not structural equality — two `AnyPluginInfo`s are the
+/// "same" plugin exactly when a real plugin would be (its own file path
+/// plus whichever id distinguishes it from siblings in the same file:
+/// a LADSPA library can export several plugins by index, a CLAP bundle
+/// by string id). Used by the Browser's own Insts/Effects tab selection
+/// highlighting to recognize "is this the row the user selected" across
+/// frames, even though `available_plugins`/the on-disk browser cache
+/// hand back fresh `AnyPluginInfo` values each time rather than the
+/// exact same one.
+impl PartialEq for AnyPluginInfo {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (AnyPluginInfo::Ladspa(a), AnyPluginInfo::Ladspa(b)) => a.path == b.path && a.index == b.index,
+            (AnyPluginInfo::Clap(a), AnyPluginInfo::Clap(b)) => a.path == b.path && a.plugin_id == b.plugin_id,
+            _ => false,
+        }
+    }
+}
+
 impl AnyPluginInfo {
     fn name(&self) -> &str {
         match self {
@@ -878,6 +897,13 @@ struct Track {
     /// down. Lives per-track (not per-app) since more than one editor
     /// window can be open at once.
     test_note_held: bool,
+    /// The bundled Sampler's own dedicated editor panel
+    /// (`ui/sampler_ui.rs`) keeps a GUI-side decoded copy of the loaded
+    /// sample purely to draw its waveform — lives here (not recomputed
+    /// every frame) so it's only ever re-decoded when the sample path
+    /// actually changes. Unused (stays at its `Default`) for every other
+    /// instrument.
+    sampler_waveform_cache: ui::sampler_ui::WaveformCache,
     /// Which of the wrapper's tabs is showing — `None` means "no explicit
     /// choice yet", which defaults to `Native` for a plugin that supports
     /// embedding its own GUI (`clap.gui`, x11) and `Generic` otherwise;
@@ -946,6 +972,7 @@ impl Track {
             route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
             show_editor: false,
             test_note_held: false,
+            sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
             wrapper_tab: None,
             embedded_gui: None,
             gui_hidden_since: None,
@@ -1282,6 +1309,18 @@ struct SlimphonyApp {
     /// listing has no other stable id.
     sample_long_press: Option<(PathBuf, f64)>,
 
+    /// The Browser's own per-tab keyboard/click selection — a single
+    /// click (or Up/Down) only ever moves this, never acts on it; a
+    /// double-click or Enter is what performs each tab's own action
+    /// (preview-and-nothing-else is the one exception: selecting a
+    /// sample also previews it immediately, see `preview_sample`). Each
+    /// tab's selection is independent, so switching tabs and back
+    /// doesn't lose the other one's place.
+    browser_selected_sample: Option<PathBuf>,
+    browser_selected_instrument: Option<AnyPluginInfo>,
+    browser_selected_effect: Option<AnyPluginInfo>,
+    browser_selected_midi_clip: Option<u64>,
+
     /// Tracks the root window's OS focus so an instrument editor window
     /// can be hidden the moment the user clicks back onto the main window
     /// (detected as a rising edge, not "currently focused", so opening a
@@ -1439,6 +1478,10 @@ impl SlimphonyApp {
             sample_rename_buffer: String::new(),
             sample_rename_needs_focus: false,
             sample_long_press: None,
+            browser_selected_sample: None,
+            browser_selected_instrument: None,
+            browser_selected_effect: None,
+            browser_selected_midi_clip: None,
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
@@ -2462,6 +2505,39 @@ impl SlimphonyApp {
     /// Sampler onto it, turning a Sample track into an instrument track
     /// just by dropping a sample on it. Dropping content onto a track
     /// must never change what kind of track it is.
+    /// The Samples tab's own "select it, hear it" behavior: decodes and
+    /// plays `path` once from the start through the standalone preview
+    /// voice (`audio::PreviewPlayer`, via `AudioEngine::preview_play`),
+    /// completely independent of any track. A decode failure just
+    /// surfaces as a status message — nothing about the current
+    /// selection changes.
+    fn preview_sample(&mut self, path: &std::path::Path) {
+        let Some(audio) = &self.audio else { return };
+        match audio::load_audio_file_resampled(path, audio.sample_rate) {
+            Ok(buffer) => audio.preview_play(buffer),
+            Err(e) => self.status_message = Some(format!("Failed to preview {}: {e}", path.display())),
+        }
+    }
+
+    /// Space, while the Samples tab has a selection: stop if currently
+    /// previewing, else restart the same sample from the beginning —
+    /// never re-decodes, since `PreviewPlayer` already remembers the
+    /// last-loaded buffer itself.
+    fn toggle_sample_preview(&mut self) {
+        if let Some(audio) = &self.audio {
+            audio.preview_toggle();
+        }
+    }
+
+    /// Double-click or Enter on a Samples-tab row: creates a brand new
+    /// Instrument track with the bundled Sampler loaded and this sample
+    /// in it — distinct from a plain click/arrow-key selection, which
+    /// only previews the sample without touching any track at all.
+    fn add_instrument_track_with_sample(&mut self, path: &std::path::Path) {
+        let idx = self.add_track(InstrumentKind::Sampler);
+        self.load_wav_as_sampler(idx, path);
+    }
+
     fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) {
         let Some(track) = self.tracks.get(idx) else { return };
         if track.kind != TrackKind::Instrument {

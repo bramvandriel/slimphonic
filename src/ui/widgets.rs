@@ -773,6 +773,170 @@ fn nested_knob_control(
     });
 }
 
+// ============================================================
+// Waveform view — a peaks-based waveform plot with draggable normalized-
+// position markers, first built for the Sampler's own editor
+// (`ui/sampler_ui.rs`, `plans/G.BetterSampler.md` phase 5) but kept
+// generic and put here rather than in that file specifically so a
+// future Recorder panel (that plan's own section 8: "the waveform
+// editor component itself... reused") can draw a just-captured take's
+// waveform with the same two functions instead of a second
+// implementation.
+// ============================================================
+
+/// Downsamples `samples` (interleaved, `channels`-wide, any channel
+/// count — extra channels beyond stereo are averaged in) into
+/// `bucket_count` `(min, max)` pairs, one per horizontal pixel column a
+/// zoomed-out waveform plot draws as a single vertical bar — the
+/// standard technique for showing a whole (possibly multi-million-
+/// sample) waveform without rendering every individual sample.
+/// `bucket_count == 0` or empty `samples` both return an empty `Vec`.
+pub(crate) fn compute_waveform_peaks(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
+    let channels = channels.max(1) as usize;
+    let frame_count = samples.len() / channels;
+    if bucket_count == 0 || frame_count == 0 {
+        return Vec::new();
+    }
+    (0..bucket_count)
+        .map(|b| {
+            let start = b * frame_count / bucket_count;
+            let end = ((b + 1) * frame_count / bucket_count).max(start + 1).min(frame_count);
+            let mut lo = 0.0f32;
+            let mut hi = 0.0f32;
+            for frame in start..end {
+                let mut v = 0.0f32;
+                for ch in 0..channels {
+                    v += samples[frame * channels + ch];
+                }
+                v /= channels as f32;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            (lo, hi)
+        })
+        .collect()
+}
+
+/// Draws `peaks` (from [`compute_waveform_peaks`]) as a filled min/max
+/// bar per bucket, `height` tall, using the rest of the current row's
+/// available width. Returns the response for the whole plot rect — a
+/// caller overlays markers (icon [`waveform_marker_ui`]) on top of this
+/// same rect afterward, and can use the response for its own hover/
+/// click handling (e.g. seeking, or placing a new marker) if needed.
+pub(crate) fn waveform_plot_ui(ui: &mut egui::Ui, height: f32, peaks: &[(f32, f32)]) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let visuals = ui.visuals().clone();
+    ui.painter().rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    if !peaks.is_empty() {
+        let mid_y = rect.center().y;
+        let half_h = rect.height() * 0.5 - 1.0;
+        let bar_w = (rect.width() / peaks.len() as f32).max(1.0);
+        let color = visuals.widgets.inactive.fg_stroke.color;
+        for (i, &(lo, hi)) in peaks.iter().enumerate() {
+            let x = rect.left() + i as f32 * bar_w;
+            let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
+            let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
+            ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x, y_top.min(y_bot).min(mid_y)), egui::pos2(x + bar_w.max(1.0), y_top.max(y_bot).max(mid_y))), 0.0, color);
+        }
+    } else {
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No sample loaded", egui::FontId::default(), visuals.weak_text_color());
+    }
+    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color));
+    response
+}
+
+/// One draggable vertical marker line at normalized position `*pos`
+/// (`0.0..=1.0` across `plot_rect`'s width) — a small triangular handle
+/// at the top, the line spanning the plot's full height, `color`
+/// throughout, `label` as both a hover tooltip and (space permitting)
+/// text next to the handle. Drags update `*pos` (clamped to
+/// `0.0..=1.0`) directly and return whether it actually changed this
+/// frame, so a caller can push the new value into whatever it's backed
+/// by (a `clap.params` control, a local edit buffer, ...) only when
+/// something moved. Used for the Sampler's Loop Start/End; reusable for
+/// any other single-point marker over a waveform (a Recorder's trim
+/// handles, later).
+pub(crate) fn waveform_marker_ui(ui: &mut egui::Ui, id: egui::Id, plot_rect: egui::Rect, pos: &mut f32, color: egui::Color32, label: &str) -> bool {
+    const HANDLE_SIZE: f32 = 8.0;
+    let x = plot_rect.left() + pos.clamp(0.0, 1.0) * plot_rect.width();
+    let handle_center = egui::pos2(x, plot_rect.top() + HANDLE_SIZE * 0.5);
+    let grab_rect = egui::Rect::from_center_size(handle_center, egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()));
+    let response = ui.interact(grab_rect, id, egui::Sense::drag()).on_hover_text(label).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+
+    let mut changed = false;
+    if response.dragged() {
+        let new_x = (x + response.drag_delta().x).clamp(plot_rect.left(), plot_rect.right());
+        let new_pos = ((new_x - plot_rect.left()) / plot_rect.width().max(1.0)).clamp(0.0, 1.0);
+        if (new_pos - *pos).abs() > f32::EPSILON {
+            *pos = new_pos;
+            changed = true;
+        }
+    }
+
+    let painter = ui.painter();
+    let stroke_color = if response.hovered() || response.dragged() { ui.visuals().strong_text_color() } else { color };
+    painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.5f32, stroke_color));
+    painter.add(egui::Shape::convex_polygon(
+        vec![egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()), egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()), egui::pos2(x, plot_rect.top() + HANDLE_SIZE)],
+        stroke_color,
+        egui::Stroke::NONE,
+    ));
+    changed
+}
+
+/// A shaded band between normalized positions `from`/`to` (either
+/// order) — the Sampler's loop-crossfade region, drawn once, under the
+/// markers/waveform bars. Also reusable for any other "highlight this
+/// span of a waveform" need.
+pub(crate) fn waveform_region_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, from: f32, to: f32, color: egui::Color32) {
+    let (lo, hi) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
+    let rect = egui::Rect::from_min_max(egui::pos2(plot_rect.left() + lo * plot_rect.width(), plot_rect.top()), egui::pos2(plot_rect.left() + hi * plot_rect.width(), plot_rect.bottom()));
+    ui.painter().rect_filled(rect, 0.0, color);
+}
+
+#[cfg(test)]
+mod waveform_peaks_tests {
+    use super::*;
+
+    #[test]
+    fn empty_input_produces_no_peaks() {
+        assert!(compute_waveform_peaks(&[], 1, 10).is_empty());
+        assert!(compute_waveform_peaks(&[1.0, 2.0], 1, 0).is_empty());
+    }
+
+    #[test]
+    fn mono_peaks_capture_min_and_max_per_bucket() {
+        // 8 mono frames split into 2 buckets of 4 each.
+        let samples = [0.1, -0.5, 0.9, 0.2, -0.9, 0.3, 0.1, 0.0];
+        let peaks = compute_waveform_peaks(&samples, 1, 2);
+        assert_eq!(peaks.len(), 2);
+        assert!((peaks[0].0 - -0.5).abs() < 1e-6 && (peaks[0].1 - 0.9).abs() < 1e-6);
+        assert!((peaks[1].0 - -0.9).abs() < 1e-6 && (peaks[1].1 - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stereo_channels_are_averaged() {
+        // One stereo frame: L=1.0, R=-1.0 -> averaged to 0.0.
+        let samples = [1.0, -1.0];
+        let peaks = compute_waveform_peaks(&samples, 2, 1);
+        assert_eq!(peaks, vec![(0.0, 0.0)]);
+    }
+
+    #[test]
+    fn bucket_count_larger_than_frame_count_still_covers_every_frame() {
+        let samples = [0.5, -0.5];
+        let peaks = compute_waveform_peaks(&samples, 1, 10);
+        assert_eq!(peaks.len(), 10);
+        // Every frame still ends up in *some* bucket — the overall min/max
+        // across all buckets should match the data's own.
+        let overall_min = peaks.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let overall_max = peaks.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+        assert!((overall_min - -0.5).abs() < 1e-6);
+        assert!((overall_max - 0.5).abs() < 1e-6);
+    }
+}
+
 #[cfg(test)]
 mod width_ballooning_regression_probe {
     use super::*;

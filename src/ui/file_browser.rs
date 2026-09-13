@@ -7,6 +7,36 @@ use eframe::egui;
 
 use crate::{clap_host, ladspa, name_color, settings, truncate_label, AnyPluginInfo, DragPayload, SlimphonyApp, LONG_PRESS_SECONDS};
 
+/// Up/Down moves `*selected` to the previous/next item in `order` (a
+/// tab's own current, top-to-bottom, filtered/ranked navigation
+/// sequence, rebuilt fresh every frame) — clamped at each end, never
+/// wrapping around. No selection yet (or one that's fallen out of the
+/// current `order`, e.g. a filter query narrowed it away) picks the
+/// first item on either key. Returns whether Enter was pressed this
+/// frame, since Enter always means "activate whatever's now selected"
+/// (the same action a double-click performs) regardless of whether that
+/// selection was just made by this very call — the caller checks this
+/// after moving the selection, before deciding what to draw as
+/// highlighted.
+///
+/// Generic over every kind of item a Browser tab's own navigable
+/// sequence is made of (`PathBuf` for Samples, `AnyPluginInfo` for
+/// Insts/Effects, `u64` for Clips' MIDI clip ids) — one keyboard-
+/// navigation rule for the whole Browser, not four hand-rolled copies.
+fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T], selected: &mut Option<T>) -> bool {
+    let (up, down, enter) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter)));
+    if (up || down) && !order.is_empty() {
+        let current_index = selected.as_ref().and_then(|s| order.iter().position(|item| item == s));
+        let next_index = match current_index {
+            Some(i) if down => (i + 1).min(order.len() - 1),
+            Some(i) => i.saturating_sub(1), // up (the only other case `current_index` can reach here)
+            None => 0,
+        };
+        *selected = Some(order[next_index].clone());
+    }
+    enter
+}
+
 /// A query only starts actually filtering once it's at least this many
 /// characters — a single keystroke's worth of query matches so broadly
 /// (especially once a match is checked against every file name in a
@@ -305,24 +335,30 @@ pub(crate) enum LeftTab {
     Clips,
 }
 
-/// One draggable plugin row — shared by the Plugins tab's fixed system-path
-/// list and the Instruments tab's browsable-anywhere list, so both look
-/// and behave identically regardless of format or where it came from.
-/// One row in the Insts or Effects tab (or the effect chain's own "+"
-/// picker): draggable everywhere, and clickable — the caller decides what
-/// a click means (add a track for an instrument, add to the current
-/// chain for an effect) since that differs by which tab it's in. Returns
-/// whether it was clicked this frame.
-fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, dragging: &mut Option<DragPayload>) -> bool {
+/// One draggable, selectable plugin row — shared by the Insts/Effects
+/// tabs' "Discovered" list and their own "Browse for more" on-disk
+/// browser, so both look and behave identically regardless of format or
+/// where it came from. Draws a highlight background when `selected`.
+/// A single click only ever selects (the caller updates its own
+/// selection state from `response.clicked()`); double-click is what
+/// performs each tab's own action (add a track for an instrument, add
+/// to the current chain for an effect) — the one thing that differs
+/// between them, so the caller checks `response.double_clicked()`
+/// itself rather than this function deciding.
+fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, dragging: &mut Option<DragPayload>) -> egui::Response {
     let icon = if plugin.is_instrument() { "🎛" } else { "🔌" };
     let label = truncate_label(plugin.name(), 24);
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
     let response = ui
         .add(egui::Label::new(format!("{icon} {label}")).sense(egui::Sense::click_and_drag()).selectable(false))
         .on_hover_text(plugin.hover_text());
+    if selected {
+        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+    }
     if response.drag_started() {
         *dragging = Some(DragPayload::Plugin(plugin.clone()));
     }
-    response.clicked()
+    response
 }
 
 impl SlimphonyApp {
@@ -339,7 +375,7 @@ impl SlimphonyApp {
     /// self` for `renaming_sample`/`dragging`/etc. without a borrow
     /// conflict.
     #[allow(clippy::too_many_arguments)]
-    fn draw_sample_browser_body(&mut self, ui: &mut egui::Ui, current_dir: &mut PathBuf, root_floor: Option<&Path>, entries: (Vec<PathBuf>, Vec<PathBuf>)) {
+    fn draw_sample_browser_body(&mut self, ui: &mut egui::Ui, current_dir: &mut PathBuf, root_floor: Option<&Path>, entries: (Vec<PathBuf>, Vec<PathBuf>), order: &mut Vec<PathBuf>) {
         ui.horizontal(|ui| {
             let can_go_up = current_dir.parent().is_some() && root_floor != Some(current_dir.as_path());
             ui.add_enabled_ui(can_go_up, |ui| {
@@ -382,6 +418,7 @@ impl SlimphonyApp {
                 }
             }
             for wav in &wavs {
+                order.push(wav.clone());
                 if self.renaming_sample.as_deref() == Some(wav.as_path()) {
                     let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.sample_rename_buffer));
                     if self.sample_rename_needs_focus {
@@ -409,20 +446,28 @@ impl SlimphonyApp {
                 // same-named files living in different folders.
                 let display = if searching { wav.strip_prefix(&search_root).unwrap_or(wav).display().to_string() } else { name.clone() };
                 let label = format!("🎵 {}", truncate_label(&display, 28));
+                let is_selected = self.browser_selected_sample.as_deref() == Some(wav.as_path());
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
                 let response = ui
                     .add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false))
-                    .on_hover_text(if searching { display.clone() } else { "Click or drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.".to_string() });
+                    .on_hover_text(if searching {
+                        display.clone()
+                    } else {
+                        "Click: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.".to_string()
+                    });
+                if is_selected {
+                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                }
                 if response.drag_started() {
                     self.dragging = Some(DragPayload::Wav(wav.clone()));
                 }
                 let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                if response.clicked() && !shift_clicked {
-                    if self.tracks.is_empty() {
-                        self.status_message = Some("Add a track first".to_string());
-                    } else {
-                        let idx = self.selected_track.unwrap_or(0).min(self.tracks.len() - 1);
-                        self.load_wav_as_sampler(idx, wav);
-                    }
+                if response.double_clicked() {
+                    self.browser_selected_sample = Some(wav.clone());
+                    self.add_instrument_track_with_sample(wav);
+                } else if response.clicked() && !shift_clicked {
+                    self.browser_selected_sample = Some(wav.clone());
+                    self.preview_sample(wav);
                 }
                 if shift_clicked {
                     self.renaming_sample = Some(wav.clone());
@@ -476,8 +521,24 @@ impl SlimphonyApp {
     /// The "browse anywhere on disk for a plugin" section shared by the
     /// Insts and Effects tabs — same navigable directory, same cache,
     /// just filtered by `want_instruments` so each tab only shows (and
-    /// acts on) the half of the discovered list it owns.
-    fn draw_plugin_browser(&mut self, ui: &mut egui::Ui, want_instruments: bool) {
+    /// acts on) the half of the discovered list it owns. Every plugin
+    /// row drawn is pushed onto `order` (the tab's own flattened, top-
+    /// to-bottom navigation sequence — continuing on from whatever the
+    /// "Discovered" section above already added), highlighted when it
+    /// matches `selected`; a plain click writes into `select`, a
+    /// double-click into `activate`, both left for the caller (which
+    /// alone knows what "activate" means for this tab) to actually act
+    /// on.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_plugin_browser(
+        &mut self,
+        ui: &mut egui::Ui,
+        want_instruments: bool,
+        selected: Option<&AnyPluginInfo>,
+        order: &mut Vec<AnyPluginInfo>,
+        select: &mut Option<AnyPluginInfo>,
+        activate: &mut Option<AnyPluginInfo>,
+    ) {
         ui.horizontal(|ui| {
             if ui.button("⬆").on_hover_text("Up one directory").clicked() {
                 if let Some(parent) = self.plugin_browser.current_dir.parent() {
@@ -515,13 +576,13 @@ impl SlimphonyApp {
                 ui.weak("Nothing here.");
             }
             for plugin in matching {
-                if plugin_row_ui(ui, &plugin, &mut self.dragging) {
-                    match &plugin {
-                        AnyPluginInfo::Clap(info) if info.is_instrument => {
-                            self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                        }
-                        _ => self.add_effect_to_current_chain(&plugin),
-                    }
+                order.push(plugin.clone());
+                let is_selected = selected == Some(&plugin);
+                let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
+                if response.double_clicked() {
+                    *activate = Some(plugin);
+                } else if response.clicked() {
+                    *select = Some(plugin);
                 }
             }
         });
@@ -653,6 +714,7 @@ impl SlimphonyApp {
                                 ui.separator();
                             }
 
+                            let mut order: Vec<PathBuf> = Vec::new();
                             egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").show(ui, |ui| {
                                 for i in 0..self.sample_libraries.len() {
                                     let (dirs, wavs) = self.sample_libraries[i].entries();
@@ -660,11 +722,32 @@ impl SlimphonyApp {
                                     let name = self.sample_libraries[i].name.clone();
                                     let mut current_dir = self.sample_libraries[i].current_dir.clone();
                                     egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
-                                        self.draw_sample_browser_body(ui, &mut current_dir, Some(&root), (dirs, wavs));
+                                        self.draw_sample_browser_body(ui, &mut current_dir, Some(&root), (dirs, wavs), &mut order);
                                     });
                                     self.sample_libraries[i].current_dir = current_dir;
                                 }
                             });
+
+                            // Up/Down walk the flattened, top-to-bottom
+                            // sample order across every library section
+                            // above, previewing each newly-selected
+                            // sample as it's landed on; Space toggles
+                            // play/pause of whichever sample is currently
+                            // selected, from the start each time it
+                            // (re)starts.
+                            let had_selection = self.browser_selected_sample.clone();
+                            if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample) {
+                                if let Some(path) = self.browser_selected_sample.clone() {
+                                    self.add_instrument_track_with_sample(&path);
+                                }
+                            } else if self.browser_selected_sample != had_selection {
+                                if let Some(path) = self.browser_selected_sample.clone() {
+                                    self.preview_sample(&path);
+                                }
+                            }
+                            if !ui.ctx().wants_keyboard_input() && ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) {
+                                self.toggle_sample_preview();
+                            }
                         });
                     }
 
@@ -676,6 +759,17 @@ impl SlimphonyApp {
                         // still reachable via the track row's own "+ Add"
                         // menu and right-click "Change Instrument", which
                         // aren't instrument-only in the same way.
+                        //
+                        // A single click only ever selects/highlights a
+                        // row; double-click (or Enter, once selected)
+                        // is what actually adds a track for it — Up/Down
+                        // walk the combined "Discovered" + "Browse for
+                        // more" sequence, in that same top-to-bottom
+                        // order.
+                        let mut order: Vec<AnyPluginInfo> = Vec::new();
+                        let mut select: Option<AnyPluginInfo> = None;
+                        let mut activate: Option<AnyPluginInfo> = None;
+
                         ui.label(egui::RichText::new("Discovered").weak());
                         let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().collect();
                         let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
@@ -684,10 +778,13 @@ impl SlimphonyApp {
                         } else {
                             egui::ScrollArea::vertical().id_salt("insts_discovered_scroll").show(ui, |ui| {
                                 for plugin in discovered {
-                                    if plugin_row_ui(ui, &plugin, &mut self.dragging) {
-                                        if let AnyPluginInfo::Clap(info) = &plugin {
-                                            self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                                        }
+                                    order.push(plugin.clone());
+                                    let is_selected = self.browser_selected_instrument.as_ref() == Some(&plugin);
+                                    let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
+                                    if response.double_clicked() {
+                                        activate = Some(plugin);
+                                    } else if response.clicked() {
+                                        select = Some(plugin);
                                     }
                                 }
                             });
@@ -695,10 +792,25 @@ impl SlimphonyApp {
 
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
-                        self.draw_plugin_browser(ui, true);
+                        let selected_instrument = self.browser_selected_instrument.clone();
+                        self.draw_plugin_browser(ui, true, selected_instrument.as_ref(), &mut order, &mut select, &mut activate);
+
+                        if select.is_some() {
+                            self.browser_selected_instrument = select;
+                        }
+                        if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_instrument) {
+                            activate = self.browser_selected_instrument.clone();
+                        }
+                        if let Some(AnyPluginInfo::Clap(info)) = &activate {
+                            self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                        }
                     }
 
                     LeftTab::Effects => {
+                        let mut order: Vec<AnyPluginInfo> = Vec::new();
+                        let mut select: Option<AnyPluginInfo> = None;
+                        let mut activate: Option<AnyPluginInfo> = None;
+
                         ui.label(egui::RichText::new("Discovered").weak());
                         let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().collect();
                         let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
@@ -712,8 +824,13 @@ impl SlimphonyApp {
                         } else {
                             egui::ScrollArea::vertical().id_salt("effects_discovered_scroll").show(ui, |ui| {
                                 for plugin in discovered {
-                                    if plugin_row_ui(ui, &plugin, &mut self.dragging) {
-                                        self.add_effect_to_current_chain(&plugin);
+                                    order.push(plugin.clone());
+                                    let is_selected = self.browser_selected_effect.as_ref() == Some(&plugin);
+                                    let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
+                                    if response.double_clicked() {
+                                        activate = Some(plugin);
+                                    } else if response.clicked() {
+                                        select = Some(plugin);
                                     }
                                 }
                             });
@@ -721,7 +838,18 @@ impl SlimphonyApp {
 
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
-                        self.draw_plugin_browser(ui, false);
+                        let selected_effect = self.browser_selected_effect.clone();
+                        self.draw_plugin_browser(ui, false, selected_effect.as_ref(), &mut order, &mut select, &mut activate);
+
+                        if select.is_some() {
+                            self.browser_selected_effect = select;
+                        }
+                        if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_effect) {
+                            activate = self.browser_selected_effect.clone();
+                        }
+                        if let Some(plugin) = activate {
+                            self.add_effect_to_current_chain(&plugin);
+                        }
                     }
 
                     LeftTab::Clips => {
@@ -754,9 +882,11 @@ impl SlimphonyApp {
                         let mut open_id: Option<u64> = None;
                         let mut clone_id: Option<u64> = None;
                         let mut delete_id: Option<u64> = None;
+                        let mut order: Vec<u64> = Vec::new();
 
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for midi_id in sorted_ids {
+                                order.push(midi_id);
                                 let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };
 
                                 if self.renaming_midi == Some(midi_id) {
@@ -785,16 +915,23 @@ impl SlimphonyApp {
                                     let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                                     ui.painter().rect_filled(dot_rect, 2.0, name_color::color_for_name(&name));
 
+                                    let is_selected = self.browser_selected_midi_clip == Some(midi_id);
+                                    let bg_idx = ui.painter().add(egui::Shape::Noop);
                                     let response = ui
                                         .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
-                                        .on_hover_text("Click: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
+                                        .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
+                                    if is_selected {
+                                        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                                    }
 
                                     if response.drag_started() {
                                         self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
                                     }
                                     let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                                    if response.clicked() && !shift_clicked {
+                                    if response.double_clicked() {
                                         open_id = Some(midi_id);
+                                    } else if response.clicked() && !shift_clicked {
+                                        self.browser_selected_midi_clip = Some(midi_id);
                                     }
                                     if shift_clicked {
                                         self.renaming_midi = Some(midi_id);
@@ -840,6 +977,10 @@ impl SlimphonyApp {
                                 });
                             }
                         });
+
+                        if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_midi_clip) {
+                            open_id = self.browser_selected_midi_clip;
+                        }
 
                         if let Some(id) = open_id {
                             // Only one piano roll open at a time — closing

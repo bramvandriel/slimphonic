@@ -1,0 +1,38 @@
+[package]
+name = "slimphony_sampler"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
+# `clap_entry` in — same shape as `plugins/slimphony_triwave` (still C)
+# and `plugins/slimphony_parametric_eq` (Rust). This plugin used to be a
+# plain C `sampler_clap.c` (see git history) — rewritten in Rust per
+# `plans/G.BetterSampler.md`'s "Implementation vehicle" section,
+# following the Parametric EQ's own precedent: this plugin's scope
+# (a stateful non-destructive edit stack, sinc interpolation, loop
+# crossfade, a real waveform-editor GUI later) is squarely in
+# "hand-rolled C DSP bugs are expensive" territory.
+crate-type = ["cdylib"]
+
+[dependencies]
+resampling = { path = "../../crates/resampling" }
+sample_asset = { path = "../../crates/sample_asset" }
+# Same format support the main `slimphony` binary has (WAV/FLAC are
+# symphonia defaults; these four are opt-in) — `plans/G.BetterSampler.md`
+# section 7's explicit "keep the already broad format support" decision
+# applies to this plugin's own file loading, not just the host app's.
+symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
+
+[profile.release]
+# Matches the main `slimphony` binary and the other Rust-authored
+# plugin's own choice.
+opt-level = 2
+
+# Standalone workspace root — same reasoning as
+# `plugins/slimphony_parametric_eq/Cargo.toml`'s own comment: lets this
+# crate and the main `slimphony` package both depend on
+# `../../crates/resampling`/`../../crates/sample_asset` by path without
+# fighting over which workspace owns them.
+[workspace]

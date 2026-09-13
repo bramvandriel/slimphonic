@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{effects, name_color, ClapInstrumentHandle};
+use crate::{effects, ClapInstrumentHandle};
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, AdsrLabels, KnobFormat, KnobSize};
 
@@ -84,8 +84,14 @@ const OSC_COLUMN_GAP: f32 = 10.0;
 /// stacks its label above the knob, so `KnobSize::L.px()` alone
 /// undershot by ~17px and `push_to_floor` quietly ate the difference
 /// as overshoot, exactly the "Amp/Filter Envelope panes are still
-/// taller than Osc" the user reported.
-const ADSR_CLUSTER_HEIGHT: f32 = 45.0;
+/// taller than Osc" the user reported. The probe's first measurement
+/// (45.0) still undershot the real cluster by 1px — `push_to_floor`
+/// reserves a gap sized to *this* constant, so any shortfall here
+/// reappears one-for-one as the pane growing past its target height —
+/// which is exactly the follow-up "1px taller than the other panes"
+/// the user reported next. Re-measured at 46.0, which the regression
+/// probe below now holds to exactly (no more `+1`/`+2` slack).
+const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
 /// Two salts well outside the `Arc::as_ptr` address space's low bits
 /// that any real salt/osc-number combination could produce, used only
 /// to keep the invisible measurement passes' widget ids (see
@@ -107,15 +113,19 @@ fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Optio
     names.iter().map(|want| controls.iter().position(|c| &c.name == want)).collect()
 }
 
-pub(crate) fn draw_triwave_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, _track: &Arc<crate::audio::TrackHandle>, _test_note_held: &mut bool) {
+/// Draws the panel's full content (the 3 osc/mod/envelope rows) and
+/// returns its real, measured size — the union of everything actually
+/// drawn, not `ui`'s own available space (which is usually larger: the
+/// wrapper window's `CentralPanel` hands this whatever room the window
+/// itself was given, not the panel's own natural footprint). Returning
+/// this rather than discarding it is what lets `measure_panel_size`
+/// size the wrapper window itself from the exact same layout pass this
+/// draws with, instead of a hand-typed guess that drifted from the real
+/// thing (not wide enough, too tall — the window sat loose around the
+/// panes it was supposed to fit tightly).
+pub(crate) fn draw_triwave_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, _track: &Arc<crate::audio::TrackHandle>, _test_note_held: &mut bool) -> egui::Vec2 {
     let c = &handle.controls;
     let salt = Arc::as_ptr(handle) as usize;
-
-    // A background wash one tint lighter than the wrapper window's own
-    // default panel fill — painted first (bottom of the paint order)
-    // so every pane drawn afterward naturally sits on top of it.
-    let bg = name_color::lighten_toward_white(ui.visuals().panel_fill, 0.08);
-    ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, bg);
 
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
 
@@ -143,27 +153,65 @@ pub(crate) fn draw_triwave_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
         rect.width()
     };
 
-    egui::ScrollArea::both().show(ui, |ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-        ui.horizontal(|ui| {
-            draw_osc_card(ui, c, 1, salt, pane_height);
-            draw_mod_box(ui, c, 1, 2, salt, pane_height);
-            ui.separator();
-            draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
+    egui::ScrollArea::both()
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.horizontal(|ui| {
+                draw_osc_card(ui, c, 1, salt, pane_height);
+                draw_mod_box(ui, c, 1, 2, salt, pane_height);
+                ui.separator();
+                draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
+            });
+            ui.horizontal(|ui| {
+                draw_osc_card(ui, c, 2, salt, pane_height);
+                draw_mod_box(ui, c, 2, 3, salt, pane_height);
+                ui.separator();
+                draw_filter_box(ui, c, salt, pane_height, envelope_width);
+            });
+            ui.horizontal(|ui| {
+                draw_osc_card(ui, c, 3, salt, pane_height);
+                draw_unison_box(ui, c, 3, salt, pane_height);
+                ui.separator();
+                draw_filter_envelope_box(ui, handle, salt, pane_height, envelope_width);
+            });
+        })
+        .content_size
+}
+
+/// A small pad added to [`measure_panel_size`]'s result on each axis —
+/// egui's own layout has a little float-rounding slack from one pass to
+/// the next, and without this a wrapper window sized to the *exact*
+/// measured content could occasionally come up a fraction of a pixel
+/// short on a later real frame and trigger `ScrollArea::both()`'s own
+/// scrollbars, which is both visually wrong and would themselves eat
+/// into the content space, needing more room, not less. Small enough
+/// that the window still reads as "tight around the panes", the actual
+/// ask this exists to satisfy.
+const MEASURED_SIZE_SAFETY_MARGIN: f32 = 2.0;
+
+/// This panel's real content size — the wrapper window's own default
+/// size (`effects_ui.rs`) is derived from this instead of a hand-typed
+/// pixel estimate, which had drifted from what's actually drawn (not
+/// wide enough, too tall), leaving the window sized loosely around the
+/// panes rather than tightly. Laid out once inside a throwaway headless
+/// `egui::Context` — the same technique this module's own tests already
+/// use — and cached: the panel's layout only depends on which named
+/// controls exist, not their values, so this is the same regardless of
+/// which real TriWave instance asks for it, and never needs
+/// recomputing.
+pub(crate) fn measure_panel_size(handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) -> egui::Vec2 {
+    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    *MEASURED.get_or_init(|| {
+        let ctx = egui::Context::default();
+        let mut size = egui::Vec2::ZERO;
+        let mut test_note_held = false;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                size = draw_triwave_panel(ui, handle, track, &mut test_note_held);
+            });
         });
-        ui.horizontal(|ui| {
-            draw_osc_card(ui, c, 2, salt, pane_height);
-            draw_mod_box(ui, c, 2, 3, salt, pane_height);
-            ui.separator();
-            draw_filter_box(ui, c, salt, pane_height, envelope_width);
-        });
-        ui.horizontal(|ui| {
-            draw_osc_card(ui, c, 3, salt, pane_height);
-            draw_unison_box(ui, c, 3, salt, pane_height);
-            ui.separator();
-            draw_filter_envelope_box(ui, handle, salt, pane_height, envelope_width);
-        });
-    });
+        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    })
 }
 
 /// The shared look for every box in this panel: a light-grey fill with a
@@ -658,7 +706,7 @@ mod pane_height_regression_probe {
                 height = ui.horizontal(|ui| draw_mod_box(ui, &controls, 1, 2, 1, target_min_height)).response.rect.height();
             });
         });
-        assert!(height <= target_min_height + 1.0, "Mod box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
+        assert!(height <= target_min_height, "Mod box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
     }
 }
 
@@ -700,6 +748,6 @@ mod envelope_height_regression_probe {
                 height = ui.horizontal(|ui| draw_amp_envelope_box(ui, &handle, 1, target_min_height, target_width)).response.rect.height();
             });
         });
-        assert!(height <= target_min_height + 2.0, "Amp Envelope box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
+        assert!(height <= target_min_height, "Amp Envelope box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
     }
 }

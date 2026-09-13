@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::widgets::{vu_light_ui, KnobSize};
+use super::LeftTab;
 use crate::{audio, name_color, theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -101,8 +102,10 @@ impl SlimphonyApp {
                 // stop buttons — there's no pause state, so showing both
                 // never made sense. Space bar does the same thing, except
                 // while some other widget (a text field, a rename) wants
-                // the keyboard.
-                let space_toggled = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
+                // the keyboard, or the Samples tab is open — there, Space
+                // means "stop/restart the selected sample preview"
+                // instead (see `file_browser.rs`).
+                let space_toggled = !ctx.wants_keyboard_input() && self.left_tab != LeftTab::Samples && ctx.input(|i| i.key_pressed(egui::Key::Space));
                 let icon = if self.playing { "⏹" } else { "▶" };
                 let hover = if self.playing { "Stop (Space)" } else { "Play (Space)" };
                 // A fixed min width — "⏹" and "▶" aren't the same glyph

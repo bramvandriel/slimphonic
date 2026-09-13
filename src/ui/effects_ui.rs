@@ -58,13 +58,17 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
 /// Picks between TriWave's own dedicated panel (`triwave_ui::draw_
 /// triwave_panel` — its ~50-param control set stopped fitting the
 /// generic name-matching panel's assumptions, see that module's own doc
-/// comment) and the generic one every other CLAP instrument (including
-/// the bundled Sampler) still uses, by exact plugin id — not name, so a
-/// third-party plugin happening to also call itself "TriWave" can't
-/// accidentally trigger it.
-fn draw_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool) {
+/// comment), the bundled Sampler's own dedicated panel (`sampler_ui::
+/// draw_sampler_panel` — a waveform view with loop markers, `plans/
+/// G.BetterSampler.md` phase 5), and the generic one every other CLAP
+/// instrument still uses, by exact plugin id — not name, so a
+/// third-party plugin happening to also call itself "TriWave"/"Sampler"
+/// can't accidentally trigger either dedicated panel.
+fn draw_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool, sampler_waveform_cache: &mut super::sampler_ui::WaveformCache) {
     if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
         super::triwave_ui::draw_triwave_panel(ui, handle, track, test_note_held);
+    } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
+        super::sampler_ui::draw_sampler_panel(ui, handle, track, test_note_held, sampler_waveform_cache);
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
     }
@@ -729,6 +733,13 @@ impl SlimphonyApp {
             // the little "resize hop" that made the wrapper visibly lag
             // behind Vital's own (instantly-sized, since its companion
             // window is never WM-animated at all) content appearing.
+            // Wide enough for a bundled instrument's two-per-oscillator
+            // generic layout (waveform-icon row + level knob each) to
+            // sit side by side without the third one's icons clipping;
+            // tall enough for the generic panel's usual content plus the
+            // wrapper bar reserved above it. The fallback for every case
+            // below that isn't TriWave's own measured size.
+            let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
             let native_size_hint = if gui_supported { track.track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
             let default_size = if let Some(native_size) = native_size_hint {
                 let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
@@ -740,35 +751,31 @@ impl SlimphonyApp {
                 // size`/sync logic in the viewport below still corrects
                 // it once it can, same as it always has.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
-            } else if matches!(&track.slot, InstrumentSlot::Clap(handle) if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID) {
-                // TriWave's own dedicated panel (`triwave_ui`) — sized
-                // from an actual pixel accounting of that layout's fixed
-                // constants (knob/pill/margin sizes) plus real measured
-                // label widths (a headless `egui::Context` text-layout
-                // probe, since those aren't fixed constants), not a
-                // round-number guess:
-                //   row width  = osc card (waveform grid 49px + 4px gap +
-                //     2x2 knob grid ~56px + 8px margins ≈ 117px) + 3px
-                //     row-gap + Mod/Unison column (118px, fixed) + 3px
-                //     row-gap + Envelope/Filter column (5 ADSR knob slots
-                //     at 28px + 4*3px gaps + 8px margins ≈ 160px) ≈ 401px
-                //   row height = Unison pane's own natural height (title
-                //     line + 3 knob rows at 20px + 3*4px gaps + 8px
-                //     margins ≈ 97px, the tallest pane, per
-                //     `draw_triwave_panel`'s own height probe) — 3 rows +
-                //     2*3px row-gaps ≈ 313px
-                // plus the `CentralPanel` default's own 8px-per-side
-                // margin (16px each axis) and a small safety margin so a
-                // few px of estimation error never trips `ScrollArea`
-                // into reserving scrollbar space.
-                [440.0, 330.0 + WRAPPER_BAR_HEIGHT]
+            } else if let InstrumentSlot::Clap(handle) = &track.slot {
+                if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
+                    // TriWave's own dedicated panel (`triwave_ui`) —
+                    // sized from `measure_panel_size`'s own real layout
+                    // pass (a headless `egui::Context` run through the
+                    // exact same drawing code the real panel uses), not
+                    // a hand-typed pixel estimate: that used to drift
+                    // from what's actually drawn (not wide enough, too
+                    // tall), leaving the window sized loosely around the
+                    // panes instead of tightly.
+                    let content = super::triwave_ui::measure_panel_size(handle, &track.track);
+                    [content.x, content.y + WRAPPER_BAR_HEIGHT]
+                } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
+                    // The Sampler's own dedicated panel (`sampler_ui`) —
+                    // wide/tall enough for the waveform view (fixed
+                    // 110px tall) plus its loop-mode/crossfade row, the
+                    // AHDSR knob cluster, and the pitch/voice and edit-
+                    // toggle rows beneath it, without a fresh window
+                    // opening pre-scrolled.
+                    [520.0, 480.0 + WRAPPER_BAR_HEIGHT]
+                } else {
+                    generic_default
+                }
             } else {
-                // Wide enough for a bundled instrument's two-per-
-                // oscillator generic layout (waveform-icon row + level
-                // knob each) to sit side by side without the third one's
-                // icons clipping; tall enough for the generic panel's
-                // usual content plus the wrapper bar reserved above it.
-                [460.0, 400.0 + WRAPPER_BAR_HEIGHT]
+                generic_default
             };
             let mut builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", track.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now);
             if let Some(main_rect) = main_window_rect {
@@ -786,6 +793,7 @@ impl SlimphonyApp {
 
             let slot = &track.slot;
             let test_note_held = &mut track.test_note_held;
+            let sampler_waveform_cache = &mut track.sampler_waveform_cache;
             let wrapper_tab = &mut track.wrapper_tab;
             let embedded_gui = &mut track.embedded_gui;
             let gui_hidden_since = &mut track.gui_hidden_since;
@@ -1061,7 +1069,7 @@ impl SlimphonyApp {
                                 // repaint.
                                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                             } else {
-                                draw_instrument_panel(ui, handle, track_handle, test_note_held);
+                                draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache);
                             }
                         } else {
                             // Switched away from the Native tab (or this
@@ -1078,7 +1086,7 @@ impl SlimphonyApp {
                                 track_handle.with_clap_instrument_mut(|inst| inst.gui_hide());
                                 *gui_hidden_since = Some(ctx.input(|i| i.time));
                             }
-                            draw_instrument_panel(ui, handle, track_handle, test_note_held);
+                            draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache);
                         }
                     }
                     InstrumentSlot::Empty => {

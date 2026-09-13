@@ -34,6 +34,86 @@ pub struct AudioBuffer {
     pub frames: usize,
 }
 
+/// A single, independent one-shot audio-file preview voice — the
+/// Browser's Samples tab auditioning a WAV directly (select it, hear
+/// it), completely separate from the song's own tracks/transport: no
+/// track, no Sampler instrument, nothing else touched. Real-time
+/// safety: the GUI thread only ever replaces `buffer` (`try_lock`-
+/// guarded) and flips `playing`; the audio thread only ever `try_lock`s
+/// to read it, same convention as every other cross-thread state in
+/// this file.
+pub struct PreviewPlayer {
+    buffer: Mutex<Option<Arc<AudioBuffer>>>,
+    position_frames: AtomicU64,
+    playing: AtomicBool,
+}
+
+impl PreviewPlayer {
+    fn new() -> Self {
+        Self { buffer: Mutex::new(None), position_frames: AtomicU64::new(0), playing: AtomicBool::new(false) }
+    }
+
+    /// Starts playing `buffer` from the very beginning, replacing
+    /// whatever was previewing before (if anything) — the Samples tab's
+    /// own "clicked a row, or arrow-keyed to a new one" behavior.
+    fn play(&self, buffer: Arc<AudioBuffer>) {
+        if let Ok(mut slot) = self.buffer.lock() {
+            *slot = Some(buffer);
+        }
+        self.position_frames.store(0, Ordering::Relaxed);
+        self.playing.store(true, Ordering::Relaxed);
+    }
+
+    /// Space: stop if currently playing, else restart the last-loaded
+    /// buffer from the beginning — never re-decodes anything, since the
+    /// buffer from the last `play` call is still sitting there.
+    fn toggle(&self) {
+        if self.playing.swap(false, Ordering::Relaxed) {
+            // Was playing; the swap above already stopped it.
+        } else {
+            self.position_frames.store(0, Ordering::Relaxed);
+            self.playing.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Audio-thread side: mixes (adds) this voice's next `output.len() /
+    /// channels` frames starting from its current position, advancing
+    /// it — auto-stops once the buffer is exhausted, since this is a
+    /// one-shot preview, never a loop. `>2` output channels beyond the
+    /// buffer's own stereo pair get the L/R average, matching
+    /// `ClapEffect::process`'s own convention for the same situation.
+    fn process_into(&self, output: &mut [f32], channels: usize) {
+        if channels == 0 || !self.playing.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(guard) = self.buffer.try_lock() else { return };
+        let Some(buffer) = guard.as_ref() else { return };
+        let frame_count = output.len() / channels;
+        let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
+        let mut finished = false;
+        for frame in 0..frame_count {
+            if pos >= buffer.frames {
+                finished = true;
+                break;
+            }
+            let (l, r) = (buffer.samples[pos * 2], buffer.samples[pos * 2 + 1]);
+            let base = frame * channels;
+            output[base] += l;
+            if channels >= 2 {
+                output[base + 1] += r;
+            }
+            for sample in output[base + 2.min(channels)..base + channels].iter_mut() {
+                *sample += (l + r) * 0.5;
+            }
+            pos += 1;
+        }
+        self.position_frames.store(pos as u64, Ordering::Relaxed);
+        if finished {
+            self.playing.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
 /// A note from a channel's piano roll, mirrored here from the GUI-side
 /// `piano_roll::MidiNote` list every frame so the audio thread can trigger
 /// it during playback without ever touching GUI state directly.
@@ -566,6 +646,9 @@ pub struct AudioEngine {
     /// happen off the audio thread. Read (and cleared) via `take_loop_
     /// wrapped`, polled once per frame in `SlimphonyApp::update`.
     loop_wrapped: Arc<AtomicBool>,
+    /// The Browser's Samples tab own "select it, hear it" preview voice
+    /// — see `PreviewPlayer`.
+    preview: Arc<PreviewPlayer>,
 }
 
 impl AudioEngine {
@@ -609,6 +692,7 @@ impl AudioEngine {
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
         let loop_wrapped = Arc::new(AtomicBool::new(false));
+        let preview = Arc::new(PreviewPlayer::new());
 
         // 512 frames is the default request (rather than the device's own
         // "Default", which on some drivers can be surprisingly large) —
@@ -640,6 +724,7 @@ impl AudioEngine {
             heartbeat.clone(),
             pending_seek.clone(),
             loop_wrapped.clone(),
+            preview.clone(),
         )?;
 
         Ok(Self {
@@ -669,7 +754,21 @@ impl AudioEngine {
             pending_seek,
             heartbeat,
             loop_wrapped,
+            preview,
         })
+    }
+
+    /// Starts playing `buffer` from the very beginning through the
+    /// standalone preview voice — see `PreviewPlayer::play`.
+    pub fn preview_play(&self, buffer: Arc<AudioBuffer>) {
+        self.preview.play(buffer);
+    }
+
+    /// Space, for the Samples tab's own selection: stop if currently
+    /// previewing, else restart the last-loaded sample from the
+    /// beginning. See `PreviewPlayer::toggle`.
+    pub fn preview_toggle(&self) {
+        self.preview.toggle();
     }
 
     /// Whether the callback has wrapped the playhead due to looped
@@ -780,6 +879,7 @@ impl AudioEngine {
             self.heartbeat.clone(),
             self.pending_seek.clone(),
             self.loop_wrapped.clone(),
+            self.preview.clone(),
         )?;
 
         self._stream = stream;
@@ -1078,6 +1178,7 @@ fn build_stream(
     heartbeat: Arc<AtomicU64>,
     pending_seek: Arc<Mutex<Option<u64>>>,
     loop_wrapped: Arc<AtomicBool>,
+    preview: Arc<PreviewPlayer>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -1171,6 +1272,7 @@ fn build_stream(
                         &midi_automation,
                         &pending_seek,
                         &loop_wrapped,
+                        &preview,
                     );
                 }));
                 if mixed.is_err() {
@@ -1215,6 +1317,7 @@ fn mix_callback(
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
     loop_wrapped: &AtomicBool,
+    preview: &PreviewPlayer,
 ) {
     // How much of this block's own real-time budget (its wall-clock
     // duration at `sample_rate`) actually got used — the DAW-relevant
@@ -1237,6 +1340,11 @@ fn mix_callback(
         report_load(0);
         return;
     }
+    // Mixed in early, before any per-track content, so it flows through
+    // the same master effects/pan/hard-clip pipeline everything else
+    // does (protected from an ear-damaging spike the same way) rather
+    // than needing its own separate output path.
+    preview.process_into(output, out_channels);
 
     let frame_count = output.len() / out_channels;
     // `playhead_samples` has exactly one writer: this callback. A
@@ -1994,6 +2102,7 @@ mod bus_routing_tests {
         midi_automation: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
         pending_seek: Mutex<Option<u64>>,
         loop_wrapped: AtomicBool,
+        preview: PreviewPlayer,
     }
 
     impl MixHarness {
@@ -2023,6 +2132,7 @@ mod bus_routing_tests {
                 midi_automation: Mutex::new(Vec::new()),
                 pending_seek: Mutex::new(None),
                 loop_wrapped: AtomicBool::new(false),
+                preview: PreviewPlayer::new(),
             }
         }
 
@@ -2061,6 +2171,7 @@ mod bus_routing_tests {
                 &self.midi_automation,
                 &self.pending_seek,
                 &self.loop_wrapped,
+                &self.preview,
             );
             output
         }
