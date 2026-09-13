@@ -1694,7 +1694,7 @@ fn mix_callback(
 
             // Insert effects run on the combined signal — post-gain,
             // pre-mix — before it's forwarded onward.
-            track.effects.process(track_scratch, out_channels, sample_rate);
+            track.effects.process(track_scratch, out_channels, sample_rate, &transport, base_sample);
 
             // This track's own fader/pan — applied once, uniformly, to
             // everything on the strip, same as a bus's fader on a real
@@ -1741,7 +1741,7 @@ fn mix_callback(
 
     // Master bus insert effects: run once on the fully summed mix, after
     // every track's own chain, before the final master pan stage.
-    master_effects.process(output, out_channels, sample_rate);
+    master_effects.process(output, out_channels, sample_rate, &transport, base_sample);
 
     // Master pan: a final stereo balance applied once, after all per-track
     // mixing, rather than a per-track parameter — same knob shape as every
@@ -1846,7 +1846,7 @@ fn mix_callback(
 /// of `load_audio_file_resampled` so the format-probing/decoding half (the
 /// part that actually differs per file type) stays separate from the
 /// resampling half (which doesn't care what the source format was).
-fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
+pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::errors::Error as SymphoniaError;
@@ -1948,6 +1948,44 @@ pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result
     Ok(Arc::new(AudioBuffer { samples: resampled, frames }))
 }
 
+/// Writes `interleaved` (stereo, left/right pairs) out as a plain
+/// 32-bit IEEE-float WAV file — a fixed 44-byte RIFF/WAVE/fmt/data
+/// header (format tag 3), no extra chunks. The one place outside
+/// `plugins/slimphony_recorder` itself that needs to *write* audio
+/// rather than just decode it (`ui/recorder_ui.rs`'s "send a trimmed
+/// selection to the sample library" / drag-a-selection-to-a-track
+/// features) — hand-rolled rather than pulling in a WAV-writing
+/// dependency for one call site, same reasoning as the Recorder
+/// plugin's own `WavFile` (a separate implementation; nothing can be
+/// shared across the `cdylib` plugin boundary).
+pub(crate) fn write_wav_stereo_f32(path: &Path, sample_rate: u32, interleaved: &[f32]) -> std::io::Result<()> {
+    use std::io::Write;
+    let channels: u16 = 2;
+    let bits_per_sample: u16 = 32;
+    let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+    let block_align = channels * (bits_per_sample / 8);
+    let data_size = (interleaved.len() * 4) as u32;
+    let file = std::fs::File::create(path)?;
+    let mut w = std::io::BufWriter::new(file);
+    w.write_all(b"RIFF")?;
+    w.write_all(&(36 + data_size).to_le_bytes())?;
+    w.write_all(b"WAVE")?;
+    w.write_all(b"fmt ")?;
+    w.write_all(&16u32.to_le_bytes())?;
+    w.write_all(&3u16.to_le_bytes())?; // IEEE float
+    w.write_all(&channels.to_le_bytes())?;
+    w.write_all(&sample_rate.to_le_bytes())?;
+    w.write_all(&byte_rate.to_le_bytes())?;
+    w.write_all(&block_align.to_le_bytes())?;
+    w.write_all(&bits_per_sample.to_le_bytes())?;
+    w.write_all(b"data")?;
+    w.write_all(&data_size.to_le_bytes())?;
+    for &s in interleaved {
+        w.write_all(&s.to_le_bytes())?;
+    }
+    w.flush()
+}
+
 /// A fixed, moderate resolution for any cached waveform summary — see
 /// `compute_waveform_peaks`. Coarse enough to stay cheap to compute once
 /// and to keep around for the life of a `SampleLibraryClip` entry
@@ -2026,6 +2064,28 @@ mod multi_format_decode_tests {
     #[test]
     fn decodes_aiff() {
         assert_decodes_to_real_audio("tone.aiff");
+    }
+
+    /// `write_wav_stereo_f32` is the write-side counterpart used by
+    /// `ui/recorder_ui.rs` to export a trimmed selection — this checks
+    /// the file it produces round-trips exactly through `decode_audio_
+    /// file` (same sample rate, same frame count, same sample values),
+    /// since that's the only thing that matters for a Recorder take's
+    /// selection to end up correctly registered in the sample library.
+    #[test]
+    fn write_wav_stereo_f32_round_trips_through_decode_audio_file() {
+        let path = std::env::temp_dir().join(format!("slimphony_test_write_wav_{}.wav", std::process::id()));
+        let interleaved: Vec<f32> = vec![0.0, 0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25];
+        write_wav_stereo_f32(&path, 44100, &interleaved).expect("write_wav_stereo_f32 failed");
+
+        let (decoded, sample_rate) = decode_audio_file(&path).expect("decode_audio_file failed to read it back");
+        assert_eq!(sample_rate, 44100);
+        assert_eq!(decoded.len(), interleaved.len());
+        for (a, b) in decoded.iter().zip(interleaved.iter()) {
+            assert!((a - b).abs() < 1e-6, "expected {b}, got {a}");
+        }
+
+        std::fs::remove_file(&path).ok();
     }
 }
 

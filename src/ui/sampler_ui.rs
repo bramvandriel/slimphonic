@@ -39,10 +39,10 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::{effects, name_color, theme, ClapInstrumentHandle};
-use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar, span_to_x};
+use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
-    compute_waveform_peaks_with, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
-    waveform_playhead_ui, waveform_region_ui, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid, envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized, visible_frac_to_whole_frac, waveform_frame_ui,
+    waveform_marker_ui, waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
 };
 
 /// GUI-side decoded copy of whatever `handle.sample_path` currently
@@ -391,41 +391,6 @@ fn auto_width_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, c
     });
 }
 
-/// The waveform (original file dimmed in the background, current
-/// edit-applied state on top), its Loop Mode selector, its two
-/// draggable loop markers, the crossfade region between them, a live
-/// playhead, and (when the Envelope is active) the AHDSR curve overlay.
-/// The loop markers/crossfade are bound directly to controls whose own
-/// values are already normalized `0.0..=1.0` fractions of the sample's
-/// length (`plugins/slimphony_sampler`'s own `PARAM_LOOP_START`/`_END`/
-/// `_CROSSFADE` doc comments), exactly the plot's own x-axis, so no unit
-/// conversion is needed between "where the user dragged" and "what the
-/// param means."
-/// Converts a normalized `0.0..=1.0` position across the *whole*
-/// sample into a `0.0..=1.0` fraction of the *currently visible*
-/// `plot_rect` — the piece every marker/region/playhead call below
-/// needs now that the plot can be zoomed/panned to show only part of
-/// the sample. `total_secs <= 0.0` (no asset) returns `whole_frac`
-/// unchanged, matching the pre-zoom behavior for that degenerate case.
-fn whole_frac_to_visible_frac(whole_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
-    if total_secs <= 0.0 {
-        return whole_frac;
-    }
-    let time_secs = whole_frac * total_secs;
-    (time_secs - scroll_secs) / visible_secs.max(0.0001)
-}
-
-/// The inverse of [`whole_frac_to_visible_frac`] — used to write a
-/// dragged marker's new on-screen position back into whichever control
-/// stores it as a fraction of the whole sample.
-fn visible_frac_to_whole_frac(visible_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
-    if total_secs <= 0.0 {
-        return visible_frac;
-    }
-    let time_secs = scroll_secs + visible_frac * visible_secs;
-    (time_secs / total_secs).clamp(0.0, 1.0)
-}
-
 /// Whether a whole-sample-relative marker is at least partly within the
 /// current zoom window (with a small margin) — markers that have
 /// scrolled entirely out of view are skipped rather than drawn pinned
@@ -450,44 +415,16 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
     (snapped_secs / total_secs).clamp(0.0, 1.0)
 }
 
-/// Bar lines (numbered, more prominent) and beat lines (thin,
-/// unlabeled, only drawn once they're far enough apart on screen to
-/// read as separate marks rather than noise) across the waveform's
-/// *currently visible* window — computed fresh from `tempo_bpm`/
-/// `beats_per_bar` every call, never cached, so a live tempo change in
-/// the main transport moves this grid on the very next frame.
-fn draw_tempo_grid(ui: &mut egui::Ui, plot_rect: egui::Rect, tempo_bpm: f32, beats_per_bar: u32, scroll_secs: f32, visible_secs: f32) {
-    if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
-        return;
-    }
-    let beats_per_bar = beats_per_bar.max(1);
-    let secs_per_beat = 60.0 / tempo_bpm;
-    let secs_per_bar = secs_per_beat * beats_per_bar as f32;
-    let visuals = ui.visuals();
-    let painter = ui.painter().with_clip_rect(plot_rect);
-
-    let px_per_beat = plot_rect.width() * secs_per_beat / visible_secs;
-    if px_per_beat >= 6.0 {
-        let first_beat = (scroll_secs / secs_per_beat).floor() as i64;
-        let last_beat = ((scroll_secs + visible_secs) / secs_per_beat).ceil() as i64;
-        for beat in first_beat.max(0)..=last_beat.max(0) {
-            if beat % beats_per_bar as i64 == 0 {
-                continue; // bar lines below are drawn more prominently
-            }
-            let x = span_to_x(plot_rect, beat as f32 * secs_per_beat, scroll_secs, visible_secs);
-            painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)));
-        }
-    }
-
-    let first_bar = (scroll_secs / secs_per_bar).floor() as i64;
-    let last_bar = ((scroll_secs + visible_secs) / secs_per_bar).ceil() as i64;
-    for bar in first_bar.max(0)..=last_bar.max(0) {
-        let x = span_to_x(plot_rect, bar as f32 * secs_per_bar, scroll_secs, visible_secs);
-        painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6)));
-        painter.text(egui::pos2(x + 2.0, plot_rect.top() + 1.0), egui::Align2::LEFT_TOP, format!("{}", bar + 1), egui::FontId::proportional(9.0), visuals.weak_text_color());
-    }
-}
-
+/// The waveform (original file dimmed in the background, current
+/// edit-applied state on top), its Loop Mode selector, its two
+/// draggable loop markers, the crossfade region between them, a live
+/// playhead, and (when the Envelope is active) the AHDSR curve overlay.
+/// The loop markers/crossfade are bound directly to controls whose own
+/// values are already normalized `0.0..=1.0` fractions of the sample's
+/// length (`plugins/slimphony_sampler`'s own `PARAM_LOOP_START`/`_END`/
+/// `_CROSSFADE` doc comments), exactly the plot's own x-axis, so no unit
+/// conversion is needed between "where the user dragged" and "what the
+/// param means."
 #[allow(clippy::too_many_arguments)]
 fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, cache: &mut WaveformCache, tempo_bpm: f32, beats_per_bar: u32) {
     let total_secs = cache_total_secs(cache);

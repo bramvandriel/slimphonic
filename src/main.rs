@@ -85,11 +85,17 @@ const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [None, Some(64), Some(128), Some(2
 /// How long a press-and-hold on a MIDI tab entry takes to trigger a
 /// rename, in seconds.
 const LONG_PRESS_SECONDS: f64 = 0.5;
-/// How long `draw_piano_roll_windows` keeps re-sending
-/// `ViewportCommand::Focus` to a piano roll that just (re)opened — see
-/// `piano_roll::MidiClip::focus_until`'s own doc comment for why a single
-/// request isn't reliable enough on its own.
-const PIANO_ROLL_FOCUS_RETRY_SECS: f64 = 0.5;
+/// How long `draw_piano_roll_windows`/`draw_effect_windows` keep re-
+/// sending `ViewportCommand::Focus` to a pop-out window that just
+/// (re)opened — see `piano_roll::MidiClip::focus_until`'s own doc
+/// comment for why a single request isn't reliable enough on its own.
+/// Not piano-roll-specific despite the name's history: the exact same
+/// race applies to any `show_viewport_immediate`-based window, and an
+/// effect editor window (`ui/effects_ui.rs`) — the Parametric EQ's own
+/// panel in particular, being the heaviest of them to render — can
+/// reopen behind the main window for the same reason a piano roll
+/// once could.
+pub(crate) const VIEWPORT_FOCUS_RETRY_SECS: f64 = 0.5;
 
 pub(crate) fn grid_option_label(division: u32) -> String {
     format!("1/{division}")
@@ -504,6 +510,47 @@ enum DragPayload {
     TrackReorder { from_idx: usize },
 }
 
+/// Something `ui/recorder_ui.rs::draw_panel` wants done that needs
+/// `&mut SlimphonyApp` it doesn't have (it's reached through a chain of
+/// `&self`/free functions from `draw_effect_windows` — see that
+/// function's own doc comment on why deferring rather than threading
+/// `&mut self` all the way down). Collected per-frame by `draw_effect_
+/// windows` and applied afterward by `apply_recorder_panel_action`, the
+/// same "collect an action during a closure, apply it once the closure
+/// (and its borrows) are done" shape `ui/tracks.rs` already uses for
+/// drops onto a track lane.
+enum RecorderPanelAction {
+    /// Register a file (a whole take, or an already-trimmed selection
+    /// `ui/recorder_ui.rs` wrote out) as a sample-library entry — the
+    /// "Send to library" pane's two buttons both resolve to this, just
+    /// with different paths.
+    AddToLibrary(std::path::PathBuf),
+    /// Register this file as a sample-library entry (same as
+    /// `AddToLibrary`) *and* load it into `SlimphonyApp::loaded_clip` —
+    /// the same "loaded into the cursor, a plain click on a Sample
+    /// track's lane places it" mechanism a freshly dropped library
+    /// sample already leaves behind (`ui/tracks.rs`'s own comments on
+    /// `loaded_clip`). This is a deliberate substitute for real
+    /// drag-and-drop out of the Recorder's editor: that editor is its
+    /// own separate OS window (`ctx.show_viewport_immediate`), and a
+    /// drag gesture that starts in one native window can't be dropped
+    /// in a different one — the OS delivers the button-release back to
+    /// whichever window still holds the implicit grab, not wherever the
+    /// cursor visually ended up. Two ordinary clicks (one here, one on
+    /// the destination track) sidestep that entirely.
+    LoadIntoCursor(std::path::PathBuf),
+    /// "Slice at Hitpoints": register every inter-hitpoint region
+    /// (already trimmed to its own file by `ui/recorder_ui.rs`) as its
+    /// own sample-library entry in one action — the auto-slicing
+    /// feature from `plans/I.RecorderAndWaveEditor.md` decision 4,
+    /// "treat each marker pair as one playable slice."
+    SliceToLibrary(Vec<std::path::PathBuf>),
+    /// Something went wrong (e.g. trimming a selection failed) that the
+    /// panel itself has no status bar to report through — surfaced via
+    /// the main window's own status message instead.
+    ShowError(String),
+}
+
 /// Absolute paths to this app's two bundled CLAP instrument plugins —
 /// baked in at compile time from the source tree's own location (`cargo
 /// build` always knows where it is), same as any other build-time
@@ -522,6 +569,16 @@ const BUNDLED_TRIWAVE_ID: &str = "com.slimphony.triwave_synth";
 /// `BUNDLED_TRIWAVE_ID`'s own role on the instrument side. Must match
 /// `PLUGIN_ID` in `plugins/slimphony_parametric_eq/src/lib.rs` exactly.
 const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphony.parametric-eq";
+/// The Recorder (`plugins/slimphony_recorder`) — same "effect,
+/// discovered generically, no `_PATH` quick-add constant" role as
+/// `BUNDLED_PARAMETRIC_EQ_ID` above. Must match `PLUGIN_ID` in
+/// `plugins/slimphony_recorder/src/lib.rs` exactly.
+const BUNDLED_RECORDER_ID: &str = "com.slimphony.recorder";
+/// The Delay (`plugins/slimphony_delay`) — same "effect, discovered
+/// generically, no `_PATH` quick-add constant" role as `BUNDLED_
+/// PARAMETRIC_EQ_ID` above. Must match `PLUGIN_ID` in `plugins/
+/// slimphony_delay/src/lib.rs` exactly.
+const BUNDLED_DELAY_ID: &str = "com.slimphony.delay";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
 /// and `TriWave` are real bundled CLAP plugins (see
@@ -1619,7 +1676,7 @@ impl SlimphonyApp {
         clip.show_piano_roll = true;
         clip.discard_if_closed_empty = true;
         clip.name_needs_focus = true;
-        clip.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
+        clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
         id
     }
@@ -1644,7 +1701,7 @@ impl SlimphonyApp {
         clip.next_note_id = clip.notes.len() as u64 + 1;
         clip.show_piano_roll = true;
         clip.name_needs_focus = true;
-        clip.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
+        clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
         Ok(id)
     }
@@ -1664,7 +1721,7 @@ impl SlimphonyApp {
             c.show_piano_roll = true;
             c.needs_scroll_reset = true;
             c.name_edit = c.name.clone();
-            c.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
+            c.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         }
     }
 
@@ -2299,6 +2356,44 @@ impl SlimphonyApp {
     /// in `update`.
     fn set_sample_editor_target(&mut self, track_idx: usize, sample_id: u64) {
         self.reload_sample_track_instrument(track_idx, sample_id);
+    }
+
+    /// Applies one `RecorderPanelAction` gathered this frame from a
+    /// Recorder effect's editor panel — see that enum's own doc comment
+    /// for why this is deferred rather than handed `&mut self` directly.
+    fn apply_recorder_panel_action(&mut self, action: RecorderPanelAction) {
+        match action {
+            RecorderPanelAction::AddToLibrary(path) => match self.find_or_create_sample_clip(&path) {
+                Ok(_) => self.status_message = Some(format!("Added {} to the sample library", sample_display_name(&path))),
+                Err(e) => self.status_message = Some(e),
+            },
+            RecorderPanelAction::LoadIntoCursor(path) => match self.find_or_create_sample_clip(&path) {
+                Ok(sample_id) => {
+                    self.loaded_clip = Some(ClipRef::Sample(sample_id));
+                    self.status_message = Some(format!("Loaded {} — click a Sample track's lane to place it", sample_display_name(&path)));
+                }
+                Err(e) => self.status_message = Some(e),
+            },
+            RecorderPanelAction::SliceToLibrary(paths) => {
+                let total = paths.len();
+                let mut added = 0;
+                let mut last_err = None;
+                for path in paths {
+                    match self.find_or_create_sample_clip(&path) {
+                        Ok(_) => added += 1,
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                self.status_message = Some(match last_err {
+                    Some(e) if added == 0 => e,
+                    Some(e) => format!("Added {added}/{total} slices to the sample library ({e})"),
+                    None => format!("Added {added} slice(s) to the sample library"),
+                });
+            }
+            RecorderPanelAction::ShowError(e) => {
+                self.status_message = Some(e);
+            }
+        }
     }
 
     /// Finds an existing library entry for `path` by canonicalized path
@@ -3381,11 +3476,33 @@ impl SlimphonyApp {
         // then, on this — the main — thread).
         while let Some(mut track) = self.tracks.pop() {
             track.close_editor();
+            // This track's own effect-chain editors too, before
+            // `audio.remove_track` below drops the `TrackHandle` (and
+            // its `EffectChain`) out from under them — same "explicit
+            // destroy, not just an implicit one from something else's
+            // drop" reasoning as `close_editor` right above. A hosted
+            // effect's own native GUI is exactly as real a `clap.gui`
+            // to close cleanly here as the track's own instrument.
+            for slot in track.track.effects.slots.lock().unwrap().iter() {
+                slot.close_editor();
+            }
             if let Some(audio) = &self.audio {
                 audio.remove_track(&track.track);
             }
             drop(track);
             std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Master's own effect chain isn't tied to any one track, so it
+        // needs its own explicit pass — same one-at-a-time pacing as
+        // the loop above, for the same reason (several native-GUI
+        // teardowns landing in the very same instant is exactly the
+        // race `any_gui_destroyed_at`'s own doc comment describes).
+        if let Some(audio) = &self.audio {
+            let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock().unwrap().clone();
+            for slot in slots {
+                slot.close_editor();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
     }
 
@@ -3485,11 +3602,33 @@ impl SlimphonyApp {
     /// imperceptible next to a multi-second hidden timer anyway.
     fn destroy_long_hidden_editors(&mut self, now: f64) {
         const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 5.0 * 60.0;
-        let Some(track) = self.tracks.iter_mut().find(|c| c.gui_hidden_since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)) else {
+        if let Some(track) = self.tracks.iter_mut().find(|c| c.gui_hidden_since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)) {
+            track.close_editor();
+            self.any_gui_destroyed_at = Some(now);
             return;
-        };
-        track.close_editor();
-        self.any_gui_destroyed_at = Some(now);
+        }
+        // Same reclaim timer, extended to effect slots — a hosted
+        // effect's own `clap.gui` (Surge XT's filters, say) is exactly
+        // as real a native GUI to eventually reclaim as an
+        // instrument's. Still at most one per call, same self-pacing
+        // reasoning as above, now spanning both instrument and effect
+        // editors combined rather than just the former.
+        let is_overdue = |slot: &Arc<effects::EffectSlot>| slot.gui_hidden_since.lock().unwrap().is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS);
+        for track in &self.tracks {
+            let slots = track.track.effects.slots.lock().unwrap();
+            if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
+                slot.close_editor();
+                self.any_gui_destroyed_at = Some(now);
+                return;
+            }
+        }
+        if let Some(audio) = &self.audio {
+            let slots = audio.master_effects.slots.lock().unwrap();
+            if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
+                slot.close_editor();
+                self.any_gui_destroyed_at = Some(now);
+            }
+        }
     }
 
     /// Moves the track at `from` to sit at `to` (dragged via the
@@ -4400,7 +4539,10 @@ impl eframe::App for SlimphonyApp {
 
         self.draw_folder_picker_window(ctx);
         self.draw_sample_library_manager_window(ctx);
-        self.draw_effect_windows(ctx);
+        let (_, recorder_actions) = self.draw_effect_windows(ctx);
+        for action in recorder_actions {
+            self.apply_recorder_panel_action(action);
+        }
 
         // Push every knob's current value — and the piano roll's notes —
         // into the shared track state once per frame; cheap enough at

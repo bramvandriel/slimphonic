@@ -35,7 +35,7 @@ use crate::effects::{EffectControl, SpectrumRing, SpectrumTap};
 use crate::{name_color, theme};
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
-use super::widgets::{drag_axis_value, labeled_knob_control, KnobFormat, KnobSize};
+use super::widgets::{drag_axis_value, heat_color, labeled_knob_control_sized, KnobFormat, KnobSize};
 
 const BAND_COUNT: usize = 7;
 const SLOT_TYPE: usize = 0;
@@ -44,6 +44,20 @@ const SLOT_GAIN: usize = 2;
 const SLOT_Q: usize = 3;
 const SLOT_SLOPE: usize = 4;
 const SLOTS_PER_BAND: usize = 5;
+
+/// `labeled_knob_control_sized`'s own `width_factor` for the selected
+/// band's Freq/Gain/Q row — reserves enough column width for the widest
+/// of those three labels ("Freq"/"Gain", ~28px measured at the default
+/// font) at `KnobSize::L` (28px), plus headroom, rather than the bare
+/// knob-width column a plain `labeled_knob_control` reserves (which
+/// doesn't leave room for a 4-letter word — see that function's own doc
+/// comment on the identical bug this fixes for the Sampler's cluster).
+const BAND_KNOB_WIDTH_FACTOR: f32 = 1.3;
+/// Same idea for Input Gain / Output Gain — sized to the wider of the
+/// two labels ("Output Gain", ~77px measured) at `KnobSize::L`, shared
+/// by both so their knobs line up at equal column widths rather than
+/// each hugging its own (different) label width.
+const GLOBAL_KNOB_WIDTH_FACTOR: f32 = 3.0;
 
 const FREQ_MIN_HZ: f32 = 20.0;
 const FREQ_MAX_HZ: f32 = 20_000.0;
@@ -216,29 +230,43 @@ fn selected_band_id(slot_id: u64) -> egui::Id {
 }
 
 /// The spectrum analyzer's I/O monitor selector (`plans/F.ParametricEq.md`
-/// phase 4) — matches Parametric EQ 2's own off/pre/post toggle.
+/// phase 4) — two independent toggles rather than Parametric EQ 2's own
+/// mutually-exclusive off/pre/post radio, per the user's own "both can
+/// be shown at the same time" call. Both `false` reads exactly like the
+/// old `Off`.
 #[derive(Clone, Copy, PartialEq, Default)]
-enum MonitorMode {
-    #[default]
-    Off,
-    Pre,
-    Post,
+struct AnalyzerToggles {
+    pre: bool,
+    post: bool,
 }
 
-fn monitor_mode_id(slot_id: u64) -> egui::Id {
-    egui::Id::new(("parametric_eq_monitor_mode", slot_id))
+impl AnalyzerToggles {
+    fn any(self) -> bool {
+        self.pre || self.post
+    }
 }
-fn smoothed_spectrum_id(slot_id: u64) -> egui::Id {
-    egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id))
+
+fn analyzer_toggles_id(slot_id: u64) -> egui::Id {
+    egui::Id::new(("parametric_eq_analyzer_toggles", slot_id))
+}
+/// `pre`: which tap's own smoothed-spectrum ballistics state this key
+/// names — Pre and Post animate independently (both can be on at once
+/// now), so each needs its own persisted `Vec<f32>` rather than sharing
+/// one slot.
+fn smoothed_spectrum_id(slot_id: u64, pre: bool) -> egui::Id {
+    egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id, pre))
 }
 
 /// How the spectrum analyzer renders once it's on (`plans/
 /// F.ParametricEq.md` phase 7's own "heatmap/histogram analyzer display
 /// variants") — matches Parametric EQ 2's own display-mode menu.
+/// Defaults to `Histogram` per the user's own call — a fresh instance's
+/// analyzer (once turned on) should open showing bars, not the plain
+/// filled curve.
 #[derive(Clone, Copy, PartialEq, Default)]
 enum DisplayMode {
-    #[default]
     Curve,
+    #[default]
     Histogram,
     Heatmap,
 }
@@ -281,14 +309,17 @@ fn update_smoothed_spectrum(ring: &std::sync::Mutex<SpectrumRing>, smoothed: &mu
 /// chart (each bin's magnitude down to the graph floor, same "quad per
 /// segment" mesh technique as the mixer's own Master loudness chart)
 /// plus a thin outline on top, drawn under the EQ curve so the curve
-/// stays readable over it.
-fn draw_curve_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32], sample_rate: f32) {
+/// stays readable over it. `base_color` is Pre's or Post's own tint
+/// (see `draw_graph`'s own `pre_color`/`post_color`) — both can be
+/// drawn at once now, so the color is the caller's to pick, not a
+/// fixed constant in here.
+fn draw_curve_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32], sample_rate: f32, base_color: egui::Color32) {
     if spectrum_db.len() < 2 {
         return;
     }
     let bin_hz = sample_rate / SPECTRUM_FFT_SIZE as f32;
-    let fill = theme::palette().waveform_selected.gamma_multiply(0.35);
-    let stroke_color = theme::palette().waveform_selected.gamma_multiply(0.8);
+    let fill = base_color.gamma_multiply(0.35);
+    let stroke_color = base_color.gamma_multiply(0.8);
 
     // Bin 0 (DC) is skipped — it has no meaningful frequency to plot on
     // a log axis.
@@ -352,8 +383,9 @@ fn bucket_spectrum_for_display(spectrum_db: &[f32], sample_rate: f32, rect: egui
 /// The Histogram display mode: the spectrum resampled onto
 /// `DISPLAY_BUCKET_COUNT` log-spaced bars (Parametric EQ 2's own
 /// alternate analyzer display, alongside the default filled curve).
-fn draw_histogram(painter: &egui::Painter, rect: egui::Rect, buckets: &[f32; DISPLAY_BUCKET_COUNT]) {
-    let fill = theme::palette().waveform_selected.gamma_multiply(0.55);
+/// `base_color` — see `draw_curve_spectrum`'s own doc comment.
+fn draw_histogram(painter: &egui::Painter, rect: egui::Rect, buckets: &[f32; DISPLAY_BUCKET_COUNT], base_color: egui::Color32) {
+    let fill = base_color.gamma_multiply(0.55);
     let bar_width = rect.width() / DISPLAY_BUCKET_COUNT as f32;
     for (i, &db) in buckets.iter().enumerate() {
         let x0 = rect.left() + i as f32 * bar_width;
@@ -410,31 +442,6 @@ impl HeatmapHistory {
 
 fn heatmap_history_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_heatmap_history", slot_id))
-}
-
-/// A dark-to-red "hot" colormap for the Heatmap display mode — `t` is
-/// `0.0..=1.0`, already normalized against the graph's own dB axis
-/// (`GAIN_MIN_DB..GAIN_MAX_DB`, `SPECTRUM_DISPLAY_GAIN_DB`-shifted, the
-/// same normalization the curve and histogram both already use).
-fn heat_color(t: f32) -> egui::Color32 {
-    const STOPS: [(f32, egui::Color32); 5] = [
-        (0.0, egui::Color32::from_rgb(12, 14, 26)),
-        (0.25, egui::Color32::from_rgb(35, 42, 130)),
-        (0.5, egui::Color32::from_rgb(20, 165, 175)),
-        (0.75, egui::Color32::from_rgb(235, 205, 45)),
-        (1.0, egui::Color32::from_rgb(235, 55, 40)),
-    ];
-    let t = t.clamp(0.0, 1.0);
-    for pair in STOPS.windows(2) {
-        let (t0, c0) = pair[0];
-        let (t1, c1) = pair[1];
-        if t <= t1 {
-            let local = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
-            let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * local).round() as u8;
-            return egui::Color32::from_rgb(lerp(c0.r(), c1.r()), lerp(c0.g(), c1.g()), lerp(c0.b(), c1.b()));
-        }
-    }
-    STOPS[STOPS.len() - 1].1
 }
 
 /// The Heatmap display mode: a scrolling spectrogram-style waterfall —
@@ -502,22 +509,27 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
     let mut selected: usize = ui.memory(|m| m.data.get_temp(selected_band_id(slot_id))).unwrap_or(0);
 
     // --- spectrum analyzer: I/O monitor + display-mode selectors, ballistics update ---
-    let mut spectrum_to_draw: Option<Vec<f32>> = None;
+    let mut spectrum_pre: Option<Vec<f32>> = None;
+    let mut spectrum_post: Option<Vec<f32>> = None;
     let mut display_mode = DisplayMode::default();
     let mut heatmap: Option<HeatmapHistory> = None;
     let dt = ui.input(|i| i.stable_dt).min(0.05);
     if let Some(tap) = spectrum_tap {
-        let mut monitor_mode: MonitorMode = ui.memory(|m| m.data.get_temp(monitor_mode_id(slot_id))).unwrap_or_default();
+        let mut toggles: AnalyzerToggles = ui.memory(|m| m.data.get_temp(analyzer_toggles_id(slot_id))).unwrap_or_default();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.label("Analyzer:");
-            for (mode, label) in [(MonitorMode::Off, "Off"), (MonitorMode::Pre, "Pre"), (MonitorMode::Post, "Post")] {
-                if ui.selectable_label(monitor_mode == mode, label).clicked() {
-                    monitor_mode = mode;
-                }
+            // Independent toggles, not a radio group — both can be on
+            // at once (Pre drawn as a grey background layer, Post kept
+            // in its existing blue on top — see `draw_graph`).
+            if ui.selectable_label(toggles.pre, "Pre").clicked() {
+                toggles.pre = !toggles.pre;
             }
-            if monitor_mode != MonitorMode::Off {
+            if ui.selectable_label(toggles.post, "Post").clicked() {
+                toggles.post = !toggles.post;
+            }
+            if toggles.any() {
                 ui.add_space(16.0);
                 ui.label("Display:");
                 display_mode = ui.memory(|m| m.data.get_temp(display_mode_id(slot_id))).unwrap_or_default();
@@ -529,19 +541,26 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
                 ui.memory_mut(|m| m.data.insert_temp(display_mode_id(slot_id), display_mode));
             }
         });
-        ui.memory_mut(|m| m.data.insert_temp(monitor_mode_id(slot_id), monitor_mode));
+        ui.memory_mut(|m| m.data.insert_temp(analyzer_toggles_id(slot_id), toggles));
 
-        if monitor_mode != MonitorMode::Off {
-            let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id))).unwrap_or_default();
-            let ring = if monitor_mode == MonitorMode::Pre { &tap.pre } else { &tap.post };
-            update_smoothed_spectrum(ring, &mut smoothed, dt);
-            ui.memory_mut(|m| m.data.insert_temp(smoothed_spectrum_id(slot_id), smoothed.clone()));
+        if toggles.any() {
+            if toggles.pre {
+                let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, true))).unwrap_or_default();
+                update_smoothed_spectrum(&tap.pre, &mut smoothed, dt);
+                ui.memory_mut(|m| m.data.insert_temp(smoothed_spectrum_id(slot_id, true), smoothed.clone()));
+                spectrum_pre = Some(smoothed);
+            }
+            if toggles.post {
+                let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, false))).unwrap_or_default();
+                update_smoothed_spectrum(&tap.post, &mut smoothed, dt);
+                ui.memory_mut(|m| m.data.insert_temp(smoothed_spectrum_id(slot_id, false), smoothed.clone()));
+                spectrum_post = Some(smoothed);
+            }
             // Keep repainting continuously while the analyzer is on, so
             // its ballistics animate even with no other input driving a
             // redraw — same pattern as a hosted native GUI's own
             // `clap.timer-support` heartbeat (`ui/effects_ui.rs`).
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
-            spectrum_to_draw = Some(smoothed);
 
             if display_mode == DisplayMode::Heatmap {
                 let history: HeatmapHistory = ui.memory(|m| m.data.get_temp(heatmap_history_id(slot_id))).unwrap_or_else(HeatmapHistory::new);
@@ -553,7 +572,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
 
     ui.add_space(4.0);
     let (graph_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 360.0), egui::Sense::hover());
-    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls, spectrum_to_draw.as_deref(), display_mode, heatmap.as_ref(), dt);
+    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls, spectrum_pre.as_deref(), spectrum_post.as_deref(), display_mode, heatmap.as_ref(), dt);
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
 
     ui.add_space(8.0);
@@ -563,9 +582,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
     ui.separator();
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        labeled_knob_control(ui, "Input Gain", ("eq_input_gain", slot_id), &controls[PARAM_INPUT_GAIN_INDEX], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+        labeled_knob_control_sized(ui, "Input Gain", ("eq_input_gain", slot_id), &controls[PARAM_INPUT_GAIN_INDEX], KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, GLOBAL_KNOB_WIDTH_FACTOR);
         ui.add_space(16.0);
-        labeled_knob_control(ui, "Output Gain", ("eq_output_gain", slot_id), &controls[PARAM_OUTPUT_GAIN_INDEX], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+        labeled_knob_control_sized(ui, "Output Gain", ("eq_output_gain", slot_id), &controls[PARAM_OUTPUT_GAIN_INDEX], KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, GLOBAL_KNOB_WIDTH_FACTOR);
         ui.add_space(24.0);
         ui.separator();
         ui.add_space(8.0);
@@ -618,7 +637,8 @@ fn draw_graph(
     sample_rate: f32,
     selected: &mut usize,
     controls: &[EffectControl],
-    spectrum_db: Option<&[f32]>,
+    spectrum_pre: Option<&[f32]>,
+    spectrum_post: Option<&[f32]>,
     display_mode: DisplayMode,
     heatmap: Option<&HeatmapHistory>,
     dt: f32,
@@ -626,6 +646,15 @@ fn draw_graph(
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    // Post keeps its existing shade of blue ("don't change"); Pre reuses
+    // the exact grey `sampler_ui`'s own waveform view already uses for
+    // its "original file, dimmed in the background" layer
+    // (`name_color::lighten_toward_white(panel_fill, 0.2)`) — the same
+    // "a dim background reference behind the live/prominent trace" role
+    // in both places, so the same color reads consistently across the
+    // app rather than inventing a second grey.
+    let post_color = theme::palette().waveform_selected;
+    let pre_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
 
     // Log-frequency gridlines + zone labels along the top, purely
     // cosmetic reference points — bands stay freely draggable to any
@@ -646,22 +675,43 @@ fn draw_graph(
         painter.text(egui::pos2(rect.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, format!("{db:+.0}"), egui::FontId::proportional(9.0), visuals.weak_text_color());
     }
 
-    if let Some(spectrum_db) = spectrum_db {
-        match display_mode {
-            DisplayMode::Curve => draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate),
-            DisplayMode::Histogram => {
+    match display_mode {
+        // Pre drawn first (the background layer) so Post — the
+        // existing, more prominent blue — sits on top of it when both
+        // are showing, same "dim reference behind the live trace"
+        // z-order the color choice itself already implies.
+        DisplayMode::Curve => {
+            if let Some(spectrum_db) = spectrum_pre {
+                draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate, pre_color);
+            }
+            if let Some(spectrum_db) = spectrum_post {
+                draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate, post_color);
+            }
+        }
+        DisplayMode::Histogram => {
+            if let Some(spectrum_db) = spectrum_pre {
                 let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
                 bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
-                draw_histogram(&painter, rect, &buckets);
+                draw_histogram(&painter, rect, &buckets, pre_color);
             }
-            DisplayMode::Heatmap => {
-                if let Some(history) = heatmap {
-                    let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
-                    bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
-                    history.maybe_push_row(buckets, dt);
-                    if let Ok(inner) = history.0.lock() {
-                        draw_heatmap(&painter, rect, &inner);
-                    }
+            if let Some(spectrum_db) = spectrum_post {
+                let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
+                bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
+                draw_histogram(&painter, rect, &buckets, post_color);
+            }
+        }
+        DisplayMode::Heatmap => {
+            // Overlaying two independently-colored heatmaps would just
+            // read as visual noise (unlike Curve/Histogram, a heatmap's
+            // own cell color *is* its data) — Heatmap stays a single-
+            // stream display, Post winning when both are on (the more
+            // commonly useful "what's actually leaving the EQ" view).
+            if let (Some(spectrum_db), Some(history)) = (spectrum_post.or(spectrum_pre), heatmap) {
+                let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
+                bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
+                history.maybe_push_row(buckets, dt);
+                if let Ok(inner) = history.0.lock() {
+                    draw_heatmap(&painter, rect, &inner);
                 }
             }
         }
@@ -778,12 +828,13 @@ fn draw_band_readout(ui: &mut egui::Ui, controls: &[EffectControl], band: usize,
         ui.add_space(8.0);
         ui.strong(format!("Band {} — {}", band + 1, BAND_ZONE_NAMES[band]));
         ui.add_space(12.0);
-        labeled_knob_control(ui, "Freq", ("eq_band_freq", band), band_control(controls, band, SLOT_FREQ), KnobSize::S, KnobFormat::Raw { decimals: 0, suffix: " Hz" });
+        labeled_knob_control_sized(ui, "Freq", ("eq_band_freq", band), band_control(controls, band, SLOT_FREQ), KnobSize::L, KnobFormat::Raw { decimals: 0, suffix: " Hz" }, BAND_KNOB_WIDTH_FACTOR);
         ui.add_enabled_ui(values.kind.uses_gain(), |ui| {
-            labeled_knob_control(ui, "Gain", ("eq_band_gain", band), band_control(controls, band, SLOT_GAIN), KnobSize::S, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+            labeled_knob_control_sized(ui, "Gain", ("eq_band_gain", band), band_control(controls, band, SLOT_GAIN), KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, BAND_KNOB_WIDTH_FACTOR);
         });
-        labeled_knob_control(ui, "Q", ("eq_band_q", band), band_control(controls, band, SLOT_Q), KnobSize::S, KnobFormat::Raw { decimals: 2, suffix: "" });
+        labeled_knob_control_sized(ui, "Q", ("eq_band_q", band), band_control(controls, band, SLOT_Q), KnobSize::L, KnobFormat::Raw { decimals: 2, suffix: "" }, BAND_KNOB_WIDTH_FACTOR);
         ui.add_space(8.0);
         ui.label(format!("Type: {}", values.kind.label())).on_hover_text("Right-click a band's token on the graph to change its type or slope.");
     });
 }
+

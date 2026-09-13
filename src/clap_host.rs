@@ -19,13 +19,19 @@
 //! instrument slot expects, so the rest of the DAW never needs to know a
 //! channel's instrument is plugin-hosted.
 //!
-//! It doesn't implement a plugin GUI window (params are edited via the
-//! same generic slider window LADSPA effect controls use), and its
-//! host-callback vtable is intentionally minimal — `request_callback` is
-//! a no-op, so a plugin that depends on a scheduled main-thread callback
-//! to finish initializing may not fully come up. Good enough to host
-//! straightforward effect and instrument plugins; one that needs more
-//! host cooperation than that is out of scope for now.
+//! Both shapes can embed a plugin's own native `clap.gui` (`ClapGui`,
+//! shared between them — a Surge XT filter's own GUI is exactly as real
+//! a `clap.gui` implementation as a hosted instrument's), driven from
+//! `ui/effects_ui.rs`'s `draw_native_gui_or_fallback` via
+//! `embedded_gui.rs`'s companion-window technique; a plugin with no
+//! native GUI (or a LADSPA effect, which has no such concept at all)
+//! falls back to the same generic slider panel either way. The host-
+//! callback vtable is otherwise intentionally minimal —
+//! `request_callback` is a no-op, so a plugin that depends on a
+//! scheduled main-thread callback to finish initializing may not fully
+//! come up. Good enough to host straightforward effect and instrument
+//! plugins; one that needs more host cooperation than that is out of
+//! scope for now.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
@@ -182,6 +188,8 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_parametric_eq")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_recorder")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_delay")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -384,6 +392,30 @@ pub struct ClapEffect {
     last_values: Vec<f32>,
     steady_time: i64,
     max_block: usize,
+    /// The engine's own transport state, refreshed once per block by
+    /// `Effect::set_transport` (`EffectChain::process` calls it
+    /// immediately before `process` below) — `None` until the first
+    /// call, which only ever happens before this effect has processed
+    /// any real audio. Forwarded into the real CLAP `transport` field
+    /// exactly like `ClapInstrument::render` already does for
+    /// instruments, so any hosted CLAP effect (not just a first-party
+    /// one) can use the standard mechanism to sync to the transport —
+    /// the bundled Recorder is the first consumer, arming itself to
+    /// start capturing exactly when playback starts.
+    transport: Option<(crate::instrument::TransportInfo, u64)>,
+    /// Cached once at construction, same "two extension-pointer lookups
+    /// up front rather than per-call" convention `ClapInstrument`'s own
+    /// `sampler_playhead_ext`/`gui_ext` already use — `None` for every
+    /// hosted effect except the bundled Recorder. See `recorder_status`/
+    /// `set_recorder_output_dir`/`recorder_last_take_path`.
+    recorder_status_ext: Option<*const ClapPluginRecorderStatus>,
+    recorder_control_ext: Option<*const ClapPluginRecorderControl>,
+    /// `clap.gui`/`clap.timer-support` embedding state — see `ClapGui`'s
+    /// own doc comment. A hosted *effect* (a Surge XT filter, say) can
+    /// implement `clap.gui` exactly as validly as an instrument can;
+    /// this is what actually lets `ui/effects_ui.rs` offer it a Native
+    /// tab too, not just the bundled/third-party instruments.
+    gui: ClapGui,
 }
 
 // The raw pointers here (the plugin instance, the boxed host vtable, the
@@ -396,6 +428,14 @@ unsafe impl Send for ClapEffect {}
 impl Drop for ClapEffect {
     fn drop(&mut self) {
         unsafe {
+            // Same safety net `ClapInstrument`'s own `Drop` has — see
+            // its doc comment. Effects couldn't reach this state before
+            // `ClapGui` existed (nothing ever created a GUI for one);
+            // now that they can, dropping an effect slot whose Native
+            // tab was open needs the same cleanup.
+            if self.gui.created {
+                self.gui_destroy();
+            }
             let plugin = &*self.plugin_ptr;
             // See `ClapHostState::pretend_audio_thread` — `stop_processing`
             // is spec'd `[audio-thread]` but this always runs wherever the
@@ -412,6 +452,14 @@ impl Drop for ClapEffect {
 }
 
 impl Effect for ClapEffect {
+    fn set_transport(&mut self, transport: &crate::instrument::TransportInfo, playhead_samples: u64) {
+        self.transport = Some((*transport, playhead_samples));
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
         if channels == 0 {
             return;
@@ -481,11 +529,37 @@ impl Effect for ClapEffect {
         let in_events = ClapInputEvents { ctx: &mut pending as *mut EventList as *mut c_void, size: events_size, get: events_get };
         let out_events = ClapOutputEvents { ctx: std::ptr::null_mut(), try_push: out_events_try_push };
 
+        // Same real `clap.transport` event `ClapInstrument::render`
+        // already sends — see `Effect::set_transport`'s own doc comment
+        // for why this exists. `None` only before the very first block
+        // this instance ever processes (`EffectChain::process` always
+        // calls `set_transport` first from then on).
+        let transport_storage = self.transport.map(|(transport, _playhead_samples)| ClapEventTransport {
+            header: ClapEventHeader { size: std::mem::size_of::<ClapEventTransport>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_TRANSPORT, flags: 0 },
+            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | if transport.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 },
+            song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
+            song_pos_seconds: 0,
+            tempo: transport.tempo_bpm as f64,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: transport.time_sig_num.min(u16::MAX as u32) as u16,
+            tsig_denom: transport.time_sig_den.min(u16::MAX as u32) as u16,
+        });
+        let transport_ptr = match &transport_storage {
+            Some(t) => t as *const ClapEventTransport as *const c_void,
+            None => std::ptr::null(),
+        };
+
         let has_in = n_in > 0;
         let process = ClapProcess {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,
-            transport: std::ptr::null(),
+            transport: transport_ptr,
             audio_inputs: if has_in { &audio_in } else { std::ptr::null() },
             audio_outputs: &mut audio_out,
             audio_inputs_count: if has_in { 1 } else { 0 },
@@ -523,6 +597,111 @@ impl Effect for ClapEffect {
                 }
             }
         }
+    }
+}
+
+impl ClapEffect {
+    /// Polls the bundled Recorder's own `com.slimphony.recorder.status`
+    /// extension — `None` for any other hosted effect (LADSPA, a
+    /// third-party CLAP effect, or a CLAP effect that just doesn't
+    /// implement this Slimphony-specific extension). `[main-thread]`;
+    /// called once per frame from `ui/recorder_ui.rs` to draw its own
+    /// arm/record state and level meter, same cost class as
+    /// `ClapInstrument::sampler_playhead`.
+    pub fn recorder_status(&self) -> Option<ClapRecorderStatus> {
+        let ext = self.recorder_status_ext?;
+        let mut status = ClapRecorderStatus::default();
+        unsafe {
+            let ext = &*ext;
+            if (ext.get)(self.plugin_ptr, &mut status) {
+                Some(status)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// The most recently *finished* take's file path, if the plugin has
+    /// one to report and implements this extension — called once right
+    /// after `recorder_status().state` transitions from Recording back
+    /// to Idle, so the host can add it to the project's sample library.
+    pub fn recorder_last_take_path(&self) -> Option<std::path::PathBuf> {
+        let ext = self.recorder_status_ext?;
+        unsafe {
+            let ext = &*ext;
+            let needed = (ext.get_last_take_path)(self.plugin_ptr, std::ptr::null_mut(), 0);
+            if needed == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; needed as usize];
+            let written = (ext.get_last_take_path)(self.plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
+            buf.truncate(written as usize);
+            String::from_utf8(buf).ok().map(std::path::PathBuf::from)
+        }
+    }
+
+    /// Tells the bundled Recorder which directory to write its next
+    /// take(s) into — a no-op for any hosted effect that doesn't
+    /// implement `com.slimphony.recorder.control`. `[main-thread]`;
+    /// called by `ui/recorder_ui.rs` once when its panel first sees a
+    /// project directory available (a CLAP effect has no notion of "the
+    /// project folder" on its own — see that extension's own doc
+    /// comment in `crates/clap_abi`).
+    pub fn set_recorder_output_dir(&self, dir: &std::path::Path) {
+        let Some(ext) = self.recorder_control_ext else { return };
+        let text = dir.to_string_lossy();
+        let bytes = text.as_bytes();
+        unsafe {
+            let ext = &*ext;
+            (ext.set_output_dir)(self.plugin_ptr, bytes.as_ptr(), bytes.len() as u32);
+        }
+    }
+
+    /// Asks the plugin to finalize its always-rolling pre-roll buffer as
+    /// a brand-new take right now, retroactively — `ui/recorder_ui.rs`'s
+    /// "Capture" button. Returns `false` (also if the extension isn't
+    /// present at all) when a normal take is already in progress, or the
+    /// plugin has nothing buffered yet.
+    pub fn capture_now(&self) -> bool {
+        let Some(ext) = self.recorder_control_ext else { return false };
+        unsafe { ((&*ext).capture_now)(self.plugin_ptr) }
+    }
+
+    // `clap.gui`/`clap.timer-support` — thin delegations to `self.gui`
+    // (`ClapGui`, shared with `ClapInstrument` above); see that type's
+    // own doc comments for what each of these actually does. Identical
+    // in shape to `ClapInstrument`'s own — not shared as trait methods
+    // between the two (see `ui/effects_ui.rs`'s `PluginGuiAccess` for
+    // where that seam actually lives instead, on the UI side).
+    pub fn gui_supported(&self) -> bool {
+        self.gui.supported(self.plugin_ptr)
+    }
+    pub fn gui_create(&mut self) -> Option<(u32, u32)> {
+        self.gui.create(self.plugin_ptr)
+    }
+    pub fn gui_embed(&mut self, x11_window: u64) -> bool {
+        self.gui.embed(self.plugin_ptr, x11_window)
+    }
+    pub fn gui_show(&mut self) {
+        self.gui.show(self.plugin_ptr)
+    }
+    pub fn gui_hide(&mut self) {
+        self.gui.hide(self.plugin_ptr)
+    }
+    pub fn gui_set_size(&mut self, width: u32, height: u32) -> bool {
+        self.gui.set_size(self.plugin_ptr, width, height)
+    }
+    pub fn gui_pump(&mut self) {
+        self.gui.pump(self.plugin_ptr, &mut self.host_state)
+    }
+    pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        self.gui.take_pending_resize(&mut self.host_state)
+    }
+    pub fn gui_was_closed(&mut self) -> bool {
+        self.gui.was_closed(&mut self.host_state)
+    }
+    pub fn gui_destroy(&mut self) {
+        self.gui.destroy(self.plugin_ptr, &mut self.host_state)
     }
 }
 
@@ -745,6 +924,23 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
 
         let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
 
+        let recorder_status_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_RECORDER_STATUS.as_ptr() as *const c_char) as *const ClapPluginRecorderStatus;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+        let recorder_control_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_RECORDER_CONTROL.as_ptr() as *const c_char) as *const ClapPluginRecorderControl;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+
         let effect = ClapEffect {
             _library: loaded.library,
             _host: loaded.host,
@@ -759,6 +955,10 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             last_values,
             steady_time: 0,
             max_block,
+            transport: None,
+            recorder_status_ext,
+            recorder_control_ext,
+            gui: ClapGui::lookup(plugin_ptr),
         };
 
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
@@ -773,6 +973,253 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
 /// input simply never reads them). Implements `instrument::Instrument`
 /// directly, so a channel's instrument slot never needs to know it's
 /// plugin-hosted.
+/// `clap.gui`/`clap.timer-support` embedding state and logic — shared by
+/// every hosted CLAP plugin type that can have a native GUI. Originally
+/// written only on `ClapInstrument` (Vital, hosted as an instrument, was
+/// the first real-world plugin this got tested against), then extracted
+/// here once effects gained the exact same need (`ClapEffect`, below) —
+/// `clap.gui` is a plain plugin-level extension with no notion of
+/// "instrument" vs "effect" in the spec itself, so there was never a
+/// real reason for only one host-side type to have it. Every method
+/// takes the owning type's own `plugin_ptr`/`host_state` as parameters
+/// rather than storing a second copy of either — this struct only ever
+/// holds the *GUI-specific* state (which extensions the plugin
+/// implements, whether its GUI is currently created, its own cached
+/// native size). See `ui/effects_ui.rs`'s `draw_native_gui_or_fallback`
+/// for the one place both `ClapInstrument`/`ClapEffect` funnel their
+/// own per-frame embedding dance through.
+struct ClapGui {
+    gui_ext: Option<*const ClapPluginGui>,
+    timer_ext: Option<*const ClapPluginTimerSupport>,
+    /// Whether `create()` has been called (without a matching
+    /// `destroy()` yet) — the CLAP spec requires `create()` before any
+    /// other `clap.gui` method, so this guards against calling e.g.
+    /// `embed` twice in a row without the plugin having asked for it.
+    created: bool,
+    /// The size `clap.gui`'s `get_size` reported right after `create()`
+    /// — cached so `create` is safe (and cheap) to call every frame
+    /// once the GUI already exists, instead of the caller having to
+    /// track "did I already create this" itself.
+    native_size: Option<(u32, u32)>,
+    /// Set once `set_size` has actually been tried and returned
+    /// `false` — after that, `set_size` stops calling into the plugin
+    /// at all rather than retrying every single frame. Some plugins
+    /// (Vital, observed directly) log their own warning/error every
+    /// time `set_size()` is called while they consider themselves
+    /// non-resizable, so calling it once per frame regardless spams
+    /// that continuously; this remembers the answer instead. Reset on
+    /// `create`/`destroy`, so a later re-embed gets a fresh try.
+    resize_confirmed_unsupported: bool,
+}
+
+impl ClapGui {
+    /// Looks up `clap.gui`/`clap.timer-support` on an already-created
+    /// plugin instance — call once, right after `load_and_activate`,
+    /// the same place every other cached extension pointer gets looked
+    /// up (`instantiate`/`instantiate_instrument`, both below).
+    unsafe fn lookup(plugin_ptr: *const ClapPlugin) -> Self {
+        let plugin = &*plugin_ptr;
+        let gui_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char) as *const ClapPluginGui;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+        let timer_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_TIMER_SUPPORT.as_ptr() as *const c_char) as *const ClapPluginTimerSupport;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+        Self { gui_ext, timer_ext, created: false, native_size: None, resize_confirmed_unsupported: false }
+    }
+
+    /// Whether this plugin can embed its own GUI into a window we own,
+    /// via `clap.gui`'s `x11` API — checked once by the wrapper to
+    /// decide whether the "Native" tab is even offered (see
+    /// `WrapperTab`). `[main-thread]`.
+    fn supported(&self, plugin_ptr: *const ClapPlugin) -> bool {
+        let Some(gui_ext) = self.gui_ext else { return false };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.is_api_supported)(plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false)
+        }
+    }
+
+    /// Allocates the plugin's GUI resources and returns its initial
+    /// size in physical pixels (the x11 API's own convention — see
+    /// `embedded_gui`). Must be called before `embed`; `None` means
+    /// either the plugin has no `clap.gui` extension or it declined.
+    /// `[main-thread]`.
+    fn create(&mut self, plugin_ptr: *const ClapPlugin) -> Option<(u32, u32)> {
+        if self.created {
+            return self.native_size;
+        }
+        let gui_ext = self.gui_ext?;
+        unsafe {
+            let gui = &*gui_ext;
+            if !(gui.create)(plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false) {
+                return None;
+            }
+            self.created = true;
+            self.resize_confirmed_unsupported = false;
+            let mut width = 0u32;
+            let mut height = 0u32;
+            if !(gui.get_size)(plugin_ptr, &mut width, &mut height) {
+                return None;
+            }
+            let size = (width.max(1), height.max(1));
+            self.native_size = Some(size);
+            Some(size)
+        }
+    }
+
+    /// Embeds into the given x11 window id (a plain container window we
+    /// created and own — see `embedded_gui::EmbeddedPluginGui`) and
+    /// shows it. Must be called after a successful `create`.
+    /// `[main-thread]`.
+    fn embed(&mut self, plugin_ptr: *const ClapPlugin, x11_window: u64) -> bool {
+        let Some(gui_ext) = self.gui_ext else { return false };
+        if !self.created {
+            return false;
+        }
+        let window = ClapWindow { api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char, handle: x11_window };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.set_parent)(plugin_ptr, &window) && (gui.show)(plugin_ptr)
+        }
+    }
+
+    /// Re-shows a GUI previously hidden via `hide` (without having been
+    /// destroyed) — the counterpart to it. Safe to call every frame
+    /// regardless of whether it's already shown (CLAP's `show()` is
+    /// spec'd idempotent, same trust `create`/`set_size` already place
+    /// in `create()`/`set_size()`), or if the GUI was never created at
+    /// all (a no-op then). `[main-thread]`.
+    fn show(&mut self, plugin_ptr: *const ClapPlugin) {
+        if !self.created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                let _ = (gui.show)(plugin_ptr);
+            }
+        }
+    }
+
+    /// Hides the plugin's GUI *without* releasing its resources — the
+    /// deliberately soft close used by every "get this out of the way
+    /// for now" gesture (the editor window's own close button, opening
+    /// a different slot's editor, the main window regaining focus):
+    /// reopening is then just `show`, cheap and immediate, rather than
+    /// a full destroy/recreate cycle. That distinction matters
+    /// concretely, not just for speed — a fast close-then-reopen
+    /// through `destroy` + `create` was observed crashing Vital's own
+    /// EGL/BGFX surface setup outright ("Failed to create surface",
+    /// `abort()`), almost certainly because its teardown from the
+    /// previous `destroy()` hadn't actually finished settling yet. Safe
+    /// to call even if the GUI was never created. `[main-thread]`.
+    fn hide(&mut self, plugin_ptr: *const ClapPlugin) {
+        if !self.created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                let _ = (gui.hide)(plugin_ptr);
+            }
+        }
+    }
+
+    /// Tells the plugin its container window's size changed (we drive
+    /// this, not drag-resize by the plugin itself — the embedded GUI
+    /// tracks the wrapper viewport's own reserved rect, see
+    /// `embedded_gui`). `[main-thread]`.
+    fn set_size(&mut self, plugin_ptr: *const ClapPlugin, width: u32, height: u32) -> bool {
+        if self.resize_confirmed_unsupported {
+            return false;
+        }
+        let Some(gui_ext) = self.gui_ext else { return false };
+        let ok = unsafe {
+            let gui = &*gui_ext;
+            (gui.set_size)(plugin_ptr, width, height)
+        };
+        if !ok {
+            self.resize_confirmed_unsupported = true;
+        }
+        ok
+    }
+
+    /// Services any `clap.timer-support` timers due since the last
+    /// call — call this once per host frame while the GUI is open, so
+    /// a JUCE-toolkit plugin like Vital keeps animating. `[main-thread]`.
+    fn pump(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapHostState) {
+        let Some(timer_ext) = self.timer_ext else { return };
+        let now = std::time::Instant::now();
+        // Collect due ids first — `on_timer` could plausibly call back
+        // into `register_timer`/`unregister_timer` (mutating
+        // `host_state.timers`), so it can't run while we're still
+        // borrowing that `Vec` to iterate it.
+        let mut due = Vec::new();
+        for t in &mut host_state.timers {
+            if now >= t.next_due {
+                due.push(t.id);
+                t.next_due = now + t.period;
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        unsafe {
+            let timer = &*timer_ext;
+            for id in due {
+                (timer.on_timer)(plugin_ptr, id);
+            }
+        }
+    }
+
+    /// A size the plugin itself asked for via `clap_host_gui`'s
+    /// `request_resize` since the last call, if any (draining it, so
+    /// it's only ever handed back once). `[main-thread]`.
+    fn take_pending_resize(&mut self, host_state: &mut ClapHostState) -> Option<(u32, u32)> {
+        host_state.pending_resize.take()
+    }
+
+    /// Whether the plugin reported its GUI closed since the last call —
+    /// for an embedded (non-floating) GUI like ours this shouldn't
+    /// normally fire (there's no plugin-owned window chrome to close),
+    /// but it's handled so a plugin that does it anyway doesn't leave
+    /// us pointing at a dead window. `[main-thread]`.
+    fn was_closed(&mut self, host_state: &mut ClapHostState) -> bool {
+        std::mem::take(&mut host_state.gui_closed)
+    }
+
+    /// Frees the plugin's GUI resources — call when the "Native" tab is
+    /// hidden or the editor window closes. Safe to call even if
+    /// `create` was never called or already failed. `[main-thread]`.
+    fn destroy(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapHostState) {
+        if !self.created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                (gui.destroy)(plugin_ptr);
+            }
+        }
+        self.created = false;
+        self.native_size = None;
+        self.resize_confirmed_unsupported = false;
+        host_state.timers.clear();
+        host_state.pending_resize = None;
+    }
+}
+
 pub struct ClapInstrument {
     _library: Arc<LeakedLibrary>,
     _host: Box<ClapHost>,
@@ -790,30 +1237,11 @@ pub struct ClapInstrument {
     /// that extension's own doc comment. `None` for any plugin besides
     /// the bundled Sampler.
     sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
-    /// Cached `clap.gui`/`clap.timer-support` extension pointers, if the
-    /// plugin implements them (a third-party synth like Vital; neither
-    /// bundled instrument does) — `None` otherwise. See `gui_*` below.
-    gui_ext: Option<*const ClapPluginGui>,
-    timer_ext: Option<*const ClapPluginTimerSupport>,
-    /// Whether `gui_create` has been called (without a matching
-    /// `gui_destroy` yet) — the CLAP spec requires `create()` before any
-    /// other `clap.gui` method, so this guards against calling e.g.
-    /// `gui_embed` twice in a row without the plugin having asked for it.
-    gui_created: bool,
-    /// The size `clap.gui`'s `get_size` reported right after `create()` —
-    /// cached so `gui_create` is safe (and cheap) to call every frame
-    /// once the GUI already exists, instead of the caller having to track
-    /// "did I already create this" itself.
-    gui_native_size: Option<(u32, u32)>,
-    /// Set once `gui_set_size` has actually been tried and returned
-    /// `false` — after that, `gui_set_size` stops calling into the
-    /// plugin at all rather than retrying every single frame. Some
-    /// plugins (Vital observed doing this) log their own warning/error
-    /// every time `set_size()` is called while they consider themselves
-    /// non-resizable, so calling it once per frame regardless spams that
-    /// continuously; this remembers the answer instead. Reset on
-    /// `gui_create`/`gui_destroy` so a later re-embed gets a fresh try.
-    gui_resize_confirmed_unsupported: bool,
+    /// `clap.gui`/`clap.timer-support` embedding state — see `ClapGui`'s
+    /// own doc comment for why this is a shared type rather than fields
+    /// directly on `ClapInstrument` (only `ClapEffect`, below, is the
+    /// other user today, but nothing here is instrument-specific).
+    gui: ClapGui,
     out_bufs: Vec<Vec<f32>>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
@@ -857,7 +1285,7 @@ impl Drop for ClapInstrument {
             // first (channel removed while its editor was open), the
             // plugin still needs `destroy()` before the instance itself
             // goes away.
-            if self.gui_created {
+            if self.gui.created {
                 self.gui_destroy();
             }
             let plugin = &*self.plugin_ptr;
@@ -1181,193 +1609,38 @@ impl ClapInstrument {
         }
     }
 
-    /// Whether this plugin can embed its own GUI into a window we own,
-    /// via `clap.gui`'s `x11` API — checked once by the wrapper to decide
-    /// whether the "Native" tab is even offered (see `WrapperTab`).
-    /// `[main-thread]`.
+    // `clap.gui`/`clap.timer-support` — thin delegations to `self.gui`
+    // (`ClapGui`, shared with `ClapEffect` below); see that type's own
+    // doc comments for what each of these actually does.
     pub fn gui_supported(&self) -> bool {
-        let Some(gui_ext) = self.gui_ext else { return false };
-        unsafe {
-            let gui = &*gui_ext;
-            (gui.is_api_supported)(self.plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false)
-        }
+        self.gui.supported(self.plugin_ptr)
     }
-
-    /// Allocates the plugin's GUI resources and returns its initial size
-    /// in physical pixels (the x11 API's own convention — see
-    /// `embedded_gui`). Must be called before `gui_embed`; `None` means
-    /// either the plugin has no `clap.gui` extension or it declined.
-    /// `[main-thread]`.
     pub fn gui_create(&mut self) -> Option<(u32, u32)> {
-        if self.gui_created {
-            return self.gui_native_size;
-        }
-        let gui_ext = self.gui_ext?;
-        unsafe {
-            let gui = &*gui_ext;
-            if !(gui.create)(self.plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false) {
-                return None;
-            }
-            self.gui_created = true;
-            self.gui_resize_confirmed_unsupported = false;
-            let mut width = 0u32;
-            let mut height = 0u32;
-            if !(gui.get_size)(self.plugin_ptr, &mut width, &mut height) {
-                return None;
-            }
-            let size = (width.max(1), height.max(1));
-            self.gui_native_size = Some(size);
-            Some(size)
-        }
+        self.gui.create(self.plugin_ptr)
     }
-
-    /// Embeds into the given x11 window id (a plain container window we
-    /// created and own — see `embedded_gui::EmbeddedPluginGui`) and shows
-    /// it. Must be called after a successful `gui_create`. `[main-thread]`.
     pub fn gui_embed(&mut self, x11_window: u64) -> bool {
-        let Some(gui_ext) = self.gui_ext else { return false };
-        if !self.gui_created {
-            return false;
-        }
-        let window = ClapWindow { api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char, handle: x11_window };
-        unsafe {
-            let gui = &*gui_ext;
-            (gui.set_parent)(self.plugin_ptr, &window) && (gui.show)(self.plugin_ptr)
-        }
+        self.gui.embed(self.plugin_ptr, x11_window)
     }
-
-    /// Re-shows a GUI previously hidden via `gui_hide` (without having
-    /// been destroyed) — the counterpart to it. Safe to call every frame
-    /// regardless of whether it's already shown (CLAP's `show()` is
-    /// spec'd idempotent, same trust `gui_create`/`gui_set_size` already
-    /// place in `create()`/`set_size()`), or if the GUI was never created
-    /// at all (a no-op then). `[main-thread]`.
     pub fn gui_show(&mut self) {
-        if !self.gui_created {
-            return;
-        }
-        if let Some(gui_ext) = self.gui_ext {
-            unsafe {
-                let gui = &*gui_ext;
-                let _ = (gui.show)(self.plugin_ptr);
-            }
-        }
+        self.gui.show(self.plugin_ptr)
     }
-
-    /// Hides the plugin's GUI *without* releasing its resources — the
-    /// deliberately soft close used by every "get this out of the way for
-    /// now" gesture (the editor window's own close button, opening a
-    /// different channel's editor, the main window regaining focus):
-    /// reopening is then just `gui_show`, cheap and immediate, rather
-    /// than a full destroy/recreate cycle. That distinction matters
-    /// concretely, not just for speed — a fast close-then-reopen through
-    /// `gui_destroy` + `gui_create` was observed crashing Vital's own
-    /// EGL/BGFX surface setup outright ("Failed to create surface",
-    /// `abort()`), almost certainly because its teardown from the
-    /// previous `destroy()` hadn't actually finished settling yet. Safe
-    /// to call even if the GUI was never created. `[main-thread]`.
     pub fn gui_hide(&mut self) {
-        if !self.gui_created {
-            return;
-        }
-        if let Some(gui_ext) = self.gui_ext {
-            unsafe {
-                let gui = &*gui_ext;
-                let _ = (gui.hide)(self.plugin_ptr);
-            }
-        }
+        self.gui.hide(self.plugin_ptr)
     }
-
-    /// Tells the plugin its container window's size changed (we drive
-    /// this, not drag-resize by the plugin itself — the embedded GUI
-    /// tracks the wrapper viewport's own reserved rect, see
-    /// `embedded_gui`). `[main-thread]`.
-    ///
-    /// Stops actually calling into the plugin once it's confirmed (by a
-    /// prior call returning `false`) that it won't resize — some plugins
-    /// (Vital, observed directly) log their own warning/error every time
-    /// `set_size()` is called while they consider themselves
-    /// non-resizable ("clap_plugin_gui.set_size() was called but the gui
-    /// is not resizable"), so retrying every single frame regardless
-    /// spams that continuously for no benefit. Cleared on the next
-    /// `gui_create`, so a fresh embed gets its own fresh try.
     pub fn gui_set_size(&mut self, width: u32, height: u32) -> bool {
-        if self.gui_resize_confirmed_unsupported {
-            return false;
-        }
-        let Some(gui_ext) = self.gui_ext else { return false };
-        let ok = unsafe {
-            let gui = &*gui_ext;
-            (gui.set_size)(self.plugin_ptr, width, height)
-        };
-        if !ok {
-            self.gui_resize_confirmed_unsupported = true;
-        }
-        ok
+        self.gui.set_size(self.plugin_ptr, width, height)
     }
-
-    /// Services any `clap.timer-support` timers due since the last call —
-    /// call this once per host frame while the GUI is open, so a
-    /// JUCE-toolkit plugin like Vital keeps animating. `[main-thread]`.
     pub fn gui_pump(&mut self) {
-        let Some(timer_ext) = self.timer_ext else { return };
-        let now = std::time::Instant::now();
-        // Collect due ids first — `on_timer` could plausibly call back
-        // into `register_timer`/`unregister_timer` (mutating
-        // `self.host_state.timers`), so it can't run while we're still
-        // borrowing that `Vec` to iterate it.
-        let mut due = Vec::new();
-        for t in &mut self.host_state.timers {
-            if now >= t.next_due {
-                due.push(t.id);
-                t.next_due = now + t.period;
-            }
-        }
-        if due.is_empty() {
-            return;
-        }
-        unsafe {
-            let timer = &*timer_ext;
-            for id in due {
-                (timer.on_timer)(self.plugin_ptr, id);
-            }
-        }
+        self.gui.pump(self.plugin_ptr, &mut self.host_state)
     }
-
-    /// A size the plugin itself asked for via `clap_host_gui`'s
-    /// `request_resize` since the last call, if any (draining it, so it's
-    /// only ever handed back once). `[main-thread]`.
     pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
-        self.host_state.pending_resize.take()
+        self.gui.take_pending_resize(&mut self.host_state)
     }
-
-    /// Whether the plugin reported its GUI closed since the last call —
-    /// for an embedded (non-floating) GUI like ours this shouldn't
-    /// normally fire (there's no plugin-owned window chrome to close),
-    /// but it's handled so a plugin that does it anyway doesn't leave us
-    /// pointing at a dead window. `[main-thread]`.
     pub fn gui_was_closed(&mut self) -> bool {
-        std::mem::take(&mut self.host_state.gui_closed)
+        self.gui.was_closed(&mut self.host_state)
     }
-
-    /// Frees the plugin's GUI resources — call when the "Native" tab is
-    /// hidden or the editor window closes. Safe to call even if
-    /// `gui_create` was never called or already failed. `[main-thread]`.
     pub fn gui_destroy(&mut self) {
-        if !self.gui_created {
-            return;
-        }
-        if let Some(gui_ext) = self.gui_ext {
-            unsafe {
-                let gui = &*gui_ext;
-                (gui.destroy)(self.plugin_ptr);
-            }
-        }
-        self.gui_created = false;
-        self.gui_native_size = None;
-        self.gui_resize_confirmed_unsupported = false;
-        self.host_state.timers.clear();
-        self.host_state.pending_resize = None;
+        self.gui.destroy(self.plugin_ptr, &mut self.host_state)
     }
 }
 
@@ -1430,22 +1703,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
                 Some(ptr)
             }
         };
-        let gui_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char) as *const ClapPluginGui;
-            if ptr.is_null() {
-                None
-            } else {
-                Some(ptr)
-            }
-        };
-        let timer_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_TIMER_SUPPORT.as_ptr() as *const c_char) as *const ClapPluginTimerSupport;
-            if ptr.is_null() {
-                None
-            } else {
-                Some(ptr)
-            }
-        };
+        let gui = ClapGui::lookup(plugin_ptr);
 
         let instrument = ClapInstrument {
             _library: loaded.library,
@@ -1456,11 +1714,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             plugin_ptr,
             state_ext,
             sampler_playhead_ext,
-            gui_ext,
-            timer_ext,
-            gui_created: false,
-            gui_native_size: None,
-            gui_resize_confirmed_unsupported: false,
+            gui,
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             param_ids,
             param_atomics,

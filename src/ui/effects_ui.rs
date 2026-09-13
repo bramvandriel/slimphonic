@@ -55,6 +55,304 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
     egui::vec2(native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN, native_size.1 as f32 / ppp + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN)
 }
 
+// ============================================================
+// Shared native-GUI embedding — one implementation driving both the
+// instrument-editor wrapper (`draw_instrument_windows`) and the
+// effect-editor wrapper (`draw_effect_editor_window`). `clap.gui` is a
+// plain plugin-level extension with no "instrument vs effect" concept
+// in the spec — a hosted filter (Surge XT's own effects, say) can
+// implement it exactly as validly as a hosted synth can — so there was
+// never a real reason for only instruments to get a Native tab. See
+// `clap_host.rs`'s own `ClapGui` for the host-side half of this same
+// dedup.
+// ============================================================
+
+/// Reaches a loaded CLAP plugin's own `clap.gui` surface, whichever
+/// concrete type the caller is actually driving (an instrument track's
+/// `Arc<TrackHandle>`, or an effect chain's `Arc<EffectSlot>`) — see
+/// `InstrumentGuiAccess`/`EffectGuiAccess`, the only two
+/// implementations. Each method re-acquires its own short-lived lock
+/// internally (`with_clap_instrument_mut`/`with_clap_effect_mut`), the
+/// exact same per-call granularity those were already used at before
+/// this trait existed — nothing here changes real-time-safety or
+/// locking behavior, just where the "which concrete plugin type is
+/// this" downcast happens, so `draw_native_gui_or_fallback` (the one
+/// thing actually written against this trait) can drive either through
+/// one shared implementation instead of two copies of the same dance.
+trait PluginGuiAccess {
+    fn gui_supported(&self) -> bool;
+    fn gui_create(&self) -> Option<(u32, u32)>;
+    fn gui_embed(&self, x11_window: u64) -> bool;
+    fn gui_show(&self);
+    fn gui_hide(&self);
+    fn gui_set_size(&self, width: u32, height: u32) -> bool;
+    fn gui_pump(&self);
+    fn gui_take_pending_resize(&self) -> Option<(u32, u32)>;
+    fn gui_was_closed(&self) -> bool;
+    fn gui_destroy(&self);
+}
+
+struct InstrumentGuiAccess<'a>(&'a Arc<crate::audio::TrackHandle>);
+
+impl PluginGuiAccess for InstrumentGuiAccess<'_> {
+    fn gui_supported(&self) -> bool {
+        self.0.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false)
+    }
+    fn gui_create(&self) -> Option<(u32, u32)> {
+        self.0.with_clap_instrument_mut(|inst| inst.gui_create()).flatten()
+    }
+    fn gui_embed(&self, x11_window: u64) -> bool {
+        self.0.with_clap_instrument_mut(|inst| inst.gui_embed(x11_window)).unwrap_or(false)
+    }
+    fn gui_show(&self) {
+        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_show());
+    }
+    fn gui_hide(&self) {
+        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_hide());
+    }
+    fn gui_set_size(&self, width: u32, height: u32) -> bool {
+        self.0.with_clap_instrument_mut(|inst| inst.gui_set_size(width, height)).unwrap_or(false)
+    }
+    fn gui_pump(&self) {
+        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_pump());
+    }
+    fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
+        self.0.with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten()
+    }
+    fn gui_was_closed(&self) -> bool {
+        self.0.with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false)
+    }
+    fn gui_destroy(&self) {
+        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_destroy());
+    }
+}
+
+struct EffectGuiAccess<'a>(&'a Arc<effects::EffectSlot>);
+
+impl PluginGuiAccess for EffectGuiAccess<'_> {
+    fn gui_supported(&self) -> bool {
+        self.0.with_clap_effect_mut(|e| e.gui_supported()).unwrap_or(false)
+    }
+    fn gui_create(&self) -> Option<(u32, u32)> {
+        self.0.with_clap_effect_mut(|e| e.gui_create()).flatten()
+    }
+    fn gui_embed(&self, x11_window: u64) -> bool {
+        self.0.with_clap_effect_mut(|e| e.gui_embed(x11_window)).unwrap_or(false)
+    }
+    fn gui_show(&self) {
+        let _ = self.0.with_clap_effect_mut(|e| e.gui_show());
+    }
+    fn gui_hide(&self) {
+        let _ = self.0.with_clap_effect_mut(|e| e.gui_hide());
+    }
+    fn gui_set_size(&self, width: u32, height: u32) -> bool {
+        self.0.with_clap_effect_mut(|e| e.gui_set_size(width, height)).unwrap_or(false)
+    }
+    fn gui_pump(&self) {
+        let _ = self.0.with_clap_effect_mut(|e| e.gui_pump());
+    }
+    fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
+        self.0.with_clap_effect_mut(|e| e.gui_take_pending_resize()).flatten()
+    }
+    fn gui_was_closed(&self) -> bool {
+        self.0.with_clap_effect_mut(|e| e.gui_was_closed()).unwrap_or(false)
+    }
+    fn gui_destroy(&self) {
+        let _ = self.0.with_clap_effect_mut(|e| e.gui_destroy());
+    }
+}
+
+/// Draws a plugin's embedded native GUI (Native tab, `clap.gui`) or
+/// falls back to `draw_fallback` (the Generic tab, or a plugin with no
+/// native GUI at all) — the create/embed/resize-follow/destroy-
+/// cooldown/overflow-hint dance, shared by `draw_instrument_windows`
+/// and `draw_effect_editor_window`. `embedded_gui`/`gui_hidden_since`
+/// are the caller's own per-slot storage for this (`Track`'s or
+/// `EffectSlot`'s own fields, named identically on both so this reads
+/// the same regardless of which one is calling).
+///
+/// `active_tab_is_native` is the caller's own `effective_tab ==
+/// WrapperTab::Native && gui.gui_supported()` — passed in rather than
+/// computed here since the caller also needs `gui_supported` to decide
+/// whether to offer the Native tab at all in its own wrapper bar.
+///
+/// `any_gui_destroyed_at`/the recreate-cooldown guard below: a fast
+/// destroy-then-recreate (closing this editor and immediately reopening
+/// it) was observed crashing Vital's own EGL/BGFX surface setup outright
+/// ("Failed to create surface", `abort()`), almost certainly because its
+/// teardown from the previous `destroy()` hadn't actually settled yet.
+/// Deliberately keyed off a single *global* timestamp (any plugin's own
+/// destroy, not just this one's) — CLAP plugin libraries commonly share
+/// process-wide rendering/driver state (that Vital crash bottomed out in
+/// `libnvidia-gpucomp.so`, a *driver* library, not anything scoped to one
+/// instance), so a create on one instance can just as plausibly race a
+/// destroy on a completely different one.
+#[allow(clippy::too_many_arguments)]
+fn draw_native_gui_or_fallback(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    active_tab_is_native: bool,
+    gui: &dyn PluginGuiAccess,
+    embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
+    gui_hidden_since: &mut Option<f64>,
+    any_gui_destroyed_at: Option<f64>,
+    overflow_hint_salt: impl std::hash::Hash,
+    slot_label: &str,
+    draw_fallback: impl FnOnce(&mut egui::Ui),
+) {
+    if !active_tab_is_native {
+        // Switched away from the Native tab (or this plugin never had
+        // one) while it was embedded — same "not showing it right now,
+        // might well come back" situation as closing the whole editor,
+        // so it gets the same treatment: hide, don't destroy, and start
+        // the same reclaim-it-eventually clock (`destroy_long_hidden_
+        // editors`/its effect-side counterpart).
+        if embedded_gui.is_some() {
+            if let Some(win) = embedded_gui.as_mut() {
+                win.hide();
+            }
+            gui.gui_hide();
+            *gui_hidden_since = Some(ctx.input(|i| i.time));
+        }
+        draw_fallback(ui);
+        return;
+    }
+
+    // Reserve the space now (before we know whether embedding actually
+    // succeeds this frame) so layout doesn't jump once it does.
+    let content_rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(content_rect, egui::Sense::hover());
+
+    // A plain reopen (the editor was merely hidden) never hits this
+    // branch at all — `embedded_gui` stays `Some` the whole time, so
+    // this only runs for a genuinely fresh embed. See this function's
+    // own doc comment for what the cooldown itself guards against.
+    const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
+    let now = ctx.input(|i| i.time);
+    let cooldown_elapsed = any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
+
+    if embedded_gui.is_none() && cooldown_elapsed {
+        let created = gui.gui_create();
+        if let Some(native_size) = created {
+            if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
+                let ok = gui.gui_embed(win.window_id());
+                if ok {
+                    *embedded_gui = Some(win);
+                    // Snap to the plugin's own preferred size once,
+                    // right now — after this the user is free to
+                    // resize the window (a fixed literal passed to
+                    // `with_inner_size` on every subsequent frame
+                    // doesn't fight a manual resize — egui's own
+                    // viewport-builder diffing only reacts to a
+                    // *changed* value, not the window's live actual
+                    // size).
+                    let ppp = ctx.pixels_per_point();
+                    let target = wrapper_size_for_native(native_size, ppp);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+                }
+                // `ok == false`: `win`'s Drop destroys the companion
+                // X11 window again; falls through to the fallback panel
+                // below.
+            }
+        }
+    }
+
+    // A plugin that reported its GUI closed on its own (spec says this
+    // "shouldn't normally" happen for an embedded, non-floating GUI
+    // like ours, but a plugin is free to do it anyway) tears down the
+    // same way the wrapper window's own close would.
+    let plugin_closed_its_gui = embedded_gui.is_some() && gui.gui_was_closed();
+    if plugin_closed_its_gui {
+        gui.gui_destroy();
+        *embedded_gui = None;
+        *gui_hidden_since = None;
+    }
+
+    if let Some(win) = embedded_gui.as_mut() {
+        // We're actively showing it this frame — tell the plugin so
+        // (idempotent, same trust already placed in calling `gui_
+        // create`/`gui_set_size` every frame below regardless of
+        // whether anything actually changed), and clear any hidden-
+        // since timestamp so a reclaim timer doesn't destroy an editor
+        // that's plainly open right now.
+        gui.gui_show();
+        *gui_hidden_since = None;
+
+        // Drain a plugin-initiated resize (e.g. a size preset picked
+        // inside its own GUI) *before* computing this frame's target
+        // size below — sending the wrapper-resize command first means
+        // `content_rect` (read fresh at the top of this call, once per
+        // frame) reflects it as soon as the OS applies it, rather than
+        // this frame's still-stale `content_rect` immediately fighting
+        // the plugin's own request.
+        if let Some((w, h)) = gui.gui_take_pending_resize() {
+            let ppp = ctx.pixels_per_point();
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
+        }
+
+        // Always *try* to follow the wrapper's own reserved content
+        // rect, regardless of what the plugin claims about its own
+        // resizability — the CLAP spec doesn't gate `set_size()` on it,
+        // and in practice Vital honors a `set_size()` call and shrinks
+        // its own content to fit even though it reports itself as
+        // non-resizable. Whether it actually took is read back from
+        // `gui_set_size()`'s own return value, not assumed. A plugin
+        // that genuinely refuses falls back to its native size — either
+        // way, still clamped to never exceed the *current* content
+        // rect: the companion window is a separate top-level X11
+        // window (see `embedded_gui.rs`), not a true child, so nothing
+        // else would clip an oversized one, and without this clamp a
+        // plugin that refused to shrink would leave a stray black
+        // rectangle hanging past the wrapper's edges instead of
+        // shrinking with it.
+        let native_size = gui.gui_create();
+        if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
+            let ppp = ctx.pixels_per_point();
+            let content_w = (content_rect.width() * ppp).round() as u32;
+            let content_h = (content_rect.height() * ppp).round() as u32;
+            let honored = gui.gui_set_size(content_w.max(1), content_h.max(1));
+            let (mut target_w, mut target_h) = if honored { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
+            target_w = target_w.min(content_w.max(1));
+            target_h = target_h.min(content_h.max(1));
+            let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
+            let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
+            win.sync_rect(x, y, target_w, target_h);
+            // The plugin didn't honor the resize and its own native
+            // size overflows what's currently available — a clear,
+            // visible signal rather than just missing controls with no
+            // explanation. See `embedded_gui.rs`'s own doc comment for
+            // why a real scrollable viewport isn't implemented here
+            // (the companion window has no true child-window clipping
+            // to pan within safely).
+            if !honored {
+                if let Some(native) = native_size {
+                    if native.0 > content_w || native.1 > content_h {
+                        let msg = format!("{slot_label} needs at least {}x{} — enlarge this window to see all of it", native.0, native.1);
+                        egui::Area::new(egui::Id::new(("gui_overflow_hint", overflow_hint_salt)))
+                            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
+                            .order(egui::Order::Foreground)
+                            .show(ctx, |ui| {
+                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.colored_label(theme::palette().status_error, msg);
+                                });
+                            });
+                    }
+                }
+            }
+        }
+        win.pump();
+        gui.gui_pump();
+        // Keep repainting continuously while a native GUI is open, so
+        // its `clap.timer-support` heartbeat (what a JUCE-toolkit
+        // plugin like Vital animates off) actually gets serviced at a
+        // reasonable rate rather than only whenever something else
+        // causes a repaint.
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    } else {
+        draw_fallback(ui);
+    }
+}
+
 /// Picks between TriWave's own dedicated panel (`triwave_ui::draw_
 /// triwave_panel` — its ~50-param control set stopped fitting the
 /// generic name-matching panel's assumptions, see that module's own doc
@@ -256,35 +554,146 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
 /// Space was pressed in this window (see `draw_effect_windows`) — this
 /// pop-out is its own OS window, so the main window's own Space-bar
 /// check never sees a key press that landed here.
-fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>, sample_rate: u32) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn draw_effect_editor_window(
+    ctx: &egui::Context,
+    slot: &Arc<effects::EffectSlot>,
+    sample_rate: u32,
+    project_dir: Option<&std::path::Path>,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+    playhead_beats: f32,
+    is_playing: bool,
+    any_gui_destroyed_at: Option<f64>,
+) -> (bool, Option<crate::RecorderPanelAction>) {
     if !slot.show_editor.load(Ordering::Relaxed) {
-        return false;
+        return (false, None);
     }
     let is_parametric_eq = slot.source.plugin_id() == Some(crate::BUNDLED_PARAMETRIC_EQ_ID);
+    let is_recorder = slot.source.plugin_id() == Some(crate::BUNDLED_RECORDER_ID);
+    let is_delay = slot.source.plugin_id() == Some(crate::BUNDLED_DELAY_ID);
     let viewport_id = effect_viewport_id(slot.id);
-    let size = if is_parametric_eq { [760.0, 620.0] } else { [300.0, 400.0] };
+    // Checked up front (cheap — see `ClapGui::supported`'s own doc
+    // comment on `ClapInstrument`'s identical check) so both the
+    // window's default size and the wrapper bar's tab strip (or lack
+    // of one) can be decided before the viewport even opens. A hosted
+    // *effect* (Surge XT's own filters, say) implementing `clap.gui` is
+    // exactly as valid as a hosted instrument doing so — see `clap_
+    // host.rs`'s own module doc comment.
+    let access = EffectGuiAccess(slot);
+    let gui_supported = access.gui_supported();
+    let effective_tab = slot.wrapper_tab.lock().unwrap().unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
+
+    // Dedicated panels (Parametric EQ, Recorder) each already have a
+    // real, measured default size for their own generic-tab content;
+    // a plugin with a native GUI instead sizes off its own reported
+    // size, same as the instrument wrapper's own `default_size` logic.
+    // Either way, `WRAPPER_BAR_HEIGHT` is added on top now that every
+    // effect editor gets the same tab strip an instrument's does, not
+    // just the ones with a real `clap.gui` to embed.
+    let native_size_hint = if gui_supported { access.gui_create() } else { None };
+    let size = if let Some(native_size) = native_size_hint {
+        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
+        [v.x, v.y]
+    } else if gui_supported {
+        [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
+    } else if is_parametric_eq {
+        [760.0, 620.0 + WRAPPER_BAR_HEIGHT]
+    } else if is_recorder {
+        // Fixed content height — the waveform section (label, plot,
+        // scrollbar row) is always drawn at the same size whether or
+        // not a take exists yet (`ui/recorder_ui.rs`'s own doc comment),
+        // so this panel has no `ScrollArea` to fall back on if it's cut
+        // too short.
+        [480.0, 520.0 + WRAPPER_BAR_HEIGHT]
+    } else if is_delay {
+        // Sized from the panel's own real, measured layout, same as
+        // `triwave_ui::measure_panel_size` does for TriWave's own
+        // window — a hand-typed guess here had drifted wide of the
+        // panel's real (now narrower) footprint, per the user's own
+        // "the window... is way too big; re-use logic to match the
+        // TriWave window" call.
+        //
+        // `measure_panel_size`'s own probe wraps that draw call in an
+        // `egui::CentralPanel::default()`, same as the real window
+        // below — so `content` is the size drawn *inside* that panel's
+        // own default inner margin, not the margin included. Handing
+        // `content` straight to `with_inner_size` let the real window's
+        // own `CentralPanel` inset it a *second* time, silently
+        // shrinking the actual content area by `2 * CENTRAL_PANEL_
+        // MARGIN` per axis versus what was measured — the exact "~12px
+        // too small and too low on opening" the user hit, the same bug
+        // TriWave's own window hit first (see that branch's own history
+        // for the original diagnosis). Same `2.0 * CENTRAL_PANEL_
+        // MARGIN` add-back `wrapper_size_for_native` already does for a
+        // native GUI's own reported size, for the identical reason.
+        let content = super::delay_ui::measure_panel_size();
+        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+    } else {
+        [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
+    };
     let builder = egui::ViewportBuilder::default().with_title(slot.display_name.clone()).with_inner_size(size);
     let mut close_requested = false;
     let mut space_toggled = false;
+    let mut recorder_action = None;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+        // Same "every editor gets this exact bar, Generic permanently
+        // active if there's no Native option" convention the
+        // instrument wrapper uses — see `draw_instrument_windows`'s
+        // own doc comment on its identical bar for the reasoning.
+        egui::TopBottomPanel::top("effect_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                if gui_supported {
+                    let mut wrapper_tab = slot.wrapper_tab.lock().unwrap();
+                    if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
+                        *wrapper_tab = Some(crate::WrapperTab::Native);
+                    }
+                    if ui.selectable_label(effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
+                        *wrapper_tab = Some(crate::WrapperTab::Generic);
+                    }
+                } else {
+                    let _ = ui.selectable_label(true, "Generic");
+                }
+            });
+        });
         egui::CentralPanel::default().show(ctx, |ui| {
-            if is_parametric_eq {
-                super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate, slot.spectrum_tap.as_ref());
-            } else if slot.controls.is_empty() {
-                ui.weak("No adjustable parameters.");
-            } else {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for control in &slot.controls {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(&control.name).truncate());
-                            let mut value = control.value.get();
-                            if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
-                                control.value.set(value);
+            let mut embedded_gui = slot.embedded_gui.lock().unwrap();
+            let mut gui_hidden_since = slot.gui_hidden_since.lock().unwrap();
+            draw_native_gui_or_fallback(
+                ctx,
+                ui,
+                effective_tab == crate::WrapperTab::Native && gui_supported,
+                &access,
+                &mut embedded_gui,
+                &mut gui_hidden_since,
+                any_gui_destroyed_at,
+                viewport_id,
+                &slot.display_name,
+                |ui| {
+                    if is_parametric_eq {
+                        super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate, slot.spectrum_tap.as_ref());
+                    } else if is_recorder {
+                        recorder_action = super::recorder_ui::draw_panel(ui, slot, project_dir, tempo_bpm, beats_per_bar, playhead_beats, is_playing);
+                    } else if is_delay {
+                        super::delay_ui::draw_panel(ui, slot);
+                    } else if slot.controls.is_empty() {
+                        ui.weak("No adjustable parameters.");
+                    } else {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for control in &slot.controls {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(&control.name).truncate());
+                                    let mut value = control.value.get();
+                                    if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                                        control.value.set(value);
+                                    }
+                                });
                             }
                         });
                     }
-                });
-            }
+                },
+            );
         });
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
@@ -294,9 +703,28 @@ fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot
         }
     });
     if close_requested {
-        slot.show_editor.store(false, Ordering::Relaxed);
+        // A "not right now" gesture, same as any other close-this-
+        // editor action — see `EffectSlot::hide_editor`'s own doc
+        // comment (mirroring `Track::hide_editor`'s) for why this is
+        // deliberately a hide, not a destroy.
+        slot.hide_editor(ctx.input(|i| i.time));
     }
-    space_toggled
+    // Re-send Focus for a short window after this editor (re)opens —
+    // see `EffectSlot::focus_until`'s own doc comment for why a single
+    // request on the opening frame isn't reliable enough on its own
+    // (this is what fixes an already-open editor silently staying
+    // behind the main window when its row is clicked again).
+    let mut focus_until = slot.focus_until.lock().unwrap();
+    if let Some(deadline) = *focus_until {
+        let now = ctx.input(|i| i.time);
+        if now < deadline {
+            ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Focus);
+        } else {
+            *focus_until = None;
+        }
+    }
+    drop(focus_until);
+    (space_toggled, recorder_action)
 }
 
 /// Draws one effect chain (a track's or Master's — the chain doesn't
@@ -308,8 +736,15 @@ fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot
 /// covering the no-plugin-browser-open case the "+" used to be blind to.
 /// Bypass, remove, and open-editor all act directly on the shared
 /// `Arc<EffectSlot>`s' atomics/mutex — no `&mut self` needed, so this
-/// stays a free function. Returns the effect to add (dropped or picked),
-/// if any — the caller instantiates it (needs `&mut self`).
+/// stays a free function. Returns the effect to add (dropped or
+/// picked), if any (the caller instantiates it, which needs `&mut
+/// self`), and whether a slot's native GUI was actually torn down this
+/// call (a removed slot whose Native tab had a real `clap.gui`
+/// embedded) — the caller uses that second value to update
+/// `SlimphonyApp::any_gui_destroyed_at`, the same cooldown-tracking
+/// every instrument-side GUI teardown already feeds (see that field's
+/// own doc comment for why it's a single global timestamp, not
+/// per-slot).
 fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
     chain: &effects::EffectChain,
@@ -317,8 +752,9 @@ fn draw_effect_chain_ui(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
-) -> Option<AnyPluginInfo> {
+) -> (Option<AnyPluginInfo>, bool) {
     let mut result = None;
+    let mut gui_destroyed = false;
     // The whole row — not just the small "+" square — accepts a dropped
     // effect, same forgiving, generous drop target a MIDI clip or sample
     // gets when dropped onto a track's full-width lane, rather than
@@ -358,6 +794,11 @@ fn draw_effect_chain_ui(
                                     .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
                                 if label.clicked() {
                                     slot.show_editor.store(true, Ordering::Relaxed);
+                                    // Bring it to the foreground even
+                                    // if it was already open — see
+                                    // `EffectSlot::focus_until`'s own
+                                    // doc comment.
+                                    *slot.focus_until.lock().unwrap() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
                                 }
                             });
                             ui.horizontal(|ui| {
@@ -397,7 +838,22 @@ fn draw_effect_chain_ui(
             slots.insert(to, moved);
         }
         if let Some(idx) = remove_idx {
-            chain.slots.lock().unwrap().remove(idx);
+            let mut slots = chain.slots.lock().unwrap();
+            if let Some(slot) = slots.get(idx) {
+                // Torn down explicitly, *before* the `Vec::remove` below
+                // drops this slot's last `Arc` — not just relying on
+                // `ClapEffect`'s own `Drop` safety net to eventually get
+                // to it, since that drop and this frame's viewport loop
+                // no longer requesting this slot's window would
+                // otherwise both land in the very same tick, the same
+                // simultaneous-teardown race `main.rs`'s own
+                // `remove_track` guards against (see its doc comment).
+                if slot.embedded_gui.lock().unwrap().is_some() {
+                    gui_destroyed = true;
+                }
+                slot.close_editor();
+            }
+            slots.remove(idx);
         }
 
         let can_add = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
@@ -447,7 +903,7 @@ fn draw_effect_chain_ui(
             }
         }
     }
-    result
+    (result, gui_destroyed)
 }
 
 /// Fills `rect` with a plain top-to-bottom gradient between two colors —
@@ -605,19 +1061,23 @@ impl SlimphonyApp {
                     }
                 }
                 ui.separator();
+                let mut effect_gui_destroyed = false;
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {
                         Some(chain) => {
-                            picked_effect = draw_effect_chain_ui(ui, chain, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
+                            (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(ui, chain, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
                         }
                         None => {
                             ui.weak("No audio device — effects unavailable.");
                         }
                     },
                     Some(ChainOwner::Track(track)) => {
-                        picked_effect = draw_effect_chain_ui(ui, &track.effects, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
+                        (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(ui, &track.effects, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
                     }
                     None => {}
+                }
+                if effect_gui_destroyed {
+                    self.any_gui_destroyed_at = Some(self.ui_time);
                 }
             });
         if let Some(plugin) = picked_effect {
@@ -643,26 +1103,32 @@ impl SlimphonyApp {
     /// Returns whether Space was pressed in one of these windows — the
     /// caller (which has `&mut self`) applies `toggle_playback` for it,
     /// since this method itself only needs `&self`.
-    pub(crate) fn draw_effect_windows(&self, ctx: &egui::Context) -> bool {
+    pub(crate) fn draw_effect_windows(&self, ctx: &egui::Context) -> (bool, Vec<crate::RecorderPanelAction>) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000);
+        // Same global recreate-cooldown timestamp the instrument
+        // wrapper's own `draw_instrument_windows` reads — see `any_gui_
+        // destroyed_at`'s own doc comment for why this is deliberately
+        // shared process-wide, not scoped to instruments only.
+        let any_gui_destroyed_at = self.any_gui_destroyed_at;
         let mut space_toggled = false;
+        let mut recorder_actions = Vec::new();
         for track in &self.tracks {
             let slots: Vec<Arc<effects::EffectSlot>> = track.track.effects.slots.lock().unwrap().clone();
             for slot in &slots {
-                if draw_effect_editor_window(ctx, slot, sample_rate) {
-                    space_toggled = true;
-                }
+                let (toggled, action) = draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at);
+                space_toggled |= toggled;
+                recorder_actions.extend(action);
             }
         }
         if let Some(audio) = &self.audio {
             let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock().unwrap().clone();
             for slot in &slots {
-                if draw_effect_editor_window(ctx, slot, sample_rate) {
-                    space_toggled = true;
-                }
+                let (toggled, action) = draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at);
+                space_toggled |= toggled;
+                recorder_actions.extend(action);
             }
         }
-        space_toggled
+        (space_toggled, recorder_actions)
     }
 
     /// Every track with `show_editor` set gets its own real OS window
@@ -894,241 +1360,19 @@ impl SlimphonyApp {
                 });
                 egui::CentralPanel::default().show(ctx, |ui| match slot {
                     InstrumentSlot::Clap(handle) => {
-                        if effective_tab == crate::WrapperTab::Native && gui_supported {
-                            // Reserve the space now (before we know
-                            // whether embedding actually succeeds this
-                            // frame) so layout doesn't jump once it does.
-                            let content_rect = ui.available_rect_before_wrap();
-                            ui.allocate_rect(content_rect, egui::Sense::hover());
-
-                            // A plain reopen (`hide_editor` was used to
-                            // close it) never hits this branch at all —
-                            // `embedded_gui` stays `Some` the whole time,
-                            // so this only runs for a genuinely fresh
-                            // embed. The one case it still has to guard
-                            // against: reopening in the narrow window
-                            // right as `destroy_long_hidden_editors`'s
-                            // timer *just* destroyed it — recreating
-                            // immediately would repeat the exact
-                            // destroy-then-recreate race that used to
-                            // crash Vital's own EGL surface setup, just
-                            // triggered by the timer instead of a manual
-                            // close. A short cooldown after any such
-                            // destroy is enough breathing room for that
-                            // teardown to actually settle first; the
-                            // reserved space above already keeps layout
-                            // stable while this waits it out, and
-                            // `ctx.request_repaint()` below means it
-                            // retries again almost immediately.
-                            const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
-                            let now = ctx.input(|i| i.time);
-                            let cooldown_elapsed = any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
-
-                            if embedded_gui.is_none() && cooldown_elapsed {
-                                let created = track_handle.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
-                                if let Some(native_size) = created {
-                                    if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
-                                        let ok = track_handle.with_clap_instrument_mut(|inst| inst.gui_embed(win.window_id())).unwrap_or(false);
-                                        if ok {
-                                            *embedded_gui = Some(win);
-                                            // Snap to the plugin's own
-                                            // preferred size (plus the
-                                            // wrapper bar and
-                                            // `CentralPanel`'s own margin)
-                                            // once, right now — after this
-                                            // the user is free to resize
-                                            // the window (a fixed literal
-                                            // passed to `with_inner_size`
-                                            // on every subsequent frame,
-                                            // same as the Generic-only
-                                            // window already did before
-                                            // this change, doesn't fight a
-                                            // manual resize — egui's own
-                                            // viewport-builder diffing
-                                            // only reacts to a *changed*
-                                            // value, not the window's
-                                            // live actual size).
-                                            let ppp = ctx.pixels_per_point();
-                                            let target = wrapper_size_for_native(native_size, ppp);
-                                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
-                                            // No `MinInnerSize` floor here
-                                            // (an earlier version set one
-                                            // for a plugin reporting
-                                            // `can_resize() == false`,
-                                            // reasoning that such a plugin
-                                            // could never be told to
-                                            // shrink) — that turned out to
-                                            // be wrong: `clap.gui`'s
-                                            // `set_size()` isn't actually
-                                            // gated on `can_resize()` in
-                                            // the spec, and Vital in
-                                            // particular honors a
-                                            // `set_size()` call and shrinks
-                                            // its own content to fit even
-                                            // though it reports itself as
-                                            // non-resizable. The per-frame
-                                            // block below now always
-                                            // attempts `gui_set_size()` and
-                                            // trusts *its own* boolean
-                                            // return rather than the
-                                            // cached `can_resize()` flag,
-                                            // so a wrapper this size floor
-                                            // would have blocked can still
-                                            // shrink freely; a plugin that
-                                            // genuinely refuses the resize
-                                            // falls back to its native size
-                                            // clamped to the content rect
-                                            // (still no overflow — see that
-                                            // block's own comment).
-                                        }
-                                        // `ok == false`: `win`'s Drop
-                                        // destroys the companion X11
-                                        // window again; falls through to
-                                        // the generic panel below.
-                                    }
-                                }
-                            }
-
-                            // A plugin that reported its GUI closed on
-                            // its own (spec says this "shouldn't
-                            // normally" happen for an embedded, non-
-                            // floating GUI like ours, but a plugin is
-                            // free to do it anyway) tears down the same
-                            // way the wrapper window's own close would.
-                            let plugin_closed_its_gui = embedded_gui.is_some() && track_handle.with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false);
-                            if plugin_closed_its_gui {
-                                track_handle.with_clap_instrument_mut(|inst| inst.gui_destroy());
-                                *embedded_gui = None;
-                                *gui_hidden_since = None;
-                            }
-
-                            if let Some(win) = embedded_gui.as_mut() {
-                                // We're actively showing it this frame —
-                                // tell the plugin so (idempotent, same
-                                // trust already placed in calling
-                                // `gui_create`/`gui_set_size` every frame
-                                // below regardless of whether anything
-                                // actually changed), and clear any
-                                // hidden-since timestamp so
-                                // `destroy_long_hidden_editors` doesn't
-                                // destroy an editor that's plainly open
-                                // right now.
-                                track_handle.with_clap_instrument_mut(|inst| inst.gui_show());
-                                *gui_hidden_since = None;
-
-                                // Drain a plugin-initiated resize (e.g. a
-                                // size preset picked inside its own GUI)
-                                // *before* computing this frame's target
-                                // size below — sending the wrapper-resize
-                                // command first means `content_rect` (read
-                                // fresh at the top of this match arm, once
-                                // per frame) reflects it as soon as the OS
-                                // applies it, rather than this frame's
-                                // still-stale `content_rect` immediately
-                                // fighting the plugin's own request.
-                                if let Some((w, h)) = track_handle.with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten() {
-                                    let ppp = ctx.pixels_per_point();
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
-                                }
-
-                                // Always *try* to follow the wrapper's own
-                                // reserved content rect, regardless of
-                                // what `gui_can_resize()` claims — the
-                                // CLAP spec doesn't gate `set_size()` on
-                                // it, and in practice Vital honors a
-                                // `set_size()` call and shrinks its own
-                                // content to fit even though it reports
-                                // itself as non-resizable. Whether it
-                                // actually took is read back from
-                                // `gui_set_size()`'s own return value, not
-                                // assumed from the cached flag. A plugin
-                                // that genuinely refuses falls back to its
-                                // native size — either way, still clamped
-                                // to never exceed the *current* content
-                                // rect: the companion window is a separate
-                                // top-level X11 window (see
-                                // embedded_gui.rs), not a true child, so
-                                // nothing else would clip an oversized
-                                // one, and without this clamp a plugin
-                                // that refused to shrink would leave a
-                                // stray black rectangle hanging past the
-                                // wrapper's edges instead of shrinking
-                                // with it.
-                                let native_size = track_handle.with_clap_instrument_mut(|inst| inst.gui_create()).flatten();
-                                if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
-                                    let ppp = ctx.pixels_per_point();
-                                    let content_w = (content_rect.width() * ppp).round() as u32;
-                                    let content_h = (content_rect.height() * ppp).round() as u32;
-                                    let honored = track_handle.with_clap_instrument_mut(|inst| inst.gui_set_size(content_w.max(1), content_h.max(1))).unwrap_or(false);
-                                    let (mut target_w, mut target_h) = if honored { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
-                                    target_w = target_w.min(content_w.max(1));
-                                    target_h = target_h.min(content_h.max(1));
-                                    let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
-                                    let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
-                                    win.sync_rect(x, y, target_w, target_h);
-                                    // The plugin didn't honor the resize
-                                    // and its own native size overflows
-                                    // what's currently available — a
-                                    // real, resizable synth like Vital
-                                    // never reaches this branch, but a
-                                    // genuinely fixed-size plugin (or one
-                                    // this host's `set_size()` support
-                                    // doesn't cover yet) would silently
-                                    // get cropped without this: it's a
-                                    // clear, visible signal rather than
-                                    // just missing controls with no
-                                    // explanation. See the module doc for
-                                    // why a real scrollable viewport isn't
-                                    // implemented here (the companion
-                                    // window has no true child-window
-                                    // clipping to pan within safely).
-                                    if !honored {
-                                        if let Some(native) = native_size {
-                                            if native.0 > content_w || native.1 > content_h {
-                                                let msg = format!("{} needs at least {}x{} — enlarge this window to see all of it", slot_label, native.0, native.1);
-                                                egui::Area::new(egui::Id::new(("gui_overflow_hint", viewport_id)))
-                                                    .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
-                                                    .order(egui::Order::Foreground)
-                                                    .show(ctx, |ui| {
-                                                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                                            ui.colored_label(theme::palette().status_error, msg);
-                                                        });
-                                                    });
-                                            }
-                                        }
-                                    }
-                                }
-                                win.pump();
-                                track_handle.with_clap_instrument_mut(|inst| inst.gui_pump());
-                                // Keep repainting continuously while a
-                                // native GUI is open, so its
-                                // `clap.timer-support` heartbeat (what a
-                                // JUCE-toolkit plugin like Vital animates
-                                // off) actually gets serviced at a
-                                // reasonable rate rather than only
-                                // whenever something else causes a
-                                // repaint.
-                                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                            } else {
-                                draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar);
-                            }
-                        } else {
-                            // Switched away from the Native tab (or this
-                            // plugin never had one) while it was
-                            // embedded — same "not showing it right now,
-                            // might well come back" situation as closing
-                            // the whole editor, so it gets the same
-                            // treatment: hide, don't destroy, and start
-                            // the same reclaim-it-eventually clock.
-                            if embedded_gui.is_some() {
-                                if let Some(win) = embedded_gui.as_mut() {
-                                    win.hide();
-                                }
-                                track_handle.with_clap_instrument_mut(|inst| inst.gui_hide());
-                                *gui_hidden_since = Some(ctx.input(|i| i.time));
-                            }
-                            draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar);
-                        }
+                        let access = InstrumentGuiAccess(track_handle);
+                        draw_native_gui_or_fallback(
+                            ctx,
+                            ui,
+                            effective_tab == crate::WrapperTab::Native && gui_supported,
+                            &access,
+                            embedded_gui,
+                            gui_hidden_since,
+                            any_gui_destroyed_at,
+                            viewport_id,
+                            &slot_label,
+                            |ui| draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar),
+                        );
                     }
                     InstrumentSlot::Empty => {
                         ui.weak("No instrument loaded.");

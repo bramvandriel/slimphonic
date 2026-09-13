@@ -694,28 +694,30 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
     KnobFormat::Percent { hundred_percent_at: control.max }
 }
 
-/// `salt` is anything `egui::Id::new` accepts — every current call site
-/// passes a `(usize, &str)` pair (a pointer-derived salt plus a short
-/// tag), but `triwave_ui` needs a third element (which oscillator) to
-/// keep 3 near-identical strips' knobs from colliding, hence the
-/// generic bound instead of a fixed tuple shape.
-pub(crate) fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
-    labeled_knob_control_sized(ui, label, salt, control, size, format, 1.0);
-}
-
-/// Same as [`labeled_knob_control`], but lets a caller widen the
-/// reserved label+knob column past the knob's own diameter by
-/// `width_factor` — the Sampler's own AHDSR cluster needs a wider
-/// column (`sampler_ui::SAMPLER_KNOB_WIDTH_FACTOR`; full words like
-/// "Sustain"/"Release" don't fit a bare knob-width column), but this
-/// must NOT be every caller's default: TriWave's identical cluster
-/// uses short labels ("Sus"/"Rel")
-/// that already fit at `1.0`, and widening it anyway — an earlier
-/// version of this function did, via a single shared constant — grew
-/// TriWave's own headless-measured wrapper window out from under it
+/// `salt` is anything `egui::Id::new` accepts — most call sites pass a
+/// `(usize, &str)` pair (a pointer-derived salt plus a short tag), but
+/// `triwave_ui` needs a third element (which oscillator) to keep 3
+/// near-identical strips' knobs from colliding, hence the generic bound
+/// instead of a fixed tuple shape.
+///
+/// `width_factor` lets a caller widen the reserved label+knob column
+/// past the knob's own diameter (`size.px() * width_factor`) — a bare
+/// knob-width column (`width_factor = 1.0`) only fits a label as wide
+/// as the knob itself; anything longer needs headroom (the Sampler's
+/// own AHDSR cluster, `sampler_ui::SAMPLER_KNOB_WIDTH_FACTOR`, for full
+/// words like "Sustain"/"Release"; the Parametric EQ's own band row and
+/// Input/Output Gain knobs, `parametric_eq_ui::BAND_KNOB_WIDTH_FACTOR`/
+/// `GLOBAL_KNOB_WIDTH_FACTOR`, for the same reason). This must NOT
+/// default to some generously-wide value for every caller, though:
+/// TriWave's own identical cluster uses short labels ("Sus"/"Rel") that
+/// already fit at `1.0`, and widening it anyway — an earlier version of
+/// this function did, via a single shared constant — grew TriWave's own
+/// headless-measured wrapper window out from under it
 /// (`triwave_ui::measure_panel_size` sizes the window to this exact
-/// layout pass), which is not something any Sampler-specific request
-/// should ever be able to do to an unrelated instrument's window.
+/// layout pass), which is not something an unrelated caller's own
+/// label-width need should ever be able to do to a different panel's
+/// window. Pass `1.0` explicitly for a label that's genuinely no wider
+/// than the knob.
 pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat, width_factor: f32) {
     // `vertical_centered` (== `Layout::top_down(Align::Center)`) needs a
     // cross-axis reference frame to center within, and when it isn't
@@ -737,6 +739,160 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
         let mut v = control.value.get();
         knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
         control.value.set(v);
+    });
+}
+
+// ============================================================
+// Gradient pane + pill button — `triwave_ui`'s own look, extracted here
+// once a second panel (`delay_ui`) wanted the exact same one rather
+// than reinventing it. Any dedicated CLAP plugin editor panel that
+// wants this "boxes with a barely-visible top-left-lit gradient, plus
+// small stepped-value pill buttons" language reaches for these instead
+// of a third hand-rolled copy.
+// ============================================================
+
+pub(crate) const PANE_MARGIN: f32 = 4.0;
+/// Set once, globally, on every pane's own content `Ui` (see
+/// [`styled_pane`]) rather than hand-tuned per row/column — `triwave_ui`'s
+/// own "everything must have tight, even spacing" convention.
+pub(crate) const KNOB_SPACING: f32 = 4.0;
+/// Every pill-style button (`pill_button`/`pill_row`) is exactly this
+/// wide, so a row of them lines up as equal-width segments regardless
+/// of which panel/labels are calling.
+pub(crate) const PILL_WIDTH: f32 = 26.0;
+pub(crate) const PILL_HEIGHT: f32 = 16.0;
+pub(crate) const PILL_SPACING: f32 = 2.0;
+
+/// The shared look for every box in a `triwave_ui`-style panel: a
+/// light-grey fill with a barely-visible top-left-lit gradient (a
+/// hand-built 2-triangle mesh — egui's own `Frame` only offers a flat
+/// fill, no gradient), in place of the plain `Frame::group` these
+/// panels started from. `min_height` (from a row's own tallest pane, if
+/// the caller cares about row alignment — pass `0.0` to just size to
+/// content) height-matches every box sharing that target; `fixed_width`,
+/// when given, forces an exact width rather than sizing to content.
+pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Option<f32>, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Rect, R) {
+    let margin = egui::Margin::same(PANE_MARGIN);
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let outer_bounds = ui.available_rect_before_wrap();
+    let mut inner_rect = outer_bounds - margin;
+    if let Some(w) = fixed_width {
+        inner_rect.set_width(w - margin.sum().x);
+    }
+    inner_rect.set_height((min_height - margin.sum().y).max(0.0));
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
+    content_ui.set_min_height(inner_rect.height());
+    if let Some(w) = fixed_width {
+        content_ui.set_min_width(w - margin.sum().x);
+    }
+    content_ui.spacing_mut().item_spacing = egui::vec2(KNOB_SPACING, KNOB_SPACING);
+    let ret = add_contents(&mut content_ui);
+    let mut final_rect = content_ui.min_rect() + margin;
+    final_rect.max.y = final_rect.max.y.max(outer_bounds.min.y + min_height);
+    if let Some(w) = fixed_width {
+        final_rect.max.x = final_rect.min.x + w;
+    }
+
+    // Plain neutral grey (`Color32::from_gray`, R=G=B — zero chroma) —
+    // deliberately not derived from any theme token with its own hue,
+    // so every pane reads as colorless rather than faintly tinted.
+    let light = egui::Color32::from_gray(58);
+    let mid = egui::Color32::from_gray(54);
+    let dark = egui::Color32::from_gray(50);
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(final_rect.left_top(), light);
+    mesh.colored_vertex(final_rect.right_top(), mid);
+    mesh.colored_vertex(final_rect.left_bottom(), mid);
+    mesh.colored_vertex(final_rect.right_bottom(), dark);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    ui.painter().set(bg_idx, egui::Shape::mesh(mesh));
+    ui.painter().rect_stroke(final_rect, 2.0, egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color));
+    ui.allocate_rect(final_rect, egui::Sense::hover());
+
+    (final_rect, ret)
+}
+
+/// Pushes `add_contents` down to the floor of whatever vertical space
+/// `ui` has left, leaving any unused space *above* it as a gap —
+/// `content_height` is the caller's own best estimate of how tall that
+/// content will render. Deliberately a plain `ui.add_space` gap ahead
+/// of an ordinary top-down child, not `ui.with_layout(Layout::bottom_up(...))`:
+/// a `bottom_up` region wrapping a single child measurably over-reports
+/// its own height in this egui version — a fixed ~10px more than
+/// whatever space it was actually given, confirmed with a headless
+/// probe (a 20px budget came back as 30px; a 48px budget came back as
+/// 58px), which is exactly what made `triwave_ui`'s own Mod/Envelope
+/// panes grow taller than the Osc card they were meant to match.
+/// `add_space` sidesteps that mechanism entirely: it only ever reports
+/// the space actually used, content overflow included, never
+/// manufacturing extra.
+pub(crate) fn push_to_floor(ui: &mut egui::Ui, content_height: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let gap = (ui.available_height() - content_height - 1.0).max(0.0);
+    ui.add_space(gap);
+    add_contents(ui);
+}
+
+/// One small hand-painted "pill" button — unlike `egui::SelectableLabel`
+/// / plain `Button`, this always shows a visible box (border), selected
+/// or not, so a row of these reads as a row of buttons rather than
+/// plain text. Every call site passes the same width (`PILL_WIDTH`) so
+/// a row lines up as equal-width segments.
+pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(PILL_WIDTH, PILL_HEIGHT), egui::Sense::click());
+    let visuals = ui.visuals().clone();
+    let bg = if selected {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
+    let stroke_color = if selected { visuals.selection.stroke.color } else { visuals.widgets.inactive.fg_stroke.color };
+    let text_color = if selected { visuals.selection.stroke.color } else { visuals.text_color() };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, bg);
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.0), text_color);
+    response
+}
+
+/// A row of [`pill_button`]s at `PILL_WIDTH` each with `PILL_SPACING`
+/// between them, driving a stepped param whose value is the row index.
+pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
+    let current = control.value.get().round() as i32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = PILL_SPACING;
+        for (i, label) in labels.iter().enumerate() {
+            if pill_button(ui, label, current == i as i32).clicked() {
+                control.value.set(i as f32);
+            }
+        }
+    });
+}
+
+/// A knob with its label to the left and the knob itself pushed flush
+/// against the row's right edge (`Layout::right_to_left`), rather than
+/// [`labeled_knob_control`]'s usual label-above-knob stacking — for a
+/// panel that wants its knobs reading as "label: value" inline instead
+/// of stacked.
+pub(crate) fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
+    ui.horizontal(|ui| {
+        // An empty label skips reserving space for one entirely (used
+        // when a pane's own title already names the knob, so a second
+        // caption next to it would be redundant), so the knob itself
+        // doesn't shift from where a labeled knob would sit.
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut v = control.value.get();
+            let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+            control.value.set(v);
+            if label.is_empty() {
+                resp.on_hover_text("Amount");
+            }
+        });
     });
 }
 
@@ -950,6 +1106,104 @@ pub(crate) fn waveform_region_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, from:
     let (lo, hi) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
     let rect = egui::Rect::from_min_max(egui::pos2(plot_rect.left() + lo * plot_rect.width(), plot_rect.top()), egui::pos2(plot_rect.left() + hi * plot_rect.width(), plot_rect.bottom()));
     ui.painter().rect_filled(rect, 0.0, color);
+}
+
+/// A dark-to-red "hot" colormap — `t` is `0.0..=1.0`, already normalized
+/// against whatever dB axis the caller is plotting. Originally the
+/// Parametric EQ's own Heatmap display mode (`ui/parametric_eq_ui.rs`);
+/// pulled out here once the Recorder's own static spectrogram needed
+/// the identical color mapping for a different kind of time/frequency
+/// grid (a whole-take STFT instead of a live scrolling one).
+pub(crate) fn heat_color(t: f32) -> egui::Color32 {
+    const STOPS: [(f32, egui::Color32); 5] = [
+        (0.0, egui::Color32::from_rgb(12, 14, 26)),
+        (0.25, egui::Color32::from_rgb(35, 42, 130)),
+        (0.5, egui::Color32::from_rgb(20, 165, 175)),
+        (0.75, egui::Color32::from_rgb(235, 205, 45)),
+        (1.0, egui::Color32::from_rgb(235, 55, 40)),
+    ];
+    let t = t.clamp(0.0, 1.0);
+    for pair in STOPS.windows(2) {
+        let (t0, c0) = pair[0];
+        let (t1, c1) = pair[1];
+        if t <= t1 {
+            let local = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+            let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * local).round() as u8;
+            return egui::Color32::from_rgb(lerp(c0.r(), c1.r()), lerp(c0.g(), c1.g()), lerp(c0.b(), c1.b()));
+        }
+    }
+    STOPS[STOPS.len() - 1].1
+}
+
+/// Converts a normalized `0.0..=1.0` position across a *whole* audio
+/// file into a `0.0..=1.0` fraction of the *currently visible*
+/// zoom/scroll window (`scroll_secs..scroll_secs+visible_secs`) — the
+/// piece every marker/region/playhead call needs once a waveform plot
+/// can be zoomed/panned to show only part of the file. `total_secs <=
+/// 0.0` (nothing loaded) returns `whole_frac` unchanged, matching plain
+/// unzoomed behavior for that degenerate case. Originally the Sampler's
+/// own (`ui/sampler_ui.rs`'s loop markers/crossfade/envelope curve);
+/// pulled out here once the Recorder's own take waveform needed the same
+/// "whole-file fraction vs. on-screen fraction" conversion for its
+/// selection markers.
+pub(crate) fn whole_frac_to_visible_frac(whole_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
+    if total_secs <= 0.0 {
+        return whole_frac;
+    }
+    let time_secs = whole_frac * total_secs;
+    (time_secs - scroll_secs) / visible_secs.max(0.0001)
+}
+
+/// The inverse of [`whole_frac_to_visible_frac`] — used to write a
+/// dragged marker's new on-screen position back into whichever control
+/// stores it as a fraction of the whole file.
+pub(crate) fn visible_frac_to_whole_frac(visible_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
+    if total_secs <= 0.0 {
+        return visible_frac;
+    }
+    let time_secs = scroll_secs + visible_frac * visible_secs;
+    (time_secs / total_secs).clamp(0.0, 1.0)
+}
+
+/// Bar lines (numbered, more prominent) and beat lines (thin, unlabeled,
+/// only drawn once they're far enough apart on screen to read as
+/// separate marks rather than noise) across a waveform plot's *currently
+/// visible* window — computed fresh from `tempo_bpm`/`beats_per_bar`
+/// every call, never cached, so a live tempo change in the main
+/// transport moves this grid on the very next frame. Shared by the
+/// Sampler's own waveform view and the Recorder's take view — both are
+/// "here's a chunk of audio, here's where the beat grid falls across
+/// it," with no per-panel state of their own.
+pub(crate) fn draw_tempo_grid(ui: &mut egui::Ui, plot_rect: egui::Rect, tempo_bpm: f32, beats_per_bar: u32, scroll_secs: f32, visible_secs: f32) {
+    if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
+        return;
+    }
+    let beats_per_bar = beats_per_bar.max(1);
+    let secs_per_beat = 60.0 / tempo_bpm;
+    let secs_per_bar = secs_per_beat * beats_per_bar as f32;
+    let visuals = ui.visuals();
+    let painter = ui.painter().with_clip_rect(plot_rect);
+
+    let px_per_beat = plot_rect.width() * secs_per_beat / visible_secs;
+    if px_per_beat >= 6.0 {
+        let first_beat = (scroll_secs / secs_per_beat).floor() as i64;
+        let last_beat = ((scroll_secs + visible_secs) / secs_per_beat).ceil() as i64;
+        for beat in first_beat.max(0)..=last_beat.max(0) {
+            if beat % beats_per_bar as i64 == 0 {
+                continue; // bar lines below are drawn more prominently
+            }
+            let x = super::timeline::span_to_x(plot_rect, beat as f32 * secs_per_beat, scroll_secs, visible_secs);
+            painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)));
+        }
+    }
+
+    let first_bar = (scroll_secs / secs_per_bar).floor() as i64;
+    let last_bar = ((scroll_secs + visible_secs) / secs_per_bar).ceil() as i64;
+    for bar in first_bar.max(0)..=last_bar.max(0) {
+        let x = super::timeline::span_to_x(plot_rect, bar as f32 * secs_per_bar, scroll_secs, visible_secs);
+        painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6)));
+        painter.text(egui::pos2(x + 2.0, plot_rect.top() + 1.0), egui::Align2::LEFT_TOP, format!("{}", bar + 1), egui::FontId::proportional(9.0), visuals.weak_text_color());
+    }
 }
 
 /// One axis of a "drag a point on a mapped canvas" gesture: given the

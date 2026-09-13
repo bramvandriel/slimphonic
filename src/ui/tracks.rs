@@ -2359,7 +2359,7 @@ impl SlimphonyApp {
                     c.show_piano_roll = true;
                     c.needs_scroll_reset = true;
                     c.name_edit = c.name.clone();
-                    c.focus_until = Some(self.ui_time + crate::PIANO_ROLL_FOCUS_RETRY_SECS);
+                    c.focus_until = Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
             }
             if let Some((track_idx, instance_id)) = remove_midi_instance {

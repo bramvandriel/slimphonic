@@ -399,6 +399,82 @@ pub struct ClapPluginSamplerPlayhead {
 }
 
 // ============================================================
+// com.slimphony.recorder.* — two small custom (non-CLAP-spec)
+// extensions only the bundled Recorder implements, same spirit as
+// `com.slimphony.sampler.playhead` above: a need specific enough to one
+// first-party plugin that a generic CLAP extension for it doesn't
+// exist. `status` (plugin -> host) lets the host's own editor panel
+// (`ui/recorder_ui.rs`) show live arm/record state, a level meter, and
+// an overrun counter without polling the audio thread directly;
+// `control` (host -> plugin) is how the host tells the plugin *where*
+// to write, since a CLAP effect has no notion of "the project folder"
+// on its own.
+// ============================================================
+
+pub const CLAP_EXT_RECORDER_STATUS: &[u8] = b"com.slimphony.recorder.status\0";
+
+/// `state`: `0` = Idle (not armed), `1` = Armed (waiting for playback —
+/// or already recording if playback was already running when armed),
+/// `2` = Recording. `peak_level` is a decaying `0.0..=1.0` peak of
+/// whatever's currently flowing through this effect, meaningful whether
+/// or not it's actively recording (a live input-monitoring meter).
+/// `overrun_count` should stay `0` in ordinary operation — see
+/// `plans/G.BetterSampler.md` section 8's own "visibly reports it if
+/// the impossible happens" framing, which this plugin's own capture
+/// pipeline follows.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ClapRecorderStatus {
+    pub state: u32,
+    pub frames_captured: u64,
+    pub peak_level: f32,
+    pub overrun_count: u32,
+    /// How many seconds the always-rolling "Capture" pre-roll buffer
+    /// holds — surfaced so the host's own "Capture last Ns" button can
+    /// show the plugin's *actual* configured window instead of a
+    /// hand-copied magic number that could quietly drift out of sync
+    /// with it.
+    pub pre_roll_seconds: f32,
+}
+
+#[repr(C)]
+pub struct ClapPluginRecorderStatus {
+    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapRecorderStatus) -> bool,
+    /// Writes the most recently *finished* take's file path (UTF-8, not
+    /// nul-terminated) into `out_buf` (`out_size` bytes) and returns how
+    /// many bytes it needs — same truncate-and-report-needed-length
+    /// convention as `clap.params`' own `value_to_text`. `0` if no take
+    /// has finished yet this session. The host calls this once, right
+    /// after `status.state` transitions from Recording back to Idle, to
+    /// learn what to add to the project's sample library.
+    pub get_last_take_path: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
+}
+
+pub const CLAP_EXT_RECORDER_CONTROL: &[u8] = b"com.slimphony.recorder.control\0";
+
+#[repr(C)]
+pub struct ClapPluginRecorderControl {
+    /// Tells the plugin which directory to write future takes into
+    /// (UTF-8, `len` bytes, not necessarily nul-terminated) — the host's
+    /// own project `samples/` folder once a project exists, a system
+    /// temp directory otherwise (see `ui/recorder_ui.rs`). The plugin
+    /// picks its own filename inside it per take (a timestamp), off the
+    /// audio thread, so the host never needs to hand over a specific
+    /// path up front.
+    pub set_output_dir: unsafe extern "C" fn(*const ClapPlugin, *const u8, u32) -> bool,
+    /// Ableton's "Capture MIDI" idea, applied to audio (`plans/
+    /// I.RecorderAndWaveEditor.md` decision 3): the plugin always keeps
+    /// a rolling pre-roll buffer of the last several seconds flowing
+    /// through it, regardless of arm state. Calling this asks the
+    /// plugin to finalize whatever's currently in that buffer as a
+    /// brand-new take, retroactively — no need to have armed before the
+    /// moment actually happened. Returns `false` if a normal take is
+    /// already in progress (arm + playing) — capture and an ordinary
+    /// take can't both own the writer thread's one output file at once.
+    pub capture_now: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+}
+
+// ============================================================
 // clap.gui (embedding a third-party plugin's own native GUI — see
 // `src/embedded_gui.rs`, which drives these through a safe wrapper
 // rather than touching this raw FFI directly). Field layout verified

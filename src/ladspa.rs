@@ -240,6 +240,10 @@ impl Drop for LadspaEffect {
 }
 
 impl Effect for LadspaEffect {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
         if channels == 0 {
             return;

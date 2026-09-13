@@ -484,6 +484,138 @@ impl PlaybackSource for LoopedSampleSource<'_> {
     }
 }
 
+// ============================================================
+// Region-level destructive edits (`plans/I.RecorderAndWaveEditor.md`
+// decision 1's simpler, Audacity-style alternative) — pure functions
+// over an interleaved buffer, deliberately *not* folded into
+// `SampleEdits`'s own non-destructive, read-time-applied model above.
+// `SampleEdits` exists for a *live-playback* asset (the Sampler's own
+// voices read through it every block, so "always compare against the
+// untouched original" matters and none of its ops change frame count).
+// A Recorder take is a one-shot "clean up my recording" buffer, never
+// played back through a realtime voice while being edited — a plain
+// destructive edit plus an in-memory undo stack (`ui/recorder_ui.rs`)
+// is simpler and just as correct for that job, and sidesteps the much
+// harder problem a non-destructive *length-changing* op list would
+// raise (trim/delete/insert-silence all change `frame_count`, which
+// `SampleEdits`'s read-time model has no index-remapping story for).
+// These are still shared, reusable primitives — not Recorder-specific
+// — should anything else ever want the same operations.
+// ============================================================
+
+/// Clamps and orders an arbitrary `(start, end)` frame pair against
+/// `frame_count`, returning `None` if the resulting range is empty —
+/// every region-edit function below starts with this so out-of-range or
+/// crossed input never panics on a slice index.
+fn clamp_range(start: usize, end: usize, frame_count: usize) -> Option<(usize, usize)> {
+    let start = start.min(frame_count);
+    let end = end.min(frame_count);
+    if end <= start {
+        None
+    } else {
+        Some((start, end))
+    }
+}
+
+/// Multiplies every sample in `[start, end)` (frame indices, every
+/// channel) by `gain_db`, in place.
+pub fn apply_gain_range(data: &mut [f32], channels: u16, start: usize, end: usize, gain_db: f32) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let gain = db_to_linear(gain_db);
+    for frame in &mut data[start * channels..end * channels] {
+        *frame *= gain;
+    }
+}
+
+/// Which end of the range fades from/to silence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FadeDirection {
+    In,
+    Out,
+}
+
+/// Linear fade across `[start, end)` — `FadeDirection::In` ramps from
+/// `0.0` up to unity gain by `end`; `Out` ramps from unity down to
+/// `0.0`. A linear (not equal-power) ramp is the right choice here
+/// specifically because there's only ever one signal fading against
+/// silence, not two overlapping signals the way `equal_power_crossfade_
+/// gains` guards against (that function's own doc comment) — a linear
+/// fade-to-silence has no "dip in the middle" problem to begin with.
+pub fn apply_fade_range(data: &mut [f32], channels: u16, start: usize, end: usize, direction: FadeDirection) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let span = (end - start).max(1) as f32;
+    for (i, frame) in data[start * channels..end * channels].chunks_mut(channels).enumerate() {
+        let t = i as f32 / span;
+        let gain = if direction == FadeDirection::In { t } else { 1.0 - t };
+        for s in frame {
+            *s *= gain;
+        }
+    }
+}
+
+/// Silences `[start, end)` in place — every sample becomes `0.0`.
+pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    for s in &mut data[start * channels..end * channels] {
+        *s = 0.0;
+    }
+}
+
+/// Reverses the frame order within `[start, end)` in place — samples
+/// outside the range, and each frame's own channel order, are
+/// untouched.
+pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let region = &mut data[start * channels..end * channels];
+    let frames = region.len() / channels;
+    for i in 0..frames / 2 {
+        let (lo, hi) = (i * channels, (frames - 1 - i) * channels);
+        for c in 0..channels {
+            region.swap(lo + c, hi + c);
+        }
+    }
+}
+
+/// Removes `[start, end)` entirely, splicing the remainder together —
+/// shortens `data` by `(end - start) * channels` samples.
+pub fn delete_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    data.drain(start * channels..end * channels);
+}
+
+/// Keeps only `[start, end)`, discarding everything before and after —
+/// the Recorder's own "Trim to Selection".
+pub fn trim_to_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let Some((start, end)) = clamp_range(start, end, frame_count) else {
+        data.clear();
+        return;
+    };
+    *data = data[start * channels..end * channels].to_vec();
+}
+
+/// Inserts `frames` frames of silence at `at` (clamped to the buffer's
+/// own current length) — lengthens `data` by `frames * channels`
+/// samples.
+pub fn insert_silence(data: &mut Vec<f32>, channels: u16, at: usize, frames: usize) {
+    let channels = channels.max(1) as usize;
+    let frame_count = data.len() / channels;
+    let at = at.min(frame_count);
+    let silence = vec![0.0f32; frames * channels];
+    data.splice(at * channels..at * channels, silence);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +623,70 @@ mod tests {
 
     fn mono_asset(samples: &[f32], sample_rate: u32) -> SampleAsset {
         SampleAsset::new(1, sample_rate, samples.to_vec())
+    }
+
+    // --- Region-level destructive edits ------------------------------
+
+    #[test]
+    fn trim_to_range_keeps_only_the_given_frames() {
+        let mut data = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+        trim_to_range(&mut data, 1, 1, 3);
+        assert_eq!(data, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn delete_range_splices_out_the_given_frames() {
+        let mut data = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+        delete_range(&mut data, 1, 1, 3);
+        assert_eq!(data, vec![0.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn silence_range_zeroes_only_the_given_frames() {
+        let mut data = vec![1.0, 1.0, 1.0, 1.0];
+        silence_range(&mut data, 1, 1, 3);
+        assert_eq!(data, vec![1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn reverse_range_reverses_only_the_given_stereo_frames() {
+        let mut data = vec![0.0, 0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0];
+        reverse_range(&mut data, 2, 1, 3);
+        assert_eq!(data, vec![0.0, 0.0, 2.0, -2.0, 1.0, -1.0, 3.0, -3.0]);
+    }
+
+    #[test]
+    fn apply_gain_range_scales_only_the_given_frames() {
+        let mut data = vec![1.0, 1.0, 1.0, 1.0];
+        apply_gain_range(&mut data, 1, 1, 3, -6.0206);
+        assert!((data[0] - 1.0).abs() < 1e-6);
+        assert!((data[1] - 0.5).abs() < 1e-3, "expected ~0.5, got {}", data[1]);
+        assert!((data[2] - 0.5).abs() < 1e-3, "expected ~0.5, got {}", data[2]);
+        assert!((data[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_fade_range_ramps_from_zero_to_unity_on_fade_in() {
+        let mut data = vec![1.0; 4];
+        apply_fade_range(&mut data, 1, 0, 4, FadeDirection::In);
+        assert_eq!(data[0], 0.0, "fade-in should start at silence");
+        assert!(data[1] < data[2] && data[2] < data[3], "should ramp up monotonically: {data:?}");
+    }
+
+    #[test]
+    fn insert_silence_lengthens_the_buffer_at_the_given_point() {
+        let mut data = vec![1.0, 2.0];
+        insert_silence(&mut data, 1, 1, 2);
+        assert_eq!(data, vec![1.0, 0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn region_edits_clamp_out_of_range_input_instead_of_panicking() {
+        let mut data = vec![1.0, 2.0, 3.0];
+        delete_range(&mut data, 1, 5, 10); // fully out of range -> no-op
+        assert_eq!(data, vec![1.0, 2.0, 3.0]);
+        silence_range(&mut data, 1, 2, 100); // clamps the end
+        assert_eq!(data, vec![1.0, 2.0, 0.0]);
     }
 
     // --- SampleEdits: reverse / swap stereo -------------------------------

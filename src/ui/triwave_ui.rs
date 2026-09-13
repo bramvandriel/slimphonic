@@ -29,9 +29,12 @@
 //! all 6 waveform shapes on the left, and Lvl/Pan/Step/Fine (mid-sized
 //! knobs) bottom-aligned against the card's own floor on the right.
 //!
-//! Every box in this panel shares one look (`styled_pane`): a light-grey
-//! fill with a barely-visible top-left-lit gradient, in place of egui's
-//! own flat `Frame::group`.
+//! Every box in this panel shares one look (`widgets::styled_pane`): a
+//! light-grey fill with a barely-visible top-left-lit gradient, in
+//! place of egui's own flat `Frame::group` — extracted to `widgets.rs`
+//! (along with the pill button and the other small layout helpers
+//! below) once `delay_ui` wanted the exact same look rather than a
+//! second hand-rolled copy of it.
 
 use std::sync::Arc;
 
@@ -39,7 +42,10 @@ use eframe::egui;
 
 use crate::{effects, ClapInstrumentHandle};
 use super::effects_ui::WAVEFORM_ICONS;
-use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, AdsrLabels, KnobFormat, KnobSize};
+use super::widgets::{
+    draw_adsr_knob_cluster, knob_ui, percent_of_control, pill_row, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_MARGIN, PILL_SPACING,
+    PILL_WIDTH,
+};
 
 /// Same idea as `widgets::ADSR_PARAM_NAMES`, for the filter envelope's
 /// own 8-param cluster — identical shape, just "Filter " prefixed, so
@@ -51,26 +57,13 @@ const FILTER_ADSR_PARAM_NAMES: [&str; 8] =
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
-/// Every pill-style button in this panel (Mod Type, Filter Type) is
-/// exactly this wide — the actual value behind "make the Mod/Unison
-/// column as narrow as possible": that column's own width is derived
-/// from 4 of these plus their spacing, not the other way around.
-const PILL_WIDTH: f32 = 26.0;
-const PILL_HEIGHT: f32 = 16.0;
-const PILL_SPACING: f32 = 2.0;
 /// The Mod/Unison column's own fixed width — sized to exactly fit one
 /// row of 4 `PILL_WIDTH` buttons plus their spacing and the pane's own
 /// inner margin, since that button row is the widest thing that ever
 /// lands in this column (a knob or "Voices"/"Detune"/"Width" label never
 /// comes close).
 const MOD_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0 + PILL_SPACING * 3.0 + PANE_MARGIN * 2.0;
-const PANE_MARGIN: f32 = 4.0;
 const ROW_GAP: f32 = 3.0;
-/// Set once, globally, on every pane's own content `Ui` (see
-/// `styled_pane`) rather than hand-tuned per row/column — the user's own
-/// "everything must have tight, even spacing" call once the layout's
-/// bones were in place.
-const KNOB_SPACING: f32 = 4.0;
 /// The extra breathing room between the waveform-icon grid and the
 /// Lvl/Pan/Step/Fine knob grid inside an Osc card — the user's own
 /// explicit call once `KNOB_SPACING` alone (4px) made the panel read as
@@ -212,148 +205,6 @@ pub(crate) fn measure_panel_size(handle: &Arc<ClapInstrumentHandle>, track: &Arc
         });
         size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
-}
-
-/// The shared look for every box in this panel: a light-grey fill with a
-/// barely-visible top-left-lit gradient (a hand-built 2-triangle mesh —
-/// egui's own `Frame` only offers a flat fill, no gradient), replacing
-/// the plain `Frame::group` this module started with. `min_size.y` set
-/// (from a row's own osc card height) height-matches every box in that
-/// row; `fixed_width`, when given, forces an exact width rather than
-/// sizing to content (see `MOD_COLUMN_WIDTH`).
-fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Option<f32>, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Rect, R) {
-    let margin = egui::Margin::same(PANE_MARGIN);
-    let bg_idx = ui.painter().add(egui::Shape::Noop);
-    let outer_bounds = ui.available_rect_before_wrap();
-    let mut inner_rect = outer_bounds - margin;
-    if let Some(w) = fixed_width {
-        inner_rect.set_width(w - margin.sum().x);
-    }
-    inner_rect.set_height((min_height - margin.sum().y).max(0.0));
-    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
-    content_ui.set_min_height(inner_rect.height());
-    if let Some(w) = fixed_width {
-        content_ui.set_min_width(w - margin.sum().x);
-    }
-    content_ui.spacing_mut().item_spacing = egui::vec2(KNOB_SPACING, KNOB_SPACING);
-    let ret = add_contents(&mut content_ui);
-    let mut final_rect = content_ui.min_rect() + margin;
-    final_rect.max.y = final_rect.max.y.max(outer_bounds.min.y + min_height);
-    if let Some(w) = fixed_width {
-        final_rect.max.x = final_rect.min.x + w;
-    }
-
-    // Plain neutral grey (`Color32::from_gray`, R=G=B — zero chroma),
-    // not derived from `ghost_note` any more: that base color carries a
-    // slight blue hue (its blue channel runs visibly ahead of red/green)
-    // which scale_lightness's OKLCH round-trip preserves right down
-    // through the darkening, so every pane read as faintly blue-grey
-    // rather than colorless. Spread between the three stops narrowed a
-    // touch too, per the user's own "reduce the gradient depth a bit".
-    let light = egui::Color32::from_gray(58);
-    let mid = egui::Color32::from_gray(54);
-    let dark = egui::Color32::from_gray(50);
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(final_rect.left_top(), light);
-    mesh.colored_vertex(final_rect.right_top(), mid);
-    mesh.colored_vertex(final_rect.left_bottom(), mid);
-    mesh.colored_vertex(final_rect.right_bottom(), dark);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    ui.painter().set(bg_idx, egui::Shape::mesh(mesh));
-    ui.painter().rect_stroke(final_rect, 2.0, egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color));
-    ui.allocate_rect(final_rect, egui::Sense::hover());
-
-    (final_rect, ret)
-}
-
-/// Pushes `add_contents` down to the floor of whatever vertical space
-/// `ui` has left, leaving any unused space *above* it as a gap —
-/// `content_height` is the caller's own best estimate of how tall that
-/// content will render (the row's tallest knob, in every call site so
-/// far). Deliberately a plain `ui.add_space` gap ahead of an ordinary
-/// top-down child, not `ui.with_layout(Layout::bottom_up(...))`: a
-/// `bottom_up` region wrapping a single child measurably over-reports
-/// its own height in this egui version — a fixed ~10px more than
-/// whatever space it was actually given, confirmed with a headless
-/// probe (a 20px budget came back as 30px; a 48px budget came back as
-/// 58px) — which is exactly what made the Mod/Envelope panes grow
-/// taller than the Osc card they're supposed to match once their own
-/// bottom-anchored content grew (the Amount knob to `KnobSize::L`, the
-/// ADSR cluster's own bottom_up wrap). `add_space` sidesteps that
-/// mechanism entirely: it only ever reports the space actually used,
-/// content overflow included, never manufacturing extra.
-fn push_to_floor(ui: &mut egui::Ui, content_height: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let gap = (ui.available_height() - content_height - 1.0).max(0.0);
-    ui.add_space(gap);
-    add_contents(ui);
-}
-
-/// One small hand-painted "pill" button — unlike `egui::SelectableLabel`
-/// / plain `Button`, this always shows a visible box (border), selected
-/// or not, so the Mod/Filter Type row reads as a row of buttons rather
-/// than plain text. Every call site passes the same `width`
-/// (`PILL_WIDTH`) so a row of these lines up as equal-width segments.
-fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(PILL_WIDTH, PILL_HEIGHT), egui::Sense::click());
-    let visuals = ui.visuals().clone();
-    let bg = if selected {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        visuals.widgets.hovered.bg_fill
-    } else {
-        visuals.extreme_bg_color
-    };
-    let stroke_color = if selected { visuals.selection.stroke.color } else { visuals.widgets.inactive.fg_stroke.color };
-    let text_color = if selected { visuals.selection.stroke.color } else { visuals.text_color() };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, bg);
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.0), text_color);
-    response
-}
-
-/// A row of `pill_button`s at `PILL_WIDTH` each with `PILL_SPACING`
-/// between them, driving a stepped param whose value is the row index.
-fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
-    let current = control.value.get().round() as i32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = PILL_SPACING;
-        for (i, label) in labels.iter().enumerate() {
-            if pill_button(ui, label, current == i as i32).clicked() {
-                control.value.set(i as f32);
-            }
-        }
-    });
-}
-
-/// A knob with its label to the left and the knob itself pushed flush
-/// against the row's right edge (`Layout::right_to_left`), rather than
-/// `labeled_knob_control`'s usual label-above-knob stacking — used by
-/// the Mod box's Amount knob and every Unison knob, per the user's own
-/// "align the knob to the right" feedback.
-fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
-    ui.horizontal(|ui| {
-        // Empty label (the Mod box's knob, per the user's own call — the
-        // pane title already says "Mod -> Osc N", so a second "Amount"
-        // next to the knob was redundant) skips the label entirely
-        // rather than reserving space for a blank one, so the knob
-        // itself doesn't shift from where a labeled knob would sit.
-        if !label.is_empty() {
-            ui.label(label);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut v = control.value.get();
-            let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
-            control.value.set(v);
-            // The label text still names the knob for a sighted user
-            // hovering it even with no visible caption (Mod box only —
-            // see the `label.is_empty()` check above).
-            if label.is_empty() {
-                resp.on_hover_text("Amount");
-            }
-        });
-    });
 }
 
 /// One oscillator's card: two invisible columns — a tight 2-wide/3-tall

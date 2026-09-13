@@ -67,6 +67,14 @@ pub trait Effect: Send {
     /// `clap.process`'s own `transport` field for this, the same way
     /// `ClapInstrument::render` already does.
     fn set_transport(&mut self, _transport: &crate::instrument::TransportInfo, _playhead_samples: u64) {}
+    /// Lets a caller downcast back to the concrete type behind this
+    /// trait object — same pattern `instrument::Instrument::as_any_mut`
+    /// already establishes, for the same reason: the bundled Recorder
+    /// (`ClapEffect`) exposes custom, Recorder-specific extension calls
+    /// (arm status, output directory) that have no meaning for the
+    /// generic `Effect` interface every other slot (LADSPA, a
+    /// third-party CLAP effect) also implements.
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
 /// One editable parameter on a loaded effect, shared lock-free between the
@@ -97,12 +105,45 @@ pub struct EffectSlot {
     pub bypassed: AtomicBool,
     /// Whether this slot's parameter-editor OS window is currently open.
     pub show_editor: AtomicBool,
+    /// GUI-thread-only (the audio thread never touches this, hence a
+    /// plain `Mutex` rather than an atomic): while `Some(deadline)`,
+    /// `ui/effects_ui.rs`'s `draw_effect_windows` keeps re-sending
+    /// `ViewportCommand::Focus` to this slot's editor window every
+    /// frame until `deadline` passes, instead of just once on the
+    /// frame it (re)opens — same "a single request can silently lose
+    /// the race against the window manager" reasoning as
+    /// `piano_roll::MidiClip::focus_until`, which this mirrors. Without
+    /// it, clicking an already-open effect's row (most easily
+    /// reproduced with the Parametric EQ, the heaviest of these
+    /// windows to render) could re-request the same window without
+    /// ever raising it to the foreground — indistinguishable, to the
+    /// user, from it not reopening at all.
+    pub focus_until: Mutex<Option<f64>>,
     pub controls: Vec<EffectControl>,
     pub processor: Mutex<Box<dyn Effect>>,
     /// `Some` for a slot whose dedicated GUI panel wants a pre/post
     /// spectrum analyzer (only the Parametric EQ, today) — see
     /// `SpectrumTap`.
     pub spectrum_tap: Option<Arc<SpectrumTap>>,
+    /// This slot's own Native/Generic tab selection (`crate::
+    /// WrapperTab`) — `None` means "whatever the default for this
+    /// plugin is" (Native if it has one, Generic otherwise), same
+    /// convention the instrument-editor wrapper's own `Track::
+    /// wrapper_tab` already uses. GUI-thread-only (the audio thread
+    /// never touches this), hence a plain `Mutex` rather than an
+    /// atomic — same reasoning as `focus_until` above.
+    pub wrapper_tab: Mutex<Option<crate::WrapperTab>>,
+    /// The Native tab's own embedded companion window, if one is
+    /// currently open — see `ui/effects_ui.rs`'s `draw_native_gui_or_
+    /// fallback`, shared with the instrument-editor wrapper's own
+    /// identical field (`Track::embedded_gui`). GUI-thread-only, same
+    /// reasoning as `wrapper_tab`.
+    pub embedded_gui: Mutex<Option<crate::embedded_gui::EmbeddedPluginGui>>,
+    /// When this slot's native GUI was last hidden (not destroyed),
+    /// per `ctx.input(|i| i.time)` — drives the same "reclaim it after
+    /// a while unused" timer `Track::gui_hidden_since` does on the
+    /// instrument side. GUI-thread-only.
+    pub gui_hidden_since: Mutex<Option<f64>>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -115,10 +156,65 @@ impl EffectSlot {
             source,
             bypassed: AtomicBool::new(false),
             show_editor: AtomicBool::new(false),
+            focus_until: Mutex::new(None),
             controls,
             processor: Mutex::new(processor),
             spectrum_tap,
+            wrapper_tab: Mutex::new(None),
+            embedded_gui: Mutex::new(None),
+            gui_hidden_since: Mutex::new(None),
         })
+    }
+
+    /// Runs `f` against this slot's own processor if (and only if) it's
+    /// a real hosted CLAP effect — `Effect::as_any_mut`'s downcast, same
+    /// pattern `audio::TrackHandle::with_clap_instrument_mut` already
+    /// establishes on the instrument side. `[main-thread]` only (a
+    /// blocking `.lock()`, never the audio thread's own `try_lock()`) —
+    /// used by the GUI to reach the bundled Recorder's own custom
+    /// extensions (arm status, output directory), which have no meaning
+    /// for the generic `Effect` trait every other slot also implements.
+    pub fn with_clap_effect_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R) -> Option<R> {
+        let mut guard = self.processor.lock().unwrap();
+        let clap_effect = guard.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>()?;
+        Some(f(clap_effect))
+    }
+
+    /// Tears down this slot's native GUI for real — own companion
+    /// window plus CLAP's own `gui.destroy()` — for whenever it
+    /// genuinely isn't coming back for this instance: the slot is being
+    /// removed from the chain, or app exit. Mirrors `main.rs`'s own
+    /// `Track::close_editor` exactly (see its own doc comment for the
+    /// "close vs. hide" distinction this is the "close" half of); the
+    /// caller is still responsible for updating the app-level `any_gui_
+    /// destroyed_at` cooldown timestamp afterward, same as every
+    /// instrument-side caller of `close_editor` already does — this
+    /// method has no way to reach that (`EffectSlot` doesn't know about
+    /// `SlimphonyApp`).
+    pub fn close_editor(&self) {
+        if self.embedded_gui.lock().unwrap().is_some() {
+            self.with_clap_effect_mut(|e| e.gui_destroy());
+        }
+        *self.embedded_gui.lock().unwrap() = None;
+        self.show_editor.store(false, Ordering::Relaxed);
+        *self.gui_hidden_since.lock().unwrap() = None;
+    }
+
+    /// Closes this slot's editor *window* without destroying the
+    /// plugin's native GUI resources — reopening is then just a
+    /// re-show, not a rebuild. Mirrors `Track::hide_editor` exactly;
+    /// see its own doc comment for why this distinction matters (a
+    /// real, observed GPU-driver-teardown crash class, not just an
+    /// optimization).
+    pub fn hide_editor(&self, now: f64) {
+        if let Some(win) = self.embedded_gui.lock().unwrap().as_mut() {
+            win.hide();
+        }
+        self.with_clap_effect_mut(|e| e.gui_hide());
+        self.show_editor.store(false, Ordering::Relaxed);
+        if self.embedded_gui.lock().unwrap().is_some() {
+            *self.gui_hidden_since.lock().unwrap() = Some(now);
+        }
     }
 }
 
