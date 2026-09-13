@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::effects::{Effect, EffectControl};
-use crate::params::AtomicF32;
+use crate::atomic_value::AtomicF32;
 
 type LadspaHandle = *mut c_void;
 

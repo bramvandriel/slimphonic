@@ -623,7 +623,7 @@ mod osc_card_width_regression_probe {
     fn osc1_controls() -> Vec<effects::EffectControl> {
         [("Osc 1 Waveform", 0.0, 5.0, 0.0), ("Osc 1 Coarse", -24.0, 24.0, 0.0), ("Osc 1 Fine", -100.0, 100.0, 0.0), ("Osc 1 Level", 0.0, 1.0, 1.0), ("Osc 1 Pan", -1.0, 1.0, 0.0)]
             .into_iter()
-            .map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::params::AtomicF32::new(default)), min, max, default })
+            .map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default })
             .collect()
     }
 
@@ -677,7 +677,7 @@ mod pane_height_regression_probe {
     fn mod_controls() -> Vec<effects::EffectControl> {
         [("Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0), ("Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0)]
             .into_iter()
-            .map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::params::AtomicF32::new(default)), min, max, default })
+            .map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default })
             .collect()
     }
 
@@ -717,7 +717,7 @@ mod envelope_height_regression_probe {
     fn amp_env_controls() -> Vec<effects::EffectControl> {
         AMP_ADSR_PARAM_NAMES
             .iter()
-            .map(|name| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::params::AtomicF32::new(0.0)), min: 0.0, max: 1.0, default: 0.0 })
+            .map(|name| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(0.0)), min: 0.0, max: 1.0, default: 0.0 })
             .collect()
     }
 

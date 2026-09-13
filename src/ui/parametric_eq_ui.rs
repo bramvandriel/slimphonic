@@ -35,7 +35,7 @@ use crate::effects::{EffectControl, SpectrumRing, SpectrumTap};
 use crate::{name_color, theme};
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
-use super::widgets::{labeled_knob_control, KnobFormat, KnobSize};
+use super::widgets::{drag_axis_value, labeled_knob_control, KnobFormat, KnobSize};
 
 const BAND_COUNT: usize = 7;
 const SLOT_TYPE: usize = 0;
@@ -704,11 +704,11 @@ fn draw_graph(
 
         if response.dragged() {
             let delta = response.drag_delta();
-            let new_x = (x + delta.x).clamp(rect.left(), rect.right());
-            band_control(controls, band, SLOT_FREQ).value.set(x_to_freq(new_x, rect).clamp(FREQ_MIN_HZ, FREQ_MAX_HZ));
+            let new_freq = drag_axis_value(x, delta.x, rect.left()..=rect.right(), |sx| x_to_freq(sx, rect)).clamp(FREQ_MIN_HZ, FREQ_MAX_HZ);
+            band_control(controls, band, SLOT_FREQ).value.set(new_freq);
             if b.kind.uses_gain() {
-                let new_y = (y + delta.y).clamp(rect.top(), rect.bottom());
-                band_control(controls, band, SLOT_GAIN).value.set(y_to_db(new_y, rect).clamp(GAIN_MIN_DB, GAIN_MAX_DB));
+                let new_gain = drag_axis_value(y, delta.y, rect.top()..=rect.bottom(), |sy| y_to_db(sy, rect)).clamp(GAIN_MIN_DB, GAIN_MAX_DB);
+                band_control(controls, band, SLOT_GAIN).value.set(new_gain);
             }
         }
         if response.hovered() {

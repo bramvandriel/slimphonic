@@ -956,6 +956,65 @@ pub(crate) fn waveform_region_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, from:
     ui.painter().rect_filled(rect, 0.0, color);
 }
 
+/// One axis of a "drag a point on a mapped canvas" gesture: given the
+/// point's own current on-screen coordinate along this axis, this
+/// frame's screen-space drag delta along the same axis, the screen-
+/// space range to clamp the result into (so a fast drag can't push the
+/// point's *reprojected* position outside the canvas before the
+/// caller's own domain-side clamp ever runs), and the axis' own
+/// `screen -> domain` mapping (e.g. `parametric_eq_ui.rs`'s logarithmic
+/// `x_to_freq`, or a plain linear percentage axis), returns the new
+/// domain-space value the point should take on this frame. Correct for
+/// a nonlinear axis, unlike scaling `drag_delta` by a fixed per-pixel
+/// ratio — re-derives the domain value at the new screen position
+/// rather than trying to convert the delta itself.
+pub(crate) fn drag_axis_value(current_screen: f32, delta: f32, screen_range: std::ops::RangeInclusive<f32>, to_domain: impl Fn(f32) -> f32) -> f32 {
+    to_domain((current_screen + delta).clamp(*screen_range.start(), *screen_range.end()))
+}
+
+/// Resolves what a press on a canvas of draggable points actually
+/// grabbed, and remembers it across every frame of that same press —
+/// re-hit-testing against the pointer's *current* (already-moved)
+/// position every frame would drift onto the wrong point as soon as a
+/// point that's being dragged stops being the nearest thing to where
+/// the press originally landed. The same "resolve once at press,
+/// remember it" idiom `piano_roll.rs::DragState` and `automation_ui.rs`'s
+/// own `Grabbed` enum each independently built inline; this is the
+/// shared version.
+///
+/// `candidates` yields every grabbable point's own id and current
+/// on-screen position; whichever is closest to the press origin, if
+/// within `hit_test_radius`, is what gets remembered and returned for
+/// the rest of the press. Returns `None` once nothing is pressed (or
+/// the press started outside `canvas_rect`, or nothing was within
+/// range), clearing whatever this canvas had remembered — a caller
+/// that also needs a "grabbed nothing in particular, but the press
+/// started on the canvas" fallback (e.g. bending a curve segment, or
+/// adding a new point on empty space) checks `press_origin()` itself
+/// the same way this function does, since that's cheap and doesn't
+/// need its own memory slot.
+pub(crate) fn drag_point_2d<T: Copy + PartialEq + Send + Sync + 'static>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    canvas_rect: egui::Rect,
+    hit_test_radius: f32,
+    candidates: impl Iterator<Item = (T, egui::Pos2)>,
+) -> Option<T> {
+    let grabbed_key = id.with("drag_point_2d_grabbed");
+    let Some(press_pos) = ui.input(|i| i.pointer.press_origin()).filter(|p| canvas_rect.contains(*p)) else {
+        ui.memory_mut(|m| m.data.remove::<T>(grabbed_key));
+        return None;
+    };
+    if let Some(grabbed) = ui.memory(|m| m.data.get_temp::<T>(grabbed_key)) {
+        return Some(grabbed);
+    }
+    let hit = candidates.map(|(item, pos)| (item, pos.distance(press_pos))).filter(|&(_, d)| d <= hit_test_radius).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(item, _)| item);
+    if let Some(item) = hit {
+        ui.memory_mut(|m| m.data.insert_temp(grabbed_key, item));
+    }
+    hit
+}
+
 // ============================================================
 // AHDSR envelope curve overlay — a generic capability (any
 // `resampling::AdsrParams`, not Sampler-specific) first, applied to the
@@ -1117,7 +1176,7 @@ mod width_ballooning_regression_probe {
     fn synthetic_adsr_handle() -> Arc<ClapInstrumentHandle> {
         let controls = ADSR_PARAM_NAMES
             .iter()
-            .map(|name| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::params::AtomicF32::new(0.5)), min: 0.0, max: 1.0, default: 0.5 })
+            .map(|name| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(0.5)), min: 0.0, max: 1.0, default: 0.5 })
             .collect();
         Arc::new(ClapInstrumentHandle { plugin_path: PathBuf::new(), plugin_id: "probe".to_string(), display_name: "probe".to_string(), controls, sample_path: Mutex::new(None) })
     }

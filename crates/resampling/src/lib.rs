@@ -816,6 +816,42 @@ mod tests {
         assert!((envelope_curve(0.5, -1.0) - 0.5f32.powf(0.125)).abs() < 1e-4);
     }
 
+    /// The full-curve counterpart to the extremes check above — every
+    /// bundled instrument's envelope (Sampler here in Rust, TriWave in
+    /// C via `plugins/common/adsr.h`) needs to sound and plot
+    /// identically, not just agree at two sample points. `adsr_h_
+    /// envelope_curve` below is `adsr.h`'s own `envelope_curve` C
+    /// function transcribed line-for-line as a second, independent
+    /// implementation (not a call to the real header — this crate has
+    /// no C build step) specifically so this test would catch a typo'd
+    /// transcription the same way it'd catch a genuine formula drift:
+    /// if `adsr.h`'s own math ever changes, this reference function
+    /// must be updated to match (see that header's own doc comment,
+    /// which points back here by name), and this test will fail until
+    /// it is — the whole point being that a one-sided edit to either
+    /// copy no longer "quietly" drifts.
+    fn adsr_h_envelope_curve(t: f32, tension: f32) -> f32 {
+        let tt = t.clamp(0.0, 1.0);
+        let tens = tension.clamp(-1.0, 1.0);
+        let exponent = 2.0f32.powf(tens * 3.0);
+        tt.powf(exponent)
+    }
+
+    #[test]
+    fn envelope_curve_matches_adsr_h_formula_across_the_whole_curve() {
+        const T_STEPS: i32 = 21; // 0.0, 0.05, ..., 1.0
+        const TENSION_STEPS: i32 = 21; // -1.0, -0.9, ..., 1.0
+        for ti in 0..=T_STEPS {
+            let t = ti as f32 / T_STEPS as f32;
+            for si in 0..=TENSION_STEPS {
+                let tension = -1.0 + 2.0 * si as f32 / TENSION_STEPS as f32;
+                let got = envelope_curve(t, tension);
+                let expected = adsr_h_envelope_curve(t, tension);
+                assert!((got - expected).abs() < 1e-4, "t={t} tension={tension}: got {got}, expected {expected} (adsr.h formula)");
+            }
+        }
+    }
+
     #[test]
     fn adsr_hold_stage_keeps_full_level_before_decay_starts() {
         let params = AdsrParams { attack_secs: 0.001, hold_secs: 0.01, decay_secs: 0.001, sustain_level: 0.0, ..Default::default() };

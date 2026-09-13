@@ -44,7 +44,7 @@
 
 use std::sync::Arc;
 
-use crate::{audio, params, ui, InstrumentSlot, Track};
+use crate::{atomic_value, audio, ui, InstrumentSlot, Track};
 
 /// Which hosting backend a `PluginParam` parameter's id space belongs to
 /// — see this module's own doc comment for why only `Clap` exists so far.
@@ -77,7 +77,7 @@ pub(crate) enum ParameterId {
 enum ParameterAccessor {
     TrackVolume(Arc<audio::TrackHandle>),
     TrackPan(Arc<audio::TrackHandle>),
-    PluginParam(Arc<params::AtomicF32>),
+    PluginParam(Arc<atomic_value::AtomicF32>),
 }
 
 impl ParameterAccessor {

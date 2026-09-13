@@ -21,11 +21,18 @@
 //! missing/renamed control just makes that one row disappear rather
 //! than panicking.
 //!
-//! No zoom/scroll on the waveform, and no zero-crossing-snap buttons in
-//! this pass (both listed in `plans/G.BetterSampler.md` section 5) —
-//! deferred rather than half-built; the peaks-based static full view,
-//! draggable loop markers, playhead, and envelope overlay are the
-//! load-bearing part of "see what this plugin is actually doing."
+//! No zoom/scroll on the waveform, no zero-crossing-snap buttons, and
+//! no tempo/grid background behind the waveform (all three listed in
+//! `plans/G.BetterSampler.md` section 5 — the grid item specifically
+//! says to reuse "a widened version of the existing widget from the
+//! track") — deferred rather than half-built; the peaks-based static
+//! full view, draggable loop markers, playhead, and envelope overlay
+//! are the load-bearing part of "see what this plugin is actually
+//! doing." If that grid background gets built later, `ui/timeline.rs::
+//! TimelineView` (already shared by `piano_roll.rs`/`ui/tracks.rs`/
+//! `ui/automation_ui.rs`) is the "existing widget" the plan means —
+//! this view doesn't currently have a beat/bar axis of its own to
+//! reuse it against at all.
 
 use std::path::PathBuf;
 use std::sync::Arc;

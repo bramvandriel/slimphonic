@@ -16,7 +16,7 @@ mod midi;
 mod midi_file;
 mod name_color;
 mod oversampling;
-mod params;
+mod atomic_value;
 mod parameters;
 mod piano_roll;
 mod project;

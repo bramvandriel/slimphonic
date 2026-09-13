@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::params::AtomicF32;
+use crate::atomic_value::AtomicF32;
 
 pub const MAX_CHAIN_LEN: usize = 10;
 

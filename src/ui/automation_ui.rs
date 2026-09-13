@@ -21,6 +21,7 @@
 use eframe::egui;
 
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
+use crate::ui::widgets::drag_point_2d;
 use crate::ui::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, TimelineView, OVERSCROLL_BARS};
 use crate::{theme, SlimphonyApp};
 
@@ -173,26 +174,22 @@ fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryCl
 fn handle_point_and_curve_interaction(ui: &mut egui::Ui, grid_rect: egui::Rect, view: &TimelineView, clip: &mut AutomationLibraryClip, value_to_y: impl Fn(f32) -> f32, y_to_value: impl Fn(f32) -> f32) {
     let id = ui.id().with("automation_grid");
     let response = ui.interact(grid_rect, id, egui::Sense::click_and_drag());
-    // A drag (or a click that started on a point/the curve) resolves
-    // what the *press* landed on once, and remembers it here for the
-    // rest of that one press — re-hit-testing against the *current*,
-    // already-moved pointer position every frame would drift off
-    // whatever was actually grabbed as soon as a moved point stops
-    // being the nearest thing to where the press originally landed.
-    #[derive(Clone, Copy)]
-    enum Grabbed {
-        Point(u64),
-        Segment(u64), // the earlier point's own id -- tension lives there
-    }
-    let grabbed_key = id.with("grabbed");
+
+    // Which point (if any) this press grabbed — resolved once and
+    // remembered for the whole press by the shared `drag_point_2d`
+    // primitive (`ui/widgets.rs`), the same "resolve once, remember it"
+    // idiom this function used to hand-roll itself.
+    let grabbed_point = drag_point_2d(ui, id, grid_rect, POINT_HIT_RADIUS, clip.points.iter().map(|p| (p.id, egui::pos2(view.beat_to_x(grid_rect, p.time_beats), value_to_y(p.value)))));
 
     let Some(press_pos) = ui.input(|i| i.pointer.press_origin()).filter(|p| grid_rect.contains(*p)) else {
         // No button is currently down at all -- nothing should still
         // count as "grabbed" (this also covers the release frame itself:
         // `press_origin()` already reports `None` by the time a release
         // is visible here, one frame ahead of where a `drag_stopped()`
-        // check inside the branch below would ever fire).
-        ui.memory_mut(|m| m.data.remove::<Grabbed>(grabbed_key));
+        // check inside the branch below would ever fire). `drag_point_2d`
+        // already cleared its own memory for this case; only the
+        // segment memory below is this function's own to clear.
+        ui.memory_mut(|m| m.data.remove::<u64>(id.with("grabbed_segment")));
         // Still handle a plain click (no drag at all) for "add a point"
         // below, via `response.clicked()`'s own interact_pointer_pos.
         if response.clicked() {
@@ -212,38 +209,43 @@ fn handle_point_and_curve_interaction(ui: &mut egui::Ui, grid_rect: egui::Rect, 
         return;
     };
 
-    let grabbed: Option<Grabbed> = ui.memory(|m| m.data.get_temp(grabbed_key));
-    let grabbed = grabbed.unwrap_or_else(|| {
-        let point_hit = clip.points.iter().find(|p| egui::pos2(view.beat_to_x(grid_rect, p.time_beats), value_to_y(p.value)).distance(press_pos) <= POINT_HIT_RADIUS).map(|p| p.id);
-        let resolved = if let Some(pid) = point_hit {
-            Grabbed::Point(pid)
-        } else {
-            let seg = clip.points.windows(2).find(|w| {
-                let x0 = view.beat_to_x(grid_rect, w[0].time_beats);
-                let x1 = view.beat_to_x(grid_rect, w[1].time_beats);
-                press_pos.x >= x0 && press_pos.x <= x1
-            });
-            Grabbed::Segment(seg.map(|w| w[0].id).unwrap_or(clip.points[0].id))
-        };
-        ui.memory_mut(|m| m.data.insert_temp(grabbed_key, resolved));
+    if let Some(point_id) = grabbed_point {
+        if response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                move_point(clip, view, grid_rect, point_id, pos.x, y_to_value(pos.y));
+            }
+        }
+        return;
+    }
+
+    // Not a point — bending a segment's own tension instead. Still
+    // needs its own "resolve once, remember it" memory (separate from
+    // `drag_point_2d`'s own): a diagonal drag could otherwise wander
+    // into a neighboring segment's x range partway through, same
+    // "drift" reasoning as points, just re-derived locally since
+    // segments (unlike points) aren't currently a case the shared
+    // primitive covers.
+    let segment_key = id.with("grabbed_segment");
+    let left_id: u64 = ui.memory(|m| m.data.get_temp(segment_key)).unwrap_or_else(|| {
+        let seg = clip.points.windows(2).find(|w| {
+            let x0 = view.beat_to_x(grid_rect, w[0].time_beats);
+            let x1 = view.beat_to_x(grid_rect, w[1].time_beats);
+            press_pos.x >= x0 && press_pos.x <= x1
+        });
+        let resolved = seg.map(|w| w[0].id).unwrap_or(clip.points[0].id);
+        ui.memory_mut(|m| m.data.insert_temp(segment_key, resolved));
         resolved
     });
 
     if response.dragged() {
-        let Some(pos) = response.interact_pointer_pos() else { return };
-        match grabbed {
-            Grabbed::Point(pid) => move_point(clip, view, grid_rect, pid, pos.x, y_to_value(pos.y)),
-            Grabbed::Segment(left_id) => {
-                if let Some(left) = clip.points.iter_mut().find(|p| p.id == left_id) {
-                    // Vertical drag bends the curve: dragging up (screen
-                    // -y) should bow it up early (negative tension per
-                    // `interpolate`'s own convention), down bows it up
-                    // late (positive) -- see `interpolate`'s own doc
-                    // comment for the sign convention.
-                    let delta_y = ui.input(|i| i.pointer.delta().y);
-                    left.tension = (left.tension + delta_y / grid_rect.height().max(1.0) * 3.0).clamp(-1.0, 1.0);
-                }
-            }
+        if let Some(left) = clip.points.iter_mut().find(|p| p.id == left_id) {
+            // Vertical drag bends the curve: dragging up (screen-y)
+            // should bow it up early (negative tension per
+            // `interpolate`'s own convention), down bows it up late
+            // (positive) -- see `interpolate`'s own doc comment for the
+            // sign convention.
+            let delta_y = ui.input(|i| i.pointer.delta().y);
+            left.tension = (left.tension + delta_y / grid_rect.height().max(1.0) * 3.0).clamp(-1.0, 1.0);
         }
     }
 }

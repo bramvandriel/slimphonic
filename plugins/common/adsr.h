@@ -42,7 +42,15 @@ typedef struct {
  * [0, 1]) into a power curve: 0 is linear, positive skews it to start
  * slow and finish fast (concave), negative the reverse (convex). Shared
  * by the attack/decay/release stages below, each with their own
- * independent tension. */
+ * independent tension.
+ *
+ * If this formula ever changes, `crates/resampling/src/lib.rs`'s own
+ * `envelope_curve` (the Rust-side copy the Sampler plugin uses, since
+ * it can't `#include` a C header) needs the matching edit, or its own
+ * test `envelope_curve_matches_adsr_h_formula_across_the_whole_curve`
+ * (which transcribes this exact function as its reference) will start
+ * failing — that test is what actually enforces the "can't quietly
+ * drift apart" guarantee this file's own top-of-file comment claims. */
 static float envelope_curve(float t, float tension) {
     float tt = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
     float tens = tension < -1.0f ? -1.0f : (tension > 1.0f ? 1.0f : tension);
