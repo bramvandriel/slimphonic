@@ -300,6 +300,26 @@ pub const VU_DECAY_DB_PER_SECOND: f32 = 24.0;
 /// -20dBFS is "totally dark again".
 pub const VU_DARK_AT_DBFS: f32 = -20.0;
 pub const VU_FULL_AT_DBFS: f32 = 0.0;
+/// At or below this, a level reads as genuine silence rather than just
+/// "quiet" — `VU_DARK_AT_DBFS` alone (-20dBFS) already drives
+/// `vu_fraction` down to `0.0`, but `name_color::scale_lightness` at
+/// `t=0.0` still leaves a barely-visible tint (OKLCH `L=0` with nonzero
+/// chroma is out-of-gamut, so the round-trip back to sRGB doesn't land
+/// on exact black — see that function's own regression test), which is
+/// what the user's own report ("VU meters do not fade to full black")
+/// was actually seeing. Same threshold the Master loudness chart
+/// (`ui/mixer.rs`) already uses for its own "-∞" reading, reused here
+/// rather than a second, independently-chosen number.
+pub const VU_SILENT_AT_DBFS: f32 = -100.0;
+
+/// Ballistics for the Master strip's loudness-chart numeric readout
+/// (`ui/mixer.rs`'s `draw_master_loudness_chart`), much gentler than the
+/// VU meter's own — the user's own report that the plain, per-frame
+/// instantaneous reading was too jumpy to read at a glance. The chart's
+/// scrolling *trace* stays instantaneous either way; only the number
+/// drawn on top of it goes through this hold.
+pub const MASTER_CHART_READING_HOLD_SECONDS: f32 = 1.0;
+pub const MASTER_CHART_READING_DECAY_DB_PER_SECOND: f32 = 6.0;
 
 /// Defaults for the top bar's CPU-load light (`ui/top_bar.rs`), fed
 /// through this same `PeakHold` but in plain percent rather than dB — a

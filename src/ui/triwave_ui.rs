@@ -544,7 +544,7 @@ fn envelope_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, titl
             // it needs `ADSR_CLUSTER_HEIGHT`, not just the knob's own
             // diameter — see that constant's own doc comment.
             push_to_floor(ui, ADSR_CLUSTER_HEIGHT, |ui| {
-                draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short);
+                draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
             });
         }
     });

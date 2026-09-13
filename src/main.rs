@@ -501,6 +501,10 @@ enum DragPayload {
     /// resize counterpart yet (see that struct's own doc comment), so
     /// this is always a body-drag move, never a trim.
     AutomationInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
+    /// Same idea as `MidiFromLibrary`, for the Clips browser's own
+    /// Automation section — dropping a fresh library clip onto an
+    /// Automation track's lane places a new instance of it there.
+    AutomationFromLibrary(u64),
     Plugin(AnyPluginInfo),
     /// Dragged from a track row's reorder handle — dropping it on
     /// another row moves it there. Indexed rather than id-keyed since the
@@ -897,6 +901,16 @@ struct Track {
     /// down. Lives per-track (not per-app) since more than one editor
     /// window can be open at once.
     test_note_held: bool,
+    /// The MIDI note currently sounding because the Sampler's own
+    /// wrapper window has plain Space held down — `Some(note)` between
+    /// the key-down and key-up, `None` otherwise, so release always
+    /// turns off the exact note that was actually triggered even if
+    /// Root Key gets changed mid-hold. See `SlimphonyApp::draw_
+    /// instrument_windows`' own Space handling for why this needs to be
+    /// a distinct mechanism from `test_note_held` (a *different* pitch —
+    /// the Sampler's own Root Key, not the fixed `TEST_NOTE` — and a
+    /// different trigger, the keyboard rather than a mouse-held button).
+    sampler_space_note_held: Option<u8>,
     /// The bundled Sampler's own dedicated editor panel
     /// (`ui/sampler_ui.rs`) keeps a GUI-side decoded copy of the loaded
     /// sample purely to draw its waveform — lives here (not recomputed
@@ -972,6 +986,7 @@ impl Track {
             route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
             show_editor: false,
             test_note_held: false,
+            sampler_space_note_held: None,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
             wrapper_tab: None,
             embedded_gui: None,
@@ -1109,6 +1124,17 @@ struct SlimphonyApp {
     /// the 20s window every frame. Cleared whenever `master_chart_mode`
     /// changes (a mode switch is a fresh trace, not a continuation).
     master_chart_history: std::collections::VecDeque<(f64, f32)>,
+    /// Ballistics for the Master chart's own numeric readout (`draw_
+    /// master_loudness_chart`'s `reading_text`) — deliberately separate
+    /// from `master_vu_peak_hold` (a much faster meter-style decay) and
+    /// from the chart's own instantaneous trace: the user's own report
+    /// that the plain per-frame number was too jumpy to actually read at
+    /// a glance, so this one decays slowly enough to hold a peak on
+    /// screen. Reset (via `PeakHold::update` naturally settling) is
+    /// implicit — no explicit clear on a mode switch is needed since the
+    /// held value just decays/rises to match whichever mode's own scale
+    /// it's now fed.
+    master_chart_reading_hold: metering::PeakHold,
     playing: bool,
     recording: bool,
     playhead_beats: f32,
@@ -1275,6 +1301,18 @@ struct SlimphonyApp {
     midi_rename_buffer: String,
     midi_rename_needs_focus: bool,
 
+    /// Same in-place-rename pattern as `renaming_midi`, for the Clips
+    /// browser's own Automation section row (not to be confused with
+    /// `renaming_clip`, the floating dialog reached by shift-clicking a
+    /// *placed* automation instance on a track's lane — this is the
+    /// browser list row's own inline `TextEdit`, same mechanism `renaming_
+    /// midi`/`renaming_sample` already use for their own tabs).
+    renaming_automation: Option<u64>,
+    automation_rename_buffer: String,
+    automation_rename_needs_focus: bool,
+    /// Same shape as `midi_long_press`, for an Automation browser row.
+    automation_long_press: Option<(u64, f64)>,
+
     /// Which library clip is currently being renamed via a shift-click
     /// on one of its *placed instances* on a track's lane — same
     /// gesture, and the same underlying `rename_midi_clip`/`rename_
@@ -1319,7 +1357,22 @@ struct SlimphonyApp {
     browser_selected_sample: Option<PathBuf>,
     browser_selected_instrument: Option<AnyPluginInfo>,
     browser_selected_effect: Option<AnyPluginInfo>,
+    /// A folder row currently selected (via Up/Down) in the Insts/
+    /// Effects tabs' own "Browse for more" section — mutually exclusive
+    /// with `browser_selected_instrument`/`_effect` (only one of the two
+    /// is ever `Some` per tab): selecting a folder clears the plugin
+    /// selection and vice versa, same as the Samples tab's own single
+    /// `PathBuf`-typed selection already does for both at once.
+    browser_selected_instrument_dir: Option<PathBuf>,
+    browser_selected_effect_dir: Option<PathBuf>,
     browser_selected_midi_clip: Option<u64>,
+    browser_selected_automation_clip: Option<u64>,
+    /// A folder or file row currently selected (via Up/Down) in the
+    /// Clips tab's own MIDI "Browse for more" section — mutually
+    /// exclusive with `browser_selected_midi_clip`/`_automation_clip`
+    /// (only one of the three is ever `Some`), same convention as
+    /// `browser_selected_instrument_dir`.
+    browser_selected_midi_browse: Option<PathBuf>,
 
     /// Tracks the root window's OS focus so an instrument editor window
     /// can be hidden the moment the user clicks back onto the main window
@@ -1380,6 +1433,12 @@ struct SlimphonyApp {
     /// plugin file in view is too expensive to redo every single frame
     /// while the tab is just sitting open.
     plugin_browser_cache: (PathBuf, Vec<AnyPluginInfo>),
+    /// Same idea as `plugin_browser_cache`, for the Samples tab's own
+    /// recursive-search mode (`file_browser::all_audio_files_under`) —
+    /// walking the whole library tree on every repainted frame while the
+    /// filter box is active (not just when its text actually changes)
+    /// was what made typing there feel sluggish.
+    sample_search_cache: (PathBuf, Vec<PathBuf>),
     /// A third, independent directory browser for the Midi tab's own
     /// "browse for more" section — finding a `.mid`/`.midi` file anywhere
     /// on disk to import into the shared library.
@@ -1422,6 +1481,7 @@ impl SlimphonyApp {
             master_vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             master_chart_mode: MasterChartMode::Lufs,
             master_chart_history: std::collections::VecDeque::new(),
+            master_chart_reading_hold: metering::PeakHold::new(metering::MASTER_CHART_READING_HOLD_SECONDS, metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND),
             playing: false,
             recording: false,
             playhead_beats: 0.0,
@@ -1469,6 +1529,10 @@ impl SlimphonyApp {
             renaming_midi: None,
             midi_rename_buffer: String::new(),
             midi_rename_needs_focus: false,
+            renaming_automation: None,
+            automation_rename_buffer: String::new(),
+            automation_rename_needs_focus: false,
+            automation_long_press: None,
             renaming_clip: None,
             clip_rename_buffer: String::new(),
             clip_rename_needs_focus: false,
@@ -1481,7 +1545,11 @@ impl SlimphonyApp {
             browser_selected_sample: None,
             browser_selected_instrument: None,
             browser_selected_effect: None,
+            browser_selected_instrument_dir: None,
+            browser_selected_effect_dir: None,
             browser_selected_midi_clip: None,
+            browser_selected_automation_clip: None,
+            browser_selected_midi_browse: None,
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
@@ -1499,6 +1567,7 @@ impl SlimphonyApp {
                 .collect(),
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
+            sample_search_cache: (PathBuf::new(), Vec::new()),
             midi_browser: ui::FileBrowser::new(),
             preferred_midi_port,
         }
@@ -1587,6 +1656,25 @@ impl SlimphonyApp {
         clip.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
         Ok(id)
+    }
+
+    /// Opens `id`'s piano roll — the Clips browser's own "activate" for
+    /// a MIDI library row (double-click, or Enter once keyboard-
+    /// selected). Only one piano roll open at a time, so every other one
+    /// gets closed first via `close_piano_roll` (not just `show_piano_
+    /// roll = false`), which also discards a still-empty, never-touched
+    /// freshly-created clip rather than leaving it stray in the library.
+    fn open_midi_clip_piano_roll(&mut self, id: u64) {
+        let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != id).map(|c| c.id).collect();
+        for close_id in to_close {
+            self.close_piano_roll(close_id);
+        }
+        if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
+            c.show_piano_roll = true;
+            c.needs_scroll_reset = true;
+            c.name_edit = c.name.clone();
+            c.focus_until = Some(self.ui_time + PIANO_ROLL_FOCUS_RETRY_SECS);
+        }
     }
 
     /// Closes a library clip's piano roll — every path that stops
@@ -2094,8 +2182,14 @@ impl SlimphonyApp {
 
     /// Same idea as `dragged_sample_name`, for a placed
     /// `AutomationClipInstance`.
-    fn dragged_automation_name(&self, source_track_idx: usize, instance_id: u64) -> String {
-        let clip_id = self.tracks.get(source_track_idx).and_then(|t| t.automation_instances.iter().find(|inst| inst.id == instance_id)).map(|inst| inst.clip_id);
+    fn dragged_automation_name(&self, payload: &DragPayload) -> String {
+        let clip_id = match payload {
+            DragPayload::AutomationInstance { source_track_idx, instance_id, .. } => {
+                self.tracks.get(*source_track_idx).and_then(|t| t.automation_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.clip_id)
+            }
+            DragPayload::AutomationFromLibrary(id) => Some(*id),
+            _ => None,
+        };
         clip_id.and_then(|id| self.automation_library.iter().find(|c| c.id == id)).map(|c| c.name.clone()).unwrap_or_else(|| "automation clip".to_string())
     }
 
@@ -2181,6 +2275,16 @@ impl SlimphonyApp {
                 let Some(track) = self.tracks.get_mut(track_idx) else { return false };
                 if track.track.instrument_load_sample(buffer) {
                     track.loaded_sample_id = Some(sample_id);
+                    // Same bookkeeping `load_wav_as_sampler` does for an
+                    // Instrument track's own drop — without this, the
+                    // hidden Sampler has real audio loaded (playback
+                    // works), but its own dedicated editor panel
+                    // (`ui/sampler_ui.rs`), which reads `sample_path` to
+                    // know whether/what to show, would still say "No
+                    // sample loaded" and draw an empty waveform.
+                    if let InstrumentSlot::Clap(handle) = &track.slot {
+                        *handle.sample_path.lock().unwrap() = Some(path);
+                    }
                     true
                 } else {
                     false
@@ -4136,7 +4240,7 @@ impl eframe::App for SlimphonyApp {
                     DragPayload::Wav(wav) => format!("🎵 {}", wav.file_name().unwrap_or_default().to_string_lossy()),
                     DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => format!("🎹 {}", self.dragged_midi_name(payload)),
                     DragPayload::SampleInstance { source_track_idx, instance_id, .. } => format!("🎵 {}", self.dragged_sample_name(*source_track_idx, *instance_id)),
-                    DragPayload::AutomationInstance { source_track_idx, instance_id, .. } => format!("🔗 {}", self.dragged_automation_name(*source_track_idx, *instance_id)),
+                    DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => format!("🔗 {}", self.dragged_automation_name(payload)),
                     DragPayload::Plugin(plugin) if plugin.is_instrument() => format!("🎛 {}", plugin.name()),
                     DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
                     DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
@@ -4898,6 +5002,31 @@ mod sample_clip_instance_tests {
         assert_eq!(clip.start_beat, 2.0);
         // 1 second at the default 120 BPM is exactly 2 beats.
         assert!((clip.length_beats - 2.0).abs() < 0.01, "expected ~2 beats for a 1-second sample at 120 BPM, got {}", clip.length_beats);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn opening_a_sample_clips_editor_populates_the_hidden_samplers_sample_path() {
+        // Regression test: `reload_sample_track_instrument` loaded real
+        // audio into the hidden Sampler (playback worked) but never told
+        // its `ClapInstrumentHandle::sample_path` — the field its own
+        // dedicated editor panel (`ui/sampler_ui.rs`) reads to decide
+        // whether/what waveform to show — so opening a placed clip's
+        // editor showed "No sample loaded" despite the plugin actually
+        // having the sample loaded.
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("sample_editor_path", 44100, 4410);
+        app.create_sample_instance(idx, &path, 0.0);
+        let sample_id = app.tracks[idx].sample_instances[0].sample_id;
+
+        app.set_sample_editor_target(idx, sample_id);
+
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else { panic!("expected a Sample track to have its own hidden Sampler loaded") };
+        let loaded_path = handle.sample_path.lock().unwrap().clone();
+        assert_eq!(loaded_path.and_then(|p| p.canonicalize().ok()), path.canonicalize().ok(), "opening a sample clip's editor should populate the hidden Sampler's own sample_path");
 
         std::fs::remove_file(&path).ok();
     }

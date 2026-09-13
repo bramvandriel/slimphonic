@@ -484,6 +484,20 @@ impl Voice {
         self.envelope.is_finished() || self.playhead >= source_len as f64
     }
 
+    /// This voice's own raw (unwrapped) playhead position, in source
+    /// frames — a GUI-facing accessor (e.g. a CLAP plugin exposing "where
+    /// is this voice right now" for a waveform view's playhead marker)
+    /// has no other way to see it, since `render` never hands the
+    /// playhead back out.
+    pub fn playhead(&self) -> f64 {
+        self.playhead
+    }
+
+    /// See [`Self::release_started_at`]'s own doc comment.
+    pub fn release_started_at(&self) -> Option<i64> {
+        self.release_started_at
+    }
+
     /// Moves this voice into its Release stage (see
     /// [`AdsrEnvelope::note_off`]) and, the first time this is called,
     /// captures the current playhead as [`Self::release_started_at`].
@@ -593,6 +607,16 @@ impl VoicePool {
     /// voices through the cubic path.
     pub fn max_active_playback_ratio(&self) -> Option<f32> {
         self.voices.iter().map(|v| v.playback_ratio).fold(None, |acc, r| Some(acc.map_or(r, |a: f32| a.max(r))))
+    }
+
+    /// The most recently triggered active voice's own raw playhead and
+    /// release state (`(playhead, release_started_at)`), or `None` if no
+    /// voices are active. Reports only the *newest* voice (highest
+    /// [`Voice::age`]) — good enough to drive a single visual playhead
+    /// indicator, not meant to represent every simultaneously-playing
+    /// voice in a chord.
+    pub fn newest_voice_playhead(&self) -> Option<(f64, Option<i64>)> {
+        self.voices.iter().max_by_key(|v| v.age).map(|v| (v.playhead(), v.release_started_at()))
     }
 
     /// Triggers a new voice. If every voice slot is already in use,
@@ -920,6 +944,29 @@ mod tests {
         pool.note_on(61, 1, 3.5, params);
         pool.note_on(62, 2, 0.5, params);
         assert!((pool.max_active_playback_ratio().unwrap() - 3.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn newest_voice_playhead_tracks_the_most_recently_triggered_voice() {
+        let mut pool = VoicePool::new(4, 1000.0);
+        assert_eq!(pool.newest_voice_playhead(), None);
+        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        pool.note_on(60, 0, 1.0, params);
+        let source = vec![0.0f32; 100];
+        let mut out = vec![0.0f32; 10];
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+        let (first_playhead, released) = pool.newest_voice_playhead().unwrap();
+        assert!((first_playhead - 10.0).abs() < 1e-6);
+        assert_eq!(released, None);
+
+        // A second, newer voice takes over as "newest".
+        pool.note_on(64, 1, 1.0, params);
+        let (second_playhead, _) = pool.newest_voice_playhead().unwrap();
+        assert_eq!(second_playhead, 0.0, "the just-triggered voice should now be reported, not the older one");
+
+        pool.note_off(64);
+        let (_, released) = pool.newest_voice_playhead().unwrap();
+        assert_eq!(released, Some(0));
     }
 
     #[test]

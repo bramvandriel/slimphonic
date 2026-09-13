@@ -353,6 +353,7 @@ pub(crate) fn note_name(note: u8) -> String {
     format!("{}{octave}", NOTE_NAMES[note as usize % 12])
 }
 
+
 fn snap(beat: f32, grid_division: u32) -> f32 {
     let step = 1.0 / grid_division as f32;
     (beat / step).round().max(0.0) * step
@@ -1862,6 +1863,15 @@ mod tests {
 
     fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
         MidiNote { id, note, start_beat: start, length_beats: len, velocity: 100 }
+    }
+
+    #[test]
+    fn note_name_matches_established_app_conventions() {
+        // "C4 = middle C = 60" (src/ui/effects_ui.rs), TEST_NOTE = 72 = "C5".
+        assert_eq!(note_name(60), "C4");
+        assert_eq!(note_name(72), "C5");
+        assert_eq!(note_name(63), "D#4");
+        assert_eq!(note_name(0), "C-1");
     }
 
     // --- resize_note_left_result: the pure arithmetic behind dragging a

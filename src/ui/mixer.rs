@@ -479,7 +479,12 @@ impl SlimphonyApp {
                             let vu_db = track.track.level_dbfs();
                             let held_db = track.vu_peak_hold.update(vu_db, dt);
                             let vu_t = metering::vu_fraction(held_db, metering::VU_DARK_AT_DBFS, metering::VU_FULL_AT_DBFS);
-                            let vu_fill = name_color::scale_lightness(track_color(track), vu_t);
+                            // `scale_lightness` at `t=0.0` alone still
+                            // leaves a barely-visible tint (see `metering::
+                            // VU_SILENT_AT_DBFS`'s own doc comment) — snap
+                            // all the way to literal black once the level
+                            // is genuinely silent, not just quiet.
+                            let vu_fill = if held_db <= metering::VU_SILENT_AT_DBFS { egui::Color32::BLACK } else { name_color::scale_lightness(track_color(track), vu_t) };
                             // `>=`, not `>`: Master's own reading is hard-
                             // clipped and can only ever reach exactly
                             // `VU_FULL_AT_DBFS` at most, never exceed it
@@ -605,7 +610,9 @@ impl SlimphonyApp {
                 let master_dba = self.audio.as_ref().map(|a| a.master_level_dba()).unwrap_or(f32::NEG_INFINITY);
                 let master_held_db = self.master_vu_peak_hold.update(master_db, master_dt);
                 let master_vu_t = metering::vu_fraction(master_held_db, metering::VU_DARK_AT_DBFS, metering::VU_FULL_AT_DBFS);
-                let master_vu_fill = name_color::scale_lightness(theme::palette().waveform_selected, master_vu_t);
+                // See the per-track VU fill above for why silence gets a
+                // literal black instead of just `scale_lightness(.., 0.0)`.
+                let master_vu_fill = if master_held_db <= metering::VU_SILENT_AT_DBFS { egui::Color32::BLACK } else { name_color::scale_lightness(theme::palette().waveform_selected, master_vu_t) };
                 // `>=`, not `>`: Master's own reading is taken after the
                 // final hard clip (`AudioEngine::master_level_dbfs`'s own
                 // doc comment), so it can only ever reach exactly
@@ -659,7 +666,18 @@ impl SlimphonyApp {
                 });
                 let chart_readings = MasterChartReadings { lufs: master_lufs, db: master_db, dba: master_dba };
                 let chart_time = ui.input(|i| i.time);
-                draw_master_loudness_chart(ui, &mut self.master_chart_mode, &mut self.master_chart_history, chart_time, chart_readings, master_pan_rect, master_vol_rect, master_endpoint_rect);
+                draw_master_loudness_chart(
+                    ui,
+                    &mut self.master_chart_mode,
+                    &mut self.master_chart_history,
+                    &mut self.master_chart_reading_hold,
+                    master_dt,
+                    chart_time,
+                    chart_readings,
+                    master_pan_rect,
+                    master_vol_rect,
+                    master_endpoint_rect,
+                );
                 // Hit-tested against the whole Master row, not just the
                 // small knob — same reasoning as a track row above.
                 if let Some(DragPayload::RouteConnection { source_track_id }) = &self.dragging {
@@ -882,10 +900,6 @@ const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// meter has a practical noise floor.
 const MASTER_CHART_DB_FLOOR: f32 = -60.0;
 const MASTER_CHART_DB_CEIL: f32 = 6.0;
-/// At or below this, the chart's numeric reading just shows "-∞" rather
-/// than a falsely-precise very-negative number — applies in all three
-/// modes (LUFS, dB, dB(A)).
-const MASTER_CHART_INAUDIBLE_AT_DBFS: f32 = -100.0;
 
 /// Draws the Master strip's loudness-history chart directly below its
 /// pan/vol/endpoint row — exactly as wide as the two knobs together
@@ -900,6 +914,8 @@ fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
     mode: &mut MasterChartMode,
     history: &mut std::collections::VecDeque<(f64, f32)>,
+    reading_hold: &mut metering::PeakHold,
+    dt_seconds: f32,
     now: f64,
     readings: MasterChartReadings,
     pan_rect: egui::Rect,
@@ -928,7 +944,14 @@ fn draw_master_loudness_chart(
         *mode = mode.next();
         history.clear();
         history.push_back((now, current));
+        // A mode switch jumps to a different scale (LUFS/dB/dB(A) don't
+        // share a range) — start the held reading fresh at the new
+        // mode's own current value instead of decaying down (or holding)
+        // from the old mode's last number, which would misread as this
+        // mode's own reading.
+        *reading_hold = metering::PeakHold::new(metering::MASTER_CHART_READING_HOLD_SECONDS, metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND);
     }
+    let held_reading = reading_hold.update(current, dt_seconds);
 
     // One fixed color regardless of mode (Lufs/Db/DbA no longer get their
     // own distinct accents — the user's own correction, having tried the
@@ -979,7 +1002,7 @@ fn draw_master_loudness_chart(
 
     // Anything this quiet (or truly silent, `NEG_INFINITY`) just reads
     // as "-∞" rather than a meaninglessly precise very-negative number.
-    let reading_text = if current <= MASTER_CHART_INAUDIBLE_AT_DBFS { "-∞".to_string() } else { format!("{:.0}", current) };
+    let reading_text = if held_reading <= metering::VU_SILENT_AT_DBFS { "-∞".to_string() } else { format!("{:.0}", held_reading) };
     // Aligned under the endpoint connector above (not the chart's own
     // right edge — the endpoint is narrower than the vol knob it sits
     // next to), nudged a little further right of dead-center so it

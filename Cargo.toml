@@ -24,6 +24,15 @@ biquad = { path = "crates/biquad" }
 # "standalone crate, not a module" reasoning as `biquad` above: shared
 # with `plugins/slimphony_parametric_eq`'s own Linear Phase mode.
 fft = { path = "crates/fft" }
+# The Sampler's own playback/edit-stack DSP (plans/G.BetterSampler.md) —
+# same "standalone crate, not a module" reasoning as `biquad`/`fft`
+# above: shared with `plugins/slimphony_sampler`'s own build. The main
+# app depends on these too now so its GUI (`ui/sampler_ui.rs`) can reuse
+# the exact same envelope-curve/non-destructive-edit logic the plugin
+# itself runs, for its waveform overlay, instead of a second
+# hand-derived copy that could quietly drift from the real DSP.
+resampling = { path = "crates/resampling" }
+sample_asset = { path = "crates/sample_asset" }
 
 # Only used by src/embedded_gui.rs, to embed a CLAP plugin's native GUI (the
 # `clap.gui` x11 API) into its own companion window. Linux-only on purpose —

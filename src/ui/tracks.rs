@@ -39,7 +39,7 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
     match payload {
         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => track_kind == crate::TrackKind::Instrument,
         DragPayload::SampleInstance { .. } => track_kind == crate::TrackKind::Sample,
-        DragPayload::AutomationInstance { .. } => track_kind == crate::TrackKind::Automation,
+        DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => track_kind == crate::TrackKind::Automation,
         _ => true,
     }
 }
@@ -965,6 +965,7 @@ impl SlimphonyApp {
                     .and_then(|c| c.automation_instances.iter().find(|inst| inst.id == *instance_id))
                     .and_then(|inst| self.automation_library.iter().find(|c| c.id == inst.clip_id))
                     .map(|c| c.length_beats),
+                Some(DragPayload::AutomationFromLibrary(clip_id)) => self.automation_library.iter().find(|c| c.id == *clip_id).map(|c| c.length_beats),
                 _ => None,
             };
             // How far into the instance it was originally grabbed, so the
@@ -2133,6 +2134,12 @@ impl SlimphonyApp {
                         // sample drop above — see `loaded_clip`.
                         self.loaded_clip = Some(ClipRef::Midi(midi_id));
                     }
+                    Some(DragPayload::AutomationFromLibrary(clip_id)) => {
+                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
+                        let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                        self.create_automation_instance(idx, clip_id, snapped);
+                        self.loaded_clip = Some(ClipRef::Automation(clip_id));
+                    }
                     // An instrument plugin drops onto a track row just
                     // like the bundled Sampler/TriWave. An effect
                     // (LADSPA, or a non-instrument CLAP plugin) has no
@@ -2199,6 +2206,7 @@ impl SlimphonyApp {
                     Some(DragPayload::SampleInstance { .. }) => {}
                     Some(DragPayload::AutomationInstance { .. }) => {}
                     Some(DragPayload::MidiFromLibrary(_)) => {}
+                    Some(DragPayload::AutomationFromLibrary(_)) => {}
                     // An instrument plugin creates a brand-new track,
                     // same as dragging Sampler/TriWave here; an
                     // effect plugin still has nowhere to go on this slot.

@@ -399,28 +399,56 @@ impl LoopedSampleSource<'_> {
         }
     }
 
-    fn read_pingpong_looped(&self, i: i64) -> f32 {
+    /// `n` distinct positions [start, end) form a triangle wave with
+    /// period `2*(n-1)` — *not* `2*n`: the turnaround samples (`start`
+    /// and `end-1`) each occur once per direction change, not once per
+    /// direction *and* an extra repeated instant, or the reflection
+    /// plays that boundary sample twice in a row (a brief, audible
+    /// "held" duplicate) instead of reversing cleanly through it.
+    fn pingpong_index(&self, i: i64) -> i64 {
         let ls = &self.loop_settings;
         let start = ls.start as i64;
         let end = ls.end as i64;
         if i < end {
-            return self.asset.read_edited(self.channel, i);
+            return i;
         }
-        // `n` distinct positions [start, end) form a triangle wave with
-        // period `2*(n-1)` — *not* `2*n`: the turnaround samples
-        // (`start` and `end-1`) each occur once per direction change,
-        // not once per direction *and* an extra repeated instant, or
-        // the reflection plays that boundary sample twice in a row
-        // (a brief, audible "held" duplicate) instead of reversing
-        // cleanly through it.
         let n = self.loop_len();
         if n <= 1 {
-            return self.asset.read_edited(self.channel, start);
+            return start;
         }
         let period = 2 * (n - 1);
         let phase = (i - start).rem_euclid(period);
         let pos = if phase < n { phase } else { period - phase };
-        self.asset.read_edited(self.channel, start + pos)
+        start + pos
+    }
+
+    fn read_pingpong_looped(&self, i: i64) -> f32 {
+        self.asset.read_edited(self.channel, self.pingpong_index(i))
+    }
+
+    /// Resolves a raw, ever-increasing frame index (a voice's own
+    /// playhead) to the actual frame index this source currently reads
+    /// from, applying this source's own loop wrapping — the same
+    /// resolution [`PlaybackSource::read`] uses internally, exposed
+    /// separately so a caller that only wants "where is this at" (e.g. a
+    /// GUI's waveform playhead marker) doesn't need to read audio to get
+    /// it. During a `Forward`-mode crossfade this reports the outgoing
+    /// (pre-crossfade) tail position rather than a blend of two indices
+    /// — a reasonable simplification for a single visual marker.
+    pub fn wrapped_index(&self, i: i64, release_anchor: Option<i64>) -> i64 {
+        match self.loop_settings.mode {
+            LoopMode::Off => i,
+            LoopMode::Forward => self.wrap_forward(i),
+            LoopMode::PingPong => self.pingpong_index(i),
+            LoopMode::UntilRelease => match release_anchor {
+                None => self.wrap_forward(i),
+                Some(anchor) => {
+                    let anchor_wrapped = self.wrap_forward(anchor);
+                    let offset = anchor - anchor_wrapped;
+                    i - offset
+                }
+            },
+        }
     }
 }
 
@@ -444,16 +472,13 @@ impl PlaybackSource for LoopedSampleSource<'_> {
             LoopMode::PingPong => self.read_pingpong_looped(i),
             LoopMode::UntilRelease => match release_anchor {
                 None => self.read_forward_looped(i),
-                Some(anchor) => {
-                    // Stop wrapping: continue linearly from exactly the
-                    // wrapped position the voice was at when released,
-                    // into the sample's natural tail (or silence, once
-                    // past the asset's real end — `read_edited`'s own
-                    // out-of-range contract).
-                    let anchor_wrapped = self.wrap_forward(anchor);
-                    let offset = anchor - anchor_wrapped;
-                    self.asset.read_edited(self.channel, i - offset)
-                }
+                // Stop wrapping: continue linearly from exactly the
+                // wrapped position the voice was at when released, into
+                // the sample's natural tail (or silence, once past the
+                // asset's real end — `read_edited`'s own out-of-range
+                // contract). `wrapped_index` does the same offset
+                // arithmetic this branch used to inline directly.
+                Some(_) => self.asset.read_edited(self.channel, self.wrapped_index(i, release_anchor)),
             },
         }
     }
@@ -704,6 +729,37 @@ mod tests {
         // index7->wrapped 1 (20), 8->2 (30), 9->3 (40, the real tail),
         // 10->4 (50), 11-> past the real end -> silence.
         assert_eq!(after, vec![20.0, 30.0, 40.0, 50.0, 0.0]);
+    }
+
+    // --- wrapped_index: what a GUI playhead marker would read ------------------
+
+    #[test]
+    fn wrapped_index_matches_forward_loop_reads() {
+        let asset = mono_asset(&[9.0, 10.0, 11.0, 12.0, 13.0], 1000);
+        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::Forward, start: 2, end: 5, crossfade_len: 0 } };
+        for i in 0..9 {
+            assert_eq!(source.wrapped_index(i, None), source.wrap_forward(i), "i={i}");
+        }
+    }
+
+    #[test]
+    fn wrapped_index_matches_pingpong_reads() {
+        let asset = mono_asset(&[0.0, 1.0, 2.0, 3.0], 1000);
+        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::PingPong, start: 0, end: 4, crossfade_len: 0 } };
+        let expected_values = [0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0];
+        for (i, &expected) in expected_values.iter().enumerate() {
+            let idx = source.wrapped_index(i as i64, None);
+            assert_eq!(asset.read_edited(0, idx), expected, "i={i}");
+        }
+    }
+
+    #[test]
+    fn wrapped_index_continues_linearly_after_release_in_until_release_mode() {
+        let asset = mono_asset(&[10.0, 20.0, 30.0, 40.0, 50.0], 1000);
+        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::UntilRelease, start: 0, end: 3, crossfade_len: 0 } };
+        let anchor = 7i64;
+        let indices: Vec<i64> = (7..12).map(|i| source.wrapped_index(i, Some(anchor))).collect();
+        assert_eq!(indices, vec![1, 2, 3, 4, 5]);
     }
 
     // --- End-to-end through resampling::VoicePool ------------------------------

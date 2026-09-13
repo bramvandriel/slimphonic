@@ -291,6 +291,20 @@ struct ClapPluginState {
     load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream) -> bool,
 }
 
+// --- com.slimphony.sampler.playhead — a small custom (non-CLAP-spec)
+// extension only the bundled Sampler implements
+// (`plugins/slimphony_sampler`'s own `ClapPluginSamplerPlayhead`), in
+// the same spirit as `clap.state`'s own private loading convention
+// above: lets the host's waveform editor (`ui/sampler_ui.rs`) draw a
+// live playhead marker without a generic "plugin reports a meter
+// value" CLAP extension for a need this specific. ---
+const CLAP_EXT_SAMPLER_PLAYHEAD: &[u8] = b"com.slimphony.sampler.playhead\0";
+
+#[repr(C)]
+struct ClapPluginSamplerPlayhead {
+    get: unsafe extern "C" fn(*const ClapPlugin, *mut f32) -> bool,
+}
+
 // --- clap.gui (embedding a third-party plugin's own native GUI — see
 // `ClapInstrument::gui_*` and `src/embedded_gui.rs`, which drives these
 // through that safe wrapper rather than touching this raw FFI directly).
@@ -1117,6 +1131,10 @@ pub struct ClapInstrument {
     /// Cached `clap.state` extension pointer, if the plugin implements it
     /// (only the Sampler does, for loading a `.wav`) — `None` otherwise.
     state_ext: Option<*const ClapPluginState>,
+    /// Cached `com.slimphony.sampler.playhead` extension pointer — see
+    /// that extension's own doc comment. `None` for any plugin besides
+    /// the bundled Sampler.
+    sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
     /// Cached `clap.gui`/`clap.timer-support` extension pointers, if the
     /// plugin implements them (a third-party synth like Vital; neither
     /// bundled instrument does) — `None` otherwise. See `gui_*` below.
@@ -1466,6 +1484,27 @@ impl ClapInstrument {
         }
     }
 
+    /// Queries the bundled Sampler's own custom playhead extension
+    /// (`com.slimphony.sampler.playhead`) for its currently active
+    /// voice's position, `0.0..=1.0` — `None` if the loaded plugin
+    /// doesn't implement it (TriWave, any third-party plugin) or no
+    /// voice is currently active/audible. `[main-thread]`; called once
+    /// per frame from `ui/sampler_ui.rs` to animate its waveform's
+    /// playhead marker, same cost class as `gui_supported`'s own
+    /// per-frame extension-pointer check.
+    pub fn sampler_playhead(&mut self) -> Option<f32> {
+        let ext = self.sampler_playhead_ext?;
+        let mut position = 0.0f32;
+        unsafe {
+            let ext = &*ext;
+            if (ext.get)(self.plugin_ptr, &mut position) {
+                Some(position)
+            } else {
+                None
+            }
+        }
+    }
+
     /// Sets a param by its display name — real-time-safe (just an atomic
     /// store, same as a GUI knob's own `EffectControl::value.set` would
     /// do, since both are the exact same `Arc<AtomicF32>`), unlike
@@ -1728,6 +1767,14 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
                 Some(ptr)
             }
         };
+        let sampler_playhead_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD.as_ptr() as *const c_char) as *const ClapPluginSamplerPlayhead;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
         let gui_ext = {
             let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char) as *const ClapPluginGui;
             if ptr.is_null() {
@@ -1753,6 +1800,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             state_ext,
+            sampler_playhead_ext,
             gui_ext,
             timer_ext,
             gui_created: false,

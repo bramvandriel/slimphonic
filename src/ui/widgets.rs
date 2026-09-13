@@ -38,6 +38,7 @@ impl KnobSize {
         }
     }
 }
+
 /// How a knob's value is displayed (in the live drag/scroll popup and the
 /// right-click manual-entry box) and parsed back from typed text — every
 /// knob in the app is one of these two:
@@ -636,7 +637,7 @@ impl AdsrLabels {
 /// plateau at full level, Sustain a flat held level), so they stay plain
 /// knobs. Driven by whichever `EffectControl`s `indices` (into
 /// `handle.controls`, in `ADSR_PARAM_NAMES` order) point at.
-pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize, labels: AdsrLabels) {
+pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize, labels: AdsrLabels, width_factor: f32) {
     const ADSR_KNOB_SPACING: f32 = 3.0;
     let tension_size = KnobSize::S;
     let words = labels.words();
@@ -652,8 +653,9 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             &handle.controls[indices[1]],
             tension_size,
             true,
+            width_factor,
         );
-        labeled_knob_control(ui, words[1], (salt, "hold"), &handle.controls[indices[2]], KnobSize::L, KnobFormat::SecondsFromMs);
+        labeled_knob_control_sized(ui, words[1], (salt, "hold"), &handle.controls[indices[2]], KnobSize::L, KnobFormat::SecondsFromMs, width_factor);
         nested_knob_control(
             ui,
             words[2],
@@ -664,8 +666,9 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             &handle.controls[indices[4]],
             tension_size,
             false,
+            width_factor,
         );
-        labeled_knob_control(ui, words[3], (salt, "sus"), &handle.controls[indices[5]], KnobSize::L, percent_of_control(&handle.controls[indices[5]]));
+        labeled_knob_control_sized(ui, words[3], (salt, "sus"), &handle.controls[indices[5]], KnobSize::L, percent_of_control(&handle.controls[indices[5]]), width_factor);
         nested_knob_control(
             ui,
             words[4],
@@ -676,6 +679,7 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             &handle.controls[indices[7]],
             tension_size,
             false,
+            width_factor,
         );
     });
 }
@@ -696,6 +700,23 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
 /// keep 3 near-identical strips' knobs from colliding, hence the
 /// generic bound instead of a fixed tuple shape.
 pub(crate) fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
+    labeled_knob_control_sized(ui, label, salt, control, size, format, 1.0);
+}
+
+/// Same as [`labeled_knob_control`], but lets a caller widen the
+/// reserved label+knob column past the knob's own diameter by
+/// `width_factor` — the Sampler's own AHDSR cluster needs a wider
+/// column (`sampler_ui::SAMPLER_KNOB_WIDTH_FACTOR`; full words like
+/// "Sustain"/"Release" don't fit a bare knob-width column), but this
+/// must NOT be every caller's default: TriWave's identical cluster
+/// uses short labels ("Sus"/"Rel")
+/// that already fit at `1.0`, and widening it anyway — an earlier
+/// version of this function did, via a single shared constant — grew
+/// TriWave's own headless-measured wrapper window out from under it
+/// (`triwave_ui::measure_panel_size` sizes the window to this exact
+/// layout pass), which is not something any Sampler-specific request
+/// should ever be able to do to an unrelated instrument's window.
+pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat, width_factor: f32) {
     // `vertical_centered` (== `Layout::top_down(Align::Center)`) needs a
     // cross-axis reference frame to center within, and when it isn't
     // handed one explicitly it defaults to `available_rect_before_wrap`
@@ -704,11 +725,13 @@ pub(crate) fn labeled_knob_control(ui: &mut egui::Ui, label: &str, salt: impl st
     // that whole frame (see `Placer::advance_after_rects`'s own doc
     // comment), which is what silently inflated an unbounded-width
     // pane (TriWave's own Osc cards) out to the full window. Reserving
-    // an explicit `size.px()`-wide column first bounds that frame to
-    // the knob's own width instead — content wider than that (a long
-    // label) still renders in full, it just no longer drags the whole
-    // ambient width in with it.
-    let desired = egui::vec2(size.px(), ui.available_height());
+    // an explicit column first bounds that frame instead of leaving it
+    // unbounded — `width_factor` wider than the knob's own diameter
+    // (not exactly the knob's width) when a caller's label (e.g.
+    // "Sustain", "Release") is wider than the knob itself; sizing the
+    // column to the knob alone let neighboring labels visually crowd/
+    // overlap even though layout itself never broke.
+    let desired = egui::vec2(size.px() * width_factor, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
         let mut v = control.value.get();
@@ -738,10 +761,11 @@ fn nested_knob_control(
     inner_control: &effects::EffectControl,
     inner_size: KnobSize,
     reverse_inner: bool,
+    width_factor: f32,
 ) {
-    // Same width-bounding as `labeled_knob_control` (see its own doc
-    // comment) — the outer knob here is always `KnobSize::L`.
-    let desired = egui::vec2(KnobSize::L.px(), ui.available_height());
+    // Same width-bounding as `labeled_knob_control_sized` (see its own
+    // doc comment) — the outer knob here is always `KnobSize::L`.
+    let desired = egui::vec2(KnobSize::L.px() * width_factor, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(outer_label);
         let mut outer_v = outer_control.value.get();
@@ -792,8 +816,20 @@ fn nested_knob_control(
 /// sample) waveform without rendering every individual sample.
 /// `bucket_count == 0` or empty `samples` both return an empty `Vec`.
 pub(crate) fn compute_waveform_peaks(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
+    let channels_n = channels.max(1) as usize;
+    let frame_count = samples.len() / channels_n;
+    compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| samples[frame as usize * channels_n + ch])
+}
+
+/// Same bucketing as [`compute_waveform_peaks`], but reads through a
+/// closure (`read(channel, frame) -> sample`) instead of indexing a
+/// plain interleaved slice directly — what lets the Sampler's own
+/// "effective/edited" waveform trace read through `sample_asset::
+/// SampleAsset::read_edited` (reverse/swap-stereo/DC/normalize already
+/// applied) instead of needing a second, materialized buffer just to
+/// draw from.
+pub(crate) fn compute_waveform_peaks_with(frame_count: usize, channels: u16, bucket_count: usize, read: impl Fn(usize, i64) -> f32) -> Vec<(f32, f32)> {
     let channels = channels.max(1) as usize;
-    let frame_count = samples.len() / channels;
     if bucket_count == 0 || frame_count == 0 {
         return Vec::new();
     }
@@ -806,7 +842,7 @@ pub(crate) fn compute_waveform_peaks(samples: &[f32], channels: u16, bucket_coun
             for frame in start..end {
                 let mut v = 0.0f32;
                 for ch in 0..channels {
-                    v += samples[frame * channels + ch];
+                    v += read(ch, frame as i64);
                 }
                 v /= channels as f32;
                 lo = lo.min(v);
@@ -817,33 +853,58 @@ pub(crate) fn compute_waveform_peaks(samples: &[f32], channels: u16, bucket_coun
         .collect()
 }
 
-/// Draws `peaks` (from [`compute_waveform_peaks`]) as a filled min/max
-/// bar per bucket, `height` tall, using the rest of the current row's
-/// available width. Returns the response for the whole plot rect — a
-/// caller overlays markers (icon [`waveform_marker_ui`]) on top of this
-/// same rect afterward, and can use the response for its own hover/
-/// click handling (e.g. seeking, or placing a new marker) if needed.
-pub(crate) fn waveform_plot_ui(ui: &mut egui::Ui, height: f32, peaks: &[(f32, f32)]) -> egui::Response {
+/// Allocates a waveform plot's rect and draws its background/border
+/// only — no waveform content. A caller layers one or more
+/// [`waveform_peaks_ui`] calls on top of the returned rect (e.g. the
+/// Sampler: the original, unedited file as a dim background trace, then
+/// its current, edit-applied state on top — see `ui/sampler_ui.rs`),
+/// then overlays markers ([`waveform_marker_ui`]) and/or other content
+/// (a live playhead, an envelope curve, ...) as needed.
+pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let visuals = ui.visuals().clone();
+    let visuals = ui.visuals();
     ui.painter().rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    if !peaks.is_empty() {
-        let mid_y = rect.center().y;
-        let half_h = rect.height() * 0.5 - 1.0;
-        let bar_w = (rect.width() / peaks.len() as f32).max(1.0);
-        let color = visuals.widgets.inactive.fg_stroke.color;
-        for (i, &(lo, hi)) in peaks.iter().enumerate() {
-            let x = rect.left() + i as f32 * bar_w;
-            let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
-            let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
-            ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x, y_top.min(y_bot).min(mid_y)), egui::pos2(x + bar_w.max(1.0), y_top.max(y_bot).max(mid_y))), 0.0, color);
-        }
-    } else {
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No sample loaded", egui::FontId::default(), visuals.weak_text_color());
-    }
     ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color));
     response
+}
+
+/// Draws `peaks` (from [`compute_waveform_peaks`]/`_with`) as a filled
+/// min/max bar per bucket, in `color`, into `rect` (from a prior
+/// [`waveform_frame_ui`] call) — the layerable half of drawing a
+/// waveform, so a caller can stack more than one trace (a dim original
+/// behind an edit-applied "effective" one) into the same plot rect.
+pub(crate) fn waveform_peaks_ui(ui: &mut egui::Ui, rect: egui::Rect, peaks: &[(f32, f32)], color: egui::Color32) {
+    if peaks.is_empty() {
+        return;
+    }
+    let mid_y = rect.center().y;
+    let half_h = rect.height() * 0.5 - 1.0;
+    // Each bar's edges come directly from its own fraction of `rect`'s
+    // width (`i`/`i+1` out of `peaks.len()`), not a separately-computed-
+    // then-clamped `bar_w` added on — clamping a sub-pixel-wide bar up
+    // to a 1px minimum (needed whenever there are more peak buckets
+    // than available pixels, the common case for a fixed high bucket
+    // count in a narrower panel) used to make the *last* bar's right
+    // edge drift past `rect.right()`, widening the whole plot past its
+    // own pane by however much that per-bar rounding compounded to.
+    for (i, &(lo, hi)) in peaks.iter().enumerate() {
+        let x0 = rect.left() + i as f32 * rect.width() / peaks.len() as f32;
+        let x1 = rect.left() + (i + 1) as f32 * rect.width() / peaks.len() as f32;
+        let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
+        let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
+        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y_top.min(y_bot).min(mid_y)), egui::pos2(x1, y_top.max(y_bot).max(mid_y))), 0.0, color);
+    }
+}
+
+/// A single vertical line marking a live playhead position (`0.0..=1.0`
+/// across `plot_rect`'s width) — read-only, unlike
+/// [`waveform_marker_ui`] (no drag handle, nothing for a caller to
+/// react to). Reusable by anything with a "where is this currently
+/// playing" position to show over a waveform.
+pub(crate) fn waveform_playhead_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, position: f32, color: egui::Color32) {
+    let x = plot_rect.left() + position.clamp(0.0, 1.0) * plot_rect.width();
+    ui.painter().line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(2.0f32, color));
 }
 
 /// One draggable vertical marker line at normalized position `*pos`
@@ -893,6 +954,115 @@ pub(crate) fn waveform_region_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, from:
     let (lo, hi) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
     let rect = egui::Rect::from_min_max(egui::pos2(plot_rect.left() + lo * plot_rect.width(), plot_rect.top()), egui::pos2(plot_rect.left() + hi * plot_rect.width(), plot_rect.bottom()));
     ui.painter().rect_filled(rect, 0.0, color);
+}
+
+// ============================================================
+// AHDSR envelope curve overlay — a generic capability (any
+// `resampling::AdsrParams`, not Sampler-specific) first, applied to the
+// Sampler's own waveform view in `ui/sampler_ui.rs`
+// (`plans/G.BetterSampler.md` section 5: "AHDSR-curve, incl. effect of
+// tension, is plotted accurately on the waveform").
+// ============================================================
+
+/// One point of an amplitude envelope's shape: `x` is a normalized
+/// position (`0.0..=1.0`) across whatever reference duration the caller
+/// chose, `level` is the envelope's own `0.0..=1.0` output at that
+/// instant.
+pub(crate) struct EnvelopePoint {
+    pub x: f32,
+    pub level: f32,
+}
+
+/// Samples `params`'s own shape into `sample_count` evenly-spaced
+/// points across `[0, total_secs]` seconds, releasing at
+/// `release_at_secs` (clamped into `0.0..=total_secs`) — runs the exact
+/// same `resampling::AdsrEnvelope` state machine real playback uses
+/// (driven at a "sample rate" of `sample_count / total_secs`, i.e. one
+/// step per output point), rather than re-deriving the stage math by
+/// hand, so this can never quietly drift from what a triggered note
+/// actually does, tensions included. `total_secs <= 0.0` or
+/// `sample_count < 2` both return an empty `Vec` (nothing meaningful to
+/// plot).
+pub(crate) fn envelope_curve_points(params: resampling::AdsrParams, total_secs: f32, release_at_secs: f32, sample_count: usize) -> Vec<EnvelopePoint> {
+    if total_secs <= 0.0 || sample_count < 2 {
+        return Vec::new();
+    }
+    let virtual_sample_rate = (sample_count - 1) as f32 / total_secs;
+    let mut env = resampling::AdsrEnvelope::new(params, virtual_sample_rate);
+    let release_at = release_at_secs.clamp(0.0, total_secs);
+    let mut released = false;
+    (0..sample_count)
+        .map(|i| {
+            let x = i as f32 / (sample_count - 1) as f32;
+            let t = x * total_secs;
+            if !released && t >= release_at {
+                env.note_off();
+                released = true;
+            }
+            EnvelopePoint { x, level: env.advance() }
+        })
+        .collect()
+}
+
+/// Draws an envelope curve (from [`envelope_curve_points`]) as a line
+/// overlay on top of a waveform (or any other) plot rect.
+pub(crate) fn envelope_curve_overlay_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, points: &[EnvelopePoint], color: egui::Color32) {
+    if points.len() < 2 {
+        return;
+    }
+    let pts: Vec<egui::Pos2> = points.iter().map(|p| egui::pos2(plot_rect.left() + p.x * plot_rect.width(), plot_rect.bottom() - p.level.clamp(0.0, 1.0) * plot_rect.height())).collect();
+    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
+}
+
+/// A slider over a MIDI note number, its drag handle only — no value
+/// text at all (so nothing here is click-to-type-a-number editable),
+/// with a plain, non-interactive label showing the standard note name
+/// ("C4", "D#4", ...) right after it as pure feedback from wherever the
+/// handle currently sits. First built for the Sampler's own Root Key,
+/// kept generic here for any future control that means a MIDI note (a
+/// filter's key-tracking root, an arpeggiator's range, ...).
+pub(crate) fn note_name_slider_ui(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32) -> egui::Response {
+    let response = ui.add(egui::Slider::new(value, min..=max).show_value(false));
+    ui.label(crate::piano_roll::note_name(value.round().clamp(0.0, 127.0) as u8));
+    response
+}
+
+#[cfg(test)]
+mod envelope_curve_points_tests {
+    use super::*;
+    use resampling::AdsrParams;
+
+    #[test]
+    fn empty_for_non_positive_duration_or_too_few_samples() {
+        let params = AdsrParams::default();
+        assert!(envelope_curve_points(params, 0.0, 0.0, 10).is_empty());
+        assert!(envelope_curve_points(params, 1.0, 0.0, 1).is_empty());
+    }
+
+    #[test]
+    fn reaches_full_level_after_attack_and_holds_until_release() {
+        let params = AdsrParams { attack_secs: 0.1, hold_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.2, ..Default::default() };
+        let points = envelope_curve_points(params, 1.0, 0.8, 100);
+        // Well after attack, well before release: should be at (or very
+        // near) full level.
+        let mid = &points[50]; // x ~= 0.5s
+        assert!(mid.level > 0.95, "expected near-full level mid-sustain, got {}", mid.level);
+    }
+
+    #[test]
+    fn drops_toward_zero_after_release_point() {
+        let params = AdsrParams { attack_secs: 0.01, hold_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.05, ..Default::default() };
+        let points = envelope_curve_points(params, 1.0, 0.5, 200);
+        let last = points.last().unwrap();
+        assert!(last.level < 0.1, "expected the envelope to have released to near-silence by the end, got {}", last.level);
+    }
+
+    #[test]
+    fn starts_near_zero_with_a_slow_attack() {
+        let params = AdsrParams { attack_secs: 0.5, hold_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.1, ..Default::default() };
+        let points = envelope_curve_points(params, 1.0, 0.9, 100);
+        assert!(points[0].level < 0.1, "expected a slow attack to start near silence, got {}", points[0].level);
+    }
 }
 
 #[cfg(test)]
@@ -983,7 +1153,7 @@ mod width_ballooning_regression_probe {
                 ui.set_width(3000.0);
                 width = ui
                     .horizontal(|ui| {
-                        draw_adsr_knob_cluster(ui, &handle, &indices, 1, AdsrLabels::Short);
+                        draw_adsr_knob_cluster(ui, &handle, &indices, 1, AdsrLabels::Short, 1.0);
                     })
                     .response
                     .rect

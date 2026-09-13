@@ -7,6 +7,34 @@ use eframe::egui;
 
 use crate::{clap_host, ladspa, name_color, settings, truncate_label, AnyPluginInfo, DragPayload, SlimphonyApp, LONG_PRESS_SECONDS};
 
+/// One row of a folder-plus-items browser's own flattened keyboard-nav
+/// `order` — either a folder (drilled into via Enter/Right, same as a
+/// click) or one of the real, actionable items underneath it (a plugin
+/// today; the Samples tab's own `PathBuf`-only `order` doesn't need this
+/// since a folder and a sample file are both already just `PathBuf`s).
+/// Generic over the item type so the Insts and Effects tabs (`AnyPluginInfo`)
+/// can share it.
+#[derive(Clone, PartialEq)]
+enum NavItem<T> {
+    Dir(PathBuf),
+    Item(T),
+}
+
+/// Same idea as `NavItem`, for the Clips tab specifically — its
+/// flattened keyboard-nav `order` spans three different row shapes (a
+/// MIDI library clip id, a `PathBuf` folder/file in MIDI's own "Browse
+/// for more", and an Automation library clip id), one plain generic
+/// enum not being enough since there are two distinct id spaces
+/// (`u64` MIDI ids and `u64` Automation ids happen to share a type, but
+/// mean different libraries) as well as the path-based browse rows.
+#[derive(Clone, PartialEq)]
+enum ClipsNavItem {
+    Midi(u64),
+    Dir(PathBuf),
+    File(PathBuf),
+    Automation(u64),
+}
+
 /// Up/Down moves `*selected` to the previous/next item in `order` (a
 /// tab's own current, top-to-bottom, filtered/ranked navigation
 /// sequence, rebuilt fresh every frame) — clamped at each end, never
@@ -362,6 +390,50 @@ fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, drag
 }
 
 impl SlimphonyApp {
+    /// Which configured sample library `path` (a folder or file
+    /// currently shown in the Samples tab) lives under — the longest-
+    /// matching root, in the unlikely case two libraries' roots nest.
+    /// `draw_sample_browser_body` itself already gets handed the right
+    /// library's own `current_dir` directly (it's called once per
+    /// library), but the keyboard-driven drill-in/go-up actions fire
+    /// *after* that per-library loop has finished, against the flattened
+    /// cross-library selection, so they need to look the owning library
+    /// back up by path instead.
+    fn sample_library_index_for(&self, path: &Path) -> Option<usize> {
+        self.sample_libraries.iter().enumerate().filter(|(_, lib)| path.starts_with(&lib.root)).max_by_key(|(_, lib)| lib.root.as_os_str().len()).map(|(i, _)| i)
+    }
+
+    /// "Expands" a folder row: makes `dir` (one level under whichever
+    /// library it belongs to's current view) that library's own current
+    /// directory — the same effect a click already has, reached here
+    /// from the keyboard (Enter or Right-arrow on a selected folder).
+    /// Clears the keyboard selection since nothing in the freshly-
+    /// entered listing corresponds to the folder just drilled into.
+    fn enter_sample_dir(&mut self, dir: &Path) {
+        if let Some(i) = self.sample_library_index_for(dir) {
+            self.sample_libraries[i].current_dir = dir.to_path_buf();
+        }
+        self.browser_selected_sample = None;
+    }
+
+    /// "Collapses" the folder currently open in whichever library `path`
+    /// (a selected folder row *or* a selected sample file — both live
+    /// directly under that library's current directory) belongs to —
+    /// the same effect the "⬆" button already has. A no-op once that
+    /// library is already showing its own root.
+    fn go_up_from_sample_path(&mut self, path: &Path) {
+        if let Some(i) = self.sample_library_index_for(path) {
+            let root = self.sample_libraries[i].root.clone();
+            let current = self.sample_libraries[i].current_dir.clone();
+            if current != root {
+                if let Some(parent) = current.parent() {
+                    self.sample_libraries[i].current_dir = parent.to_path_buf();
+                }
+            }
+        }
+        self.browser_selected_sample = None;
+    }
+
     /// One browsable folder + sample list — the body every Samples-tab
     /// section shares, whether that's a configured `SampleLibrary` or
     /// the fallback free-roaming `file_browser` shown when none are
@@ -405,15 +477,45 @@ impl SlimphonyApp {
         // never search results, only the files under them are.
         let searching = search_active(&self.browser_filter);
         let search_root: PathBuf = root_floor.map(Path::to_path_buf).unwrap_or_else(|| current_dir.clone());
-        let wavs: Vec<PathBuf> = if searching { all_audio_files_under(&search_root) } else { wavs };
+        // `all_audio_files_under` recurses the whole library tree — cheap
+        // once, but this whole panel redraws every frame egui repaints,
+        // and re-walking the filesystem on every one of those frames
+        // (not just when the query text actually changes) is what made
+        // typing in the filter box feel sluggish. Cached the same way
+        // `plugin_browser_cache` already caches its own directory read,
+        // keyed on the root being searched — recomputed only when that
+        // root changes, never per-keystroke or per-frame.
+        let wavs: Vec<PathBuf> = if searching {
+            if self.sample_search_cache.0 != search_root {
+                self.sample_search_cache = (search_root.clone(), all_audio_files_under(&search_root));
+            }
+            self.sample_search_cache.1.clone()
+        } else {
+            wavs
+        };
         let wavs: Vec<PathBuf> = filter_and_rank(&wavs, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
         egui::ScrollArea::vertical().id_salt(("sample_browser_body", current_dir.as_os_str().to_owned())).show(ui, |ui| {
             if !searching {
                 for dir in &dirs {
+                    // Folders share the same flattened keyboard-nav
+                    // `order`/`browser_selected_sample` as the sample
+                    // rows below — Up/Down walks over both, and Enter/
+                    // Right-arrow on a folder "expands" it (drills in,
+                    // same as a click) exactly the way Left "collapses"
+                    // back out — see the caller's own post-navigation
+                    // handling.
+                    order.push(dir.clone());
                     let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
                     let label = format!("📁 {}", truncate_label(&name, 22));
-                    if ui.selectable_label(false, label).on_hover_text(name).clicked() {
+                    let is_selected = self.browser_selected_sample.as_deref() == Some(dir.as_path());
+                    if ui.selectable_label(is_selected, label).on_hover_text(name).clicked() {
                         *current_dir = dir.clone();
+                        // Nothing in the freshly-entered directory's own
+                        // listing corresponds to the folder just clicked
+                        // (it's the new view's root now, not one of its
+                        // children) — clear rather than leave a stale
+                        // selection that matches nothing on screen.
+                        self.browser_selected_sample = None;
                     }
                 }
             }
@@ -453,7 +555,9 @@ impl SlimphonyApp {
                     .on_hover_text(if searching {
                         display.clone()
                     } else {
-                        "Click: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename.".to_string()
+                        format!(
+                            "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename."
+                        )
                     });
                 if is_selected {
                     ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
@@ -535,8 +639,10 @@ impl SlimphonyApp {
         ui: &mut egui::Ui,
         want_instruments: bool,
         selected: Option<&AnyPluginInfo>,
-        order: &mut Vec<AnyPluginInfo>,
+        selected_dir: Option<&Path>,
+        order: &mut Vec<NavItem<AnyPluginInfo>>,
         select: &mut Option<AnyPluginInfo>,
+        select_dir: &mut Option<PathBuf>,
         activate: &mut Option<AnyPluginInfo>,
     ) {
         ui.horizontal(|ui| {
@@ -566,17 +672,20 @@ impl SlimphonyApp {
         let scroll_salt = if want_instruments { "plugin_browse_scroll_insts" } else { "plugin_browse_scroll_effects" };
         egui::ScrollArea::vertical().id_salt(scroll_salt).show(ui, |ui| {
             for dir in &dirs {
+                order.push(NavItem::Dir(dir.clone()));
                 let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let label = format!("📁 {}", truncate_label(&name, 22));
-                if ui.selectable_label(false, label).on_hover_text(name).clicked() {
+                let is_selected = selected_dir == Some(dir.as_path());
+                if ui.selectable_label(is_selected, label).on_hover_text(name).clicked() {
                     self.plugin_browser.current_dir = dir.clone();
+                    *select_dir = Some(dir.clone());
                 }
             }
             if matching.is_empty() && dirs.is_empty() {
                 ui.weak("Nothing here.");
             }
             for plugin in matching {
-                order.push(plugin.clone());
+                order.push(NavItem::Item(plugin.clone()));
                 let is_selected = selected == Some(&plugin);
                 let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
                 if response.double_clicked() {
@@ -594,8 +703,13 @@ impl SlimphonyApp {
     /// than acting on it directly. Clicking a file imports it (and opens
     /// its piano roll, matching "+ New MIDI"'s own behavior); dragging it
     /// isn't supported here (unlike the library's own rows) since the
-    /// import has to happen before there's a `midi_id` to drag.
-    fn draw_midi_file_browser(&mut self, ui: &mut egui::Ui) {
+    /// import has to happen before there's a `midi_id` to drag. Every
+    /// folder/file row drawn is pushed onto `order` (continuing on from
+    /// the MIDI library rows already added above) and highlighted
+    /// against `selected`, matching `draw_plugin_browser`'s own
+    /// contract — the caller reconciles the click into its own combined
+    /// selection state via `select`.
+    fn draw_midi_file_browser(&mut self, ui: &mut egui::Ui, selected: Option<&Path>, order: &mut Vec<ClipsNavItem>, select: &mut Option<PathBuf>) {
         ui.horizontal(|ui| {
             if ui.button("⬆").on_hover_text("Up one directory").clicked() {
                 if let Some(parent) = self.midi_browser.current_dir.parent() {
@@ -610,19 +724,25 @@ impl SlimphonyApp {
         let files: Vec<PathBuf> = filter_and_rank(&files, &self.browser_filter, |p| p.file_name().and_then(|s| s.to_str()).unwrap_or("")).into_iter().cloned().collect();
         egui::ScrollArea::vertical().id_salt("midi_browse_scroll").show(ui, |ui| {
             for dir in &dirs {
+                order.push(ClipsNavItem::Dir(dir.clone()));
                 let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let label = format!("📁 {}", truncate_label(&name, 22));
-                if ui.selectable_label(false, label).on_hover_text(name).clicked() {
+                let is_selected = selected == Some(dir.as_path());
+                if ui.selectable_label(is_selected, label).on_hover_text(name).clicked() {
                     self.midi_browser.current_dir = dir.clone();
+                    *select = Some(dir.clone());
                 }
             }
             if dirs.is_empty() && files.is_empty() {
                 ui.weak("Nothing here.");
             }
             for file in &files {
+                order.push(ClipsNavItem::File(file.clone()));
                 let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let label = format!("🎼 {}", truncate_label(&name, 22));
-                if ui.selectable_label(false, label).on_hover_text("Click to import into the MIDI library and open its piano roll").clicked() {
+                let is_selected = selected == Some(file.as_path());
+                if ui.selectable_label(is_selected, label).on_hover_text("Click to import into the MIDI library and open its piano roll").clicked() {
+                    *select = Some(file.clone());
                     if let Err(e) = self.import_midi_file(file) {
                         self.status_message = Some(e);
                     }
@@ -729,20 +849,31 @@ impl SlimphonyApp {
                             });
 
                             // Up/Down walk the flattened, top-to-bottom
-                            // sample order across every library section
-                            // above, previewing each newly-selected
-                            // sample as it's landed on; Space toggles
-                            // play/pause of whichever sample is currently
-                            // selected, from the start each time it
-                            // (re)starts.
+                            // order across every library section above —
+                            // folder rows and sample rows alike —
+                            // previewing each newly-selected sample as
+                            // it's landed on; Space toggles play/pause of
+                            // whichever sample is currently selected,
+                            // from the start each time it (re)starts.
+                            // Enter/Right-arrow on a folder expands it
+                            // (same as a click); Left-arrow collapses
+                            // whichever folder is currently open, whether
+                            // a folder or a sample within it is selected.
                             let had_selection = self.browser_selected_sample.clone();
-                            if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample) {
-                                if let Some(path) = self.browser_selected_sample.clone() {
+                            let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample);
+                            let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                            if let Some(path) = self.browser_selected_sample.clone() {
+                                if path.is_dir() {
+                                    if enter_pressed || right_pressed {
+                                        self.enter_sample_dir(&path);
+                                    }
+                                } else if enter_pressed {
                                     self.add_instrument_track_with_sample(&path);
-                                }
-                            } else if self.browser_selected_sample != had_selection {
-                                if let Some(path) = self.browser_selected_sample.clone() {
+                                } else if self.browser_selected_sample != had_selection {
                                     self.preview_sample(&path);
+                                }
+                                if left_pressed {
+                                    self.go_up_from_sample_path(&path);
                                 }
                             }
                             if !ui.ctx().wants_keyboard_input() && ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) {
@@ -764,10 +895,14 @@ impl SlimphonyApp {
                         // row; double-click (or Enter, once selected)
                         // is what actually adds a track for it — Up/Down
                         // walk the combined "Discovered" + "Browse for
-                        // more" sequence, in that same top-to-bottom
-                        // order.
-                        let mut order: Vec<AnyPluginInfo> = Vec::new();
+                        // more" sequence (folder rows included), in that
+                        // same top-to-bottom order. Enter/Right-arrow on
+                        // a folder expands it; Left-arrow collapses
+                        // whichever folder "Browse for more" currently
+                        // has open.
+                        let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
                         let mut select: Option<AnyPluginInfo> = None;
+                        let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
                         ui.label(egui::RichText::new("Discovered").weak());
@@ -778,7 +913,7 @@ impl SlimphonyApp {
                         } else {
                             egui::ScrollArea::vertical().id_salt("insts_discovered_scroll").show(ui, |ui| {
                                 for plugin in discovered {
-                                    order.push(plugin.clone());
+                                    order.push(NavItem::Item(plugin.clone()));
                                     let is_selected = self.browser_selected_instrument.as_ref() == Some(&plugin);
                                     let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
                                     if response.double_clicked() {
@@ -793,13 +928,46 @@ impl SlimphonyApp {
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
                         let selected_instrument = self.browser_selected_instrument.clone();
-                        self.draw_plugin_browser(ui, true, selected_instrument.as_ref(), &mut order, &mut select, &mut activate);
+                        let selected_instrument_dir = self.browser_selected_instrument_dir.clone();
+                        self.draw_plugin_browser(ui, true, selected_instrument.as_ref(), selected_instrument_dir.as_deref(), &mut order, &mut select, &mut select_dir, &mut activate);
 
                         if select.is_some() {
                             self.browser_selected_instrument = select;
+                            self.browser_selected_instrument_dir = None;
                         }
-                        if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_instrument) {
-                            activate = self.browser_selected_instrument.clone();
+                        if select_dir.is_some() {
+                            self.browser_selected_instrument_dir = select_dir;
+                            self.browser_selected_instrument = None;
+                        }
+
+                        let mut combined: Option<NavItem<AnyPluginInfo>> =
+                            self.browser_selected_instrument_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_instrument.clone().map(NavItem::Item));
+                        let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut combined);
+                        let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                        match combined {
+                            Some(NavItem::Dir(dir)) => {
+                                self.browser_selected_instrument_dir = Some(dir.clone());
+                                self.browser_selected_instrument = None;
+                                if enter_pressed || right_pressed {
+                                    self.plugin_browser.current_dir = dir;
+                                    self.browser_selected_instrument_dir = None;
+                                }
+                            }
+                            Some(NavItem::Item(plugin)) => {
+                                self.browser_selected_instrument = Some(plugin.clone());
+                                self.browser_selected_instrument_dir = None;
+                                if enter_pressed {
+                                    activate = Some(plugin);
+                                }
+                            }
+                            None => {}
+                        }
+                        if left_pressed {
+                            if let Some(parent) = self.plugin_browser.current_dir.parent() {
+                                self.plugin_browser.current_dir = parent.to_path_buf();
+                            }
+                            self.browser_selected_instrument_dir = None;
+                            self.browser_selected_instrument = None;
                         }
                         if let Some(AnyPluginInfo::Clap(info)) = &activate {
                             self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
@@ -807,8 +975,9 @@ impl SlimphonyApp {
                     }
 
                     LeftTab::Effects => {
-                        let mut order: Vec<AnyPluginInfo> = Vec::new();
+                        let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
                         let mut select: Option<AnyPluginInfo> = None;
+                        let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
                         ui.label(egui::RichText::new("Discovered").weak());
@@ -824,7 +993,7 @@ impl SlimphonyApp {
                         } else {
                             egui::ScrollArea::vertical().id_salt("effects_discovered_scroll").show(ui, |ui| {
                                 for plugin in discovered {
-                                    order.push(plugin.clone());
+                                    order.push(NavItem::Item(plugin.clone()));
                                     let is_selected = self.browser_selected_effect.as_ref() == Some(&plugin);
                                     let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
                                     if response.double_clicked() {
@@ -839,13 +1008,46 @@ impl SlimphonyApp {
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
                         let selected_effect = self.browser_selected_effect.clone();
-                        self.draw_plugin_browser(ui, false, selected_effect.as_ref(), &mut order, &mut select, &mut activate);
+                        let selected_effect_dir = self.browser_selected_effect_dir.clone();
+                        self.draw_plugin_browser(ui, false, selected_effect.as_ref(), selected_effect_dir.as_deref(), &mut order, &mut select, &mut select_dir, &mut activate);
 
                         if select.is_some() {
                             self.browser_selected_effect = select;
+                            self.browser_selected_effect_dir = None;
                         }
-                        if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_effect) {
-                            activate = self.browser_selected_effect.clone();
+                        if select_dir.is_some() {
+                            self.browser_selected_effect_dir = select_dir;
+                            self.browser_selected_effect = None;
+                        }
+
+                        let mut combined: Option<NavItem<AnyPluginInfo>> =
+                            self.browser_selected_effect_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_effect.clone().map(NavItem::Item));
+                        let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut combined);
+                        let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                        match combined {
+                            Some(NavItem::Dir(dir)) => {
+                                self.browser_selected_effect_dir = Some(dir.clone());
+                                self.browser_selected_effect = None;
+                                if enter_pressed || right_pressed {
+                                    self.plugin_browser.current_dir = dir;
+                                    self.browser_selected_effect_dir = None;
+                                }
+                            }
+                            Some(NavItem::Item(plugin)) => {
+                                self.browser_selected_effect = Some(plugin.clone());
+                                self.browser_selected_effect_dir = None;
+                                if enter_pressed {
+                                    activate = Some(plugin);
+                                }
+                            }
+                            None => {}
+                        }
+                        if left_pressed {
+                            if let Some(parent) = self.plugin_browser.current_dir.parent() {
+                                self.plugin_browser.current_dir = parent.to_path_buf();
+                            }
+                            self.browser_selected_effect_dir = None;
+                            self.browser_selected_effect = None;
                         }
                         if let Some(plugin) = activate {
                             self.add_effect_to_current_chain(&plugin);
@@ -853,14 +1055,11 @@ impl SlimphonyApp {
                     }
 
                     LeftTab::Clips => {
-                        // Grouped by clip type — MIDI always first, since
-                        // it's the only kind that actually exists today.
-                        // "Automation" and "Other" (per the project's own
-                        // naming doc: LFOs may land under "Other" later)
-                        // are structurally-ready empty sections below, so
-                        // a future clip kind has an obvious place to
-                        // register itself rather than needing a second
-                        // pass through this tab's layout.
+                        // Grouped by clip type — MIDI first, then
+                        // Automation, each its own library list plus a
+                        // "Browse for more" sub-section where one exists
+                        // (MIDI only — there's no on-disk automation
+                        // format to browse into).
                         ui.strong("MIDI");
 
                         // No "+ New MIDI" button here on purpose — MIDI is
@@ -882,11 +1081,20 @@ impl SlimphonyApp {
                         let mut open_id: Option<u64> = None;
                         let mut clone_id: Option<u64> = None;
                         let mut delete_id: Option<u64> = None;
-                        let mut order: Vec<u64> = Vec::new();
+                        // Flattened, top-to-bottom keyboard-nav order for
+                        // the *whole* Clips tab — MIDI library rows, then
+                        // MIDI's own "Browse for more" folders/files,
+                        // then Automation library rows — so Up/Down (and
+                        // Enter/Right/Left, see the combined handling at
+                        // the bottom of this arm) walk across every
+                        // separator in one continuous sequence, the same
+                        // way the Insts/Effects tabs already do for
+                        // "Discovered" + "Browse for more".
+                        let mut order: Vec<ClipsNavItem> = Vec::new();
 
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for midi_id in sorted_ids {
-                                order.push(midi_id);
+                                order.push(ClipsNavItem::Midi(midi_id));
                                 let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };
 
                                 if self.renaming_midi == Some(midi_id) {
@@ -932,6 +1140,8 @@ impl SlimphonyApp {
                                         open_id = Some(midi_id);
                                     } else if response.clicked() && !shift_clicked {
                                         self.browser_selected_midi_clip = Some(midi_id);
+                                        self.browser_selected_midi_browse = None;
+                                        self.browser_selected_automation_clip = None;
                                     }
                                     if shift_clicked {
                                         self.renaming_midi = Some(midi_id);
@@ -978,26 +1188,8 @@ impl SlimphonyApp {
                             }
                         });
 
-                        if handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_midi_clip) {
-                            open_id = self.browser_selected_midi_clip;
-                        }
-
                         if let Some(id) = open_id {
-                            // Only one piano roll open at a time — closing
-                            // every other one this way (not just
-                            // `show_piano_roll = false`) also discards it
-                            // if it was a freshly-created, never-touched
-                            // empty clip; see `close_piano_roll`.
-                            let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != id).map(|c| c.id).collect();
-                            for close_id in to_close {
-                                self.close_piano_roll(close_id);
-                            }
-                            if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
-                                c.show_piano_roll = true;
-                                c.needs_scroll_reset = true;
-                                c.name_edit = c.name.clone();
-                                c.focus_until = Some(self.ui_time + crate::PIANO_ROLL_FOCUS_RETRY_SECS);
-                            }
+                            self.open_midi_clip_piano_roll(id);
                         }
                         if let Some(id) = clone_id {
                             self.clone_midi_clip(id);
@@ -1008,17 +1200,189 @@ impl SlimphonyApp {
 
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
-                        self.draw_midi_file_browser(ui);
+                        let mut browse_select: Option<PathBuf> = None;
+                        let browse_selected = self.browser_selected_midi_browse.clone();
+                        self.draw_midi_file_browser(ui, browse_selected.as_deref(), &mut order, &mut browse_select);
+                        if browse_select.is_some() {
+                            self.browser_selected_midi_browse = browse_select;
+                            self.browser_selected_midi_clip = None;
+                            self.browser_selected_automation_clip = None;
+                        }
 
                         ui.add_space(8.0);
                         ui.separator();
                         ui.strong("Automation");
-                        ui.weak("Coming soon.");
 
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.strong("Other");
-                        ui.weak("Coming soon.");
+                        // No "+ New" button here either, same reasoning
+                        // as MIDI above — an automation library clip is
+                        // always created in the context of a track
+                        // (clicking empty automation-lane space, see
+                        // `SlimphonyApp::add_automation_clip_at`).
+                        let mut automation_entries: Vec<(u64, String)> = self.automation_library.iter().map(|c| (c.id, c.name.clone())).collect();
+                        automation_entries.sort_by_key(|(_, name)| name.to_lowercase());
+                        let automation_empty = automation_entries.is_empty();
+                        let sorted_automation_ids: Vec<u64> =
+                            filter_and_rank(&automation_entries, &self.browser_filter, |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
+
+                        if automation_empty {
+                            ui.weak("No automation clips yet.");
+                        } else if sorted_automation_ids.is_empty() {
+                            ui.weak("No matches.");
+                        }
+
+                        let mut open_automation_id: Option<u64> = None;
+
+                        for clip_id in sorted_automation_ids {
+                            order.push(ClipsNavItem::Automation(clip_id));
+                            let Some(name) = self.automation_library.iter().find(|c| c.id == clip_id).map(|c| c.name.clone()) else { continue };
+
+                            if self.renaming_automation == Some(clip_id) {
+                                let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.automation_rename_buffer));
+                                if self.automation_rename_needs_focus {
+                                    response.request_focus();
+                                    self.automation_rename_needs_focus = false;
+                                }
+                                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                                if response.lost_focus() && enter {
+                                    let desired = self.automation_rename_buffer.clone();
+                                    match self.rename_automation_clip(clip_id, &desired) {
+                                        Ok(()) => self.renaming_automation = None,
+                                        Err(()) => {
+                                            self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                                        }
+                                    }
+                                } else if escape || (response.lost_focus() && !enter) {
+                                    self.renaming_automation = None;
+                                }
+                                continue;
+                            }
+
+                            ui.horizontal(|ui| {
+                                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                                ui.painter().rect_filled(dot_rect, 2.0, name_color::color_for_name(&name));
+
+                                let is_selected = self.browser_selected_automation_clip == Some(clip_id);
+                                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                                let response = ui
+                                    .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
+                                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Long-press, shift-click, or right-click: rename.");
+                                if is_selected {
+                                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                                }
+
+                                if response.drag_started() {
+                                    self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
+                                }
+                                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+                                if response.double_clicked() {
+                                    open_automation_id = Some(clip_id);
+                                } else if response.clicked() && !shift_clicked {
+                                    self.browser_selected_automation_clip = Some(clip_id);
+                                    self.browser_selected_midi_clip = None;
+                                    self.browser_selected_midi_browse = None;
+                                }
+                                if shift_clicked {
+                                    self.renaming_automation = Some(clip_id);
+                                    self.automation_rename_buffer = name.clone();
+                                    self.automation_rename_needs_focus = true;
+                                }
+                                response.context_menu(|ui| {
+                                    if ui.button("Rename").clicked() {
+                                        self.renaming_automation = Some(clip_id);
+                                        self.automation_rename_buffer = name.clone();
+                                        self.automation_rename_needs_focus = true;
+                                        ui.close_menu();
+                                    }
+                                });
+
+                                if response.is_pointer_button_down_on() && !response.dragged() {
+                                    let now = ui.input(|i| i.time);
+                                    match self.automation_long_press {
+                                        Some((id, start)) if id == clip_id => {
+                                            if now - start >= LONG_PRESS_SECONDS {
+                                                self.renaming_automation = Some(clip_id);
+                                                self.automation_rename_buffer = name.clone();
+                                                self.automation_rename_needs_focus = true;
+                                                self.automation_long_press = None;
+                                            }
+                                        }
+                                        _ => self.automation_long_press = Some((clip_id, now)),
+                                    }
+                                } else if self.automation_long_press.map(|(id, _)| id) == Some(clip_id) {
+                                    self.automation_long_press = None;
+                                }
+                            });
+                        }
+
+                        // One combined Up/Down/Enter/Right/Left pass over
+                        // the whole flattened `order` built above — MIDI
+                        // library rows, MIDI's own "Browse for more"
+                        // folders/files, then Automation library rows —
+                        // so the keyboard cursor crosses every separator
+                        // in this tab exactly the way Insts/Effects'
+                        // "Discovered" -> "Browse for more" already does.
+                        let mut combined: Option<ClipsNavItem> = self
+                            .browser_selected_midi_clip
+                            .map(ClipsNavItem::Midi)
+                            .or_else(|| self.browser_selected_midi_browse.clone().map(|p| if p.is_dir() { ClipsNavItem::Dir(p) } else { ClipsNavItem::File(p) }))
+                            .or_else(|| self.browser_selected_automation_clip.map(ClipsNavItem::Automation));
+                        let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut combined);
+                        let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                        match combined {
+                            Some(ClipsNavItem::Midi(id)) => {
+                                self.browser_selected_midi_clip = Some(id);
+                                self.browser_selected_midi_browse = None;
+                                self.browser_selected_automation_clip = None;
+                                if enter_pressed {
+                                    self.open_midi_clip_piano_roll(id);
+                                }
+                            }
+                            Some(ClipsNavItem::Dir(dir)) => {
+                                self.browser_selected_midi_browse = Some(dir.clone());
+                                self.browser_selected_midi_clip = None;
+                                self.browser_selected_automation_clip = None;
+                                if enter_pressed || right_pressed {
+                                    self.midi_browser.current_dir = dir;
+                                    self.browser_selected_midi_browse = None;
+                                }
+                            }
+                            Some(ClipsNavItem::File(file)) => {
+                                self.browser_selected_midi_browse = Some(file.clone());
+                                self.browser_selected_midi_clip = None;
+                                self.browser_selected_automation_clip = None;
+                                if enter_pressed {
+                                    if let Err(e) = self.import_midi_file(&file) {
+                                        self.status_message = Some(e);
+                                    }
+                                }
+                            }
+                            Some(ClipsNavItem::Automation(id)) => {
+                                self.browser_selected_automation_clip = Some(id);
+                                self.browser_selected_midi_clip = None;
+                                self.browser_selected_midi_browse = None;
+                                if enter_pressed {
+                                    open_automation_id = Some(id);
+                                }
+                            }
+                            None => {}
+                        }
+                        if left_pressed {
+                            // The only "folder" in this combined list is
+                            // MIDI's own "Browse for more" — collapse
+                            // whichever directory it currently has open,
+                            // same as clicking its own "⬆" button.
+                            if let Some(parent) = self.midi_browser.current_dir.parent() {
+                                self.midi_browser.current_dir = parent.to_path_buf();
+                            }
+                            self.browser_selected_midi_browse = None;
+                        }
+
+                        if let Some(id) = open_automation_id {
+                            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
+                                clip.show_editor = true;
+                            }
+                        }
                     }
                 }
             });

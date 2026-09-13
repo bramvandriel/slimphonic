@@ -304,9 +304,29 @@ struct ClapPluginState {
     load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream) -> bool,
 }
 
+/// A small custom (non-CLAP-spec) extension, in the same spirit as
+/// `ClapInstrument::load_sample`/`set_param_by_name` in `src/
+/// clap_host.rs` (already Slimphony-specific, bypassing strict CLAP
+/// purity where a standard mechanism doesn't fit) — lets the host's
+/// waveform editor (`ui/sampler_ui.rs`) draw a live playhead marker
+/// without inventing a generic "plugin reports a meter value" CLAP
+/// extension for a need this specific. Reports only the most recently
+/// triggered voice (see `resampling::VoicePool::newest_voice_playhead`'s
+/// own doc comment on why one marker, not one per simultaneous voice).
+#[repr(C)]
+struct ClapPluginSamplerPlayhead {
+    /// Writes the active voice's position (`0.0..=1.0`, a fraction of
+    /// the loaded sample's own length, already resolved through
+    /// whatever loop wrapping is active) into `*out_position` and
+    /// returns `true` — or leaves `*out_position` untouched and returns
+    /// `false` if no voice is currently active/audible.
+    get: unsafe extern "C" fn(*const ClapPlugin, *mut f32) -> bool,
+}
+
 const CLAP_EXT_AUDIO_PORTS: &[u8] = b"clap.audio-ports\0";
 const CLAP_EXT_NOTE_PORTS: &[u8] = b"clap.note-ports\0";
 const CLAP_EXT_VOICE_INFO: &[u8] = b"clap.voice-info\0";
+const CLAP_EXT_SAMPLER_PLAYHEAD: &[u8] = b"com.slimphony.sampler.playhead\0";
 const CLAP_EXT_PARAMS: &[u8] = b"clap.params\0";
 const CLAP_EXT_STATE: &[u8] = b"clap.state\0";
 const CLAP_PLUGIN_FACTORY_ID: &[u8] = b"clap.plugin-factory\0";
@@ -389,7 +409,15 @@ const PARAM_OUTPUT_GAIN: u32 = 22;
 /// note-on, into that voice's own starting playhead — later changes
 /// don't retroactively move a voice already playing.
 const PARAM_START_OFFSET: u32 = 23;
-const PARAM_IDS: [u32; 24] = [
+/// Shows/hides the AHDSR knob cluster in the Sampler's own editor panel
+/// (`ui/sampler_ui.rs`) *and* actually enables/disables envelope shaping
+/// — off means every voice instead gets a fixed, minimal-click "gate"
+/// envelope (near-instant attack, full sustain for as long as held, a
+/// short fixed release), not just a hidden set of knobs whose values
+/// silently keep applying underneath. See `PluginInstance::
+/// envelope_params`.
+const PARAM_ENVELOPE_ACTIVE: u32 = 24;
+const PARAM_IDS: [u32; 25] = [
     PARAM_ROOT_KEY,
     PARAM_KEYBOARD_TRACKING,
     PARAM_COARSE_TUNE,
@@ -414,10 +442,23 @@ const PARAM_IDS: [u32; 24] = [
     PARAM_NORMALIZE_MODE,
     PARAM_OUTPUT_GAIN,
     PARAM_START_OFFSET,
+    PARAM_ENVELOPE_ACTIVE,
 ];
 
-const MAX_POLYPHONY: f64 = 32.0;
-const DEFAULT_POLYPHONY: f64 = 16.0;
+/// A hard ceiling, not a default anyone is expected to reach — protects
+/// against runaway CPU cost from a pathological input (a pedal-stuck
+/// MIDI file, a buggy automation lane) rather than something a user
+/// tunes routinely. Not exposed in the Sampler's own dedicated editor
+/// panel (`ui/sampler_ui.rs`) — see `DEFAULT_POLYPHONY`'s own doc
+/// comment for why the default alone already covers ordinary use.
+const MAX_POLYPHONY: f64 = 128.0;
+/// High enough that a user should never actually notice this limit in
+/// ordinary playing — even a dense sustain-pedal piano part or a thick
+/// chord-plus-release-tails passage rarely overlaps more than a few
+/// dozen notes at once — while still bounded well below `MAX_POLYPHONY`
+/// so the common case never risks the CPU cost `MAX_POLYPHONY` itself
+/// is there to cap.
+const DEFAULT_POLYPHONY: f64 = 64.0;
 
 fn interp_quality_from_param(v: f32) -> InterpolationQuality {
     match v.round() as i64 {
@@ -434,6 +475,24 @@ fn loop_mode_from_param(v: f32) -> LoopMode {
         3 => LoopMode::UntilRelease,
         _ => LoopMode::Off,
     }
+}
+
+/// The largest usable crossfade length (in frames) for a loop region of
+/// `loop_len` frames — everything up to, but not including, the whole
+/// loop itself. `LoopedSampleSource`'s crossfade blends the tail
+/// `[end-crossfade_len, end)` with the head `[start,
+/// start+crossfade_len)`; those two windows only ever collapse onto the
+/// exact same underlying sample index (the genuinely degenerate case —
+/// blending a signal with itself under equal-power gains, whose *sum*
+/// isn't constant, audibly bulges output level near the fade's midpoint)
+/// when `crossfade_len == loop_len` *exactly*. Everywhere below that,
+/// including well above half the loop length, the two windows read
+/// genuinely distinct sample positions. An earlier `loop_len / 2` cap
+/// here was overly conservative and silently discarded anything a user
+/// dialed in above 50% — this is why "Crossfade" at or near 100% used
+/// to audibly do nothing beyond half.
+fn max_crossfade_len(loop_len: usize) -> usize {
+    loop_len.saturating_sub(1)
 }
 
 fn normalize_mode_from_param(v: f32) -> Option<NormalizeMode> {
@@ -655,6 +714,7 @@ struct PluginInstance {
     normalize_mode: AtomicF32,
     output_gain_db: AtomicF32,
     start_offset: AtomicF32,
+    envelope_active: AtomicF32,
 }
 
 /// C5 — matches `crate::instrument`-side conventions across the whole
@@ -702,6 +762,7 @@ impl PluginInstance {
             normalize_mode: AtomicF32::new(0.0), // Off
             output_gain_db: AtomicF32::new(0.0),
             start_offset: AtomicF32::new(0.0),
+            envelope_active: AtomicF32::new(0.0),
         }
     }
 
@@ -713,6 +774,14 @@ impl PluginInstance {
     /// any plugin whose params match `ADSR_PARAM_NAMES` — so converted
     /// to seconds only here, at the DSP boundary.
     fn envelope_params(&self) -> AdsrParams {
+        if self.envelope_active.get() < 0.5 {
+            // `PARAM_ENVELOPE_ACTIVE` off: not a full bypass (an
+            // instantaneous on/off would click) — a fixed, minimal-click
+            // "gate" instead, ignoring the user's own AHDSR knob values
+            // entirely: on essentially immediately, full sustain for as
+            // long as held, a short fixed release.
+            return AdsrParams { attack_secs: 0.001, attack_tension: 0.0, hold_secs: 0.0, decay_secs: 0.001, decay_tension: 0.0, sustain_level: 1.0, release_secs: 0.005, release_tension: 0.0 };
+        }
         AdsrParams {
             attack_secs: self.attack.get().max(0.0) / 1000.0,
             attack_tension: self.attack_tension.get(),
@@ -759,7 +828,7 @@ impl PluginInstance {
         let start = (self.loop_start.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize;
         let end = ((self.loop_end.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize).max(start + 1).min(frame_count);
         let loop_len = end - start;
-        let crossfade = ((self.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64) as usize).min(loop_len / 2);
+        let crossfade = ((self.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64) as usize).min(max_crossfade_len(loop_len));
         LoopSettings { mode, start, end, crossfade_len: crossfade }
     }
 
@@ -818,6 +887,7 @@ impl PluginInstance {
             PARAM_NORMALIZE_MODE => self.normalize_mode.get() as f64,
             PARAM_OUTPUT_GAIN => self.output_gain_db.get() as f64,
             PARAM_START_OFFSET => self.start_offset.get() as f64,
+            PARAM_ENVELOPE_ACTIVE => self.envelope_active.get() as f64,
             _ => return None,
         })
     }
@@ -849,6 +919,7 @@ impl PluginInstance {
             PARAM_NORMALIZE_MODE => self.normalize_mode.set(v),
             PARAM_OUTPUT_GAIN => self.output_gain_db.set(v),
             PARAM_START_OFFSET => self.start_offset.set(v),
+            PARAM_ENVELOPE_ACTIVE => self.envelope_active.set(v),
             _ => {}
         }
     }
@@ -1175,6 +1246,35 @@ unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVo
 static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo { get: voice_info_get };
 
 // ============================================================
+// com.slimphony.sampler.playhead — see ClapPluginSamplerPlayhead's own
+// doc comment.
+// ============================================================
+
+unsafe extern "C" fn sampler_playhead_get(plugin: *const ClapPlugin, out_position: *mut f32) -> bool {
+    let inst = instance_of(plugin);
+    let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else { return false };
+    let frame_count = inst.asset.frame_count();
+    if frame_count == 0 {
+        return false;
+    }
+    let loop_settings = inst.loop_settings();
+    let source = LoopedSampleSource { asset: &inst.asset, channel: 0, loop_settings };
+    let wrapped = source.wrapped_index(raw_playhead.round() as i64, release_anchor);
+    if wrapped < 0 || wrapped as usize >= frame_count {
+        // Past the sample's real end (an UntilRelease tail that's fully
+        // played out) — no meaningful position to show.
+        return false;
+    }
+    if out_position.is_null() {
+        return false;
+    }
+    *out_position = wrapped as f32 / frame_count as f32;
+    true
+}
+
+static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhead { get: sampler_playhead_get };
+
+// ============================================================
 // clap.params
 // ============================================================
 
@@ -1237,12 +1337,13 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
         // param count reasonable; revisit if the GUI (phase 5) wants
         // user-adjustable targets.
         PARAM_NORMALIZE_MODE => ("Normalize", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 2.0, 0.0),
-        PARAM_OUTPUT_GAIN => ("Output Gain", CLAP_PARAM_IS_AUTOMATABLE, -24.0, 24.0, 0.0),
+        PARAM_OUTPUT_GAIN => ("Output Gain", CLAP_PARAM_IS_AUTOMATABLE, -12.0, 6.0, 0.0),
         // Normally driven only by `set_param_by_name` right before a
         // note-on (`PARAM_START_OFFSET`'s own doc comment), same as the
         // old C Sampler's identical param — still a normal automatable
         // continuous param from the host/CLAP-event point of view.
         PARAM_START_OFFSET => ("Start Offset", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
+        PARAM_ENVELOPE_ACTIVE => ("Envelope", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 1.0, 0.0),
         _ => return false,
     };
     write_c_string(&mut info.name, name);
@@ -1267,7 +1368,7 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
 unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
     let text = match param_id {
         PARAM_ROOT_KEY => format!("{}", value.round() as i32),
-        PARAM_KEYBOARD_TRACKING | PARAM_REVERSE | PARAM_SWAP_STEREO | PARAM_REMOVE_DC => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+        PARAM_KEYBOARD_TRACKING | PARAM_REVERSE | PARAM_SWAP_STEREO | PARAM_REMOVE_DC | PARAM_ENVELOPE_ACTIVE => if value >= 0.5 { "On" } else { "Off" }.to_string(),
         PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
         PARAM_FINE_TUNE => format!("{value:+.0} ct"),
         PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"].get(value.round() as usize).copied().unwrap_or("?").to_string(),
@@ -1479,6 +1580,8 @@ unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const
         &PARAMS_EXT as *const ClapPluginParams as *const c_void
     } else if id == CLAP_EXT_STATE {
         &STATE_EXT as *const ClapPluginState as *const c_void
+    } else if id == CLAP_EXT_SAMPLER_PLAYHEAD {
+        &SAMPLER_PLAYHEAD_EXT as *const ClapPluginSamplerPlayhead as *const c_void
     } else {
         std::ptr::null()
     }
@@ -1570,3 +1673,27 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
 static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_crossfade_len_allows_almost_the_whole_loop_not_just_half() {
+        // Regression test for the "Crossfade at 100% doesn't sound like
+        // 100% overlap" bug: the old `loop_len / 2` cap silently
+        // discarded everything above 50%. It should now allow up to
+        // (but not including) the whole loop.
+        assert_eq!(max_crossfade_len(8), 7);
+        assert_eq!(max_crossfade_len(100), 99);
+    }
+
+    #[test]
+    fn max_crossfade_len_never_reaches_the_full_loop_length() {
+        // Exactly `loop_len` is the one genuinely degenerate case (see
+        // this function's own doc comment) — must never be reachable.
+        for loop_len in [0usize, 1, 2, 8, 1000] {
+            assert!(max_crossfade_len(loop_len) < loop_len.max(1), "loop_len={loop_len}");
+        }
+    }
+}

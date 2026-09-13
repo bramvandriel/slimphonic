@@ -223,7 +223,7 @@ impl SlimphonyApp {
                         DragPayload::Wav(wav) => wav.file_name().unwrap_or_default().to_string_lossy().to_string(),
                         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
                         DragPayload::SampleInstance { .. } => "sample clip".to_string(),
-                        DragPayload::AutomationInstance { .. } => "automation clip".to_string(),
+                        DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => self.dragged_automation_name(payload),
                         DragPayload::Plugin(plugin) => plugin.name().to_string(),
                         DragPayload::RouteConnection { .. } => "connection".to_string(),
                         DragPayload::TrackReorder { .. } => "track".to_string(),

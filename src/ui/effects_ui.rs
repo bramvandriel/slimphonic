@@ -68,7 +68,7 @@ fn draw_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
         super::triwave_ui::draw_triwave_panel(ui, handle, track, test_note_held);
     } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
-        super::sampler_ui::draw_sampler_panel(ui, handle, track, test_note_held, sampler_waveform_cache);
+        super::sampler_ui::draw_sampler_panel(ui, handle, track, sampler_waveform_cache);
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
     }
@@ -125,7 +125,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             ui.separator();
         }
         if let Some(indices) = &adsr_indices {
-            draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full);
+            draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full, 1.0);
             ui.separator();
         }
         for (i, control) in handle.controls.iter().enumerate() {
@@ -765,12 +765,14 @@ impl SlimphonyApp {
                     [content.x, content.y + WRAPPER_BAR_HEIGHT]
                 } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
                     // The Sampler's own dedicated panel (`sampler_ui`) —
-                    // wide/tall enough for the waveform view (fixed
-                    // 110px tall) plus its loop-mode/crossfade row, the
-                    // AHDSR knob cluster, and the pitch/voice and edit-
-                    // toggle rows beneath it, without a fresh window
-                    // opening pre-scrolled.
-                    [520.0, 480.0 + WRAPPER_BAR_HEIGHT]
+                    // wide/tall enough for the Envelope/AHDSR/Gain row
+                    // (fixed height), the waveform view (fixed 110px
+                    // tall) plus its Loop/Crossfade and edit-toggle
+                    // rows, and the pitch/tune/Interpolation rows below,
+                    // without a fresh window opening pre-scrolled or
+                    // (the previous estimate's own problem) noticeably
+                    // taller than the panel actually needs.
+                    [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
                 } else {
                     generic_default
                 }
@@ -793,6 +795,7 @@ impl SlimphonyApp {
 
             let slot = &track.slot;
             let test_note_held = &mut track.test_note_held;
+            let sampler_space_note_held = &mut track.sampler_space_note_held;
             let sampler_waveform_cache = &mut track.sampler_waveform_cache;
             let wrapper_tab = &mut track.wrapper_tab;
             let embedded_gui = &mut track.embedded_gui;
@@ -812,6 +815,13 @@ impl SlimphonyApp {
                 // viewport down would).
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
                 if !editor_visible_now {
+                    // Hidden while a Space-triggered preview note was
+                    // still sounding (held, then closed/hidden before
+                    // release) — let it go rather than leaving it stuck
+                    // on with no window left to release it from.
+                    if let Some(note) = sampler_space_note_held.take() {
+                        track_handle.note_off(note);
+                    }
                     // Hidden but kept alive (see the loop's own comment
                     // above) — nothing else to do this frame. In
                     // particular: no `gui_show`/`sync_rect`/repaint-
@@ -1096,9 +1106,43 @@ impl SlimphonyApp {
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }
-                // Its own OS window — the main window's own Space-bar
-                // check never sees a key press that landed here.
-                if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                // Its own OS window — the main window's own key checks
+                // never see a key press that landed here.
+                //
+                // Ctrl+Space always reaches the main transport, no matter
+                // what has keyboard focus inside this window right now
+                // (unlike plain Space below, still gated on `wants_
+                // keyboard_input` so a real text field keeps typing a
+                // literal space) — the combo is unambiguous enough to
+                // never collide with typing, so it's always caught.
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
+                    space_toggled = true;
+                }
+                // Plain Space's own meaning depends on which instrument
+                // this window wraps: everywhere else it's still "toggle
+                // the main transport" (the original behavior); in the
+                // Sampler's own wrapper it instead retriggers the loaded
+                // sample at its own Root Key — "as recorded", no pitch
+                // shift from whichever note happened to sound last — for
+                // as long as it's held, the same press-and-hold shape as
+                // the generic panel's mouse-driven "Test Note" button,
+                // just reached from the keyboard and pinned to Root Key
+                // instead of the fixed `TEST_NOTE`.
+                let is_sampler = matches!(slot, InstrumentSlot::Clap(handle) if handle.plugin_id == crate::BUNDLED_SAMPLER_ID);
+                if !ctx.wants_keyboard_input() && is_sampler {
+                    let space_down = ctx.input(|i| i.key_down(egui::Key::Space) && !i.modifiers.ctrl);
+                    if space_down {
+                        if sampler_space_note_held.is_none() {
+                            if let InstrumentSlot::Clap(handle) = slot {
+                                let root_key = handle.controls.iter().find(|c| c.name == "Root Key").map(|c| c.value.get().round().clamp(0.0, 127.0) as u8).unwrap_or(TEST_NOTE);
+                                track_handle.note_on(root_key, 100);
+                                *sampler_space_note_held = Some(root_key);
+                            }
+                        }
+                    } else if let Some(note) = sampler_space_note_held.take() {
+                        track_handle.note_off(note);
+                    }
+                } else if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl) {
                     space_toggled = true;
                 }
             });
