@@ -442,15 +442,6 @@ impl AnyPluginInfo {
             AnyPluginInfo::Clap(p) => p.is_instrument,
         }
     }
-    /// A CLAP plugin's own stable id — `None` for LADSPA, which has no
-    /// equivalent concept. See `effects::EffectSlot::plugin_id`'s own
-    /// doc comment for what this is used for.
-    fn plugin_id(&self) -> Option<&str> {
-        match self {
-            AnyPluginInfo::Ladspa(_) => None,
-            AnyPluginInfo::Clap(p) => Some(&p.plugin_id),
-        }
-    }
     fn hover_text(&self) -> String {
         match self {
             AnyPluginInfo::Ladspa(p) => format!(
@@ -2864,14 +2855,17 @@ impl SlimphonyApp {
         };
         match result {
             Ok((processor, controls)) => {
-                let plugin_id = plugin.plugin_id().map(str::to_string);
+                let source = match plugin {
+                    AnyPluginInfo::Ladspa(info) => effects::EffectSource::Ladspa { path: info.path.clone(), index: info.index },
+                    AnyPluginInfo::Clap(info) => effects::EffectSource::Clap { path: info.path.clone(), plugin_id: info.plugin_id.clone() },
+                };
                 // The Parametric EQ's own dedicated panel overlays a
                 // spectrum analyzer on its response graph — every other
                 // slot (LADSPA, third-party CLAP, no dedicated panel)
                 // has nothing to draw one on, so skip the (cheap but
                 // non-zero) tap for those.
-                let spectrum_tap = if plugin_id.as_deref() == Some(BUNDLED_PARAMETRIC_EQ_ID) { Some(effects::SpectrumTap::new()) } else { None };
-                slots.push(effects::EffectSlot::new(plugin.name().to_string(), plugin_id, controls, processor, spectrum_tap));
+                let spectrum_tap = if source.plugin_id() == Some(BUNDLED_PARAMETRIC_EQ_ID) { Some(effects::SpectrumTap::new()) } else { None };
+                slots.push(effects::EffectSlot::new(plugin.name().to_string(), source, controls, processor, spectrum_tap));
             }
             Err(e) => {
                 drop(slots);
@@ -2895,6 +2889,50 @@ impl SlimphonyApp {
             self.add_effect_to_chain(&track.effects, plugin);
         } else {
             self.status_message = Some("Select a track or Master first.".to_string());
+        }
+    }
+
+    /// Reconstructs one effect-chain slot from a saved project
+    /// (`project::EffectSlotData`) — same "construct a synthetic info
+    /// struct with only the fields `instantiate` actually reads,
+    /// matching exactly what was saved" approach `load_clap_instrument_
+    /// onto_track` already uses for instruments, reused here via
+    /// `add_effect_to_chain` so both paths share the same MAX_CHAIN_LEN
+    /// guard, EQ spectrum-tap opt-in, and `EffectSource` tagging rather
+    /// than a second, parallel loading path. A plugin that's since been
+    /// moved/uninstalled fails the same way it would from the Effects
+    /// tab (a status message, chain left as-is) rather than aborting
+    /// the whole project load.
+    fn load_effect_onto_chain(&mut self, chain: &effects::EffectChain, data: &project::EffectSlotData) {
+        let plugin = match data {
+            project::EffectSlotData::Ladspa { plugin_path, index, display_name, .. } => AnyPluginInfo::Ladspa(Arc::new(ladspa::LadspaPluginInfo {
+                path: PathBuf::from(plugin_path),
+                index: *index,
+                name: display_name.clone(),
+                maker: String::new(),
+                audio_in_count: 0,
+                audio_out_count: 0,
+                control_count: 0,
+            })),
+            project::EffectSlotData::Clap { plugin_path, plugin_id, display_name, .. } => AnyPluginInfo::Clap(Arc::new(clap_host::ClapPluginInfo {
+                path: PathBuf::from(plugin_path),
+                plugin_id: plugin_id.clone(),
+                name: display_name.clone(),
+                vendor: "Slimphony".to_string(),
+                is_instrument: false,
+            })),
+        };
+        self.add_effect_to_chain(chain, &plugin);
+        let (params, bypassed) = match data {
+            project::EffectSlotData::Ladspa { params, bypassed, .. } | project::EffectSlotData::Clap { params, bypassed, .. } => (params, *bypassed),
+        };
+        if let Some(slot) = chain.slots.lock().unwrap().last() {
+            for (name, value) in params {
+                if let Some(control) = slot.controls.iter().find(|c| &c.name == name) {
+                    control.value.set(*value);
+                }
+            }
+            slot.bypassed.store(bypassed, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -3681,6 +3719,10 @@ impl SlimphonyApp {
         // target)` pair is only recorded here and resolved in one pass
         // once every channel below has been turned into a real `Track`.
         let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> = Vec::new();
+        // Same "resolve by position once every channel exists" reasoning
+        // as `pending_automation_targets`, for a route's own destination
+        // track.
+        let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
 
         for cd in project_file.channels {
             let idx = self.add_track_with_name(cd.name);
@@ -3715,6 +3757,13 @@ impl SlimphonyApp {
             if let Some(target) = cd.automation_target {
                 pending_automation_targets.push((idx, target));
             }
+            pending_route_targets.push((idx, cd.route_targets));
+
+            if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
+                for effect_data in &cd.effects {
+                    self.load_effect_onto_chain(&handle.effects, effect_data);
+                }
+            }
         }
 
         for (owner_idx, target) in pending_automation_targets {
@@ -3724,6 +3773,29 @@ impl SlimphonyApp {
             };
             if let Some(track) = self.tracks.get_mut(owner_idx) {
                 track.automation_target = resolved;
+            }
+        }
+
+        for (owner_idx, route_data) in pending_route_targets {
+            let resolved: Vec<RouteEdge> = route_data
+                .into_iter()
+                .filter_map(|edge| {
+                    let target = match edge.target {
+                        project::RouteTargetData::Master => RouteTarget::Master,
+                        project::RouteTargetData::Track { channel_index } => RouteTarget::Track(self.tracks.get(channel_index)?.id),
+                    };
+                    Some(RouteEdge { target, gain: edge.gain })
+                })
+                .collect();
+            if let Some(track) = self.tracks.get_mut(owner_idx) {
+                track.route_targets = resolved;
+            }
+        }
+
+        if let Some(audio) = &self.audio {
+            let master_effects = audio.master_effects.clone();
+            for effect_data in &project_file.master_effects {
+                self.load_effect_onto_chain(&master_effects, effect_data);
             }
         }
 
@@ -3835,6 +3907,48 @@ impl SlimphonyApp {
             }
         };
 
+        // Same "runtime id isn't itself persisted, resolve to position
+        // in `self.tracks` instead" reasoning as `automation_target_
+        // data` above, applied to a route's own destination track.
+        let route_targets_data = |route_targets: &[RouteEdge]| -> Vec<project::RouteEdgeData> {
+            route_targets
+                .iter()
+                .filter_map(|edge| {
+                    let target = match edge.target {
+                        RouteTarget::Master => project::RouteTargetData::Master,
+                        RouteTarget::Track(id) => project::RouteTargetData::Track { channel_index: self.tracks.iter().position(|t| t.id == id)? },
+                    };
+                    Some(project::RouteEdgeData { target, gain: edge.gain })
+                })
+                .collect()
+        };
+
+        let effect_chain_data = |chain: &effects::EffectChain| -> Vec<project::EffectSlotData> {
+            chain
+                .slots
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|slot| {
+                    let params: Vec<(String, f32)> = slot.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect();
+                    let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
+                    match &slot.source {
+                        effects::EffectSource::Ladspa { path, index } => {
+                            project::EffectSlotData::Ladspa { plugin_path: path.display().to_string(), index: *index, display_name: slot.display_name.clone(), params, bypassed }
+                        }
+                        effects::EffectSource::Clap { path, plugin_id } => project::EffectSlotData::Clap {
+                            plugin_path: path.display().to_string(),
+                            plugin_id: plugin_id.clone(),
+                            display_name: slot.display_name.clone(),
+                            params,
+                            bypassed,
+                        },
+                    }
+                })
+                .collect()
+        };
+        let master_effects_data = self.audio.as_ref().map(|a| effect_chain_data(&a.master_effects)).unwrap_or_default();
+
         // `project::ChannelData`/`ProjectFile::channels` keep their old
         // names on purpose, unlike the in-app `Channel` → `Track` rename —
         // this is the on-disk project format (plain field-name-keyed
@@ -3879,6 +3993,8 @@ impl SlimphonyApp {
                 automation_target: automation_target_data(track.automation_target),
                 automation_instances,
                 instrument,
+                effects: effect_chain_data(&track.track.effects),
+                route_targets: route_targets_data(&track.route_targets),
             });
         }
 
@@ -3895,6 +4011,7 @@ impl SlimphonyApp {
             midi_library: midi_library_data,
             sample_library: sample_library_data,
             automation_library: automation_library_data,
+            master_effects: master_effects_data,
             channels: track_data,
         };
 
@@ -5697,6 +5814,181 @@ mod automation_persistence_tests {
         reloaded.open_project(dir.clone()).expect("reload should succeed");
         assert_eq!(reloaded.midi_library.len(), 1, "expected the created midi clip to survive save+reload, got {} clips", reloaded.midi_library.len());
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn write_test_wav(path: &std::path::Path, sample_rate: u32, frames: u32) {
+        let data_size = frames * 2;
+        let mut bytes = Vec::with_capacity(44 + data_size as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0u8, data_size as usize));
+        std::fs::write(path, bytes).unwrap();
+    }
+    fn temp_wav(name: &str, sample_rate: u32, frames: u32) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
+        write_test_wav(&path, sample_rate, frames);
+        path
+    }
+
+    /// Full-coverage save/reload regression test: one project exercising
+    /// as much user-reachable state as possible without a live audio
+    /// device — every track kind, both bundled instruments, a MIDI clip
+    /// with notes plus a clip-bound automation lane, a sample clip, a
+    /// track-bound automation clip, a non-default route (to a Bus, not
+    /// Master, with a custom gain), and an effect chain (CLAP, plus
+    /// LADSPA if one happens to be installed) on a track. Written after
+    /// an assessment found two real gaps this test exists to pin down:
+    /// effect chains and routing weren't persisted at all before
+    /// `EffectSlot::source`/`EffectSlotData`/`ChannelData::route_targets`
+    /// (see their own doc comments).
+    #[test]
+    fn full_demo_song_survives_save_and_reload() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+
+        // --- Instrument track 1: TriWave, MIDI clip + clip-bound automation ---
+        let synth_idx = app.add_track(InstrumentKind::TriWave);
+        let midi_id = app.create_midi_clip(Some(synth_idx));
+        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+            clip.next_note_id = 2;
+        }
+        app.create_midi_instance(synth_idx, midi_id, 0.0);
+        app.ensure_default_midi_clip_automation(midi_id, piano_roll::MidiAutomationTarget::ModWheel);
+        let clip_automation_id = app.automation_library.last().unwrap().id;
+        if let Some(clip) = app.automation_library.iter_mut().find(|c| c.id == clip_automation_id) {
+            clip.points[0].value = 77.0;
+            clip.points[0].tension = 0.5;
+        }
+
+        // --- Instrument track 2: Sampler, real decoded WAV + custom ADSR ---
+        let sampler_idx = app.add_track(InstrumentKind::Sampler);
+        let sampler_id = app.tracks[sampler_idx].id;
+        let instrument_wav = temp_wav("full_demo_instrument", 44100, 4410);
+        app.load_wav_as_sampler(sampler_idx, &instrument_wav);
+        if let InstrumentSlot::Clap(handle) = &app.tracks[sampler_idx].slot {
+            handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param").value.set(0.123);
+        } else {
+            panic!("expected the Sampler to load into a Clap slot");
+        }
+
+        // --- Bus track, and a non-default route into it ---
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        let bus_id = app.tracks[bus_idx].id;
+        app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 42.0 }];
+
+        // --- Sample track + sample clip ---
+        let sample_idx = app.add_track(InstrumentKind::Sample);
+        let sample_wav = temp_wav("full_demo_sample_clip", 44100, 44100);
+        let sample_id = app.create_sample_instance(sample_idx, &sample_wav, 2.0).expect("dropping a wav on a Sample track should create a library entry");
+
+        // --- Automation track targeting the Sampler's own Volume ---
+        let auto_idx = app.add_automation_track();
+        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::TrackVolume(sampler_id));
+        app.add_automation_clip_at(auto_idx, 4.0);
+
+        // --- Effect chain: bundled Parametric EQ on the TriWave track ---
+        let eq_info = clap_host::scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ");
+        let synth_handle = app.tracks[synth_idx].track.clone();
+        let eq_available = eq_info.is_some();
+        if let Some(info) = eq_info {
+            app.add_effect_to_chain(&synth_handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+            let slots = synth_handle.effects.slots.lock().unwrap();
+            let slot = slots.first().expect("EQ should have loaded into a slot");
+            slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param").value.set(3.0);
+            slot.bypassed.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            eprintln!("skipping EQ effect coverage: parametric_eq.clap not built");
+        }
+        // --- Effect chain: any installed LADSPA plugin on the Bus track ---
+        let ladspa_info = ladspa::scan_plugins().into_iter().next();
+        let bus_handle = app.tracks[bus_idx].track.clone();
+        if let Some(info) = ladspa_info.clone() {
+            app.add_effect_to_chain(&bus_handle.effects, &AnyPluginInfo::Ladspa(Arc::new(info)));
+        } else {
+            eprintln!("skipping LADSPA effect coverage: no LADSPA plugins found on this system");
+        }
+
+        // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
+        let dir = temp_project_dir("full_demo_song");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("save should succeed");
+
+        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+        reloaded.open_project(dir.clone()).expect("reload should succeed");
+
+        assert_eq!(reloaded.tracks.len(), 5, "all five tracks should survive reload");
+        let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("TriWave track should survive reload");
+        let r_sampler =
+            reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
+        let r_bus = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Bus).expect("Bus track should survive reload");
+        let r_sample_track = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Sample).expect("Sample track should survive reload");
+        let r_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("Automation track should survive reload");
+
+        // MIDI clip + notes + clip-bound automation.
+        assert_eq!(r_synth.midi_instances.len(), 1, "the placed MIDI clip instance should survive reload");
+        let r_midi_clip = reloaded.midi_library.iter().find(|c| c.id == r_synth.midi_instances[0].midi_id).expect("MIDI library clip should survive reload");
+        assert_eq!(r_midi_clip.notes.len(), 1, "the MIDI clip's own note should survive reload");
+        assert_eq!(r_midi_clip.notes[0].note, 60);
+        let r_lane = r_midi_clip.automation_lanes.iter().find(|l| l.target == piano_roll::MidiAutomationTarget::ModWheel).expect("the clip-bound Mod Wheel lane should survive reload");
+        assert_eq!(r_lane.instances.len(), 1);
+        let r_clip_auto = reloaded.automation_library.iter().find(|c| c.id == r_lane.instances[0].clip_id).expect("the clip-bound automation library entry should survive reload");
+        assert_eq!(r_clip_auto.points[0].value, 77.0, "the edited automation point's own value should survive reload");
+        assert_eq!(r_clip_auto.points[0].tension, 0.5);
+
+        // Sampler + ADSR param.
+        if let InstrumentSlot::Clap(handle) = &r_sampler.slot {
+            let attack = handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param should exist after reload");
+            assert!((attack.value.get() - 0.123).abs() < 1e-4, "the custom Attack value should survive reload, got {}", attack.value.get());
+        } else {
+            panic!("expected the reloaded Sampler track to still be a Clap slot");
+        }
+
+        // Routing: the TriWave track should still point at the Bus, not
+        // silently revert to Master, with its own custom gain intact.
+        assert_eq!(
+            r_synth.route_targets,
+            vec![RouteEdge { target: RouteTarget::Track(r_bus.id), gain: 42.0 }],
+            "custom routing to a Bus (instead of the default Master) should survive reload"
+        );
+
+        // Sample track + clip.
+        assert_eq!(r_sample_track.sample_instances.len(), 1, "the placed sample clip instance should survive reload");
+        let r_sample_lib = reloaded.sample_library.iter().find(|c| c.id == sample_id).expect("sample library entry should survive reload (by the same id)");
+        assert_eq!(r_sample_lib.id, sample_id);
+
+        // Track-bound automation.
+        assert_eq!(r_auto.automation_target, Some(parameters::ParameterId::TrackVolume(r_sampler.id)), "the automation target should resolve to the reloaded Sampler track");
+        assert_eq!(r_auto.automation_instances.len(), 1);
+
+        // Effect chains.
+        if eq_available {
+            let r_synth_slots = r_synth.track.effects.slots.lock().unwrap();
+            assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriWave track should survive reload");
+            let slot = r_synth_slots.first().expect("checked len == 1 above");
+            let gain = slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param should exist after reload");
+            assert!((gain.value.get() - 3.0).abs() < 1e-4, "the custom Input Gain value should survive reload, got {}", gain.value.get());
+            assert!(slot.bypassed.load(std::sync::atomic::Ordering::Relaxed), "the bypassed flag should survive reload");
+        }
+        if ladspa_info.is_some() {
+            let r_bus_slots = r_bus.track.effects.slots.lock().unwrap();
+            assert_eq!(r_bus_slots.len(), 1, "the LADSPA effect slot on the Bus track should survive reload");
+        }
+
+        std::fs::remove_file(&instrument_wav).ok();
+        std::fs::remove_file(&sample_wav).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
 }

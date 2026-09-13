@@ -260,7 +260,7 @@ fn draw_effect_editor_window(ctx: &egui::Context, slot: &Arc<effects::EffectSlot
     if !slot.show_editor.load(Ordering::Relaxed) {
         return false;
     }
-    let is_parametric_eq = slot.plugin_id.as_deref() == Some(crate::BUNDLED_PARAMETRIC_EQ_ID);
+    let is_parametric_eq = slot.source.plugin_id() == Some(crate::BUNDLED_PARAMETRIC_EQ_ID);
     let viewport_id = effect_viewport_id(slot.id);
     let size = if is_parametric_eq { [760.0, 620.0] } else { [300.0, 400.0] };
     let builder = egui::ViewportBuilder::default().with_title(slot.display_name.clone()).with_inner_size(size);

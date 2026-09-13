@@ -6,10 +6,39 @@
 //! plugs into the exact same `EffectSlot`/`EffectChain` shape LADSPA uses
 //! today, no rework needed here.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::atomic_value::AtomicF32;
+
+/// Where a loaded effect slot's plugin actually came from — enough to
+/// both dispatch a bundled plugin to its own dedicated editor panel
+/// (the `Clap` variant's `plugin_id`, the same role a bare
+/// `plugin_id: Option<String>` field used to play here) and to
+/// reconstruct the exact same plugin on a project reload
+/// (`project::EffectSlotData`). Neither LADSPA's per-file `index` nor
+/// a third-party CLAP plugin's own file path were retained anywhere
+/// before this existed, so there was nothing for a project save to
+/// persist even once the schema gained a field for it.
+#[derive(Clone)]
+pub enum EffectSource {
+    Ladspa { path: PathBuf, index: u64 },
+    Clap { path: PathBuf, plugin_id: String },
+}
+
+impl EffectSource {
+    /// The CLAP plugin id, if this is a CLAP effect — `None` for
+    /// LADSPA, which has no equivalent concept. Same role the old bare
+    /// `Option<String>` field played for UI dispatch (matching a
+    /// bundled plugin to its own dedicated editor panel).
+    pub fn plugin_id(&self) -> Option<&str> {
+        match self {
+            EffectSource::Ladspa { .. } => None,
+            EffectSource::Clap { plugin_id, .. } => Some(plugin_id),
+        }
+    }
+}
 
 pub const MAX_CHAIN_LEN: usize = 10;
 
@@ -21,9 +50,23 @@ pub const MAX_BLOCK_FRAMES: usize = 8192;
 
 /// One plugin instance's audio-thread side: processes an interleaved
 /// buffer in place. Implementations own whatever native handle/library
-/// they need; the chain only ever calls `process`.
+/// they need; the chain only ever calls `set_transport` then `process`,
+/// once each per block.
 pub trait Effect: Send {
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32);
+    /// Called once per audio-callback block, immediately before
+    /// `process`, with the engine's own transport state for that block
+    /// and the absolute sample position `buffer` starts at. Default is a
+    /// no-op — only an effect that genuinely needs transport sync (the
+    /// bundled Recorder, arming itself to start capturing exactly when
+    /// playback starts) overrides it; an ordinary LADSPA/CLAP effect
+    /// with no notion of transport pays nothing for this existing.
+    /// `ClapEffect` (`src/clap_host.rs`) is the one implementation that
+    /// forwards this on as a real CLAP transport event, so any hosted
+    /// CLAP effect — not just first-party ones — can use the standard
+    /// `clap.process`'s own `transport` field for this, the same way
+    /// `ClapInstrument::render` already does.
+    fn set_transport(&mut self, _transport: &crate::instrument::TransportInfo, _playhead_samples: u64) {}
 }
 
 /// One editable parameter on a loaded effect, shared lock-free between the
@@ -48,14 +91,9 @@ pub struct EffectControl {
 pub struct EffectSlot {
     pub id: u64,
     pub display_name: String,
-    /// A CLAP plugin's own stable id (`None` for a LADSPA effect, which
-    /// has no equivalent concept) — lets the UI dispatch a specific
-    /// bundled plugin to its own dedicated editor panel instead of the
-    /// generic slider fallback, the same `plugin_id`-matching pattern
-    /// `ui/effects_ui.rs`'s `draw_instrument_panel` already uses for
-    /// TriWave on the instrument side (see
-    /// `crate::BUNDLED_PARAMETRIC_EQ_ID`).
-    pub plugin_id: Option<String>,
+    /// Which plugin file (and, for LADSPA, which one inside it) this
+    /// slot was loaded from — see `EffectSource`'s own doc comment.
+    pub source: EffectSource,
     pub bypassed: AtomicBool,
     /// Whether this slot's parameter-editor OS window is currently open.
     pub show_editor: AtomicBool,
@@ -70,11 +108,11 @@ pub struct EffectSlot {
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl EffectSlot {
-    pub fn new(display_name: String, plugin_id: Option<String>, controls: Vec<EffectControl>, processor: Box<dyn Effect>, spectrum_tap: Option<Arc<SpectrumTap>>) -> Arc<Self> {
+    pub fn new(display_name: String, source: EffectSource, controls: Vec<EffectControl>, processor: Box<dyn Effect>, spectrum_tap: Option<Arc<SpectrumTap>>) -> Arc<Self> {
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
-            plugin_id,
+            source,
             bypassed: AtomicBool::new(false),
             show_editor: AtomicBool::new(false),
             controls,
@@ -168,7 +206,7 @@ impl EffectChain {
         Self { slots: Mutex::new(Vec::new()) }
     }
 
-    pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
+    pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32, transport: &crate::instrument::TransportInfo, playhead_samples: u64) {
         if let Ok(slots) = self.slots.try_lock() {
             for slot in slots.iter() {
                 if slot.bypassed.load(Ordering::Relaxed) {
@@ -178,6 +216,7 @@ impl EffectChain {
                     push_mono_downmix(&tap.pre, buffer, channels);
                 }
                 if let Ok(mut processor) = slot.processor.try_lock() {
+                    processor.set_transport(transport, playhead_samples);
                     processor.process(buffer, channels, sample_rate);
                 }
                 if let Some(tap) = &slot.spectrum_tap {

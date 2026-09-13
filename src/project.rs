@@ -38,6 +38,11 @@ pub struct ProjectFile {
     /// project saved before automation existed.
     #[serde(default)]
     pub automation_library: Vec<AutomationLibraryData>,
+    /// The Master bus's own Filters & Effects chain — see
+    /// `ChannelData::effects` for the per-track equivalent. Defaulted
+    /// for a project saved before effect-chain persistence existed.
+    #[serde(default)]
+    pub master_effects: Vec<EffectSlotData>,
     pub channels: Vec<ChannelData>,
 }
 
@@ -80,10 +85,73 @@ pub struct ChannelData {
     #[serde(default)]
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
+    /// This channel's own Filters & Effects chain, in processing order
+    /// — see `EffectSlotData`. Defaulted for a project saved before
+    /// effect-chain persistence existed.
+    #[serde(default)]
+    pub effects: Vec<EffectSlotData>,
+    /// Every destination this channel's output goes to — see
+    /// `RouteEdgeData`. Defaulted (to the single-edge "Master, full
+    /// gain" a freshly created channel always starts with) for a
+    /// project saved before routing persistence existed, so an old
+    /// project still loads with the same routing it always used to.
+    #[serde(default = "default_route_targets")]
+    pub route_targets: Vec<RouteEdgeData>,
 }
 
 fn default_kind() -> String {
     "instrument".to_string()
+}
+
+fn default_route_targets() -> Vec<RouteEdgeData> {
+    vec![RouteEdgeData { target: RouteTargetData::Master, gain: 100.0 }]
+}
+
+/// One loaded effect plugin sitting in a channel's (or Master's)
+/// Filters & Effects chain — see `effects::EffectSlot`/`EffectSource`
+/// on the Rust-side model this mirrors. `plugin_path` is stored as an
+/// absolute path, same reasoning as `InstrumentData::Clap`'s own
+/// `plugin_path`: a plugin isn't project media copied into the project
+/// folder, it's part of the app/system installation the project just
+/// references.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum EffectSlotData {
+    Ladspa {
+        plugin_path: String,
+        /// Which plugin inside `plugin_path` — one `.so` can export
+        /// several (see `ladspa::LadspaPluginInfo::index`).
+        index: u64,
+        display_name: String,
+        params: Vec<(String, f32)>,
+        bypassed: bool,
+    },
+    Clap {
+        plugin_path: String,
+        plugin_id: String,
+        display_name: String,
+        params: Vec<(String, f32)>,
+        bypassed: bool,
+    },
+}
+
+/// Same idea as `AutomationTargetData`: a route's destination track is
+/// saved by its *position* in this file's own `channels` array
+/// (`channel_index`), not the runtime `Track::id` — see that type's
+/// own doc comment for why.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum RouteTargetData {
+    Master,
+    Track { channel_index: usize },
+}
+
+/// One of a channel's outgoing routing connections — see
+/// `RouteEdge`/`RouteTarget` on the Rust-side model this mirrors.
+#[derive(Serialize, Deserialize)]
+pub struct RouteEdgeData {
+    pub target: RouteTargetData,
+    pub gain: f32,
 }
 
 /// A named sample in the project's shared library — see
@@ -377,6 +445,7 @@ mod tests {
                 ],
                 length_beats: 4.0,
             }],
+            master_effects: Vec::new(),
             channels: vec![
                 ChannelData {
                     name: "0. Sampler".to_string(),
@@ -397,6 +466,8 @@ mod tests {
                         params: vec![("Decay Tension".to_string(), 0.2)],
                         sample_path: Some("samples/kick.wav".to_string()),
                     },
+                    effects: Vec::new(),
+                    route_targets: default_route_targets(),
                 },
                 ChannelData {
                     name: "Automation".to_string(),
@@ -413,6 +484,8 @@ mod tests {
                     automation_target: Some(AutomationTargetData::TrackVolume { channel_index: 0 }),
                     automation_instances: vec![AutomationInstanceData { clip_id: 1, start_beat: 0.0 }],
                     instrument: InstrumentData::Empty,
+                    effects: Vec::new(),
+                    route_targets: default_route_targets(),
                 },
             ],
         };
