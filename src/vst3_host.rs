@@ -1,4 +1,5 @@
-//! Hosts VST3 audio-effect plugins — a genuinely separate wrapper from
+//! Hosts VST3 plugins, both effects (`Vst3Effect`) and instruments
+//! (`Vst3Instrument`) — a genuinely separate wrapper from
 //! `clap_host.rs`, sharing this project's own format-agnostic `Effect`
 //! trait/`EffectChain` integration layer (`effects.rs`'s own stated
 //! design: "the chain itself doesn't know or care whether a slot is
@@ -27,18 +28,31 @@
 //!   side-chain/aux buses, no 64-bit processing, no `setBusArrangements`
 //!   call (accepts the plugin's own default arrangement, and simply
 //!   declines to host anything whose default isn't 2 in/2 out).
-//! - **No note/event input.** Effects only for this pass — `ProcessData
-//!   ::inputEvents`/`outputEvents` are always null. Hosting a VST3
-//!   *instrument* would need `IComponent`'s own event-bus query plus
-//!   `IEventList`, neither implemented here yet.
+//! - **Note input, for instruments, is basic.** `Vst3Instrument` sends
+//!   plain note-on/note-off through a host-implemented `IEventList`
+//!   (`crates/vst3_abi::IEventListVtbl`/this module's own `EventListObj`)
+//!   on the plugin's main event input bus — no velocity curves beyond a
+//!   linear `0..127 -> 0.0..1.0` map, no per-note tuning/expression, no
+//!   MIDI CC/pitch-bend passthrough yet (`control_change`/`pitch_bend`
+//!   stay the `Instrument` trait's own no-op default — VST3's own CC
+//!   story goes through `IMidiMapping`, mapping a CC number to a
+//!   parameter id, not a raw passthrough event, and isn't implemented
+//!   here yet). `Vst3Effect` still can't receive events at all — a VST3
+//!   class is only ever hosted as an instrument (via `instantiate_
+//!   instrument`) if `scan_plugins` found it declaring a `kEvent`/input
+//!   bus (see `Vst3PluginInfo::is_instrument`'s own doc comment); every
+//!   other class is only ever offered as an effect.
 //! - **No GUI embedding (`IPlugView`) yet.** Every hosted VST3 effect
 //!   renders through the same generic slider fallback panel a CLAP
 //!   effect with no dedicated panel does — see `ui/effects_ui.rs`'s own
-//!   generic panel, reused as-is. `IPlugView`'s own `attached()` takes
-//!   a native window handle the same way `clap.gui` does, so `embedded_
-//!   gui.rs`'s existing X11 companion-window technique should carry
-//!   over directly whenever this gets picked up — flagged here as the
-//!   natural next step, not attempted this pass.
+//!   generic panel, reused as-is; every hosted VST3 instrument gets its
+//!   own equally plain `draw_vst3_instrument_panel` (Test Note button
+//!   plus one slider per param, no per-plugin layout at all).
+//!   `IPlugView`'s own `attached()` takes a native window handle the
+//!   same way `clap.gui` does, so `embedded_gui.rs`'s existing X11
+//!   companion-window technique should carry over directly whenever
+//!   this gets picked up — flagged here as the natural next step, not
+//!   attempted this pass.
 //! - **No state persistence (`getState`/`setState`) yet.** A project
 //!   save/reload won't currently restore a hosted VST3 effect's own
 //!   internal (non-parameter) state. `crates/vst3_abi::IBStreamVtbl`
@@ -61,6 +75,7 @@ use std::sync::Arc;
 
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
+use crate::instrument::{Instrument, TransportInfo};
 use vst3_abi::*;
 
 // ============================================================
@@ -118,6 +133,16 @@ pub struct Vst3PluginInfo {
     pub so_path: PathBuf,
     pub class_id: TUid,
     pub name: String,
+    /// Whether this class exposes a `kEvent`/input bus — VST3's own
+    /// signal that a class wants note input, the same distinction CLAP's
+    /// `note-ports` extension makes explicit and LADSPA has no concept
+    /// of at all. Probed once at scan time (`plugins_in_file`, below) by
+    /// briefly instantiating the class's own `IComponent` — heavier than
+    /// the plain factory-metadata enumeration this scan otherwise does,
+    /// but there's no cheaper spec-correct way to know without it, and
+    /// scanning a handful of installed bundles at app startup is not
+    /// where this host's own performance budget is spent.
+    pub is_instrument: bool,
 }
 
 /// Walks every bundle directory (`*.vst3`) under each of `default_
@@ -184,7 +209,8 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
                 // instrument class found this way just wouldn't
                 // produce sound, not crash).
                 if category == "Audio Module Class" {
-                    found.push(Vst3PluginInfo { so_path: so_path.to_path_buf(), class_id: info.cid, name: c_str_from_bytes(&info.name) });
+                    let is_instrument = class_has_event_input(vtbl, factory_obj, &info.cid);
+                    found.push(Vst3PluginInfo { so_path: so_path.to_path_buf(), class_id: info.cid, name: c_str_from_bytes(&info.name), is_instrument });
                 }
             }
         }
@@ -192,6 +218,29 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
         drop(libloading::os::unix::Library::from_raw(raw));
     }
     found
+}
+
+/// Briefly instantiates `class_id`'s own `IComponent` just to check
+/// whether it declares a `kEvent`/input bus, then tears it straight back
+/// down — see `Vst3PluginInfo::is_instrument`'s own doc comment. Returns
+/// `false` (never fatal to the scan) for anything that fails to
+/// instantiate or initialize at this stage; `instantiate_instrument`
+/// (below) is what actually surfaces a real error if a user tries to
+/// load a broken plugin.
+unsafe fn class_has_event_input(factory_vtbl: &IPluginFactoryVtbl, factory_obj: *mut c_void, class_id: &TUid) -> bool {
+    let mut component_obj: *mut c_void = std::ptr::null_mut();
+    if (factory_vtbl.create_instance)(factory_obj, class_id, &IID_ICOMPONENT, &mut component_obj) != K_RESULT_OK || component_obj.is_null() {
+        return false;
+    }
+    let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
+    if (component_vtbl.initialize)(component_obj, std::ptr::null_mut()) != K_RESULT_OK {
+        release(component_obj);
+        return false;
+    }
+    let has_event_in = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) > 0;
+    (component_vtbl.terminate)(component_obj);
+    release(component_obj);
+    has_event_in
 }
 
 fn c_str_from_bytes(bytes: &[u8]) -> String {
@@ -417,6 +466,77 @@ unsafe extern "C" fn bs_tell(this: *mut c_void, pos: *mut i64) -> TResult {
 }
 
 static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl { query_interface: bs_query_interface, add_ref: bs_add_ref, release: bs_release, read: bs_read, write: bs_write, seek: bs_seek, tell: bs_tell };
+
+// ============================================================
+// Host-implemented `IEventList` — how a queued note-on/note-off reaches
+// a hosted VST3 *instrument*'s `process()` call (`Vst3Instrument`,
+// below) — same per-call-object, no-real-refcounting-needed reasoning as
+// `ParamChangesObj`/`ParamValueQueueObj` above, just VST3's own event
+// shape (`crates/vst3_abi::Event`) instead of a parameter queue. Notes
+// are kept as the same plain `(note, velocity, is_on)` tuples `clap_
+// host::ClapInstrument::pending_notes` already uses — the real `Event`
+// struct is only ever constructed lazily, inside `el_get_event`, at the
+// moment the plugin actually asks for one.
+// ============================================================
+
+#[repr(C)]
+struct EventListObj {
+    vtbl: *const IEventListVtbl,
+    notes: Vec<(u8, u8, bool)>,
+}
+
+unsafe extern "C" fn el_query_interface(_this: *mut c_void, _iid: *const TUid, obj: *mut *mut c_void) -> TResult {
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn el_add_ref(_this: *mut c_void) -> u32 {
+    1
+}
+unsafe extern "C" fn el_release(_this: *mut c_void) -> u32 {
+    1
+}
+unsafe extern "C" fn el_get_event_count(this: *mut c_void) -> i32 {
+    (*(this as *mut EventListObj)).notes.len() as i32
+}
+unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event) -> TResult {
+    if out.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    let obj = &*(this as *mut EventListObj);
+    let Some(&(note, velocity, is_on)) = obj.notes.get(index as usize) else {
+        return K_INVALID_ARGUMENT;
+    };
+    let event = if is_on {
+        Event {
+            bus_index: 0,
+            sample_offset: 0,
+            ppq_position: 0.0,
+            flags: 0,
+            event_type: K_NOTE_ON_EVENT,
+            data: EventData::note_on(NoteOnEvent { channel: 0, pitch: note as i16, tuning: 0.0, velocity: velocity as f32 / 127.0, length: 0, note_id: -1 }),
+        }
+    } else {
+        Event {
+            bus_index: 0,
+            sample_offset: 0,
+            ppq_position: 0.0,
+            flags: 0,
+            event_type: K_NOTE_OFF_EVENT,
+            data: EventData::note_off(NoteOffEvent { channel: 0, pitch: note as i16, velocity: 0.0, note_id: -1, tuning: 0.0 }),
+        }
+    };
+    std::ptr::write(out, event);
+    K_RESULT_OK
+}
+unsafe extern "C" fn el_add_event(_this: *mut c_void, _event: *mut Event) -> TResult {
+    // Only meaningful for the plugin -> host direction (`outputEvents`),
+    // never attached by this host — see `Vst3Instrument::render`, which
+    // always passes `output_events: null`.
+    K_NOT_IMPLEMENTED
+}
+
+static EVENT_LIST_VTBL: IEventListVtbl =
+    IEventListVtbl { query_interface: el_query_interface, add_ref: el_add_ref, release: el_release, get_event_count: el_get_event_count, get_event: el_get_event, add_event: el_add_event };
 
 // ============================================================
 // Instantiation
@@ -759,8 +879,332 @@ impl Effect for Vst3Effect {
     }
 }
 
+// ============================================================
+// Instrument instantiation — the same spec-required bring-up sequence
+// `instantiate` (above) uses for an effect, plus an event-input bus
+// instead of (or, in principle, alongside) an audio input one. Kept as
+// its own, mostly-parallel function rather than sharing code with
+// `instantiate` — the same "two fully separate implementations, not one
+// generalized over both" shape `clap_host.rs`'s own `ClapEffect`/
+// `ClapInstrument` already use for exactly this split, and for the same
+// reason: an instrument's and an effect's own bus/event requirements
+// differ enough (no audio input vs. required audio input/output
+// symmetry, an event bus vs. none) that forcing one function to cover
+// both would need more branching than just writing the second one.
+// ============================================================
+
+/// Same bring-up as `instantiate`, but for a VST3 *instrument* class
+/// (one `Vst3PluginInfo::is_instrument` found to expose a `kEvent`/input
+/// bus): activates that event bus instead of an audio input one, and
+/// returns a `Box<dyn Instrument>` (`Vst3Instrument`, below) instead of
+/// a `Box<dyn Effect>`.
+pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
+    unsafe {
+        let lib = Arc::new(LeakedLibrary::new(libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?));
+        let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
+        let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> = lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
+        // See `instantiate`'s own doc comment for why a second, short-
+        // lived `Library` handle (rather than consuming `lib` itself) is
+        // the correct way to hand `ModuleEntry` a valid raw handle.
+        let handle_probe = libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?;
+        let raw = handle_probe.into_raw();
+        if !(module_entry)(raw) {
+            let _ = libloading::os::unix::Library::from_raw(raw);
+            return Err("ModuleEntry failed".to_string());
+        }
+        let _ = libloading::os::unix::Library::from_raw(raw);
+
+        let factory_ptr = (get_factory)();
+        if factory_ptr.is_null() {
+            return Err("GetPluginFactory returned null".to_string());
+        }
+        let factory_obj = factory_ptr as *mut c_void;
+        let factory_vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
+
+        let mut component_obj: *mut c_void = std::ptr::null_mut();
+        let r = (factory_vtbl.create_instance)(factory_obj, &info.class_id, &IID_ICOMPONENT, &mut component_obj);
+        if r != K_RESULT_OK || component_obj.is_null() {
+            return Err("createInstance (IComponent) failed".to_string());
+        }
+        let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
+
+        if (component_vtbl.initialize)(component_obj, std::ptr::null_mut()) != K_RESULT_OK {
+            release(component_obj);
+            return Err("IComponent::initialize failed".to_string());
+        }
+
+        // Controller lookup (same-object, falling back to a split
+        // class) and the `getState`/`setComponentState` activation round
+        // trip — identical reasoning to `instantiate`'s own doc comment.
+        let mut controller = qi(component_obj, &IID_IEDIT_CONTROLLER);
+        let mut controller_is_separate_object = false;
+        if controller.is_none() {
+            let mut controller_cid: TUid = [0; 16];
+            if (component_vtbl.get_controller_class_id)(component_obj, &mut controller_cid) == K_RESULT_OK && controller_cid != [0u8; 16] {
+                let mut controller_obj2: *mut c_void = std::ptr::null_mut();
+                if (factory_vtbl.create_instance)(factory_obj, &controller_cid, &IID_IEDIT_CONTROLLER, &mut controller_obj2) == K_RESULT_OK && !controller_obj2.is_null() {
+                    let controller_vtbl2 = &*(*(controller_obj2 as *const *const IEditControllerVtbl));
+                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut()) == K_RESULT_OK {
+                        controller = Some(controller_obj2);
+                        controller_is_separate_object = true;
+                    } else {
+                        release(controller_obj2);
+                    }
+                }
+            }
+        }
+
+        if let Some(controller_obj) = controller {
+            let mut state = Box::new(MemBStreamObj { vtbl: &MEM_BSTREAM_VTBL, data: Vec::new(), pos: 0 });
+            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            if (component_vtbl.get_state)(component_obj, state_ptr) == K_RESULT_OK {
+                state.pos = 0;
+                let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
+                (controller_vtbl.set_component_state)(controller_obj, state_ptr);
+            }
+        }
+
+        let Some(processor_obj) = qi(component_obj, &IID_IAUDIO_PROCESSOR) else {
+            (component_vtbl.terminate)(component_obj);
+            release(component_obj);
+            return Err("plugin does not implement IAudioProcessor".to_string());
+        };
+        let processor_vtbl = &*(*(processor_obj as *const *const IAudioProcessorVtbl));
+
+        if (processor_vtbl.can_process_sample_size)(processor_obj, SAMPLE_SIZE_32) != K_RESULT_TRUE {
+            release(processor_obj);
+            if let Some(c) = controller {
+                release(c);
+            }
+            (component_vtbl.terminate)(component_obj);
+            release(component_obj);
+            return Err("plugin does not support 32-bit float processing".to_string());
+        }
+
+        // This pass's own "one main stereo output bus" scope, same
+        // constraint `instantiate` applies to an effect's output — an
+        // instrument whose default main output isn't plain stereo is
+        // declined rather than mishandled.
+        let mut out_info = BusInfo::default();
+        let has_out = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) > 0 && (component_vtbl.get_bus_info)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, &mut out_info) == K_RESULT_OK;
+        if !has_out || out_info.channel_count != 2 {
+            release(processor_obj);
+            if let Some(c) = controller {
+                release(c);
+            }
+            (component_vtbl.terminate)(component_obj);
+            release(component_obj);
+            return Err(format!("plugin's main output bus isn't stereo (channel_count={})", out_info.channel_count));
+        }
+
+        let has_event_in = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) > 0;
+        if has_event_in {
+            (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT, 0, 1);
+        }
+        (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, 1);
+        (component_vtbl.set_active)(component_obj, 1);
+
+        let mut setup = ProcessSetup { process_mode: 0, symbolic_sample_size: SAMPLE_SIZE_32, max_samples_per_block: max_block as i32, sample_rate: sample_rate as f64 };
+        (processor_vtbl.setup_processing)(processor_obj, &mut setup);
+        (processor_vtbl.set_processing)(processor_obj, 1);
+
+        let mut param_ids = Vec::new();
+        let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
+        let mut last_values = Vec::new();
+        let mut controls = Vec::new();
+        if let Some(controller_obj) = controller {
+            let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
+            let count = (controller_vtbl.get_parameter_count)(controller_obj);
+            for i in 0..count {
+                let mut info: ParameterInfo = ParameterInfo::default();
+                if (controller_vtbl.get_parameter_info)(controller_obj, i, &mut info) != K_RESULT_OK {
+                    continue;
+                }
+                let name = char16_to_string(&info.title);
+                let default = info.default_normalized_value as f32;
+                param_ids.push(info.id);
+                param_atomics.push(Arc::new(AtomicF32::new(default)));
+                last_values.push(default);
+                controls.push(EffectControl { name, value: param_atomics.last().unwrap().clone(), min: 0.0, max: 1.0, default });
+            }
+        }
+
+        let instrument = Vst3Instrument {
+            _lib: lib,
+            component_obj,
+            processor_obj,
+            processor_vtbl,
+            controller_obj: controller,
+            controller_is_separate_object,
+            sample_rate: sample_rate as f64,
+            max_block,
+            has_event_in,
+            out_l: vec![0.0; max_block],
+            out_r: vec![0.0; max_block],
+            param_ids,
+            param_atomics,
+            last_values,
+            param_changes: Box::new(ParamChangesObj { vtbl: &PARAM_CHANGES_VTBL, queues: Vec::new() }),
+            event_list: Box::new(EventListObj { vtbl: &EVENT_LIST_VTBL, notes: Vec::new() }),
+            pending_notes: Vec::new(),
+            held_notes: Vec::new(),
+        };
+        Ok((Box::new(instrument) as Box<dyn Instrument>, controls))
+    }
+}
+
+// ============================================================
+// Vst3Instrument — the audio-thread side of one instantiated VST3
+// instrument. Fields/`Drop`/`unsafe impl Send` reasoning mirror
+// `Vst3Effect`'s own identical ones; see that struct's own doc comments.
+// ============================================================
+
+pub struct Vst3Instrument {
+    #[allow(dead_code)]
+    _lib: Arc<LeakedLibrary>,
+    component_obj: *mut c_void,
+    processor_obj: *mut c_void,
+    processor_vtbl: *const IAudioProcessorVtbl,
+    controller_obj: Option<*mut c_void>,
+    controller_is_separate_object: bool,
+    sample_rate: f64,
+    max_block: usize,
+    has_event_in: bool,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    param_ids: Vec<u32>,
+    param_atomics: Vec<Arc<AtomicF32>>,
+    last_values: Vec<f32>,
+    param_changes: Box<ParamChangesObj>,
+    event_list: Box<EventListObj>,
+    /// Notes queued by `note_on`/`note_off` since the last `render` call
+    /// — same role, and same "only ever reached through the same outer
+    /// `Mutex`" safety reasoning, as `clap_host::ClapInstrument`'s own
+    /// identically-named field.
+    pending_notes: Vec<(u8, u8, bool)>,
+    /// Currently-sounding notes (a `note_on` queued with no matching
+    /// `note_off` yet) — consulted only by `reset`, to queue a real
+    /// note-off for everything still held rather than just silently
+    /// dropping the queue. Not a full choke: unlike CLAP's dedicated
+    /// `CLAP_EVENT_NOTE_CHOKE`, VST3 has no single spec'd "silence
+    /// everything now" event this host sends instead, so a plugin's own
+    /// release tail can still ring out briefly after `reset` — a known,
+    /// named first-pass gap, not an oversight.
+    held_notes: Vec<u8>,
+}
+
+unsafe impl Send for Vst3Instrument {}
+
+impl Drop for Vst3Instrument {
+    fn drop(&mut self) {
+        unsafe {
+            let processor_vtbl = &*self.processor_vtbl;
+            (processor_vtbl.set_processing)(self.processor_obj, 0);
+            release(self.processor_obj);
+            if let Some(c) = self.controller_obj {
+                if self.controller_is_separate_object {
+                    let controller_vtbl = &*(*(c as *const *const IEditControllerVtbl));
+                    (controller_vtbl.terminate)(c);
+                }
+                release(c);
+            }
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            (component_vtbl.set_active)(self.component_obj, 0);
+            (component_vtbl.terminate)(self.component_obj);
+            release(self.component_obj);
+        }
+    }
+}
+
+impl Instrument for Vst3Instrument {
+    fn note_on(&mut self, note: u8, velocity: u8) {
+        self.pending_notes.push((note, velocity, true));
+        self.held_notes.push(note);
+    }
+
+    fn note_off(&mut self, note: u8) {
+        self.pending_notes.push((note, 0, false));
+        self.held_notes.retain(|&n| n != note);
+    }
+
+    fn latency_samples(&self) -> u32 {
+        unsafe { ((*self.processor_vtbl).get_latency_samples)(self.processor_obj) }
+    }
+
+    fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, _transport: &TransportInfo) {
+        if out_channels == 0 {
+            return;
+        }
+        let frame_count = (output.len() / out_channels).min(self.max_block);
+        if frame_count == 0 {
+            return;
+        }
+
+        self.param_changes.queues.clear();
+        for i in 0..self.param_ids.len() {
+            let current = self.param_atomics[i].get();
+            if (current - self.last_values[i]).abs() > f32::EPSILON {
+                self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: self.param_ids[i], value: current as f64 });
+                self.last_values[i] = current;
+            }
+        }
+
+        self.event_list.notes.clear();
+        self.event_list.notes.append(&mut self.pending_notes);
+
+        let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
+        let mut out_bus = AudioBusBuffers { num_channels: 2, silence_flags: 0, channel_buffers32: out_ptrs.as_mut_ptr() };
+        let mut ctx = ProcessContext { sample_rate: self.sample_rate, ..Default::default() };
+
+        let mut data = ProcessData {
+            process_mode: 0,
+            symbolic_sample_size: SAMPLE_SIZE_32,
+            num_samples: frame_count as i32,
+            num_inputs: 0,
+            num_outputs: 1,
+            inputs: std::ptr::null_mut(),
+            outputs: &mut out_bus,
+            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj as *mut c_void,
+            output_parameter_changes: std::ptr::null_mut(),
+            input_events: if self.has_event_in { self.event_list.as_mut() as *mut EventListObj as *mut c_void } else { std::ptr::null_mut() },
+            output_events: std::ptr::null_mut(),
+            process_context: &mut ctx,
+        };
+
+        unsafe {
+            ((*self.processor_vtbl).process)(self.processor_obj, &mut data);
+        }
+
+        for frame in 0..frame_count {
+            let base = frame * out_channels;
+            let l = self.out_l[frame];
+            let r = self.out_r[frame];
+            if out_channels >= 1 {
+                output[base] += l * gain_l;
+            }
+            if out_channels >= 2 {
+                output[base + 1] += r * gain_r;
+            }
+            let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
+            for c in output.iter_mut().skip(base + 2).take(out_channels.saturating_sub(2)) {
+                *c += mono;
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        for note in self.held_notes.drain(..) {
+            self.pending_notes.push((note, 0, false));
+        }
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 #[cfg(test)]
-mod surge_xt_effects_hosting_tests {
+mod surge_xt_hosting_tests {
     use super::*;
 
     /// End-to-end verification against a *real*, independently-built
@@ -822,6 +1266,68 @@ mod surge_xt_effects_hosting_tests {
             effect.process(&mut buffer3, 2, 48_000);
             assert!(buffer3.iter().all(|s| s.is_finite()), "processed output after a parameter change should never be non-finite");
         }
+    }
+
+    /// Same "real installed plugin, skip rather than fail if absent"
+    /// discipline as `find_surge_effects`, but for the full `Surge
+    /// XT.vst3` instrument bundle (confirmed installed on this dev
+    /// machine at `/usr/lib/vst3/Surge XT.vst3`, alongside the effects-
+    /// only rack `find_surge_effects` uses) — this is what actually
+    /// exercises `instantiate_instrument`/`Vst3Instrument`'s own note-
+    /// event delivery through the host-implemented `IEventList`,
+    /// end-to-end, against a real synth.
+    fn find_surge_instrument() -> Option<Vst3PluginInfo> {
+        scan_plugins().into_iter().find(|p| p.is_instrument && p.name.to_lowercase().contains("surge"))
+    }
+
+    #[test]
+    fn discovers_and_hosts_a_real_surge_xt_instrument() {
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
+            return;
+        };
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("Surge XT instrument should instantiate cleanly");
+        if controls.is_empty() {
+            eprintln!("note: Surge XT exposed 0 parameters through this host's current controller-activation sequence — proceeding to verify note-driven audio processing anyway");
+        }
+
+        let transport = TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+
+        // No note played yet — a synth should render silence, not noise
+        // or garbage, before anything has ever triggered it.
+        let mut silent = vec![0.0f32; 512 * 2];
+        instrument.render(&mut silent, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(silent.iter().all(|s| s.is_finite()), "rendered output before any note should never be non-finite");
+        assert!(silent.iter().all(|&s| s == 0.0), "a synth with no note ever played should render silence");
+
+        // A held note across several blocks should produce real,
+        // finite, non-silent audio — proof the note-on event actually
+        // reached the plugin through this host's own `IEventList`, not
+        // just passed through inertly.
+        instrument.note_on(60, 100);
+        let mut heard_sound = false;
+        for _ in 0..20 {
+            let mut buf = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+            assert!(buf.iter().all(|s| s.is_finite()), "rendered output while a note is held should never be non-finite");
+            if buf.iter().any(|&s| s.abs() > 1e-6) {
+                heard_sound = true;
+            }
+        }
+        assert!(heard_sound, "a held note on a real synth should produce non-silent audio across 20 rendered blocks (~213ms at 48kHz)");
+
+        instrument.note_off(60);
+        let mut buf = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf.iter().all(|s| s.is_finite()), "rendered output right after note-off should never be non-finite");
+
+        // `reset` (transport Stop) queues a note-off for anything still
+        // held — just prove it doesn't error/panic, including with
+        // nothing currently held (the note above was already released).
+        instrument.reset();
+        let mut buf2 = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf2.iter().all(|s| s.is_finite()), "rendered output after reset should never be non-finite");
     }
 
     #[test]

@@ -450,14 +450,17 @@ impl AnyPluginInfo {
     /// bundled Sampler/TriWave) rather than an effect (droppable
     /// only onto a track's or Master's effect chain). LADSPA has no
     /// concept of an instrument at all — every LADSPA plugin is an effect.
-    /// `vst3_host`'s own first pass doesn't distinguish instrument from
-    /// effect classes either yet (see that module's own doc comment) —
-    /// always `false` for now, same as LADSPA.
+    /// For VST3, `vst3_host::scan_plugins` already determined this at
+    /// scan time by probing for a `kEvent`/input bus (see `Vst3PluginInfo
+    /// ::is_instrument`'s own doc comment) — an effect-chain slot reload
+    /// (`load_effect_onto_chain`) rebuilds a throwaway `Vst3PluginInfo`
+    /// with this hardcoded `false` since it's never asked in that
+    /// context either way.
     fn is_instrument(&self) -> bool {
         match self {
             AnyPluginInfo::Ladspa(_) => false,
             AnyPluginInfo::Clap(p) => p.is_instrument,
-            AnyPluginInfo::Vst3(_) => false,
+            AnyPluginInfo::Vst3(p) => p.is_instrument,
         }
     }
     fn hover_text(&self) -> String {
@@ -663,9 +666,11 @@ impl InstrumentKind {
 /// `clap_host::ClapInstrument`, same lock-free pattern every other module
 /// in this app uses), and — only meaningful for a plugin with a
 /// `clap.state`-backed sample, like the bundled Sampler — where that
-/// sample lives on disk. There is no more special-cased "Sampler"/"Synth"
-/// GUI or DSP code anywhere in this app; every instrument, bundled or
-/// not, is hosted exactly this way.
+/// sample lives on disk. Every *bundled* instrument (Sampler, TriWave)
+/// is hosted exactly this way, as an ordinary CLAP plugin with no
+/// special-cased GUI or DSP; `Vst3InstrumentHandle`, below, is the one
+/// other real instrument-hosting path this app has, for a discovered
+/// third-party VST3 instrument.
 struct ClapInstrumentHandle {
     plugin_path: PathBuf,
     plugin_id: String,
@@ -674,10 +679,22 @@ struct ClapInstrumentHandle {
     sample_path: Mutex<Option<PathBuf>>,
 }
 
+/// Same role as `ClapInstrumentHandle`, for a hosted VST3 instrument
+/// (`vst3_host::Vst3Instrument`) — no `sample_path` counterpart, since
+/// this pass's VST3 hosting has no `clap.state`-equivalent sample-load
+/// mechanism (see `vst3_host.rs`'s own doc comment).
+struct Vst3InstrumentHandle {
+    so_path: PathBuf,
+    class_id: [u8; 16],
+    display_name: String,
+    controls: Vec<effects::EffectControl>,
+}
+
 /// What, if anything, is plugged into a track's instrument slot.
 enum InstrumentSlot {
     Empty,
     Clap(Arc<ClapInstrumentHandle>),
+    Vst3(Arc<Vst3InstrumentHandle>),
 }
 
 // --- unsaved-changes detection ---
@@ -727,6 +744,7 @@ struct TrackSnapshot {
 enum InstrumentSnapshot {
     Empty,
     Clap { plugin_id: String, params: Vec<(String, f32)>, sample_path: Option<String> },
+    Vst3 { class_id: [u8; 16], params: Vec<(String, f32)> },
 }
 
 // --- app-level undo/redo ---
@@ -768,6 +786,7 @@ struct TrackSnap {
 enum SlotSnap {
     Empty,
     Clap { plugin_path: PathBuf, plugin_id: String, display_name: String, params: Vec<(String, f32)>, sample_path: Option<PathBuf> },
+    Vst3 { so_path: PathBuf, class_id: [u8; 16], display_name: String, params: Vec<(String, f32)> },
 }
 
 /// A filesystem-safe stand-in for a track name, used for its `.mid`
@@ -2931,6 +2950,45 @@ impl SlimphonyApp {
         }
     }
 
+    /// Same role as `load_clap_instrument_onto_track`, for a discovered
+    /// VST3 instrument class (`vst3_host::instantiate_instrument`) — no
+    /// `sample_path`/`clap.state` counterpart (see `Vst3InstrumentHandle`
+    /// 's own doc comment), so this is a shorter, VST3-only parallel
+    /// rather than a generalization of the CLAP version: same "two
+    /// separate implementations" shape `vst3_host.rs`'s own `instantiate`
+    /// /`instantiate_instrument` split already uses, for the same reason.
+    /// Still tears down any *previous* CLAP instrument's own embedded GUI
+    /// first (`with_clap_instrument_mut`/`embedded_gui`) — see that
+    /// block's own comment in `load_clap_instrument_onto_track` for why
+    /// the ordering matters; a harmless no-op when there wasn't one.
+    fn load_vst3_instrument_onto_track(&mut self, idx: usize, so_path: &Path, class_id: [u8; 16], display_name: &str, params: &[(String, f32)]) {
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        let info = vst3_host::Vst3PluginInfo { so_path: so_path.to_path_buf(), class_id, name: display_name.to_string(), is_instrument: true };
+        match vst3_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
+            Ok((instrument, controls)) => {
+                for (name, value) in params {
+                    if let Some(control) = controls.iter().find(|c| &c.name == name) {
+                        control.value.set(*value);
+                    }
+                }
+                let handle = Arc::new(Vst3InstrumentHandle { so_path: so_path.to_path_buf(), class_id, display_name: display_name.to_string(), controls });
+                if let Some(track) = self.tracks.get_mut(idx) {
+                    track.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+                    if track.embedded_gui.is_some() {
+                        self.any_gui_destroyed_at = Some(self.ui_time);
+                    }
+                    track.embedded_gui = None;
+                    track.gui_hidden_since = None;
+                    track.track.set_instrument(Some(instrument));
+                    track.slot = InstrumentSlot::Vst3(handle);
+                    track.kind = TrackKind::Instrument;
+                }
+                self.open_editor_exclusively(idx);
+            }
+            Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
+        }
+    }
+
     /// Opens `idx`'s instrument editor and closes every other track's
     /// own (soft-closed via `hide_editor`, not destroyed — see its own
     /// doc comment) — this app's "only one instrument editor open at a
@@ -3041,7 +3099,7 @@ impl SlimphonyApp {
                 is_instrument: false,
             })),
             project::EffectSlotData::Vst3 { so_path, class_id, display_name, .. } => {
-                AnyPluginInfo::Vst3(Arc::new(vst3_host::Vst3PluginInfo { so_path: PathBuf::from(so_path), class_id: *class_id, name: display_name.clone() }))
+                AnyPluginInfo::Vst3(Arc::new(vst3_host::Vst3PluginInfo { so_path: PathBuf::from(so_path), class_id: *class_id, name: display_name.clone(), is_instrument: false }))
             }
         };
         self.add_effect_to_chain(chain, &plugin);
@@ -3199,6 +3257,28 @@ impl SlimphonyApp {
         }
     }
 
+    /// Same as `add_track_with_clap_plugin`, for a discovered VST3
+    /// instrument class.
+    fn add_track_with_vst3_plugin(&mut self, so_path: &Path, class_id: [u8; 16], display_name: &str) -> usize {
+        self.push_app_undo();
+        let name = self.unique_instrument_name(display_name);
+        let idx = self.add_track_with_name(name);
+        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
+        self.select_track(idx);
+        idx
+    }
+
+    /// Same as `change_instrument_to_clap_plugin`, for a discovered VST3
+    /// instrument class.
+    fn change_instrument_to_vst3_plugin(&mut self, idx: usize, so_path: &Path, class_id: [u8; 16], display_name: &str) {
+        self.push_app_undo();
+        let name = self.unique_instrument_name(display_name);
+        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
+        if let Some(track) = self.tracks.get_mut(idx) {
+            track.name = name;
+        }
+    }
+
     /// Captures every track's current structural state (not knob values
     /// alone — the whole instrument slot and MIDI clip list) into a
     /// restorable snapshot.
@@ -3225,6 +3305,12 @@ impl SlimphonyApp {
                             display_name: handle.display_name.clone(),
                             params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
                             sample_path: handle.sample_path.lock().unwrap().clone(),
+                        },
+                        InstrumentSlot::Vst3(handle) => SlotSnap::Vst3 {
+                            so_path: handle.so_path.clone(),
+                            class_id: handle.class_id,
+                            display_name: handle.display_name.clone(),
+                            params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
                         },
                     },
                     midi_instances: c.midi_instances.clone(),
@@ -3298,8 +3384,14 @@ impl SlimphonyApp {
             self.tracks.push(track);
             let idx = self.tracks.len() - 1;
 
-            if let SlotSnap::Clap { plugin_path, plugin_id, display_name, params, sample_path } = cs.slot {
-                self.load_clap_instrument_onto_track(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path, cs.kind != TrackKind::Sample);
+            match cs.slot {
+                SlotSnap::Empty => {}
+                SlotSnap::Clap { plugin_path, plugin_id, display_name, params, sample_path } => {
+                    self.load_clap_instrument_onto_track(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path, cs.kind != TrackKind::Sample);
+                }
+                SlotSnap::Vst3 { so_path, class_id, display_name, params } => {
+                    self.load_vst3_instrument_onto_track(idx, &so_path, class_id, &display_name, &params);
+                }
             }
         }
         self.next_track_id = max_id;
@@ -3743,6 +3835,9 @@ impl SlimphonyApp {
                             params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
                             sample_path: handle.sample_path.lock().unwrap().as_ref().map(|p| p.display().to_string()),
                         },
+                        InstrumentSlot::Vst3(handle) => {
+                            InstrumentSnapshot::Vst3 { class_id: handle.class_id, params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect() }
+                        }
                     },
                 })
                 .collect(),
@@ -3904,10 +3999,16 @@ impl SlimphonyApp {
 
         for cd in project_file.channels {
             let idx = self.add_track_with_name(cd.name);
-            if let project::InstrumentData::Clap { plugin_path, plugin_id, display_name, params, sample_path } = cd.instrument {
-                let params: Vec<(String, f32)> = params.into_iter().collect();
-                let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs, TrackKind::from_project_str(&cd.kind) != TrackKind::Sample);
+            match cd.instrument {
+                project::InstrumentData::Empty => {}
+                project::InstrumentData::Clap { plugin_path, plugin_id, display_name, params, sample_path } => {
+                    let params: Vec<(String, f32)> = params.into_iter().collect();
+                    let sample_path_abs = sample_path.map(|rel| dir.join(rel));
+                    self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs, TrackKind::from_project_str(&cd.kind) != TrackKind::Sample);
+                }
+                project::InstrumentData::Vst3 { so_path, class_id, display_name, params } => {
+                    self.load_vst3_instrument_onto_track(idx, Path::new(&so_path), class_id, &display_name, &params);
+                }
             }
             let Some(track) = self.tracks.get_mut(idx) else { continue };
             track.input_volume = cd.input_volume;
@@ -4158,6 +4259,12 @@ impl SlimphonyApp {
                     display_name: handle.display_name.clone(),
                     params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
                     sample_path: handle.sample_path.lock().unwrap().as_ref().map(|p| project::relative_to(&dir, p)),
+                },
+                InstrumentSlot::Vst3(handle) => project::InstrumentData::Vst3 {
+                    so_path: handle.so_path.display().to_string(),
+                    class_id: handle.class_id,
+                    display_name: handle.display_name.clone(),
+                    params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
                 },
             };
 
@@ -6073,6 +6180,15 @@ mod automation_persistence_tests {
         let bus_id = app.tracks[bus_idx].id;
         app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 42.0 }];
 
+        // --- Instrument track 3 (conditional): a real installed VST3 instrument ---
+        let vst3_instrument_info = vst3_host::scan_plugins().into_iter().find(|p| p.is_instrument);
+        let vst3_instrument_available = vst3_instrument_info.is_some();
+        if let Some(info) = &vst3_instrument_info {
+            app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+        } else {
+            eprintln!("skipping VST3 instrument coverage: no instrument-capable VST3 plugin found on this system");
+        }
+
         // --- Sample track + sample clip ---
         let sample_idx = app.add_track(InstrumentKind::Sample);
         let sample_wav = temp_wav("full_demo_sample_clip", 44100, 44100);
@@ -6121,7 +6237,7 @@ mod automation_persistence_tests {
         let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("reload should succeed");
 
-        assert_eq!(reloaded.tracks.len(), 5, "all five tracks should survive reload");
+        assert_eq!(reloaded.tracks.len(), 5 + usize::from(vst3_instrument_available), "every track should survive reload");
         let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("TriWave track should survive reload");
         let r_sampler =
             reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
@@ -6181,6 +6297,10 @@ mod automation_persistence_tests {
         if vst3_info.is_some() {
             let r_sample_slots = r_sample_track.track.effects.slots.lock().unwrap();
             assert_eq!(r_sample_slots.len(), 1, "the VST3 effect slot on the Sample track should survive reload");
+        }
+        if vst3_instrument_available {
+            let r_vst3_instrument = reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Vst3(_))).expect("the VST3 instrument track should survive reload");
+            assert_eq!(r_vst3_instrument.kind, TrackKind::Instrument, "a reloaded VST3 instrument track should still be TrackKind::Instrument");
         }
 
         std::fs::remove_file(&instrument_wav).ok();

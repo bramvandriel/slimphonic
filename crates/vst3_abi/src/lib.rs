@@ -182,6 +182,12 @@ pub struct IPluginFactory {
 // ============================================================
 
 pub const MEDIA_TYPE_AUDIO: i32 = 0;
+/// `kEvent` — the event-bus media type an instrument's note input (and,
+/// for a very few effects, MIDI-CC-driven parameter control) shows up
+/// under, queried the same way as an audio bus via `get_bus_count`/
+/// `get_bus_info` — see `vst3_host.rs`'s own instrument-detection code
+/// (a class with a `kEvent`/input bus is treated as instrument-capable).
+pub const MEDIA_TYPE_EVENT: i32 = 1;
 pub const BUS_DIRECTION_INPUT: i32 = 0;
 pub const BUS_DIRECTION_OUTPUT: i32 = 1;
 pub const BUS_TYPE_MAIN: i32 = 0;
@@ -433,6 +439,109 @@ pub struct IParameterChangesVtbl {
     pub get_parameter_count: unsafe extern "C" fn(*mut c_void) -> i32,
     pub get_parameter_data: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void,
     pub add_parameter_data: unsafe extern "C" fn(*mut c_void, *const u32, *mut i32) -> *mut c_void,
+}
+
+// ============================================================
+// Event / IEventList — `pluginterfaces/vst/ivstevents.h`. Also host-
+// implemented, same role `IParameterChanges` plays for knob-driven
+// params: this host builds one per `process()` call to deliver queued
+// note-on/note-off events into a hosted VST3 *instrument*'s event input
+// bus (`vst3_host.rs`'s own `Vst3Instrument`) — see that module's own
+// doc comment for the note-event build/drain loop this feeds.
+// ============================================================
+
+/// `Event::type` values this host ever constructs — the spec's own
+/// `EventTypes` enum has several more (`kDataEvent`, `kPolyPressureEvent`,
+/// note-expression/chord/scale/legacy-MIDI-CC variants) that a first-pass
+/// "just get notes flowing" host has no need to emit.
+pub const K_NOTE_ON_EVENT: u16 = 0;
+pub const K_NOTE_OFF_EVENT: u16 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NoteOnEvent {
+    pub channel: i16,
+    pub pitch: i16,
+    pub tuning: f32,
+    pub velocity: f32,
+    pub length: i32,
+    pub note_id: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NoteOffEvent {
+    pub channel: i16,
+    pub pitch: i16,
+    pub velocity: f32,
+    pub note_id: i32,
+    pub tuning: f32,
+}
+
+/// The real `Event::type` union has ten variants total (`NoteOnEvent`/
+/// `NoteOffEvent`/`DataEvent`/`PolyPressureEvent`/three note-expression
+/// variants/`ChordEvent`/`ScaleEvent`/`LegacyMIDICCOutEvent`) — several
+/// of which (`DataEvent`, `ChordEvent`, `ScaleEvent`) carry a raw
+/// pointer field, which is why the union's own real alignment is 8, not
+/// 4. This host only ever *writes* a `NoteOnEvent`/`NoteOffEvent` (20
+/// and 16 bytes respectively) into a plugin-owned `Event` — modeled here
+/// as a right-sized, correctly-*aligned* byte buffer rather than a full
+/// Rust `union` of every real variant: `#[repr(C, align(8))]` makes
+/// Rust's own struct-layout algorithm insert the same padding before
+/// this field inside `Event` that the real, fully-modeled union would
+/// (see `Event`'s own doc comment) — the two known variants this host
+/// constructs always fit inside `bytes`, and every write happens at
+/// offset 0 relative to the union's own start, so this is safe
+/// regardless of how much larger the real union's *other*, unmodeled
+/// variants might be.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct EventData {
+    pub bytes: [u8; 32],
+}
+
+impl EventData {
+    pub fn note_on(e: NoteOnEvent) -> Self {
+        let mut d = EventData { bytes: [0; 32] };
+        // SAFETY: `NoteOnEvent` is 20 bytes, well within the 32-byte
+        // buffer, and `EventData`'s own `align(8)` matches `NoteOnEvent`'s
+        // natural alignment (4) or exceeds it, so this write is in-bounds
+        // and correctly aligned.
+        unsafe { std::ptr::write(d.bytes.as_mut_ptr() as *mut NoteOnEvent, e) };
+        d
+    }
+    pub fn note_off(e: NoteOffEvent) -> Self {
+        let mut d = EventData { bytes: [0; 32] };
+        unsafe { std::ptr::write(d.bytes.as_mut_ptr() as *mut NoteOffEvent, e) };
+        d
+    }
+}
+
+/// `pluginterfaces/vst/ivstevents.h`'s own `Event` struct. `ppq_position`
+/// is `TQuarterNotes` (a plain `double`); never populated by this host
+/// (no `flags` bit ever marks it valid), kept only so every *following*
+/// field — `flags`/`type`/the union itself — lands at the real offset a
+/// plugin expects.
+#[repr(C)]
+pub struct Event {
+    pub bus_index: i32,
+    pub sample_offset: i32,
+    pub ppq_position: f64,
+    pub flags: u16,
+    pub event_type: u16,
+    pub data: EventData,
+}
+
+pub const IID_IEVENT_LIST: TUid = tuid(0x3A2C4214, 0x346349FE, 0xB2C4F397, 0xB9695A44);
+
+#[repr(C)]
+pub struct IEventListVtbl {
+    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub get_event_count: unsafe extern "C" fn(*mut c_void) -> i32,
+    pub get_event: unsafe extern "C" fn(*mut c_void, i32, *mut Event) -> TResult,
+    pub add_event: unsafe extern "C" fn(*mut c_void, *mut Event) -> TResult,
 }
 
 // ============================================================

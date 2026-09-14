@@ -305,6 +305,16 @@ pub enum InstrumentData {
         /// backed sample, like the bundled Sampler; `None` otherwise.
         sample_path: Option<String>,
     },
+    /// A discovered VST3 instrument — `vst3_host`'s own hosting; see
+    /// `EffectSlotData::Vst3`'s own doc comment for `class_id`. No
+    /// `sample_path` counterpart, since this pass's VST3 hosting has no
+    /// `clap.state`-equivalent mechanism.
+    Vst3 {
+        so_path: String,
+        class_id: [u8; 16],
+        display_name: String,
+        params: Vec<(String, f32)>,
+    },
 }
 
 pub fn read(dir: &Path) -> Result<ProjectFile, String> {

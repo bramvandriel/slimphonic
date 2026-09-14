@@ -193,6 +193,7 @@ enum PickedInstrument {
     /// (see the name-click handling in `draw_tracks_view`).
     EmptyInstrument,
     Clap { path: std::path::PathBuf, plugin_id: String, name: String },
+    Vst3 { so_path: std::path::PathBuf, class_id: [u8; 16], name: String },
 }
 
 /// The one instrument-picker menu — Bus and Sample track quick-adds up
@@ -222,11 +223,20 @@ fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], 
         ui.separator();
     }
     for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
-        if let AnyPluginInfo::Clap(info) = plugin {
-            if ui.button(&info.name).clicked() {
-                on_pick(PickedInstrument::Clap { path: info.path.clone(), plugin_id: info.plugin_id.clone(), name: info.name.clone() });
-                ui.close_menu();
+        match plugin {
+            AnyPluginInfo::Clap(info) => {
+                if ui.button(&info.name).clicked() {
+                    on_pick(PickedInstrument::Clap { path: info.path.clone(), plugin_id: info.plugin_id.clone(), name: info.name.clone() });
+                    ui.close_menu();
+                }
             }
+            AnyPluginInfo::Vst3(info) => {
+                if ui.button(&info.name).clicked() {
+                    on_pick(PickedInstrument::Vst3 { so_path: info.so_path.clone(), class_id: info.class_id, name: info.name.clone() });
+                    ui.close_menu();
+                }
+            }
+            AnyPluginInfo::Ladspa(_) => {}
         }
     }
 }
@@ -2153,6 +2163,9 @@ impl SlimphonyApp {
                         AnyPluginInfo::Clap(info) if info.is_instrument => {
                             self.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
                         }
+                        AnyPluginInfo::Vst3(info) if info.is_instrument => {
+                            self.change_instrument_to_vst3_plugin(idx, &info.so_path, info.class_id, &info.name);
+                        }
                         _ => {
                             self.select_track(idx);
                             if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
@@ -2188,6 +2201,9 @@ impl SlimphonyApp {
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.add_track_with_clap_plugin(&path, &plugin_id, &name);
                     }
+                    PickedInstrument::Vst3 { so_path, class_id, name } => {
+                        self.add_track_with_vst3_plugin(&so_path, class_id, &name);
+                    }
                 }
             }
             if drop_on_add_slot {
@@ -2213,6 +2229,9 @@ impl SlimphonyApp {
                     Some(DragPayload::Plugin(AnyPluginInfo::Clap(info))) if info.is_instrument => {
                         self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                     }
+                    Some(DragPayload::Plugin(AnyPluginInfo::Vst3(info))) if info.is_instrument => {
+                        self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+                    }
                     Some(DragPayload::Plugin(_)) => {}
                     Some(DragPayload::RouteConnection { .. }) => {}
                     Some(DragPayload::TrackReorder { .. }) => {}
@@ -2227,11 +2246,11 @@ impl SlimphonyApp {
                     PickedInstrument::Sample => {
                         self.change_instrument(idx, InstrumentKind::Sample);
                     }
-                    // Never actually produced here — `instrument_only_
-                    // picker_ui` (what both the right-click "Change
-                    // Instrument" submenu and the empty-track-name popup
-                    // feed into `change_instrument_action` through) only
-                    // ever emits `Clap`. Kept as a no-op arm rather than
+                    // Never actually produced here — `instrument_picker_
+                    // ui` (what both the right-click "Change Instrument"
+                    // submenu and the empty-track-name popup feed into
+                    // `change_instrument_action` through) only ever emits
+                    // `Clap`/`Vst3`. Kept as a no-op arm rather than
                     // `unreachable!()` purely so a future caller mis-
                     // wiring this can't crash the app over it.
                     // Same reasoning as `EmptyInstrument` above —
@@ -2244,6 +2263,9 @@ impl SlimphonyApp {
                     PickedInstrument::EmptyInstrument | PickedInstrument::Automation => {}
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
+                    }
+                    PickedInstrument::Vst3 { so_path, class_id, name } => {
+                        self.change_instrument_to_vst3_plugin(idx, &so_path, class_id, &name);
                     }
                 }
             }

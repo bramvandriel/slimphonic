@@ -1022,8 +1022,14 @@ impl SlimphonyApp {
                                 self.browser_selected_instrument = None;
                             }
                         }
-                        if let Some(AnyPluginInfo::Clap(info)) = &activate {
-                            self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                        match &activate {
+                            Some(AnyPluginInfo::Clap(info)) => {
+                                self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                            }
+                            Some(AnyPluginInfo::Vst3(info)) => {
+                                self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+                            }
+                            _ => {}
                         }
                     }
 

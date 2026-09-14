@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::clap_host::ClapMenuItem;
-use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget};
+use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget, Vst3InstrumentHandle};
 use super::tracks::track_color;
 use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, AdsrLabels, KnobSize, ADSR_PARAM_NAMES};
 
@@ -451,6 +451,41 @@ fn draw_instrument_panel(
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
     }
+}
+
+/// The VST3 instrument panel — no dedicated per-plugin layout (no ADSR/
+/// oscillator-cluster special-casing the way the CLAP generic panel
+/// applies to the *bundled* TriWave/Sampler's own param names; a
+/// third-party VST3 instrument's params are shown as plain sliders
+/// only), and no native-GUI fallback plumbing (`vst3_host.rs` doesn't
+/// implement `IPlugView` embedding yet — see that module's own doc
+/// comment). A Test Note button plus one slider per control is the
+/// whole of this pass's own VST3 instrument editor.
+fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool) {
+    ui.horizontal(|ui| {
+        let test_btn = ui.button("Test Note (hold)");
+        if test_btn.is_pointer_button_down_on() {
+            if !*test_note_held {
+                track.note_on(TEST_NOTE, 100);
+                *test_note_held = true;
+            }
+        } else if *test_note_held {
+            track.note_off(TEST_NOTE);
+            *test_note_held = false;
+        }
+    });
+    ui.separator();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for control in &handle.controls {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(&control.name).truncate());
+                let mut value = control.value.get();
+                if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                    control.value.set(value);
+                }
+            });
+        }
+    });
 }
 
 /// The generic instrument-editor panel: works identically for the
@@ -1341,6 +1376,7 @@ impl SlimphonyApp {
             let slot_label = match &track.slot {
                 InstrumentSlot::Empty => "Empty".to_string(),
                 InstrumentSlot::Clap(handle) => handle.display_name.clone(),
+                InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
             };
             // Checked up front (cheap — just two extension-pointer
             // lookups) so both the window's default size and the wrapper
@@ -1557,6 +1593,9 @@ impl SlimphonyApp {
                             &slot_label,
                             |ui| draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar),
                         );
+                    }
+                    InstrumentSlot::Vst3(handle) => {
+                        draw_vst3_instrument_panel(ui, handle, track_handle, test_note_held);
                     }
                     InstrumentSlot::Empty => {
                         ui.weak("No instrument loaded.");
