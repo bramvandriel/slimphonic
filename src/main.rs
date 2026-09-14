@@ -1486,12 +1486,6 @@ struct SlimphonyApp {
     /// read/compare against without borrowing `audio` — kept in sync
     /// whenever `set_buffer_size` succeeds.
     buffer_size_frames: Option<u32>,
-    /// The master hard clip's own oversampling factor (1/2/4/8 — see
-    /// `oversampling`) — mirrors `audio.oversampling_factor()` the same
-    /// way `buffer_size_frames` mirrors its own audio-engine
-    /// counterpart, and pushed to it every frame the same way
-    /// `loop_length_bars()` pushes the loop length.
-    oversampling_factor: u32,
     /// Ballistics for the top bar's CPU-load light (`vu_light_ui` in
     /// `ui/top_bar.rs`) — same `PeakHold` idea as `master_vu_peak_hold`,
     /// just fed `audio.cpu_load_percent()` each frame instead of a dB
@@ -1656,7 +1650,6 @@ impl SlimphonyApp {
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
-            oversampling_factor: audio.as_ref().map(|a| a.oversampling_factor()).unwrap_or_else(|| audio::default_oversampling_factor(48_000)),
             cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
             plugin_cpu_peak_holds: std::collections::HashMap::new(),
             audio,
@@ -4567,7 +4560,6 @@ impl eframe::App for SlimphonyApp {
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
             audio.set_loop_length_beats(self.loop_length_bars() * self.time_sig_num.max(1) as f32);
-            audio.set_oversampling_factor(self.oversampling_factor);
             audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);

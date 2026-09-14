@@ -244,8 +244,16 @@ impl SlimphonyApp {
     }
 
     /// The top bar's "Audio" button and the settings popup it opens —
-    /// Sample Rate, Oversampling, and Buffer size, previously three
-    /// separate always-visible controls crowding the top bar directly.
+    /// Sample Rate and Buffer size, previously two separate always-
+    /// visible controls crowding the top bar directly. (A third control
+    /// used to live here too — master-clip oversampling — removed once
+    /// it became clear that's not a setting worth exposing: it only
+    /// ever bears on the one place this app applies a hard nonlinearity
+    /// on its own terms, the master clip, not on general "DAW audio
+    /// quality" the way its old label implied; `audio::
+    /// default_oversampling_factor` alone now decides it, re-applied
+    /// automatically on every `set_sample_rate` — see that function's
+    /// own doc comment.)
     /// Uses the same `popup_below_widget` pattern as every other
     /// "click a button, get a small panel of more controls" spot in
     /// this app (the automation track's connect picker, an empty
@@ -255,7 +263,7 @@ impl SlimphonyApp {
     /// which this sidesteps entirely.
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
         let popup_id = ui.make_persistent_id("audio_settings_popup");
-        let button = ui.button("Audio").on_hover_text("Sample rate, oversampling, and buffer size");
+        let button = ui.button("Audio").on_hover_text("Sample rate and buffer size");
         if button.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
@@ -290,16 +298,6 @@ impl SlimphonyApp {
                                     Err(e) => Some(format!("Failed to change sample rate: {e}")),
                                 };
                             }
-                        }
-                    }
-                });
-                ui.end_row();
-
-                ui.label("Oversampling").on_hover_text("DAW audio processing quality (oversampling)");
-                egui::ComboBox::from_id_salt("settings_oversampling_combo").width(90.0).selected_text(format!("{}x", self.oversampling_factor)).show_ui(ui, |ui| {
-                    for option in [1, 2, 4, 8] {
-                        if ui.selectable_label(self.oversampling_factor == option, format!("{option}x")).clicked() {
-                            self.oversampling_factor = option;
                         }
                     }
                 });

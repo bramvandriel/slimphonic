@@ -880,13 +880,19 @@ impl AudioEngine {
     /// `KNOWN_SAMPLE_RATES` falls inside `sample_rate_range()`. Keeps
     /// the buffer size (and every other track/effect/transport state)
     /// untouched, same as `set_buffer_size` keeps the sample rate
-    /// untouched — deliberately *not* also resetting oversampling back
-    /// to `default_oversampling_factor`'s own pick for the new rate: a
-    /// manual change to one setting shouldn't silently overwrite a
-    /// different one the user may have already tuned by hand.
+    /// untouched. The master clip's own oversampling factor, unlike
+    /// those, *is* re-picked here, via `default_oversampling_factor` —
+    /// there's no longer a user-facing oversampling control for this to
+    /// clobber (removed once it became clear it wasn't a setting worth
+    /// exposing — it only ever bears on the master clip, not general
+    /// "DAW audio quality"), so keeping the same *absolute* headroom
+    /// above Nyquist that a fresh engine would pick for this rate is
+    /// simply the correct behavior now, not a footgun.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), String> {
         let frames = self.buffer_size_frames;
-        self.rebuild_stream(rate, frames)
+        self.rebuild_stream(rate, frames)?;
+        self.set_oversampling_factor(default_oversampling_factor(rate));
+        Ok(())
     }
 
     /// The shared rebuild both `set_buffer_size` and `set_sample_rate`
@@ -1032,10 +1038,6 @@ impl AudioEngine {
     /// validate `factor` itself.
     pub fn set_oversampling_factor(&self, factor: u32) {
         self.oversampling_factor_bits.store(factor, Ordering::Relaxed);
-    }
-
-    pub fn oversampling_factor(&self) -> u32 {
-        self.oversampling_factor_bits.load(Ordering::Relaxed)
     }
 
     /// The most recent audio block's own raw CPU load reading (see
