@@ -1,0 +1,36 @@
+[package]
+name = "slimphony_compressor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
+# `clap_entry` in — same shape as every other bundled plugin, just
+# authored in Rust (see `src/lib.rs`'s own doc comment for why).
+crate-type = ["cdylib"]
+
+[dependencies]
+# The shared Gate/Compressor/Limiter DSP core (plans/O.Dynamics.md) —
+# envelope follower, detector, gain computer, sidechain filter, makeup
+# gain, lookahead.
+dynamics_core = { path = "../../crates/dynamics_core" }
+# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
+# `src/clap_host.rs` and every other Rust-authored bundled plugin.
+clap_abi = { path = "../../crates/clap_abi" }
+
+[profile.release]
+# Matches the main `slimphony` binary's own choice — no reason for a
+# plugin built from the same DSP code to pick a different optimization
+# tradeoff.
+opt-level = 2
+
+# Standalone workspace root — this project is intentionally *not* a
+# member of the main `slimphony` package's build (built and committed
+# as a prebuilt binary, the same way every other bundled plugin is, so
+# `cargo build`/`test` from the main project root never needs to touch
+# it). Declaring `[workspace]` here (rather than letting Cargo infer
+# one) is what lets both this crate and the main `slimphony` package
+# depend on `../../crates/dynamics_core`/`clap_abi` by path without
+# fighting over which workspace owns them.
+[workspace]

@@ -436,6 +436,9 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_delay")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_reverb")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_drumkit")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_gate")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_compressor")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_limiter")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -2719,6 +2722,238 @@ mod parametric_eq_hosting_tests {
             boosted_peak > flat_peak * 1.5,
             "expected a +12dB peaking boost at 1kHz to audibly raise a 1kHz tone's peak level in Linear Phase mode, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
         );
+    }
+}
+
+/// End-to-end verification for `plans/O.Dynamics.md` phase 3 — run for
+/// real through this same host's own `scan_plugins`/`instantiate`, the
+/// exact path a dropped effect takes in the running app, not a
+/// hand-rolled substitute. Skips itself (rather than failing) if the
+/// plugin hasn't been built yet, same convention as `parametric_eq_
+/// hosting_tests`'s own `find_parametric_eq`.
+#[cfg(test)]
+mod gate_hosting_tests {
+    use super::*;
+
+    fn find_gate() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Gate")
+    }
+
+    #[test]
+    fn loads_and_exposes_every_declared_parameter() {
+        let Some(info) = find_gate() else {
+            eprintln!("skipping: Slimphony Gate not found by scan_plugins (build plugins/slimphony_gate first)");
+            return;
+        };
+        assert!(!info.is_instrument, "a gate is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        assert_eq!(controls.len(), 12, "expected 12 parameters, got {}: {:?}", controls.len(), names);
+        for name in ["Threshold", "Range", "Attack", "Hold", "Release", "Hysteresis", "Ratio", "Knee", "Lookahead", "Sidechain HP", "Sidechain LP", "External Sidechain"] {
+            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        }
+    }
+
+    #[test]
+    fn gates_a_quiet_signal_and_lets_a_loud_one_through() {
+        let Some(info) = find_gate() else {
+            eprintln!("skipping: Slimphony Gate not found by scan_plugins (build plugins/slimphony_gate first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Threshold", -30.0);
+        set("Attack", 0.1);
+        set("Release", 10.0);
+        set("Hold", 0.0);
+        set("Hysteresis", 0.0);
+        set("Range", 80.0);
+
+        // A loud (well above threshold) tone should pass through close
+        // to unchanged once the envelope has settled open.
+        let mut block = vec![0.0f32; 512 * 2];
+        let mut loud_out = 0.0f32;
+        for _ in 0..50 {
+            block.fill(0.8);
+            effect.process(&mut block, 2, sample_rate);
+            loud_out = block[0];
+        }
+        assert!(loud_out > 0.6, "expected a loud signal well above threshold to pass through mostly unattenuated once settled, got {loud_out}");
+
+        // A quiet (well below threshold) signal should be gated down
+        // toward silence once the envelope settles closed.
+        let mut quiet_out = 0.0f32;
+        for _ in 0..400 {
+            block.fill(0.001);
+            effect.process(&mut block, 2, sample_rate);
+            quiet_out = block[0];
+        }
+        assert!(quiet_out.abs() < 0.0005, "expected a quiet signal well below threshold to be gated down close to silence once settled, got {quiet_out}");
+    }
+}
+
+/// Same "real, through the host's own scan/instantiate path" coverage
+/// as `gate_hosting_tests`, for `plans/O.Dynamics.md` phase 4.
+#[cfg(test)]
+mod compressor_hosting_tests {
+    use super::*;
+
+    fn find_compressor() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Compressor")
+    }
+
+    #[test]
+    fn loads_and_exposes_every_declared_parameter() {
+        let Some(info) = find_compressor() else {
+            eprintln!("skipping: Slimphony Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
+            return;
+        };
+        assert!(!info.is_instrument);
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        assert_eq!(controls.len(), 13, "expected 13 parameters, got {}: {:?}", controls.len(), names);
+        for name in ["Threshold", "Ratio", "Knee", "Attack", "Release", "Auto Release", "Makeup Gain", "Auto Makeup", "Mix", "Sidechain HP", "Sidechain LP", "External Sidechain", "Stereo Link"] {
+            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        }
+    }
+
+    #[test]
+    fn compresses_a_loud_signal_toward_the_threshold() {
+        let Some(info) = find_compressor() else {
+            eprintln!("skipping: Slimphony Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Threshold", -20.0);
+        set("Ratio", 4.0);
+        set("Knee", 0.0);
+        set("Attack", 0.1);
+        set("Release", 5.0);
+        set("Mix", 100.0);
+        set("Makeup Gain", 0.0);
+
+        // A steady 0dBFS tone, once the envelope settles, should come
+        // out attenuated — roughly 15dB of reduction for a 4:1 ratio
+        // 20dB over a -20dB threshold (see the hand-calculated
+        // dynamics_core test this mirrors).
+        let mut block = vec![0.0f32; 512 * 2];
+        let mut out = 0.0f32;
+        for _ in 0..100 {
+            block.fill(0.9);
+            effect.process(&mut block, 2, sample_rate);
+            out = block[0];
+        }
+        assert!(out < 0.9 * 0.9, "expected real gain reduction on a loud, well-above-threshold signal, in=0.9 out={out}");
+        assert!(out > 0.9 * 0.1, "expected the compressor not to over-attenuate at a modest 4:1 ratio, in=0.9 out={out}");
+    }
+
+    #[test]
+    fn mix_zero_leaves_the_signal_completely_dry() {
+        let Some(info) = find_compressor() else {
+            eprintln!("skipping: Slimphony Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Threshold", -40.0);
+        set("Ratio", 20.0);
+        set("Mix", 0.0);
+
+        let mut block = vec![0.0f32; 512 * 2];
+        block.fill(0.9);
+        effect.process(&mut block, 2, sample_rate);
+        assert!((block[0] - 0.9).abs() < 1e-4, "Mix=0 should leave the signal bit-for-bit dry, got {}", block[0]);
+    }
+}
+
+/// Same "real, through the host's own scan/instantiate path" coverage
+/// as `gate_hosting_tests`/`compressor_hosting_tests`, for `plans/
+/// O.Dynamics.md` phase 5.
+#[cfg(test)]
+mod limiter_hosting_tests {
+    use super::*;
+
+    fn find_limiter() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Limiter")
+    }
+
+    #[test]
+    fn loads_and_exposes_every_declared_parameter() {
+        let Some(info) = find_limiter() else {
+            eprintln!("skipping: Slimphony Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
+            return;
+        };
+        assert!(!info.is_instrument);
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        assert_eq!(controls.len(), 10, "expected 10 parameters, got {}: {:?}", controls.len(), names);
+        for name in ["Ceiling", "Release", "Auto Release", "Lookahead", "True Peak", "Stereo Link", "Knee", "Delta Monitor", "Dither", "Dither Bit Depth"] {
+            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        }
+    }
+
+    #[test]
+    fn never_lets_a_hot_signal_exceed_the_ceiling_once_settled() {
+        let Some(info) = find_limiter() else {
+            eprintln!("skipping: Slimphony Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Ceiling", -1.0);
+        set("Release", 5.0);
+        set("Lookahead", 0.0);
+        set("True Peak", 0.0);
+        set("Knee", 0.0);
+        set("Delta Monitor", 0.0);
+        set("Dither", 0.0);
+
+        let ceiling_linear = 10f32.powf(-1.0 / 20.0);
+        let mut block = vec![0.0f32; 512 * 2];
+        // Only the *last* (fully envelope-settled) block matters here —
+        // the very first block's own opening samples are expected to
+        // briefly exceed the ceiling while the envelope follower's own
+        // (however fast) attack catches up to a signal that just
+        // jumped from silence to 1.5 instantaneously; that transient is
+        // correct limiter behavior, not something this test is about.
+        let mut settled_peak = 0.0f32;
+        for _ in 0..50 {
+            block.fill(1.5); // well above 0dBFS
+            effect.process(&mut block, 2, sample_rate);
+            settled_peak = block.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        }
+        assert!(settled_peak <= ceiling_linear * 1.05, "expected the limiter to keep a hot signal at/under its own ceiling once settled, ceiling={ceiling_linear} got {settled_peak}");
+    }
+
+    #[test]
+    fn delta_monitor_reports_only_the_removed_signal() {
+        let Some(info) = find_limiter() else {
+            eprintln!("skipping: Slimphony Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Ceiling", -6.0);
+        set("Release", 5.0);
+        set("Lookahead", 0.0);
+        set("True Peak", 0.0);
+        set("Delta Monitor", 1.0);
+        set("Dither", 0.0);
+
+        let mut block = vec![0.0f32; 512 * 2];
+        let mut last_delta = 0.0f32;
+        for _ in 0..50 {
+            block.fill(0.9);
+            effect.process(&mut block, 2, sample_rate);
+            last_delta = block[0];
+        }
+        assert!(last_delta.abs() > 0.01, "expected a meaningfully reduced signal's delta to be clearly nonzero once settled, got {last_delta}");
     }
 }
 
