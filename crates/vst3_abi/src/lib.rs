@@ -545,6 +545,37 @@ pub struct IEventListVtbl {
 }
 
 // ============================================================
+// IMidiMapping — `pluginterfaces/vst/ivstmidicontrollers.h`/
+// `ivsteditcontroller.h`. Queried from the plugin (in practice,
+// implemented by the edit controller) at instantiate time — see
+// `vst3_host.rs`'s own doc comment on why pitch bend needs it: VST3 has
+// no raw-MIDI passthrough event the way CLAP's `CLAP_EVENT_MIDI` does,
+// so a host-side pitch-bend/CC message is delivered by translating it
+// into an ordinary parameter change on whatever `ParamID` the plugin
+// itself names for that "virtual" MIDI controller number, via the same
+// `IParamValueQueue` mechanism every other parameter change already
+// uses.
+// ============================================================
+
+pub const IID_IMIDI_MAPPING: TUid = tuid(0xDF0FF9F7, 0x49B74669, 0xB63AB732, 0x7ADBF5E5);
+
+/// `ControllerNumbers::kPitchBend` — one of a handful of "virtual"
+/// controller numbers (128 and up) `getMidiControllerAssignment` also
+/// accepts alongside a real `0..127` MIDI CC number.
+pub const CTRL_NUMBER_PITCH_BEND: i16 = 129;
+
+#[repr(C)]
+pub struct IMidiMappingVtbl {
+    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// `busIndex`/`channel`/`midiControllerNumber` in, the mapped
+    /// `ParamID` out (`kResultTrue` if this controller number is
+    /// actually mapped to something).
+    pub get_midi_controller_assignment: unsafe extern "C" fn(*mut c_void, i32, i16, i16, *mut u32) -> TResult,
+}
+
+// ============================================================
 // Module entry points (Linux-specific) — a `.vst3` bundle's shared
 // object must export these two C symbols in addition to
 // `GetPluginFactory`; the host is required to call `ModuleEntry` right

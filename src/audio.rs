@@ -407,6 +407,18 @@ impl TrackHandle {
         }
     }
 
+    /// Forwards a live MIDI controller's own pitch wheel to this track's
+    /// instrument — same `Instrument::pitch_bend` a clip-bound automation
+    /// lane's own Pitch Bend target already drives from the audio thread
+    /// (`mix_callback`'s own clip-automation pass); this is the other
+    /// caller, from `midi::handle_midi_message` on the MIDI input
+    /// callback thread, for a real hardware pitch wheel.
+    pub fn pitch_bend(&self, value_14bit: u16) {
+        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+            instrument.pitch_bend(value_14bit);
+        }
+    }
+
     /// Hard-silences this track's instrument (every voice, release tails
     /// included) and clears its lit-up notes — used by transport Stop and
     /// by app shutdown (`SlimphonyApp::on_exit`), so a still-sounding

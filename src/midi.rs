@@ -247,6 +247,12 @@ fn handle_midi_message(
     match status {
         0x90 if velocity > 0 => track.note_on(note, velocity),
         0x80 | 0x90 => track.note_off(note),
+        // Pitch Bend: 2 data bytes, LSB then MSB, combined into the
+        // same 14-bit range (`0..16383`, `8192` = center) `Instrument::
+        // pitch_bend`/the clip-bound automation Pitch Bend lane already
+        // use — `note`/`velocity` above are just this message's own
+        // first two data bytes under their note-on/off names.
+        0xE0 => track.pitch_bend(((velocity as u16) << 7) | note as u16),
         _ => {}
     }
 }
@@ -257,6 +263,49 @@ mod tests {
 
     fn s(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// Records every `pitch_bend` value it receives — just enough to
+    /// verify `handle_midi_message`'s own 0xE0 parsing/forwarding
+    /// without needing a real CLAP/VST3 plugin loaded.
+    struct PitchBendRecordingInstrument {
+        bends: Arc<Mutex<Vec<u16>>>,
+    }
+    impl crate::instrument::Instrument for PitchBendRecordingInstrument {
+        fn note_on(&mut self, _note: u8, _velocity: u8) {}
+        fn note_off(&mut self, _note: u8) {}
+        fn pitch_bend(&mut self, value_14bit: u16) {
+            self.bends.lock().unwrap().push(value_14bit);
+        }
+        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn reset(&mut self) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// A real MIDI keyboard's pitch wheel — dropped entirely before this
+    /// test's own fix (`handle_midi_message` only ever matched `0x90`/
+    /// `0x80`) — now reaches the active track's instrument, LSB/MSB
+    /// combined into the same 14-bit range (`0..16383`, `8192` = center)
+    /// a clip-bound automation lane's own Pitch Bend target already uses
+    /// (see `audio.rs`'s `mix_callback`).
+    #[test]
+    fn pitch_bend_message_forwards_to_the_active_track() {
+        let bends = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(PitchBendRecordingInstrument { bends: bends.clone() })));
+        let active_track = Mutex::new(Some(track));
+        let last_event = Mutex::new(None);
+        let ctx = egui::Context::default();
+
+        // Status 0xE0 (channel 0), LSB 0x00, MSB 0x40 -> (0x40 << 7) | 0x00 = 8192, dead center.
+        handle_midi_message(&[0xE0, 0x00, 0x40], &active_track, &last_event, &ctx);
+        // A different channel (0xE3) should still be recognized — this
+        // host doesn't filter by MIDI channel for any message kind.
+        handle_midi_message(&[0xE3, 0x7F, 0x7F], &active_track, &last_event, &ctx);
+
+        assert_eq!(*bends.lock().unwrap(), vec![8192, 16383]);
     }
 
     #[test]

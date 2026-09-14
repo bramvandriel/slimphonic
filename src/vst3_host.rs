@@ -1029,6 +1029,27 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             }
         }
 
+        // Pitch bend: VST3 has no raw-MIDI passthrough event (unlike
+        // CLAP's own `CLAP_EVENT_MIDI`), so this host asks the plugin's
+        // `IMidiMapping` (typically implemented by the controller) which
+        // `ParamID`, if any, it wants driven for `kPitchBend` — see
+        // `crates/vst3_abi`'s own doc comment. `None` (no `IMidiMapping`,
+        // or a mapping that comes back `kResultFalse`) just means this
+        // plugin doesn't take pitch bend this way; `Vst3Instrument::
+        // pitch_bend` below is then a harmless no-op, same as it always
+        // was before this lookup existed.
+        let mut pitch_bend_param_id: Option<u32> = None;
+        if let Some(controller_obj) = controller {
+            if let Some(midi_mapping) = qi(controller_obj, &IID_IMIDI_MAPPING) {
+                let midi_mapping_vtbl = &*(*(midi_mapping as *const *const IMidiMappingVtbl));
+                let mut id: u32 = 0;
+                if (midi_mapping_vtbl.get_midi_controller_assignment)(midi_mapping, 0, 0, CTRL_NUMBER_PITCH_BEND, &mut id) == K_RESULT_TRUE {
+                    pitch_bend_param_id = Some(id);
+                }
+                release(midi_mapping);
+            }
+        }
+
         let instrument = Vst3Instrument {
             _lib: lib,
             component_obj,
@@ -1048,6 +1069,8 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             event_list: Box::new(EventListObj { vtbl: &EVENT_LIST_VTBL, notes: Vec::new() }),
             pending_notes: Vec::new(),
             held_notes: Vec::new(),
+            pitch_bend_param_id,
+            pending_pitch_bend: None,
         };
         Ok((Box::new(instrument) as Box<dyn Instrument>, controls))
     }
@@ -1091,6 +1114,17 @@ pub struct Vst3Instrument {
     /// release tail can still ring out briefly after `reset` — a known,
     /// named first-pass gap, not an oversight.
     held_notes: Vec<u8>,
+    /// The `ParamID` `IMidiMapping::getMidiControllerAssignment` named
+    /// for `kPitchBend`, if this plugin has one — see `instantiate_
+    /// instrument`'s own doc comment. `None` means this plugin doesn't
+    /// take pitch bend this way, and `pitch_bend` below is a no-op.
+    pitch_bend_param_id: Option<u32>,
+    /// The latest pitch-bend value (already normalized `0.0..=1.0`,
+    /// `0.5` = center) since the last `render` call — same block-
+    /// granular "last write wins within a block" delivery every other
+    /// parameter change already uses (see `render`'s own param-diffing
+    /// loop), just driven by `pitch_bend` instead of a knob.
+    pending_pitch_bend: Option<f64>,
 }
 
 unsafe impl Send for Vst3Instrument {}
@@ -1127,6 +1161,12 @@ impl Instrument for Vst3Instrument {
         self.held_notes.retain(|&n| n != note);
     }
 
+    fn pitch_bend(&mut self, value_14bit: u16) {
+        if self.pitch_bend_param_id.is_some() {
+            self.pending_pitch_bend = Some(value_14bit.min(0x3FFF) as f64 / 0x3FFF as f64);
+        }
+    }
+
     fn latency_samples(&self) -> u32 {
         unsafe { ((*self.processor_vtbl).get_latency_samples)(self.processor_obj) }
     }
@@ -1147,6 +1187,12 @@ impl Instrument for Vst3Instrument {
                 self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: self.param_ids[i], value: current as f64 });
                 self.last_values[i] = current;
             }
+        }
+        // Pitch bend rides the same `IParamValueQueue` mechanism as any
+        // other parameter, on whatever `ParamID` `IMidiMapping` named
+        // for it — see `instantiate_instrument`'s own doc comment.
+        if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take()) {
+            self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: id, value });
         }
 
         self.event_list.notes.clear();
@@ -1315,6 +1361,18 @@ mod surge_xt_hosting_tests {
             }
         }
         assert!(heard_sound, "a held note on a real synth should produce non-silent audio across 20 rendered blocks (~213ms at 48kHz)");
+
+        // Bend the still-held note — proves `IMidiMapping`'s own
+        // `getMidiControllerAssignment(kPitchBend)` lookup and the
+        // resulting `IParamValueQueue` delivery don't crash/error against
+        // a real plugin, whether or not Surge XT happens to map pitch
+        // bend this way (not asserted either way — see this module's own
+        // doc comment on why that's a genuine "plugin doesn't support
+        // it" outcome, not a host bug).
+        instrument.pitch_bend(4096); // a quarter-bend down from center
+        let mut bent = vec![0.0f32; 512 * 2];
+        instrument.render(&mut bent, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(bent.iter().all(|s| s.is_finite()), "rendered output right after a pitch-bend message should never be non-finite");
 
         instrument.note_off(60);
         let mut buf = vec![0.0f32; 512 * 2];
