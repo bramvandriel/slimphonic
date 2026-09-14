@@ -100,12 +100,16 @@ pub fn color_for_name(name: &str) -> Color32 {
     oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
 }
 
-/// How many real choke groups `choke_group_color` has a distinct color
-/// for — a drum kit realistically never needs more than a handful
-/// (hats, toms, congas, ...), so a small fixed palette is plenty; a
-/// `group` past this just wraps around rather than needing an
-/// unbounded palette.
-const CHOKE_GROUP_COLOR_COUNT: u8 = 8;
+/// How many choke groups a drum kit pad can be assigned to — one per
+/// letter, `A..=P` (`choke_group_label`) — and how many distinct hues
+/// `choke_group_color` hands out before wrapping. Matches
+/// `plugins/slimphony_drumkit`'s own `MAX_CHOKE_GROUP` and `PAD_COUNT`
+/// (16 pads, so a kit could in principle give every pad its own group
+/// letter) — genuinely generous next to a real kit's actual needs
+/// (hats, toms, congas, ...), but the letter-naming scheme this backs
+/// only reads cleanly through `Z` anyway, and 16 keeps the two numbers
+/// aligned rather than being an arbitrary second constant.
+pub(crate) const MAX_CHOKE_GROUPS: u8 = 16;
 
 /// The color for choke group `group` on a drum-kit pad
 /// (`plugins/slimphony_drumkit`'s own `ui/drumkit_ui.rs`) — `0` ("no
@@ -113,7 +117,7 @@ const CHOKE_GROUP_COLOR_COUNT: u8 = 8;
 /// anything") is a plain neutral dark gray, matching `styled_pane`'s
 /// own "colorless" panel-background tone (`ui/widgets.rs`) so an
 /// ungrouped pad visually recedes; every other group gets one of
-/// `CHOKE_GROUP_COLOR_COUNT` *evenly spaced* hues (not `color_for_
+/// `MAX_CHOKE_GROUPS` *evenly spaced* hues (not `color_for_
 /// name`'s hash-derived kind) — a small numbered set like this needs
 /// guaranteed visual separation between neighbors, which a hash can't
 /// promise (two arbitrary strings can hash to adjacent hues; two
@@ -124,9 +128,20 @@ pub(crate) fn choke_group_color(group: u8) -> Color32 {
     if group == 0 {
         return Color32::from_gray(45);
     }
-    let slot = (group - 1) % CHOKE_GROUP_COLOR_COUNT;
-    let hue = (slot as f32) * (360.0 / CHOKE_GROUP_COLOR_COUNT as f32);
+    let slot = (group - 1) % MAX_CHOKE_GROUPS;
+    let hue = (slot as f32) * (360.0 / MAX_CHOKE_GROUPS as f32);
     oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
+}
+
+/// `"Choke Group A"`/`"B"`/... for `group` (`1..=MAX_CHOKE_GROUPS`) —
+/// the pad options pane's own human label (`ui/drumkit_ui.rs::
+/// draw_pad_options_pane`), paired with `choke_group_color(group)`'s
+/// swatch so a group reads as both a color and a name. `group == 0`
+/// ("no group") has no letter; callers handle that case themselves (a
+/// plain "None" option).
+pub(crate) fn choke_group_label(group: u8) -> String {
+    debug_assert!((1..=MAX_CHOKE_GROUPS).contains(&group));
+    format!("Choke Group {}", (b'A' + (group.saturating_sub(1) % 26)) as char)
 }
 
 /// Scales `base_color`'s OKLCH lightness by `t` (`0.0` = black, `1.0` =
@@ -396,7 +411,7 @@ mod tests {
 
     #[test]
     fn every_group_in_the_palette_is_visually_distinct() {
-        let colors: Vec<Color32> = (1..=CHOKE_GROUP_COLOR_COUNT).map(choke_group_color).collect();
+        let colors: Vec<Color32> = (1..=MAX_CHOKE_GROUPS).map(choke_group_color).collect();
         for i in 0..colors.len() {
             for j in (i + 1)..colors.len() {
                 assert_ne!(colors[i], colors[j], "groups {} and {} got the same color", i + 1, j + 1);
@@ -411,6 +426,6 @@ mod tests {
 
     #[test]
     fn group_wraps_around_past_the_palette_size() {
-        assert_eq!(choke_group_color(1), choke_group_color(1 + CHOKE_GROUP_COLOR_COUNT));
+        assert_eq!(choke_group_color(1), choke_group_color(1 + MAX_CHOKE_GROUPS));
     }
 }

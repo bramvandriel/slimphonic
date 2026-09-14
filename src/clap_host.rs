@@ -2997,8 +2997,8 @@ mod drumkit_hosting_tests {
         assert!(info.is_instrument, "a drum kit is an instrument — it must offer to load onto a track's instrument slot");
 
         let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
-        // 16 pads x (Volume, Pan, Tune, Choke Group) + Glue + Warmth.
-        assert_eq!(controls.len(), 66, "expected 66 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
+        // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample) + Glue + Warmth.
+        assert_eq!(controls.len(), 82, "expected 82 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
         assert!(controls.iter().any(|c| c.name == "Pad 1 Volume"));
         assert!(controls.iter().any(|c| c.name == "Pad 16 Choke Group"));
         assert!(controls.iter().any(|c| c.name == "Glue"));
@@ -3067,6 +3067,46 @@ mod drumkit_hosting_tests {
         let mut buf2 = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
         assert!(buf2.iter().all(|&s| s == 0.0), "triggering pad 2 should choke pad 1's own still-sustaining voice immediately, not let it ring out — got {:?}", &buf2[..8]);
+
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn note_off_stops_a_pad_only_when_its_own_setting_is_on() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let wav = temp_wav("note_off", 48_000, 48_000);
+        {
+            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+        }
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+
+        // Default (off): note-off is a no-op, the pad keeps sustaining
+        // to its own natural end — same one-shot behavior every other
+        // drum pad in this plugin already has.
+        instrument.note_on(36, 100);
+        let mut buf = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf.iter().any(|&s| s.abs() > 1e-6), "pad 1 should be audible right after triggering it");
+        instrument.note_off(36);
+        let mut buf2 = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf2.iter().any(|&s| s.abs() > 1e-6), "with \"Note-Off Stops Sample\" off (the default), note-off must NOT stop the pad — it's a one-shot");
+
+        // Turn the setting on, then confirm note-off now stops it.
+        controls.iter().find(|c| c.name == "Pad 1 Note-Off Stops Sample").expect("Pad 1 Note-Off Stops Sample control").value.set(1.0);
+        instrument.note_on(36, 100);
+        let mut buf3 = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf3, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf3.iter().any(|&s| s.abs() > 1e-6), "pad 1 should be audible again after re-triggering it");
+        instrument.note_off(36);
+        let mut buf4 = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf4, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf4.iter().all(|&s| s == 0.0), "with \"Note-Off Stops Sample\" on, note-off should choke the pad immediately — got {:?}", &buf4[..8]);
 
         std::fs::remove_file(&wav).ok();
     }

@@ -20,6 +20,15 @@
 //! more prominent knob; it's the one control this feature was built
 //! around.
 //!
+//! Click a pad to select it (and preview its sample) — its own settings
+//! (sample path, Volume/Pan/Tune, Choke Group, note-off behavior) show
+//! in the gradient options pane to the right of the grid
+//! (`draw_pad_options_pane`, `ui/widgets.rs::styled_pane` — the same
+//! "boxes with a barely-visible top-left-lit gradient" language
+//! `triwave_ui`/`delay_ui` already use, per `plans/J.
+//! StyleGuideAndTips.md`), not a right-click popup — the 4x4 grid's own
+//! look (size, dark per-group coloring) stays untouched by this.
+//!
 //! **Drag-and-drop** a sample file from your OS file manager directly
 //! onto a pad to load it there — *not* this app's own internal
 //! `DragPayload` system (Tracks-region-local state that isn't threaded
@@ -36,7 +45,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{labeled_knob_control_sized, KnobFormat, KnobSize};
+use super::widgets::{labeled_knob_control_sized, styled_pane, KnobFormat, KnobSize};
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
@@ -45,9 +54,21 @@ const PAD_COUNT: usize = 16;
 const FIRST_PAD_NOTE: u8 = 36;
 const PAD_SIZE: f32 = 56.0;
 const PAD_SPACING: f32 = 6.0;
+/// Mirrors the plugin's own `SLOTS_PER_PAD`/`GLUE_PARAM_ID`/
+/// `WARMTH_PARAM_ID`/`CHOKE_ON_RELEASE_BASE_ID` param-id layout
+/// (`plugins/slimphony_drumkit/src/lib.rs`) — `handle.controls` is
+/// indexed by param id directly (`params_get_info`'s own `index ==
+/// id`), so this host-side panel needs the same arithmetic to know
+/// which control is which.
+const SLOTS_PER_PAD: usize = 4;
+const CHOKE_ON_RELEASE_BASE_ID: usize = PAD_COUNT * SLOTS_PER_PAD + 2;
 
 fn choke_group_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> u8 {
-    handle.controls[pad * 4 + 3].value.get().round().clamp(0.0, 255.0) as u8
+    handle.controls[pad * SLOTS_PER_PAD + 3].value.get().round().clamp(0.0, 255.0) as u8
+}
+
+fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
+    handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.get() >= 0.5
 }
 
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphony.
@@ -206,14 +227,29 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     // frame (`ClapInstrument::note_names`'s own doc comment), and this
     // is the same data every pad's own hover tooltip below reads.
     let names = track.with_clap_instrument_mut(|inst| inst.note_names()).unwrap_or_default();
-    egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize)).spacing([PAD_SPACING, PAD_SPACING]).show(ui, |ui| {
-        for row in 0..4 {
-            for col in 0..4 {
-                draw_pad(ui, handle, track, row * 4 + col, &drag, &names);
+
+    // Which pad the options pane on the right shows — `ui.memory()`
+    // continuous state (`plans/J.StyleGuideAndTips.md` section 4),
+    // same as every other per-panel flag in this file. Defaults to pad
+    // 1 rather than "none" so the pane is never empty on first open.
+    let selected_id = ui.id().with("drumkit_selected_pad");
+    let mut selected_pad = ui.memory(|m| m.data.get_temp::<usize>(selected_id)).unwrap_or(0);
+
+    ui.horizontal(|ui| {
+        egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize)).spacing([PAD_SPACING, PAD_SPACING]).show(ui, |ui| {
+            for row in 0..4 {
+                for col in 0..4 {
+                    let pad = row * 4 + col;
+                    if draw_pad(ui, handle, track, pad, &drag, &names, selected_pad == pad) {
+                        selected_pad = pad;
+                    }
+                }
+                ui.end_row();
             }
-            ui.end_row();
-        }
+        });
+        draw_pad_options_pane(ui, handle, track, selected_pad);
     });
+    ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
 }
 
 /// The "Browse for a Drum Kit…" button and the in-app directory
@@ -281,7 +317,13 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     });
 }
 
-fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, drag: &DragState, names: &[crate::clap_host::ClapNoteNameEntry]) {
+/// Draws pad `pad`'s own grid cell — returns `true` exactly the frame
+/// it's clicked, so `draw_panel` knows to switch the options pane on
+/// the right over to this pad. Settings themselves live entirely in
+/// `draw_pad_options_pane` now; this function only draws the cell
+/// itself (color, press-preview, drag target, selection ring) and the
+/// hover tooltip.
+fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, drag: &DragState, names: &[crate::clap_host::ClapNoteNameEntry], is_selected: bool) -> bool {
     let choke_group = choke_group_of(handle, pad);
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
@@ -304,9 +346,12 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     let is_drag_target = drag.pos.is_some_and(|p| rect.contains(p));
     let border = if is_drag_target && drag.hovering {
         // Thicker, bright — a clear "drop here" cue, deliberately more
-        // visually distinct than the press-darkening above so the two
-        // states are never confused with each other.
+        // visually distinct than the press-darkening above and the
+        // selection ring below so none of the three states are ever
+        // confused with each other.
         egui::Stroke::new(3.0_f32, egui::Color32::WHITE)
+    } else if is_selected {
+        egui::Stroke::new(2.0_f32, egui::Color32::from_gray(220))
     } else {
         egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20))
     };
@@ -322,7 +367,7 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
         }
     }
     let sample_hint = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
-    let response = response.on_hover_text(format!("Pad {} — {sample_hint}\nDrag a sample file here to load it.", pad + 1));
+    let response = response.on_hover_text(format!("Pad {} — {sample_hint}\nClick to select. Drag a sample file here to load it.", pad + 1));
 
     // Press-and-hold preview — same shape every other bundled
     // instrument's own Test Note button already uses, just per-pad and
@@ -344,19 +389,27 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
         ui.memory_mut(|m| m.data.insert_temp(held_id, false));
     }
 
-    let popup_id = ui.make_persistent_id(("drumkit_pad_popup", pad));
-    if response.secondary_clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
-    }
-    egui::popup::popup_below_widget(ui, popup_id, &response, egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        ui.set_min_width(220.0);
+    response.clicked() || response.secondary_clicked()
+}
+
+const OPTIONS_PANE_WIDTH: f32 = 230.0;
+
+/// The gradient options pane to the right of the pad grid (`ui/
+/// widgets.rs::styled_pane`, the same look `triwave_ui`/`delay_ui`
+/// already use) — everything about whichever pad is currently
+/// selected: its sample path, Volume/Pan/Tune, Choke Group, and
+/// note-off behavior. Replaces what used to be a per-pad right-click
+/// popup; the grid itself (`draw_pad`) no longer owns any of this.
+fn draw_pad_options_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize) {
+    let grid_height = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
+    styled_pane(ui, grid_height, Some(OPTIONS_PANE_WIDTH), |ui| {
         ui.strong(format!("Pad {}", pad + 1));
         ui.separator();
 
         let path_id = ui.id().with(("drumkit_pad_path", pad));
         let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut path).desired_width(150.0).hint_text("/path/to/sample.wav"));
+            ui.add(egui::TextEdit::singleline(&mut path).desired_width(130.0).hint_text("/path/to/sample.wav"));
             if ui.button("Load").clicked() && !path.is_empty() {
                 load_pad(track, pad, &path);
             }
@@ -365,20 +418,46 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
         ui.separator();
 
         ui.horizontal(|ui| {
-            labeled_knob_control_sized(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * 4], KnobSize::S, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 40.0);
-            labeled_knob_control_sized(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * 4 + 1], KnobSize::S, KnobFormat::Raw { decimals: 2, suffix: "" }, 40.0);
-            labeled_knob_control_sized(ui, "Tune", ("drumkit_pad_tune", pad), &handle.controls[pad * 4 + 2], KnobSize::S, KnobFormat::Raw { decimals: 0, suffix: " st" }, 40.0);
+            labeled_knob_control_sized(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::S, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 40.0);
+            labeled_knob_control_sized(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::S, KnobFormat::Raw { decimals: 2, suffix: "" }, 40.0);
+            labeled_knob_control_sized(ui, "Tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::S, KnobFormat::Raw { decimals: 0, suffix: " st" }, 40.0);
         });
         ui.separator();
 
+        let choke_group = choke_group_of(handle, pad);
         ui.label("Choke Group");
+        // Existing groups first (each shown as its own color swatch +
+        // letter name — `name_color::choke_group_label` — so picking a
+        // group reads the same way the pad grid itself already does),
+        // then "New Choke Group" to mint the next unused letter. Not a
+        // flat 0..=N scan of every possible group: with `MAX_CHOKE_
+        // GROUPS` now 16, listing every slot regardless of use would be
+        // sixteen buttons deep for a kit that's actually only using two.
+        let mut used: Vec<u8> = (0..PAD_COUNT).map(|p| choke_group_of(handle, p)).filter(|&g| g > 0).collect();
+        used.sort_unstable();
+        used.dedup();
         ui.horizontal_wrapped(|ui| {
-            for g in 0u8..=8u8 {
-                let text = if g == 0 { "None".to_string() } else { g.to_string() };
-                if ui.selectable_label(choke_group == g, text).clicked() {
-                    handle.controls[pad * 4 + 3].value.set(g as f32);
+            if ui.selectable_label(choke_group == 0, "None").clicked() {
+                handle.controls[pad * SLOTS_PER_PAD + 3].value.set(0.0);
+            }
+            for g in &used {
+                let (swatch_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().rect_filled(swatch_rect, 2.0, name_color::choke_group_color(*g));
+                if ui.selectable_label(choke_group == *g, name_color::choke_group_label(*g)).clicked() {
+                    handle.controls[pad * SLOTS_PER_PAD + 3].value.set(*g as f32);
+                }
+            }
+            if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
+                if ui.button(format!("+ New ({})", name_color::choke_group_label(next))).clicked() {
+                    handle.controls[pad * SLOTS_PER_PAD + 3].value.set(next as f32);
                 }
             }
         });
+        ui.separator();
+
+        let choke_on_release = choke_on_release_of(handle, pad);
+        if ui.checkbox(&mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
+            handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.set(if choke_on_release { 0.0 } else { 1.0 });
+        }
     });
 }

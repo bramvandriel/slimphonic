@@ -21,19 +21,31 @@
 //!   incoming velocity to support it, not built this pass.
 //! - **No native GUI (`clap.gui`).** Reachable only through the host's
 //!   own dedicated panel, same as Sampler/TriWave.
-//! - **Note-off is a no-op.** A drum pad is a one-shot: it plays to the
-//!   sample's own natural end regardless of how long the key is held,
-//!   the same behavior every real drum machine/MPC-style pad has. Only
-//!   a choke (another pad sharing this one's choke group triggering, or
-//!   a host-sent `CLAP_EVENT_NOTE_CHOKE`) stops a pad early.
-//! - **Block-granular, not sample-accurate, event timing** — every
-//!   note-on/param-value event in a block is applied at the block's own
-//!   start rather than its own real sample offset, the same granularity
-//!   this app's own host-side event handling already uses elsewhere
-//!   (`plans/J.StyleGuideAndTips.md`'s own established precedent), not
-//!   `plugins/slimphony_sampler`'s own sample-accurate segment
-//!   machinery — a drum hit landing up to one block early/late (a few
-//!   ms at typical buffer sizes) is inaudible for this use case.
+//!
+//! **Note-off behavior is per-pad and user-configurable** (the host
+//! panel's own options pane for a selected pad, `ui/drumkit_ui.rs`),
+//! not a blanket scope cut: by default a pad is a one-shot exactly
+//! like a real drum machine/MPC-style pad —
+//! releasing the key does nothing, the sample plays to its own natural
+//! end regardless of how long (or briefly) the key was held. Turning on
+//! a pad's own "Note-off stops sample" setting makes note-off `choke()`
+//! that pad immediately (no release tail) — for something like a
+//! hi-hat sample the player wants to "choke by hand" via the note
+//! itself, independent of the *choke-group* mechanism (another pad in
+//! the same group triggering, or a host-sent `CLAP_EVENT_NOTE_CHOKE`),
+//! which still always stops a pad early regardless of this setting.
+//!
+//! **Sample-accurate event timing.** Note-on/note-off/choke events are
+//! bucketed by their own real sample offset within the block and
+//! rendered in offset-aligned segments (`render_pads_segment`) — the
+//! same approach `plugins/slimphony_sampler` already uses for its own
+//! notes — so a drum hit (or a choke, or a note-off-triggered stop)
+//! lands at its exact sample, not just wherever the block happened to
+//! start. `CLAP_EVENT_PARAM_VALUE` stays block-granular (applied once,
+//! at scan time, before any segment renders) — this app doesn't yet
+//! route automation to a hosted plugin's own params (see `CLAUDE.md`),
+//! so in practice these only ever arrive from a host-side knob drag,
+//! where block-granularity is inaudible.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
@@ -76,17 +88,30 @@ const SLOT_CHOKE_GROUP: u32 = 3;
 const SLOTS_PER_PAD: u32 = 4;
 const GLUE_PARAM_ID: u32 = (PAD_COUNT as u32) * SLOTS_PER_PAD;
 const WARMTH_PARAM_ID: u32 = GLUE_PARAM_ID + 1;
-const TOTAL_PARAM_COUNT: u32 = WARMTH_PARAM_ID + 1;
+/// One bool-valued param per pad (`0.0`/`1.0`), appended *after*
+/// `WARMTH_PARAM_ID` rather than interleaved into the per-pad
+/// `SLOT_*` block above — keeps every existing param id stable
+/// (`state_load`'s own version-1 backward-compat path relies on that:
+/// old saved states only ever wrote ids `0..V1_PARAM_COUNT`, so an old
+/// project loads cleanly with every pad defaulting to `false` here,
+/// which is also this param's own correct default — see this file's
+/// own top doc comment on note-off behavior).
+const CHOKE_ON_RELEASE_BASE_ID: u32 = WARMTH_PARAM_ID + 1;
+/// `clap.state` version 1's own total param count — kept as a named
+/// constant (not just "66") purely for `state_load`'s backward-compat
+/// branch to read against.
+const V1_PARAM_COUNT: u32 = WARMTH_PARAM_ID + 1;
+const TOTAL_PARAM_COUNT: u32 = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT as u32;
 
 const VOLUME_MIN_DB: f64 = -60.0;
 const VOLUME_MAX_DB: f64 = 12.0;
 const TUNE_MIN_SEMITONES: f64 = -24.0;
 const TUNE_MAX_SEMITONES: f64 = 24.0;
-/// A drum kit realistically never needs more than a handful of choke
-/// groups (hats, toms, congas, ...) — matches `name_color::
-/// CHOKE_GROUP_COLOR_COUNT` on the host UI side, so every group this
-/// plugin can express also has its own distinct pad color.
-const MAX_CHOKE_GROUP: f64 = 8.0;
+/// Matches `name_color::MAX_CHOKE_GROUPS` on the host UI side (one
+/// possible group per pad, 16 pads, so every group this plugin can
+/// express also has its own distinct color/letter there) — genuinely
+/// generous next to what a real kit needs (hats, toms, congas, ...).
+const MAX_CHOKE_GROUP: f64 = 16.0;
 
 fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -193,6 +218,10 @@ struct Pad {
     pan: AtomicF32,
     tune_semitones: AtomicF32,
     choke_group: AtomicF32,
+    /// `0.0` (default) = one-shot, note-off is a no-op. `>= 0.5` = a
+    /// note-off `choke()`s this pad immediately — see this file's own
+    /// top doc comment.
+    choke_on_release: AtomicF32,
 }
 
 impl Pad {
@@ -206,6 +235,7 @@ impl Pad {
             pan: AtomicF32::new(0.0),
             tune_semitones: AtomicF32::new(0.0),
             choke_group: AtomicF32::new(0.0),
+            choke_on_release: AtomicF32::new(0.0),
         }
     }
 
@@ -267,6 +297,10 @@ impl PluginInstance {
         if id == WARMTH_PARAM_ID {
             return Some(self.warmth_amount.get() as f64);
         }
+        if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+            let pad = self.pads.get((id - CHOKE_ON_RELEASE_BASE_ID) as usize)?;
+            return Some(pad.choke_on_release.get() as f64);
+        }
         let pad = self.pads.get((id / SLOTS_PER_PAD) as usize)?;
         Some(match id % SLOTS_PER_PAD {
             SLOT_VOLUME_DB => pad.volume_db.get() as f64,
@@ -285,6 +319,12 @@ impl PluginInstance {
         }
         if id == WARMTH_PARAM_ID {
             self.warmth_amount.set(v.clamp(0.0, 100.0));
+            return;
+        }
+        if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+            if let Some(pad) = self.pads.get((id - CHOKE_ON_RELEASE_BASE_ID) as usize) {
+                pad.choke_on_release.set(if v >= 0.5 { 1.0 } else { 0.0 });
+            }
             return;
         }
         let Some(pad) = self.pads.get((id / SLOTS_PER_PAD) as usize) else { return };
@@ -395,10 +435,17 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     out_l.fill(0.0);
     out_r.fill(0.0);
 
-    // Every event this block applies at the block's own start — see
-    // this file's own top-of-file doc comment on why block-granular
-    // timing is an accepted scope cut here, unlike Sampler's sample-
-    // accurate segments.
+    // Note-on/note-off/choke are bucketed by their own real sample
+    // offset (`(*header).time`) and applied between offset-aligned
+    // render segments — see this file's own top-of-file doc comment.
+    // `PARAM_VALUE` stays block-granular, applied here at scan time
+    // (same reasoning as that doc comment).
+    enum PadEvent {
+        NoteOn { pad_index: usize },
+        NoteOff { pad_index: usize },
+        ChokeAll,
+    }
+    let mut segments: Vec<(u32, PadEvent)> = Vec::new();
     if !proc.in_events.is_null() {
         let events = &*proc.in_events;
         let n = (events.size)(proc.in_events);
@@ -416,50 +463,60 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     let ev = &*(header as *const ClapEventNote);
                     if ev.key >= FIRST_PAD_NOTE as i16 && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT {
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                        let group = inst.pads[pad_index].choke_group.get();
-                        if group > 0.0 {
-                            for j in 0..PAD_COUNT {
-                                if j != pad_index && inst.pads[j].choke_group.get() == group {
-                                    inst.pads[j].choke();
-                                }
-                            }
-                        }
-                        inst.pads[pad_index].trigger(inst.sample_rate);
+                        segments.push(((*header).time, PadEvent::NoteOn { pad_index }));
                     }
                 }
-                // Note-off is deliberately a no-op — see this file's own
-                // top-of-file doc comment.
-                CLAP_EVENT_NOTE_OFF => {}
-                CLAP_EVENT_NOTE_CHOKE => {
-                    for pad in &mut inst.pads {
-                        pad.choke();
+                CLAP_EVENT_NOTE_OFF => {
+                    let ev = &*(header as *const ClapEventNote);
+                    if ev.key >= FIRST_PAD_NOTE as i16 && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT {
+                        let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                        segments.push(((*header).time, PadEvent::NoteOff { pad_index }));
                     }
+                }
+                CLAP_EVENT_NOTE_CHOKE => {
+                    segments.push(((*header).time, PadEvent::ChokeAll));
                 }
                 _ => {}
             }
         }
     }
+    segments.sort_by_key(|(time, _)| *time);
 
-    for pad in &mut inst.pads {
-        if pad.voice_pool.active_voice_count() == 0 {
-            continue;
+    let mut cursor = 0u32;
+    for (time, event) in segments {
+        let time = time.min(frame_count as u32);
+        if time > cursor {
+            render_pads_segment(inst, cursor as usize, time as usize, out_l, out_r);
         }
-        let Some(sample) = &pad.sample else { continue };
-        let scratch_l = &mut inst.scratch_l[..frame_count];
-        let scratch_r = &mut inst.scratch_r[..frame_count];
-        scratch_l.fill(0.0);
-        scratch_r.fill(0.0);
-        let right_channel = if sample.channels >= 2 { 1 } else { 0 };
-        let left_source = sample_asset::SampleAssetChannel { asset: sample, channel: 0 };
-        let right_source = sample_asset::SampleAssetChannel { asset: sample, channel: right_channel };
-        pad.voice_pool.render_stereo(&left_source, &right_source, InterpolationQuality::Cubic, scratch_l, scratch_r);
-
-        let (gain_l, gain_r) = pan_gains(pad.pan.get());
-        let vol = db_to_linear(pad.volume_db.get());
-        for i in 0..frame_count {
-            out_l[i] += scratch_l[i] * vol * gain_l;
-            out_r[i] += scratch_r[i] * vol * gain_r;
+        match event {
+            PadEvent::NoteOn { pad_index } => {
+                let group = inst.pads[pad_index].choke_group.get();
+                if group > 0.0 {
+                    for j in 0..PAD_COUNT {
+                        if j != pad_index && inst.pads[j].choke_group.get() == group {
+                            inst.pads[j].choke();
+                        }
+                    }
+                }
+                inst.pads[pad_index].trigger(inst.sample_rate);
+            }
+            // A no-op unless this pad's own "Note-off stops sample" is
+            // on — see this file's own top-of-file doc comment.
+            PadEvent::NoteOff { pad_index } => {
+                if inst.pads[pad_index].choke_on_release.get() >= 0.5 {
+                    inst.pads[pad_index].choke();
+                }
+            }
+            PadEvent::ChokeAll => {
+                for pad in &mut inst.pads {
+                    pad.choke();
+                }
+            }
         }
+        cursor = time;
+    }
+    if (cursor as usize) < frame_count {
+        render_pads_segment(inst, cursor as usize, frame_count, out_l, out_r);
     }
 
     let warmth = (inst.warmth_amount.get() / 100.0).clamp(0.0, 1.0);
@@ -484,6 +541,41 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
 
     CLAP_PROCESS_CONTINUE
+}
+
+/// Renders every pad with an active voice into `out_l[start..end]`/
+/// `out_r[start..end]` (added in, not overwritten — every pad shares
+/// the same stereo bus) — the per-segment unit `plugin_process`'s own
+/// sample-accurate event loop calls between each note-on/off/choke, so
+/// a segment this function renders never straddles an event that
+/// should have landed partway through it. A no-op segment (`start >=
+/// end`, e.g. two events at the same offset) costs nothing.
+fn render_pads_segment(inst: &mut PluginInstance, start: usize, end: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+    if start >= end {
+        return;
+    }
+    for pad in &mut inst.pads {
+        if pad.voice_pool.active_voice_count() == 0 {
+            continue;
+        }
+        let Some(sample) = &pad.sample else { continue };
+        let len = end - start;
+        let scratch_l = &mut inst.scratch_l[..len];
+        let scratch_r = &mut inst.scratch_r[..len];
+        scratch_l.fill(0.0);
+        scratch_r.fill(0.0);
+        let right_channel = if sample.channels >= 2 { 1 } else { 0 };
+        let left_source = sample_asset::SampleAssetChannel { asset: sample, channel: 0 };
+        let right_source = sample_asset::SampleAssetChannel { asset: sample, channel: right_channel };
+        pad.voice_pool.render_stereo(&left_source, &right_source, InterpolationQuality::Cubic, scratch_l, scratch_r);
+
+        let (gain_l, gain_r) = pan_gains(pad.pan.get());
+        let vol = db_to_linear(pad.volume_db.get());
+        for i in 0..len {
+            out_l[start + i] += scratch_l[i] * vol * gain_l;
+            out_r[start + i] += scratch_r[i] * vol * gain_r;
+        }
+    }
 }
 
 // ============================================================
@@ -631,6 +723,18 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
         info.default_value = 0.0;
         return true;
     }
+    if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+        let pad = id - CHOKE_ON_RELEASE_BASE_ID;
+        write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
+        write_c_string(&mut info.name, &format!("Pad {} Note-Off Stops Sample", pad + 1));
+        // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
+        // a structural playback-mode choice, not a performance knob.
+        info.flags = CLAP_PARAM_IS_STEPPED;
+        info.min_value = 0.0;
+        info.max_value = 1.0;
+        info.default_value = 0.0;
+        return true;
+    }
 
     let pad = id / SLOTS_PER_PAD;
     write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
@@ -686,6 +790,8 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
 unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
     let text = if param_id == GLUE_PARAM_ID || param_id == WARMTH_PARAM_ID {
         format!("{value:.0}%")
+    } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&param_id) {
+        if value >= 0.5 { "On".to_string() } else { "Off".to_string() }
     } else {
         match param_id % SLOTS_PER_PAD {
             SLOT_VOLUME_DB => format!("{value:+.1} dB"),
@@ -755,7 +861,13 @@ static PARAMS_EXT: ClapPluginParams =
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                        // recognizable, unlikely-to-collide tag
-const STATE_VERSION: u32 = 1;
+/// Bumped to 2 when `CHOKE_ON_RELEASE_BASE_ID`'s params were appended
+/// (`TOTAL_PARAM_COUNT` grew from `V1_PARAM_COUNT` to include them).
+/// `state_load` still reads version-1 streams (see its own doc
+/// comment) — old projects load cleanly, every pad's new "note-off
+/// stops sample" setting just comes back at its correct default
+/// (`false`), never lost data, no forced re-save.
+const STATE_VERSION: u32 = 2;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
     let ostream = &*stream;
@@ -810,10 +922,18 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     }
     let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
     let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    if magic != STATE_MAGIC || version != STATE_VERSION {
-        return false; // an unrecognized/future format — decline rather than misread it
-    }
-    for id in 0..TOTAL_PARAM_COUNT {
+    // Version 1 wrote `V1_PARAM_COUNT` param values (no choke-on-release
+    // params yet, ids identical to today's — see `CHOKE_ON_RELEASE_
+    // BASE_ID`'s own doc comment on why appending kept every old id
+    // stable) before the same per-pad sample-path block version 2 also
+    // uses — so an old stream reads cleanly, just with fewer param
+    // values to apply, leaving the new ones at their `Pad::new` default.
+    let param_count = match (magic, version) {
+        (STATE_MAGIC, 1) => V1_PARAM_COUNT,
+        (STATE_MAGIC, 2) => TOTAL_PARAM_COUNT,
+        _ => return false, // an unrecognized/future format — decline rather than misread it
+    };
+    for id in 0..param_count {
         let mut buf = [0u8; 8];
         if !stream_read_exact(stream, &mut buf) {
             return false;
