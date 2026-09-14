@@ -20,6 +20,10 @@ biquad = { path = "../../crates/biquad" }
 # The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
 # `src/clap_host.rs` and `plugins/slimphony_parametric_eq`'s own build.
 clap_abi = { path = "../../crates/clap_abi" }
+# The circular fractional-delay buffer and sine LFO both channels' Time
+# knobs are built from — shared with `plugins/slimphony_reverb`'s own
+# FDN delay lines/modulation since this crate's own extraction.
+delay_line = { path = "../../crates/delay_line" }
 # The Mix knob's own dry/wet blend law — its own crate (not a module
 # here) specifically so the next effect plugin's own Mix knob reuses
 # this exact curve instead of a second hand-rolled crossfade.

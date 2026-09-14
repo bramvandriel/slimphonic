@@ -123,6 +123,18 @@ pub struct ClapPlugin {
 // Audio buffers / process block
 // ============================================================
 
+/// `clap_plugin::process`'s own return status — every bundled plugin
+/// already defines its own private copy of just `CLAP_PROCESS_CONTINUE`
+/// (the only one any of them ever actually returns); these are the
+/// shared, complete set for the *host* side (`src/clap_host.rs`), which
+/// needs to be able to tell all five apart on a plugin it doesn't
+/// control the source of.
+pub const CLAP_PROCESS_ERROR: i32 = 0;
+pub const CLAP_PROCESS_CONTINUE: i32 = 1;
+pub const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
+pub const CLAP_PROCESS_TAIL: i32 = 3;
+pub const CLAP_PROCESS_SLEEP: i32 = 4;
+
 #[repr(C)]
 pub struct ClapAudioBuffer {
     pub data32: *mut *mut f32,
@@ -564,6 +576,239 @@ pub struct ClapHostTimerSupport {
 pub struct ClapHostThreadCheck {
     pub is_main_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
     pub is_audio_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
+}
+
+// ============================================================
+// clap.latency (host-side half) — `ClapPluginLatency` above already
+// existed (queried by nothing until now); this is the companion a
+// plugin's own `changed()` call needs to actually reach anything. Both
+// halves now wired up by `src/clap_host.rs` for real plugin-delay
+// compensation — see that file's own doc comment.
+// ============================================================
+
+#[repr(C)]
+pub struct ClapHostLatency {
+    pub changed: unsafe extern "C" fn(*const ClapHost),
+}
+
+// ============================================================
+// clap.tail — how long a plugin keeps producing sound after its input
+// goes silent (a reverb/delay's own decay tail, or `>= INT32_MAX` for a
+// genuinely infinite one). Queried the same way `clap.latency` is.
+// ============================================================
+
+pub const CLAP_EXT_TAIL: &[u8] = b"clap.tail\0";
+/// Any reported tail `>= ` this counts as "infinite" per the spec's own
+/// convention (`INT32_MAX`, not `UINT32_MAX` — the field is `uint32_t`
+/// but the spec still reserves the top half of that range as "may as
+/// well be infinite").
+pub const CLAP_TAIL_INFINITE: u32 = i32::MAX as u32;
+
+#[repr(C)]
+pub struct ClapPluginTail {
+    pub get: unsafe extern "C" fn(*const ClapPlugin) -> u32,
+}
+
+#[repr(C)]
+pub struct ClapHostTail {
+    pub changed: unsafe extern "C" fn(*const ClapHost),
+}
+
+// ============================================================
+// clap.note-ports (host-side half) — `ClapPluginNotePorts`/
+// `ClapNotePortInfo`/`CLAP_NOTE_DIALECT_*` above already existed
+// (defined for `plugins/slimphony_sampler`'s own plugin-side use); this
+// is the host-side companion, now actually queried by `src/clap_host.rs`
+// so note events go to a real port index with a dialect the plugin
+// actually declared support for, instead of an assumed `port_index: 0`
+// CLAP-dialect guess.
+// ============================================================
+
+pub const CLAP_NOTE_PORTS_RESCAN_ALL: u32 = 1 << 0;
+pub const CLAP_NOTE_PORTS_RESCAN_NAMES: u32 = 1 << 1;
+
+#[repr(C)]
+pub struct ClapHostNotePorts {
+    pub supported_dialects: unsafe extern "C" fn(*const ClapHost) -> u32,
+    pub rescan: unsafe extern "C" fn(*const ClapHost, u32),
+}
+
+// ============================================================
+// clap.thread-pool — lets a plugin fan its own heavy per-block work
+// (typically per-voice synthesis) across worker threads for one
+// `process()` call, via `request_exec(num_tasks)` blocking until every
+// `exec(task_index)` callback has run. Host-side: `src/thread_pool.rs`
+// owns the actual worker threads; this is just the wire format.
+// ============================================================
+
+pub const CLAP_EXT_THREAD_POOL: &[u8] = b"clap.thread-pool\0";
+
+#[repr(C)]
+pub struct ClapPluginThreadPool {
+    pub exec: unsafe extern "C" fn(*const ClapPlugin, u32),
+}
+
+#[repr(C)]
+pub struct ClapHostThreadPool {
+    pub request_exec: unsafe extern "C" fn(*const ClapHost, u32) -> bool,
+}
+
+// ============================================================
+// clap.context-menu — lets the host ask a plugin to describe (and then
+// perform) its own context-menu items for a given target (a specific
+// parameter, or the plugin globally), rather than the host guessing
+// what's relevant. Plugin-side only: this project has no need for the
+// opposite direction (`clap_host_context_menu`, a plugin's own native
+// GUI asking the host to pop up something) — see `src/clap_host.rs`'s
+// own doc comment on this extension for why that half is deliberately
+// not implemented.
+// ============================================================
+
+pub const CLAP_EXT_CONTEXT_MENU: &[u8] = b"clap.context-menu/1\0";
+pub const CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL: u32 = 0;
+pub const CLAP_CONTEXT_MENU_TARGET_KIND_PARAM: u32 = 1;
+
+pub const CLAP_CONTEXT_MENU_ITEM_ENTRY: u32 = 0;
+pub const CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY: u32 = 1;
+pub const CLAP_CONTEXT_MENU_ITEM_SEPARATOR: u32 = 2;
+pub const CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU: u32 = 3;
+pub const CLAP_CONTEXT_MENU_ITEM_END_SUBMENU: u32 = 4;
+pub const CLAP_CONTEXT_MENU_ITEM_TITLE: u32 = 5;
+
+#[repr(C)]
+pub struct ClapContextMenuTarget {
+    pub kind: u32,
+    pub id: u32,
+}
+
+#[repr(C)]
+pub struct ClapContextMenuEntry {
+    pub label: *const c_char,
+    pub is_enabled: bool,
+    pub action_id: u32,
+}
+
+#[repr(C)]
+pub struct ClapContextMenuCheckEntry {
+    pub label: *const c_char,
+    pub is_enabled: bool,
+    pub is_checked: bool,
+    pub action_id: u32,
+}
+
+#[repr(C)]
+pub struct ClapContextMenuItemTitle {
+    pub title: *const c_char,
+    pub is_enabled: bool,
+}
+
+#[repr(C)]
+pub struct ClapContextMenuSubmenu {
+    pub label: *const c_char,
+    pub is_enabled: bool,
+}
+
+/// `ctx` is opaque to the plugin — it just passes it straight back into
+/// `add_item`/`supports` — so this is the natural place for our own
+/// host-side collector (a `*mut Vec<...>` cast through `c_void`) to
+/// ride along; see `src/clap_host.rs::context_menu_populate`.
+#[repr(C)]
+pub struct ClapContextMenuBuilder {
+    pub ctx: *mut c_void,
+    pub add_item: unsafe extern "C" fn(*const ClapContextMenuBuilder, u32, *const c_void) -> bool,
+    pub supports: unsafe extern "C" fn(*const ClapContextMenuBuilder, u32) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapPluginContextMenu {
+    pub populate: unsafe extern "C" fn(*const ClapPlugin, *const ClapContextMenuTarget, *const ClapContextMenuBuilder) -> bool,
+    pub perform: unsafe extern "C" fn(*const ClapPlugin, *const ClapContextMenuTarget, u32) -> bool,
+}
+
+// ============================================================
+// clap.preset-load + clap.state-context — lets the host tell a plugin
+// to load one of its own presets by location (a plain file path, in
+// this host's own case — see `src/clap_host.rs`'s own doc comment for
+// why full preset-discovery-factory browsing is out of scope), and lets
+// `clap.state`'s save/load distinguish "for a project" from "for a
+// preset" when a plugin cares about the difference.
+// ============================================================
+
+pub const CLAP_EXT_PRESET_LOAD: &[u8] = b"clap.preset-load/2\0";
+/// A plain path on disk — the only location kind this host ever
+/// actually uses (see this section's own doc comment); `PLUGIN` (an
+/// index into the plugin's own bundled preset list) exists in the spec
+/// but nothing here ever constructs one.
+pub const CLAP_PRESET_DISCOVERY_LOCATION_FILE: u32 = 0;
+
+#[repr(C)]
+pub struct ClapPluginPresetLoad {
+    pub from_location: unsafe extern "C" fn(*const ClapPlugin, u32, *const c_char, *const c_char) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapHostPresetLoad {
+    pub on_error: unsafe extern "C" fn(*const ClapHost, u32, *const c_char, *const c_char, i32, *const c_char),
+    pub loaded: unsafe extern "C" fn(*const ClapHost, u32, *const c_char, *const c_char),
+}
+
+pub const CLAP_EXT_STATE_CONTEXT: &[u8] = b"clap.state-context/2\0";
+pub const CLAP_STATE_CONTEXT_FOR_PRESET: u32 = 1;
+#[allow(dead_code)] // named for completeness with the spec; this host never actually requests a FOR_DUPLICATE save
+pub const CLAP_STATE_CONTEXT_FOR_DUPLICATE: u32 = 2;
+pub const CLAP_STATE_CONTEXT_FOR_PROJECT: u32 = 3;
+
+#[repr(C)]
+pub struct ClapPluginStateContext {
+    pub save: unsafe extern "C" fn(*const ClapPlugin, *const ClapOStream, u32) -> bool,
+    pub load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream, u32) -> bool,
+}
+
+// ============================================================
+// clap.undo (draft — `/4` suffix, ABI may still shift upstream) — lets
+// a plugin's own internal edits (twiddling a knob in its native GUI)
+// join the *host's* undo history instead of keeping a separate one, so
+// one Ctrl+Z in Slimphony covers both. See `src/clap_host.rs`'s own
+// doc comment for how this maps onto Slimphony's own snapshot-based
+// undo stack (`main.rs::push_app_undo`).
+// ============================================================
+
+pub const CLAP_EXT_UNDO: &[u8] = b"clap.undo/4\0";
+pub const CLAP_EXT_UNDO_CONTEXT: &[u8] = b"clap.undo_context/4\0";
+pub const CLAP_EXT_UNDO_DELTA: &[u8] = b"clap.undo_delta/4\0";
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ClapUndoDeltaProperties {
+    pub has_delta: bool,
+    pub are_deltas_persistent: bool,
+    pub format_version: u32,
+}
+
+#[repr(C)]
+pub struct ClapPluginUndoDelta {
+    pub get_delta_properties: unsafe extern "C" fn(*const ClapPlugin, *mut ClapUndoDeltaProperties),
+    pub can_use_delta_format_version: unsafe extern "C" fn(*const ClapPlugin, u32) -> bool,
+    pub undo: unsafe extern "C" fn(*const ClapPlugin, u32, *const c_void, usize) -> bool,
+    pub redo: unsafe extern "C" fn(*const ClapPlugin, u32, *const c_void, usize) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapPluginUndoContext {
+    pub set_can_undo: unsafe extern "C" fn(*const ClapPlugin, bool),
+    pub set_can_redo: unsafe extern "C" fn(*const ClapPlugin, bool),
+    pub set_undo_name: unsafe extern "C" fn(*const ClapPlugin, *const c_char),
+    pub set_redo_name: unsafe extern "C" fn(*const ClapPlugin, *const c_char),
+}
+
+#[repr(C)]
+pub struct ClapHostUndo {
+    pub begin_change: unsafe extern "C" fn(*const ClapHost),
+    pub cancel_change: unsafe extern "C" fn(*const ClapHost),
+    pub change_made: unsafe extern "C" fn(*const ClapHost, *const c_char, *const c_void, usize, bool),
+    pub request_undo: unsafe extern "C" fn(*const ClapHost),
+    pub request_redo: unsafe extern "C" fn(*const ClapHost),
+    pub set_wants_context_updates: unsafe extern "C" fn(*const ClapHost, bool),
 }
 
 // ============================================================

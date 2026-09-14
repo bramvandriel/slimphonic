@@ -247,7 +247,29 @@ pub struct TrackHandle {
     /// the mixer's volume-knob VU meter (`ui/mixer.rs`); `NEG_INFINITY`
     /// (silence) until the first block ever runs.
     level_dbfs_bits: AtomicU32,
+    /// Plugin-delay-compensation: this track's own final (post-fader/
+    /// pan) output is pushed through these before being distributed to
+    /// master/routed targets, delayed by however many samples keeps it
+    /// time-aligned with whichever track in the current mix carries the
+    /// most cumulative plugin latency — see `mix_callback`'s own pre-
+    /// pass for the full reasoning. `Mutex`-wrapped like `received_
+    /// input` above purely for `Send`/`Sync` consistency (only the
+    /// audio thread ever actually touches this, `try_lock`'d the same
+    /// defensively-never-block way), sized once at construction to
+    /// `MAX_COMPENSATION_SAMPLES` rather than resized live — resizing
+    /// on the audio thread would allocate.
+    compensation_delay_l: Mutex<delay_line::DelayLine>,
+    compensation_delay_r: Mutex<delay_line::DelayLine>,
 }
+
+/// Generous headroom for realistic plugin latency (a linear-phase EQ's
+/// own oversampled/FFT latency typically runs from a few hundred to a
+/// few thousand samples) — see `TrackHandle::compensation_delay_l`/`_r`.
+/// A plugin latent enough to exceed this gets a stale-but-valid
+/// compensation read rather than a crash (`DelayLine::read`'s own
+/// clamp), the same graceful-degradation behavior every other delay
+/// line in this codebase already has for an out-of-range request.
+const MAX_COMPENSATION_SAMPLES: usize = 65_536;
 
 impl TrackHandle {
     pub fn new(id: u64) -> Arc<Self> {
@@ -269,6 +291,8 @@ impl TrackHandle {
             master_gain_bits: AtomicU32::new(100f32.to_bits()),
             received_input: Mutex::new(Vec::new()),
             level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            compensation_delay_l: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
+            compensation_delay_r: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
         })
     }
 
@@ -1288,6 +1312,83 @@ fn build_stream(
     Ok((stream, sample_rate))
 }
 
+/// Plugin-delay-compensation's own pure arithmetic, pulled out of
+/// `mix_callback` so it has a direct unit test instead of only an
+/// indirect, harder-to-pin-down full-mix one — same "extract pure
+/// arithmetic, test it directly" call `ui/delay_ui.rs::row_two_widths`
+/// already made for an unrelated layout calculation, per `plans/
+/// J.StyleGuideAndTips.md` section 8.
+///
+/// `own_latency[i]`: track `i`'s own instrument + effect chain latency,
+/// in isolation. `order`: a topological order over the routing graph
+/// (any track processed only after everything routed into it already
+/// has been — same order the real per-track mixing loop uses).
+/// `out_edges[i]`: which track indices track `i` itself feeds.
+///
+/// Returns `compensation`, where `compensation[i]` is how many samples
+/// track `i`'s own *final* output should be delayed by so every path
+/// into master — direct, or via one or more routed hops — ends up
+/// carrying the exact same total latency. Computed by propagating each
+/// track's own cumulative ("effective") latency forward along `out_
+/// edges` in topological order (exactly how `received_input` audio
+/// itself already gets accumulated in the real mixing loop), then
+/// subtracting every track's own effective latency from the global
+/// maximum.
+fn compute_latency_compensation(own_latency: &[u32], order: &[usize], out_edges: &[Vec<usize>]) -> Vec<u32> {
+    let n = own_latency.len();
+    let mut incoming_max_latency = vec![0u32; n];
+    let mut effective_latency = vec![0u32; n];
+    for &i in order {
+        effective_latency[i] = own_latency[i] + incoming_max_latency[i];
+        for &j in &out_edges[i] {
+            incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
+        }
+    }
+    let global_max_latency = effective_latency.iter().copied().max().unwrap_or(0);
+    effective_latency.iter().map(|&e| global_max_latency - e).collect()
+}
+
+#[cfg(test)]
+mod latency_compensation_tests {
+    use super::*;
+
+    #[test]
+    fn every_track_matches_the_slowest_one_when_all_go_direct_to_master() {
+        // Three tracks, none routed to each other (an empty `out_edges`
+        // for all three — "direct to master" isn't itself represented
+        // in this function's own inputs, matching that master isn't a
+        // `TrackHandle` in the mix graph either): latencies 0, 200, 500.
+        let own_latency = vec![0, 200, 500];
+        let order = vec![0, 1, 2];
+        let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
+        let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
+        assert_eq!(compensation, vec![500, 300, 0], "each track should be delayed up to the slowest track's own latency");
+    }
+
+    #[test]
+    fn a_routed_chain_accumulates_latency_along_its_own_path() {
+        // Track 0 (100 samples latency) feeds track 1 (50 samples of its
+        // own) which feeds master; track 2 (own 80 samples) goes
+        // straight to master. Track 1's own *effective* latency is
+        // 100+50=150 (it inherits track 0's own latency on top of its
+        // own), which should end up the global max here.
+        let own_latency = vec![100, 50, 80];
+        let order = vec![0, 2, 1]; // 0 must precede 1; 2's own position doesn't matter here
+        let out_edges: Vec<Vec<usize>> = vec![vec![1], vec![], vec![]];
+        let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
+        // Effective latencies: track0=100, track1=100+50=150, track2=80.
+        assert_eq!(compensation, vec![50, 0, 70], "track 1's own inherited+own latency (150) should be the global max, so it needs zero further compensation");
+    }
+
+    #[test]
+    fn zero_latency_everywhere_needs_no_compensation() {
+        let own_latency = vec![0, 0, 0];
+        let order = vec![0, 1, 2];
+        let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
+        assert_eq!(compute_latency_compensation(&own_latency, &order, &out_edges), vec![0, 0, 0]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mix_callback(
     output: &mut [f32],
@@ -1566,6 +1667,37 @@ fn mix_callback(
             }
         }
 
+        // Plugin-delay-compensation pre-pass: cheap, pure-scalar work
+        // (no audio buffers touched), so — like the routing graph itself
+        // above — it's simplest and safest to just recompute it fresh
+        // every block rather than caching it and needing a separate
+        // invalidation story for whenever a plugin's own reported
+        // latency changes. Real linear-phase/oversampled plugins (this
+        // project's own Parametric EQ's own Linear Phase mode among
+        // them) add genuine processing latency that, until this pass
+        // existed, was never compensated for anywhere in the mix — see
+        // `plans/L.ClapExtensionsReview.md`'s own "Tier 1 #1" finding.
+        //
+        // `own_latency[i]`: this track's own instrument + effect chain
+        // latency, in isolation. `effective_latency[i]`: `own_latency[i]`
+        // plus whatever the *slowest* path feeding into it already
+        // carries — computed in the same topological order as the real
+        // per-track loop below, propagating forward through `out_edges`
+        // exactly the way `received_input` audio itself does, so a
+        // multi-hop routing chain (A -> B -> master) accumulates
+        // correctly rather than only accounting for direct-to-master
+        // latency. `compensation[i]` (global max minus this track's own
+        // effective latency) is then applied to track `i`'s own final
+        // output, once, right before it's distributed anywhere — so
+        // every path into master ends up carrying the exact same total
+        // latency, master itself included.
+        let mut own_latency = vec![0u32; n];
+        for (i, track) in tracks.iter().enumerate() {
+            let instrument_latency = track.instrument.try_lock().ok().and_then(|g| g.as_ref().map(|inst| inst.latency_samples())).unwrap_or(0);
+            own_latency[i] = instrument_latency + track.effects.total_latency_samples();
+        }
+        let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
+
         // Pass zero: clear every track's incoming-routing accumulator
         // before anything sums into it this callback — several tracks
         // can target the same one.
@@ -1712,6 +1844,33 @@ fn mix_callback(
             } else {
                 for s in track_scratch.iter_mut() {
                     *s *= out_gain;
+                }
+            }
+
+            // Plugin-delay-compensation: shift this track's own final
+            // output by `compensation[i]` samples (computed in the pre-
+            // pass above) so it arrives time-aligned with whatever
+            // track in this mix carries the most cumulative plugin
+            // latency — applied once, here, before this track's signal
+            // goes anywhere (master or a routed target), so every
+            // downstream consumer sees the already-aligned version.
+            // `.max(1.0)`, never `0.0`: `DelayLine::read` reads *behind*
+            // the most recent write, so reading exactly what was just
+            // written needs a tiny nonzero floor, same reasoning
+            // `plugins/slimphony_reverb`'s own predelay uses for the
+            // identical reason. Inaudible (a single sample) for
+            // whichever track turns out to be the slowest one and so
+            // needs no real compensation at all.
+            if out_channels >= 2 {
+                if let (Ok(mut delay_l), Ok(mut delay_r)) = (track.compensation_delay_l.try_lock(), track.compensation_delay_r.try_lock()) {
+                    let comp = (compensation[i] as f32).max(1.0);
+                    for frame in 0..(track_scratch.len() / out_channels) {
+                        let base = frame * out_channels;
+                        delay_l.write(track_scratch[base]);
+                        delay_r.write(track_scratch[base + 1]);
+                        track_scratch[base] = delay_l.read(comp);
+                        track_scratch[base + 1] = delay_r.read(comp);
+                    }
                 }
             }
 

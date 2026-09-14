@@ -25,17 +25,25 @@ use crate::atomic_value::AtomicF32;
 pub enum EffectSource {
     Ladspa { path: PathBuf, index: u64 },
     Clap { path: PathBuf, plugin_id: String },
+    /// `vst3_host`'s own first pass — see that module's own doc
+    /// comment for scope. `class_id` is the plugin's own raw 16-byte
+    /// VST3 `TUID`, the same identity `createInstance` itself needs.
+    Vst3 { so_path: PathBuf, class_id: [u8; 16] },
 }
 
 impl EffectSource {
     /// The CLAP plugin id, if this is a CLAP effect — `None` for
-    /// LADSPA, which has no equivalent concept. Same role the old bare
-    /// `Option<String>` field played for UI dispatch (matching a
-    /// bundled plugin to its own dedicated editor panel).
+    /// LADSPA/VST3, neither of which have an equivalent "bundled
+    /// plugin gets its own dedicated editor panel" dispatch concept
+    /// yet (VST3 currently only ever renders through the generic
+    /// slider fallback panel — see `vst3_host.rs`'s own doc comment).
+    /// Same role the old bare `Option<String>` field played for UI
+    /// dispatch.
     pub fn plugin_id(&self) -> Option<&str> {
         match self {
             EffectSource::Ladspa { .. } => None,
             EffectSource::Clap { plugin_id, .. } => Some(plugin_id),
+            EffectSource::Vst3 { .. } => None,
         }
     }
 }
@@ -75,6 +83,16 @@ pub trait Effect: Send {
     /// generic `Effect` interface every other slot (LADSPA, a
     /// third-party CLAP effect) also implements.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// This effect's own currently-reported `clap.latency`, in samples —
+    /// `0` (the default) for LADSPA (no such concept in that spec) and
+    /// any CLAP effect that doesn't implement the extension. Feeds
+    /// `EffectChain::total_latency_samples`, which in turn feeds `audio::
+    /// mix_callback`'s own plugin-delay-compensation pass — see that
+    /// function's own doc comment. `clap_host::ClapEffect` is the one
+    /// real implementor that overrides this.
+    fn latency_samples(&self) -> u32 {
+        0
+    }
 }
 
 /// One editable parameter on a loaded effect, shared lock-free between the
@@ -300,6 +318,26 @@ pub struct EffectChain {
 impl EffectChain {
     pub fn new() -> Self {
         Self { slots: Mutex::new(Vec::new()) }
+    }
+
+    /// This chain's own total reported latency, in samples — the sum of
+    /// every non-bypassed slot's own `Effect::latency_samples` (a
+    /// bypassed slot contributes nothing, matching `process`'s own
+    /// skip-bypassed behavior: it genuinely isn't in the signal path
+    /// right now). `try_lock`s the same two levels `process` itself
+    /// does (the slot list, then each slot's own processor), so a
+    /// contended lock just reports whatever this chain's own latency
+    /// last resolved to rather than blocking the audio thread — called
+    /// from `audio::mix_callback`'s own pre-pass, which already accepts
+    /// that same staleness for the routing graph it rebuilds every
+    /// block.
+    pub fn total_latency_samples(&self) -> u32 {
+        let Ok(slots) = self.slots.try_lock() else { return 0 };
+        slots
+            .iter()
+            .filter(|slot| !slot.bypassed.load(Ordering::Relaxed))
+            .filter_map(|slot| slot.processor.try_lock().ok().map(|p| p.latency_samples()))
+            .sum()
     }
 
     pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32, transport: &crate::instrument::TransportInfo, playhead_samples: u64) {

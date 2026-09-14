@@ -10,12 +10,85 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::clap_host::ClapMenuItem;
 use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget};
 use super::tracks::track_color;
 use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, AdsrLabels, KnobSize, ADSR_PARAM_NAMES};
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
+}
+
+/// Turns drained `clap.undo` host callbacks (`ClapEffect`/`ClapInstrument
+/// ::drain_undo_events`) into real `SlimphonyApp` undo/redo actions —
+/// shared by `draw_effect_windows`/`draw_instrument_windows`, both of
+/// which collect events while a borrow of `self.tracks`/`self.audio` is
+/// still live and apply them here afterward (see either function's own
+/// doc comment for why).
+///
+/// `ChangeMade` without a preceding `BeginChange` is a best-effort
+/// fallback (push a snapshot *now*, even though the plugin's own edit
+/// has technically already landed by the time this runs) — see `clap_
+/// host::PendingUndoEvent::ChangeMade`'s own doc comment for the named
+/// limitation that implies. A well-behaved plugin calling `begin_change`
+/// first (this host answers it by pushing a snapshot immediately,
+/// *before* the edit lands) doesn't have this problem.
+fn apply_undo_events(app: &mut SlimphonyApp, events: Vec<crate::clap_host::PendingUndoEvent>) {
+    use crate::clap_host::PendingUndoEvent;
+    for event in events {
+        match event {
+            PendingUndoEvent::BeginChange => app.push_app_undo(),
+            PendingUndoEvent::CancelChange => app.cancel_pending_undo(),
+            PendingUndoEvent::ChangeMade => app.push_app_undo(),
+            PendingUndoEvent::RequestUndo => app.undo(),
+            PendingUndoEvent::RequestRedo => app.redo(),
+        }
+    }
+}
+
+/// Renders a `clap.context-menu` item list (`clap_host::ClapMenuItem`)
+/// into an already-open `egui` menu, calling `on_click(action_id)` for
+/// whichever entry the user picks. Deliberately flattened, not a true
+/// nested flyout: `BeginSubmenu`/`EndSubmenu` just become an italic
+/// section header + separator rather than an actual nested `egui::Ui::
+/// menu_button` — every item is still reachable and clickable, this
+/// just doesn't visually group a deep menu the exact way the plugin's
+/// own structure intended. A reasonable, named scope cut (real nesting
+/// needs a small recursive parse over the flat Begin/End-marked list,
+/// which fights `egui::Response::context_menu`'s own `FnOnce` closure
+/// shape more than this feature is worth spending more time on right
+/// now) rather than a silent gap.
+fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click: impl FnMut(u32)) {
+    for item in items {
+        match item {
+            ClapMenuItem::Entry { label, enabled, action_id } => {
+                if ui.add_enabled(*enabled, egui::Button::new(label)).clicked() {
+                    on_click(*action_id);
+                    ui.close_menu();
+                }
+            }
+            ClapMenuItem::CheckEntry { label, enabled, checked, action_id } => {
+                let mut checked_mut = *checked;
+                if ui.add_enabled(*enabled, egui::Checkbox::new(&mut checked_mut, label)).clicked() {
+                    on_click(*action_id);
+                    ui.close_menu();
+                }
+            }
+            ClapMenuItem::Separator => {
+                ui.separator();
+            }
+            ClapMenuItem::Title { title, enabled } => {
+                let text = egui::RichText::new(title.as_str()).strong();
+                ui.label(if *enabled { text } else { text.weak() });
+            }
+            ClapMenuItem::BeginSubmenu { label, enabled } => {
+                ui.separator();
+                let text = egui::RichText::new(label.as_str()).italics();
+                ui.label(if *enabled { text.weak() } else { text.weak().strikethrough() });
+            }
+            ClapMenuItem::EndSubmenu => {}
+        }
+    }
 }
 
 /// Root note every bundled instrument plugin uses for its "Test Note"
@@ -572,6 +645,7 @@ fn draw_effect_editor_window(
     let is_parametric_eq = slot.source.plugin_id() == Some(crate::BUNDLED_PARAMETRIC_EQ_ID);
     let is_recorder = slot.source.plugin_id() == Some(crate::BUNDLED_RECORDER_ID);
     let is_delay = slot.source.plugin_id() == Some(crate::BUNDLED_DELAY_ID);
+    let is_reverb = slot.source.plugin_id() == Some(crate::BUNDLED_REVERB_ID);
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front (cheap — see `ClapGui::supported`'s own doc
     // comment on `ClapInstrument`'s identical check) so both the
@@ -629,6 +703,13 @@ fn draw_effect_editor_window(
         // native GUI's own reported size, for the identical reason.
         let content = super::delay_ui::measure_panel_size();
         [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+    } else if is_reverb {
+        // Same measured-layout approach as `is_delay` above, applied
+        // from the start this time rather than after hitting the
+        // "12px too small" bug once already — see `reverb_ui.rs`'s own
+        // top-of-file doc comment.
+        let content = super::reverb_ui::measure_panel_size();
+        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
@@ -655,6 +736,39 @@ fn draw_effect_editor_window(
                 } else {
                     let _ = ui.selectable_label(true, "Generic");
                 }
+
+                // `clap.preset-load` — a plain path field + Load button
+                // rather than a full preset-discovery-factory browser
+                // (see `crates/clap_abi`'s own `CLAP_PRESET_DISCOVERY_
+                // LOCATION_FILE` doc comment for why that's out of
+                // scope): types/pastes a path to one of the plugin's
+                // own preset files, the plugin loads it via `from_
+                // location`, and the outcome (success or the plugin's
+                // own error message) shows next to the button.
+                if slot.with_clap_effect_mut(|e| e.preset_load_supported()) == Some(true) {
+                    ui.separator();
+                    let path_id = egui::Id::new(("preset_load_path", slot.id));
+                    let status_id = egui::Id::new(("preset_load_status", slot.id));
+                    let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
+                    ui.add(egui::TextEdit::singleline(&mut path).hint_text("preset file path...").desired_width(180.0));
+                    if ui.button("Load").clicked() {
+                        let trimmed = path.trim().to_string();
+                        if !trimmed.is_empty() {
+                            slot.with_clap_effect_mut(|e| e.load_preset(&trimmed));
+                        }
+                    }
+                    ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                    if let Some(result) = slot.with_clap_effect_mut(|e| e.take_preset_result()).flatten() {
+                        let text = match result {
+                            Ok(()) => "Preset loaded.".to_string(),
+                            Err(msg) => format!("Preset load failed: {msg}"),
+                        };
+                        ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                    }
+                    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+                        ui.weak(status);
+                    }
+                }
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -677,18 +791,37 @@ fn draw_effect_editor_window(
                         recorder_action = super::recorder_ui::draw_panel(ui, slot, project_dir, tempo_bpm, beats_per_bar, playhead_beats, is_playing);
                     } else if is_delay {
                         super::delay_ui::draw_panel(ui, slot);
+                    } else if is_reverb {
+                        super::reverb_ui::draw_panel(ui, slot);
                     } else if slot.controls.is_empty() {
                         ui.weak("No adjustable parameters.");
                     } else {
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            for control in &slot.controls {
-                                ui.horizontal(|ui| {
+                            for (index, control) in slot.controls.iter().enumerate() {
+                                let row = ui.horizontal(|ui| {
                                     ui.add(egui::Label::new(&control.name).truncate());
                                     let mut value = control.value.get();
                                     if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
                                         control.value.set(value);
                                     }
                                 });
+                                // `clap.context-menu` — right-click this
+                                // row for the plugin's own per-parameter
+                                // actions (MIDI-learn, randomize, ...),
+                                // when it implements the extension.
+                                // `index` maps to the real `clap.params`
+                                // id via `param_id_at_index` (never
+                                // assumed to just *be* the id — see that
+                                // method's own doc comment).
+                                if slot.with_clap_effect_mut(|e| e.context_menu_supported()) == Some(true) {
+                                    row.response.context_menu(|ui| {
+                                        let Some(Some(param_id)) = slot.with_clap_effect_mut(|e| e.param_id_at_index(index)) else { return };
+                                        let items = slot.with_clap_effect_mut(|e| e.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id)).unwrap_or_default();
+                                        draw_clap_menu_items(ui, &items, |action_id| {
+                                            slot.with_clap_effect_mut(|e| e.context_menu_perform(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id, action_id));
+                                        });
+                                    });
+                                }
                             }
                         });
                     }
@@ -1103,7 +1236,7 @@ impl SlimphonyApp {
     /// Returns whether Space was pressed in one of these windows — the
     /// caller (which has `&mut self`) applies `toggle_playback` for it,
     /// since this method itself only needs `&self`.
-    pub(crate) fn draw_effect_windows(&self, ctx: &egui::Context) -> (bool, Vec<crate::RecorderPanelAction>) {
+    pub(crate) fn draw_effect_windows(&mut self, ctx: &egui::Context) -> (bool, Vec<crate::RecorderPanelAction>) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000);
         // Same global recreate-cooldown timestamp the instrument
         // wrapper's own `draw_instrument_windows` reads — see `any_gui_
@@ -1112,12 +1245,20 @@ impl SlimphonyApp {
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
         let mut space_toggled = false;
         let mut recorder_actions = Vec::new();
+        // `clap.undo` — same "collect while `self.tracks`/`self.audio`
+        // are still borrowed, apply once that ends" restructuring as
+        // `draw_instrument_windows`'s own identical wiring; see that
+        // function's own doc comment.
+        let mut undo_events = Vec::new();
         for track in &self.tracks {
             let slots: Vec<Arc<effects::EffectSlot>> = track.track.effects.slots.lock().unwrap().clone();
             for slot in &slots {
                 let (toggled, action) = draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
+                if let Some(events) = slot.with_clap_effect_mut(|e| e.drain_undo_events()) {
+                    undo_events.extend(events);
+                }
             }
         }
         if let Some(audio) = &self.audio {
@@ -1126,8 +1267,12 @@ impl SlimphonyApp {
                 let (toggled, action) = draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
+                if let Some(events) = slot.with_clap_effect_mut(|e| e.drain_undo_events()) {
+                    undo_events.extend(events);
+                }
             }
         }
+        apply_undo_events(self, undo_events);
         (space_toggled, recorder_actions)
     }
 
@@ -1162,7 +1307,17 @@ impl SlimphonyApp {
         // cascaded off whatever unrelated window last had focus) rather
         // than anywhere near this app.
         let main_window_rect = ctx.input(|i| i.viewport().outer_rect);
+        // `clap.undo` — drained per-track below, applied once after the
+        // loop (same "collect while borrowing `self.tracks`, apply once
+        // that borrow ends" restructuring `draw_effect_windows` uses,
+        // for the identical reason: `apply_undo_events` needs `&mut
+        // self` as a whole, which can't happen while `self.tracks.iter_
+        // mut()` is still borrowed).
+        let mut undo_events = Vec::new();
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
+            if let Some(events) = track.track.with_clap_instrument_mut(|inst| inst.drain_undo_events()) {
+                undo_events.extend(events);
+            }
             // Keep the wrapper's own OS window alive — just invisible —
             // for as long as its plugin's native GUI is too, rather than
             // fully tearing it down and recreating it on every hide/show
@@ -1356,6 +1511,35 @@ impl SlimphonyApp {
                             // active) Generic tab.
                             let _ = ui.selectable_label(true, "Generic");
                         }
+
+                        // `clap.preset-load` — same plain path-field +
+                        // Load button as `draw_effect_editor_window`'s
+                        // own identical wrapper-bar addition; see that
+                        // call site's own doc comment.
+                        if track_handle.with_clap_instrument_mut(|inst| inst.preset_load_supported()) == Some(true) {
+                            ui.separator();
+                            let path_id = egui::Id::new(("preset_load_path", track.id));
+                            let status_id = egui::Id::new(("preset_load_status", track.id));
+                            let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
+                            ui.add(egui::TextEdit::singleline(&mut path).hint_text("preset file path...").desired_width(180.0));
+                            if ui.button("Load").clicked() {
+                                let trimmed = path.trim().to_string();
+                                if !trimmed.is_empty() {
+                                    track_handle.with_clap_instrument_mut(|inst| inst.load_preset(&trimmed));
+                                }
+                            }
+                            ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                            if let Some(result) = track_handle.with_clap_instrument_mut(|inst| inst.take_preset_result()).flatten() {
+                                let text = match result {
+                                    Ok(()) => "Preset loaded.".to_string(),
+                                    Err(msg) => format!("Preset load failed: {msg}"),
+                                };
+                                ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                            }
+                            if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+                                ui.weak(status);
+                            }
+                        }
                     });
                 });
                 egui::CentralPanel::default().show(ctx, |ui| match slot {
@@ -1432,5 +1616,6 @@ impl SlimphonyApp {
         if space_toggled {
             self.toggle_playback();
         }
+        apply_undo_events(self, undo_events);
     }
 }

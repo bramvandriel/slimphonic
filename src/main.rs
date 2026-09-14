@@ -22,7 +22,9 @@ mod piano_roll;
 mod project;
 mod settings;
 mod theme;
+mod thread_pool;
 mod ui;
+mod vst3_host;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -410,6 +412,10 @@ enum ClipRef {
 enum AnyPluginInfo {
     Ladspa(Arc<ladspa::LadspaPluginInfo>),
     Clap(Arc<clap_host::ClapPluginInfo>),
+    /// `vst3_host`'s own first-pass, single-effect-focused host — see
+    /// that module's own doc comment for exactly what's (and isn't)
+    /// supported yet.
+    Vst3(Arc<vst3_host::Vst3PluginInfo>),
 }
 
 /// Identity, not structural equality — two `AnyPluginInfo`s are the
@@ -426,6 +432,7 @@ impl PartialEq for AnyPluginInfo {
         match (self, other) {
             (AnyPluginInfo::Ladspa(a), AnyPluginInfo::Ladspa(b)) => a.path == b.path && a.index == b.index,
             (AnyPluginInfo::Clap(a), AnyPluginInfo::Clap(b)) => a.path == b.path && a.plugin_id == b.plugin_id,
+            (AnyPluginInfo::Vst3(a), AnyPluginInfo::Vst3(b)) => a.so_path == b.so_path && a.class_id == b.class_id,
             _ => false,
         }
     }
@@ -436,16 +443,21 @@ impl AnyPluginInfo {
         match self {
             AnyPluginInfo::Ladspa(p) => &p.name,
             AnyPluginInfo::Clap(p) => &p.name,
+            AnyPluginInfo::Vst3(p) => &p.name,
         }
     }
     /// Whether this is a generator (droppable onto a track row, like the
     /// bundled Sampler/TriWave) rather than an effect (droppable
     /// only onto a track's or Master's effect chain). LADSPA has no
     /// concept of an instrument at all — every LADSPA plugin is an effect.
+    /// `vst3_host`'s own first pass doesn't distinguish instrument from
+    /// effect classes either yet (see that module's own doc comment) —
+    /// always `false` for now, same as LADSPA.
     fn is_instrument(&self) -> bool {
         match self {
             AnyPluginInfo::Ladspa(_) => false,
             AnyPluginInfo::Clap(p) => p.is_instrument,
+            AnyPluginInfo::Vst3(_) => false,
         }
     }
     fn hover_text(&self) -> String {
@@ -462,6 +474,7 @@ impl AnyPluginInfo {
                 format!("{} (CLAP instrument)\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.", p.vendor)
             }
             AnyPluginInfo::Clap(p) => format!("{} (CLAP)\nDrag onto a track or Master's chain.", p.vendor),
+            AnyPluginInfo::Vst3(_) => "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string(),
         }
     }
 }
@@ -579,6 +592,14 @@ const BUNDLED_RECORDER_ID: &str = "com.slimphony.recorder";
 /// PARAMETRIC_EQ_ID` above. Must match `PLUGIN_ID` in `plugins/
 /// slimphony_delay/src/lib.rs` exactly.
 const BUNDLED_DELAY_ID: &str = "com.slimphony.delay";
+/// The Reverb (`plugins/slimphony_reverb`) — same "effect, discovered
+/// generically, no `_PATH` quick-add constant" role as `BUNDLED_
+/// PARAMETRIC_EQ_ID` above. Must match `PLUGIN_ID` in `plugins/
+/// slimphony_reverb/src/lib.rs` exactly. Supersedes that directory's
+/// earlier `reverb.c` (a LADSPA plugin, scanned via `ladspa::default_
+/// search_paths`'s own now-removed special case for it) — a real CLAP
+/// plugin discovered the same way as every other bundled effect now.
+const BUNDLED_REVERB_ID: &str = "com.slimphony.reverb";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
 /// and `TriWave` are real bundled CLAP plugins (see
@@ -1612,6 +1633,7 @@ impl SlimphonyApp {
                 .into_iter()
                 .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
                 .chain(clap_host::scan_plugins().into_iter().map(|p| AnyPluginInfo::Clap(Arc::new(p))))
+                .chain(vst3_host::scan_plugins().into_iter().map(|p| AnyPluginInfo::Vst3(Arc::new(p))))
                 .collect(),
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
@@ -2947,12 +2969,14 @@ impl SlimphonyApp {
         let result = match plugin {
             AnyPluginInfo::Ladspa(info) => ladspa::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES),
             AnyPluginInfo::Clap(info) => clap_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES),
+            AnyPluginInfo::Vst3(info) => vst3_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES),
         };
         match result {
             Ok((processor, controls)) => {
                 let source = match plugin {
                     AnyPluginInfo::Ladspa(info) => effects::EffectSource::Ladspa { path: info.path.clone(), index: info.index },
                     AnyPluginInfo::Clap(info) => effects::EffectSource::Clap { path: info.path.clone(), plugin_id: info.plugin_id.clone() },
+                    AnyPluginInfo::Vst3(info) => effects::EffectSource::Vst3 { so_path: info.so_path.clone(), class_id: info.class_id },
                 };
                 // The Parametric EQ's own dedicated panel overlays a
                 // spectrum analyzer on its response graph — every other
@@ -3016,10 +3040,13 @@ impl SlimphonyApp {
                 vendor: "Slimphony".to_string(),
                 is_instrument: false,
             })),
+            project::EffectSlotData::Vst3 { so_path, class_id, display_name, .. } => {
+                AnyPluginInfo::Vst3(Arc::new(vst3_host::Vst3PluginInfo { so_path: PathBuf::from(so_path), class_id: *class_id, name: display_name.clone() }))
+            }
         };
         self.add_effect_to_chain(chain, &plugin);
         let (params, bypassed) = match data {
-            project::EffectSlotData::Ladspa { params, bypassed, .. } | project::EffectSlotData::Clap { params, bypassed, .. } => (params, *bypassed),
+            project::EffectSlotData::Ladspa { params, bypassed, .. } | project::EffectSlotData::Clap { params, bypassed, .. } | project::EffectSlotData::Vst3 { params, bypassed, .. } => (params, *bypassed),
         };
         if let Some(slot) = chain.slots.lock().unwrap().last() {
             for (name, value) in params {
@@ -3221,6 +3248,18 @@ impl SlimphonyApp {
             self.app_undo_stack.remove(0);
         }
         self.app_redo_stack.clear();
+    }
+
+    /// Pops whatever `push_app_undo` most recently pushed — the "push
+    /// then pop if it turned out to be a no-op" pattern already used at
+    /// several call sites in this file, given its own name here for a
+    /// new caller: `ui/effects_ui.rs`'s `clap.undo` wiring, when a
+    /// hosted plugin's own `begin_change` (which this host answers by
+    /// pushing a snapshot up front — see that module's own doc comment)
+    /// is followed by `cancel_change` instead of `change_made`, meaning
+    /// nothing actually happened.
+    fn cancel_pending_undo(&mut self) {
+        self.app_undo_stack.pop();
     }
 
     /// Tears down every current track (unregistering its track from the
@@ -4082,6 +4121,9 @@ impl SlimphonyApp {
                             params,
                             bypassed,
                         },
+                        effects::EffectSource::Vst3 { so_path, class_id } => {
+                            project::EffectSlotData::Vst3 { so_path: so_path.display().to_string(), class_id: *class_id, display_name: slot.display_name.clone(), params, bypassed }
+                        }
                     }
                 })
                 .collect()
@@ -6062,6 +6104,14 @@ mod automation_persistence_tests {
         } else {
             eprintln!("skipping LADSPA effect coverage: no LADSPA plugins found on this system");
         }
+        // --- Effect chain: any installed VST3 plugin on the Sample track ---
+        let vst3_info = vst3_host::scan_plugins().into_iter().next();
+        let sample_handle = app.tracks[sample_idx].track.clone();
+        if let Some(info) = vst3_info.clone() {
+            app.add_effect_to_chain(&sample_handle.effects, &AnyPluginInfo::Vst3(Arc::new(info)));
+        } else {
+            eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");
+        }
 
         // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
         let dir = temp_project_dir("full_demo_song");
@@ -6127,6 +6177,10 @@ mod automation_persistence_tests {
         if ladspa_info.is_some() {
             let r_bus_slots = r_bus.track.effects.slots.lock().unwrap();
             assert_eq!(r_bus_slots.len(), 1, "the LADSPA effect slot on the Bus track should survive reload");
+        }
+        if vst3_info.is_some() {
+            let r_sample_slots = r_sample_track.track.effects.slots.lock().unwrap();
+            assert_eq!(r_sample_slots.len(), 1, "the VST3 effect slot on the Sample track should survive reload");
         }
 
         std::fs::remove_file(&instrument_wav).ok();

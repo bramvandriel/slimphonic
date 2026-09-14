@@ -1,0 +1,12 @@
+[package]
+name = "vst3_abi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone workspace root — same reasoning as `crates/clap_abi`: this
+# crate is a plain struct/vtable transcription with zero runtime
+# dependencies of its own, referenced by path from the main `slimphony`
+# binary. `[workspace]` here is what stops Cargo from folding it into
+# whichever project references it first.
+[workspace]

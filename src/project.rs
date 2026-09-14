@@ -133,6 +133,16 @@ pub enum EffectSlotData {
         params: Vec<(String, f32)>,
         bypassed: bool,
     },
+    /// `vst3_host`'s own first pass — see that module's own doc
+    /// comment for scope. `class_id` is the plugin's own raw 16-byte
+    /// VST3 `TUID`.
+    Vst3 {
+        so_path: String,
+        class_id: [u8; 16],
+        display_name: String,
+        params: Vec<(String, f32)>,
+        bypassed: bool,
+    },
 }
 
 /// Same idea as `AutomationTargetData`: a route's destination track is
@@ -601,5 +611,31 @@ mod tests {
         let dir = PathBuf::from("/tmp/proj");
         let path = dir.join("samples").join("kick.wav");
         assert_eq!(relative_to(&dir, &path), "samples/kick.wav");
+    }
+
+    /// The VST3 effect slot's `class_id` is a raw 16-byte `TUid` — make
+    /// sure it round-trips through JSON exactly (including non-ASCII
+    /// byte values), not just the string fields around it.
+    #[test]
+    fn effect_slot_data_vst3_round_trips() {
+        let slot = EffectSlotData::Vst3 {
+            so_path: "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so".to_string(),
+            class_id: [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84],
+            display_name: "Surge XT Effects".to_string(),
+            params: vec![("Mix".to_string(), 0.75)],
+            bypassed: true,
+        };
+        let json = serde_json::to_string(&slot).unwrap();
+        let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
+        match read_back {
+            EffectSlotData::Vst3 { so_path, class_id, display_name, params, bypassed } => {
+                assert_eq!(so_path, "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so");
+                assert_eq!(class_id, [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]);
+                assert_eq!(display_name, "Surge XT Effects");
+                assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
+                assert!(bypassed);
+            }
+            other => panic!("expected Vst3 slot data, got a differently-tagged variant: {}", serde_json::to_string(&other).unwrap()),
+        }
     }
 }

@@ -46,4 +46,14 @@ pub trait Instrument: Send {
     /// have — today, downcasting to `clap_host::ClapInstrument` to load a
     /// sample into the bundled Sampler plugin.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// This instrument's own currently-reported `clap.latency`, in
+    /// samples — `0` (the default) for anything that doesn't implement
+    /// the extension at all. Feeds `audio::mix_callback`'s own plugin-
+    /// delay-compensation pass (see that function's own doc comment);
+    /// `clap_host::ClapInstrument` is the one real implementor that
+    /// overrides this, delegating to its own identically-named inherent
+    /// method (`clap_host.rs`'s own `latency_samples`).
+    fn latency_samples(&self) -> u32 {
+        0
+    }
 }

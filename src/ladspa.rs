@@ -79,15 +79,7 @@ fn default_search_paths() -> Vec<PathBuf> {
             return std::env::split_paths(&p).collect();
         }
     }
-    vec![
-        PathBuf::from("/usr/lib/ladspa"),
-        PathBuf::from("/usr/lib/x86_64-linux-gnu/ladspa"),
-        PathBuf::from("/usr/local/lib/ladspa"),
-        // The bundled reverb lives here, not in a system LADSPA dir —
-        // scanning it too means it shows up in the Plugins browser like
-        // any other discovered effect, instead of being unreachable.
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_reverb")),
-    ]
+    vec![PathBuf::from("/usr/lib/ladspa"), PathBuf::from("/usr/lib/x86_64-linux-gnu/ladspa"), PathBuf::from("/usr/local/lib/ladspa")]
 }
 
 /// Enough about one plugin (one `.so` can export several, indexed 0, 1,

@@ -35,6 +35,7 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 use crate::audio;
@@ -81,6 +82,82 @@ struct ClapHostState {
     /// (confirmed live — this is what fixed it), so it isn't just a
     /// defensive nicety.
     pretend_audio_thread: bool,
+    /// This instance's own `plugin_ptr` — duplicated from the owning
+    /// `ClapEffect`/`ClapInstrument`'s own field specifically so host
+    /// callbacks (which only ever see `ClapHost::host_data`, not the
+    /// outer Rust struct) can still call back *into* this same plugin.
+    /// `clap.thread-pool`'s own `request_exec` is the one callback here
+    /// that genuinely needs it, to invoke the plugin's own `exec`. Null
+    /// until `instantiate`/`instantiate_instrument` sets it once the
+    /// real pointer is known.
+    plugin_ptr: *const ClapPlugin,
+    /// Queried once, right after `clap.thread-pool` is found on the
+    /// plugin (`instantiate`/`instantiate_instrument`) — `host_thread_
+    /// pool_request_exec` needs this to call back into the plugin.
+    /// `None` if the plugin doesn't implement `clap.thread-pool`, in
+    /// which case `clap_host_get_extension` never hands out `HOST_
+    /// THREAD_POOL` in the first place, so `request_exec` is never
+    /// actually reachable either way.
+    thread_pool_exec: Option<unsafe extern "C" fn(*const ClapPlugin, u32)>,
+    /// One entry per `clap.undo` host callback the plugin has made
+    /// since the last time `take_pending_undo_events` drained it —
+    /// polled once per frame by `ui/effects_ui.rs`, the same "poll a
+    /// pending flag/queue a host callback filled" pattern `pending_
+    /// resize`/`gui_closed` above already use, extended to a `Vec`
+    /// since more than one of these can genuinely arrive in one frame
+    /// (a drag-driven `begin_change` immediately followed by
+    /// `change_made` on mouse-up, say).
+    pending_undo_events: Vec<PendingUndoEvent>,
+    /// Whether this plugin subscribed to `set_can_undo`/`set_can_redo`/
+    /// `set_undo_name`/`set_redo_name` push-updates via `clap_host_undo
+    /// ::set_wants_context_updates`. Accepted and stored so the call
+    /// itself never fails a plugin that makes it, but nothing currently
+    /// *pushes* those updates back into the plugin's own `clap.undo_
+    /// context` — see `host_undo_set_wants_context_updates`'s own doc
+    /// comment for why that half is a deliberate, named scope cut
+    /// rather than a silent gap.
+    #[allow(dead_code)] // stored for honesty/future use; not yet read anywhere — see this field's own doc comment
+    wants_undo_context_updates: bool,
+    /// Set by `host_preset_load_on_error`/`host_preset_load_loaded`,
+    /// polled the same way as `pending_undo_events` — `Ok(())` on
+    /// success, `Err(message)` on failure, surfaced via `status_
+    /// message` by whichever UI code just asked this plugin to load a
+    /// preset.
+    pending_preset_result: Option<Result<(), String>>,
+}
+
+/// One `clap.undo`/`clap.undo_delta` host callback a plugin has made,
+/// queued for `ui/effects_ui.rs`'s own per-frame poll (see `ClapHostState
+/// ::pending_undo_events`'s own doc comment) rather than acted on
+/// directly from inside the callback — these callbacks are `[main-
+/// thread]` per spec, same thread this host's own UI code runs on, but
+/// acting on them requires reaching `SlimphonyApp` itself (`push_app_
+/// undo`/`undo`/`redo`), which `clap_host.rs` has no access to and
+/// shouldn't need to.
+pub(crate) enum PendingUndoEvent {
+    /// A plugin's own edit just started (`begin_change`) — the host's
+    /// own undo entry needs to capture state *before* this edit lands,
+    /// so this is handled by pushing a snapshot immediately, not
+    /// deferred to `ChangeMade`.
+    BeginChange,
+    /// The edit that a preceding `BeginChange` opened turned out to be
+    /// abandoned — pop whatever snapshot `BeginChange` just pushed back
+    /// off, the same "push then pop if it turned out to be a no-op"
+    /// convention `main.rs`'s own `push_app_undo` call sites already
+    /// use elsewhere.
+    CancelChange,
+    /// `name`/`delta`/`delta_can_undo` (the callback's own real
+    /// arguments — see `host_undo_change_made`) are accepted but not
+    /// stored: this host's own undo is snapshot-based (`main.rs::
+    /// push_app_undo`, capturing/restoring `clap.params` values, not
+    /// raw `clap.state`/delta bytes), so there's nothing here that
+    /// would ever replay a delta byte-for-byte even if one were kept —
+    /// see `ClapHostState::pending_undo_events`'s own doc comment for
+    /// the real, named limitation that implies for a plugin edit that
+    /// isn't visible through its own params.
+    ChangeMade,
+    RequestUndo,
+    RequestRedo,
 }
 
 impl ClapHostState {
@@ -92,6 +169,11 @@ impl ClapHostState {
             gui_closed: false,
             main_thread_id: std::thread::current().id(),
             pretend_audio_thread: false,
+            plugin_ptr: std::ptr::null(),
+            thread_pool_exec: None,
+            pending_undo_events: Vec::new(),
+            wants_undo_context_updates: false,
+            pending_preset_result: None,
         }
     }
 }
@@ -157,6 +239,136 @@ unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
 }
 static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck { is_main_thread: host_is_main_thread, is_audio_thread: host_is_audio_thread };
 
+// ============================================================
+// clap.latency / clap.tail — `ClapEffect::latency_samples`/`tail_
+// samples` (and their `ClapInstrument` twins) just re-query `clap.
+// latency.get()`/`clap.tail.get()` fresh every time they're asked
+// (cheap, and explicitly allowed from either thread per spec), so
+// there's no dirty-flag bookkeeping to do here — these two callbacks
+// exist purely because a well-behaved plugin is allowed to call them,
+// not because this host needs the notification to stay correct.
+// ============================================================
+
+unsafe extern "C" fn host_latency_changed(_host: *const ClapHost) {}
+static HOST_LATENCY: ClapHostLatency = ClapHostLatency { changed: host_latency_changed };
+
+unsafe extern "C" fn host_tail_changed(_host: *const ClapHost) {}
+static HOST_TAIL: ClapHostTail = ClapHostTail { changed: host_tail_changed };
+
+// ============================================================
+// clap.note-ports (host-side half) — `supported_dialects` answers "which
+// dialects can this host actually send," `rescan` means "my own port
+// layout changed, re-query me." This host always sends plain CLAP note
+// events (never MIDI2, never MPE) and never changes its own port setup
+// at runtime, so both are simple, honest constants/no-ops.
+// ============================================================
+
+unsafe extern "C" fn host_note_ports_supported_dialects(_host: *const ClapHost) -> u32 {
+    CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI
+}
+unsafe extern "C" fn host_note_ports_rescan(_host: *const ClapHost, _flags: u32) {}
+static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts { supported_dialects: host_note_ports_supported_dialects, rescan: host_note_ports_rescan };
+
+// ============================================================
+// clap.thread-pool — `request_exec` is the one host callback that
+// genuinely needs to call back *into* the plugin (its own `exec`), so
+// unlike every other host callback here it reaches for `state.plugin_
+// ptr`/`state.thread_pool_exec` rather than just flipping a flag. See
+// `thread_pool.rs`'s own doc comment for the worker pool itself, and
+// `instantiate`/`instantiate_instrument` for where `thread_pool_exec`
+// gets populated.
+// ============================================================
+
+fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
+    static POOL: std::sync::OnceLock<crate::thread_pool::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(crate::thread_pool::ThreadPool::new)
+}
+
+unsafe extern "C" fn host_thread_pool_request_exec(host: *const ClapHost, num_tasks: u32) -> bool {
+    let state = &*((*host).host_data as *const ClapHostState);
+    let Some(exec) = state.thread_pool_exec else { return false };
+    if state.plugin_ptr.is_null() {
+        return false;
+    }
+    global_thread_pool().execute(state.plugin_ptr, exec, num_tasks);
+    true
+}
+static HOST_THREAD_POOL: ClapHostThreadPool = ClapHostThreadPool { request_exec: host_thread_pool_request_exec };
+
+// ============================================================
+// clap.undo (draft) — every callback here just queues a `PendingUndoEvent`
+// (see that enum's own doc comment) for `ui/effects_ui.rs`'s per-frame
+// poll to act on; none of them touch `SlimphonyApp` directly, since
+// `clap_host.rs` has no access to it (nor should it — see this module's
+// own doc comment on keeping the audio/plugin-hosting layer separate
+// from the session model).
+// ============================================================
+
+unsafe extern "C" fn host_undo_begin_change(host: *const ClapHost) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_undo_events.push(PendingUndoEvent::BeginChange);
+}
+unsafe extern "C" fn host_undo_cancel_change(host: *const ClapHost) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_undo_events.push(PendingUndoEvent::CancelChange);
+}
+unsafe extern "C" fn host_undo_change_made(host: *const ClapHost, _name: *const c_char, _delta: *const c_void, _delta_size: usize, _delta_can_undo: bool) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_undo_events.push(PendingUndoEvent::ChangeMade);
+}
+unsafe extern "C" fn host_undo_request_undo(host: *const ClapHost) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_undo_events.push(PendingUndoEvent::RequestUndo);
+}
+unsafe extern "C" fn host_undo_request_redo(host: *const ClapHost) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_undo_events.push(PendingUndoEvent::RequestRedo);
+}
+/// Accepted and stored, not acted on — see `ClapHostState::wants_undo_
+/// context_updates`'s own doc comment. A named scope cut: pushing this
+/// host's own can-undo/can-redo/names *back* into a subscribed plugin's
+/// `clap.undo_context` whenever `SlimphonyApp::app_undo_stack`/`app_
+/// redo_stack` change would need `clap_host.rs` to observe every app-
+/// level undo/redo action across every loaded plugin instance at once —
+/// a real, larger piece of cross-module plumbing than this pass's own
+/// scope (a plugin's edits joining the host's own undo history, and
+/// host-requested undo/redo reaching a plugin) covers. A plugin that
+/// subscribes still works correctly either way; it just never receives
+/// these particular push-updates, so its own native UI's undo/redo
+/// button (if it draws one from this data) may not reflect the host's
+/// own state.
+unsafe extern "C" fn host_undo_set_wants_context_updates(host: *const ClapHost, is_subscribed: bool) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.wants_undo_context_updates = is_subscribed;
+}
+static HOST_UNDO: ClapHostUndo = ClapHostUndo {
+    begin_change: host_undo_begin_change,
+    cancel_change: host_undo_cancel_change,
+    change_made: host_undo_change_made,
+    request_undo: host_undo_request_undo,
+    request_redo: host_undo_request_redo,
+    set_wants_context_updates: host_undo_set_wants_context_updates,
+};
+
+// ============================================================
+// clap.preset-load (host-side half) — a plugin reports the outcome of
+// an `from_location` call this host made (see `ClapEffect::load_preset`/
+// `ClapInstrument::load_preset`) through these; queued the same "flag
+// for the next frame's poll" way as everything else here.
+// ============================================================
+
+unsafe extern "C" fn host_preset_load_on_error(host: *const ClapHost, _location_kind: u32, _location: *const c_char, _load_key: *const c_char, os_error: i32, msg: *const c_char) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let text = c_str_to_string(msg);
+    let text = if text.is_empty() { format!("preset load failed (os error {os_error})") } else { text };
+    state.pending_preset_result = Some(Err(text));
+}
+unsafe extern "C" fn host_preset_load_loaded(host: *const ClapHost, _location_kind: u32, _location: *const c_char, _load_key: *const c_char) {
+    let state = &mut *((*host).host_data as *mut ClapHostState);
+    state.pending_preset_result = Some(Ok(()));
+}
+static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad { on_error: host_preset_load_on_error, loaded: host_preset_load_loaded };
+
 unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
@@ -167,6 +379,25 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> String {
 fn c_char_array_to_string(arr: &[c_char]) -> String {
     let bytes: Vec<u8> = arr.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Queries one CLAP extension pointer on an already-instantiated
+/// plugin, returning `None` for a null result — the one-liner `(plugin.
+/// get_extension)(...) as *const T` null-check every extension query in
+/// this file already repeats by hand; pulled out once new queries
+/// (`clap.latency`/`clap.tail`/`clap.context-menu`/`clap.preset-load`/
+/// `clap.thread-pool`) needed it more than twice. Existing call sites
+/// (`recorder_status_ext` and friends) are left as their own hand-
+/// written version rather than migrated — no functional reason to
+/// touch code that already works, just to use a helper that didn't
+/// exist yet when they were written.
+unsafe fn query_ext<T>(plugin: &ClapPlugin, plugin_ptr: *const ClapPlugin, ext_id: &[u8]) -> Option<*const T> {
+    let ptr = (plugin.get_extension)(plugin_ptr, ext_id.as_ptr() as *const c_char) as *const T;
+    if ptr.is_null() {
+        None
+    } else {
+        Some(ptr)
+    }
 }
 
 /// Where installed CLAP plugins usually live — `$CLAP_PATH` if set
@@ -190,6 +421,7 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_parametric_eq")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_recorder")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_delay")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_reverb")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -302,6 +534,12 @@ unsafe extern "C" fn clap_host_get_extension(_host: *const ClapHost, id: *const 
         b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
         b"clap.timer-support" => &HOST_TIMER_SUPPORT as *const ClapHostTimerSupport as *const c_void,
         b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
+        b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
+        b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
+        b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,
+        b"clap.thread-pool" => &HOST_THREAD_POOL as *const ClapHostThreadPool as *const c_void,
+        b"clap.undo/4" => &HOST_UNDO as *const ClapHostUndo as *const c_void,
+        b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
         _ => std::ptr::null(),
     }
 }
@@ -410,6 +648,28 @@ pub struct ClapEffect {
     /// `set_recorder_output_dir`/`recorder_last_take_path`.
     recorder_status_ext: Option<*const ClapPluginRecorderStatus>,
     recorder_control_ext: Option<*const ClapPluginRecorderControl>,
+    /// `clap.latency`/`clap.tail`/`clap.context-menu`/`clap.preset-load`
+    /// — queried once at construction, same "cache the extension
+    /// pointer, not just a bool" convention as `recorder_status_ext`
+    /// above. See `latency_samples`/`tail_samples`/`context_menu_*`/
+    /// `load_preset` for where each is actually used.
+    latency_ext: Option<*const ClapPluginLatency>,
+    #[allow(dead_code)] // queried and kept for parity with `latency_ext`; `tail_samples()` below has no UI consumer yet — see that method's own doc comment
+    tail_ext: Option<*const ClapPluginTail>,
+    context_menu_ext: Option<*const ClapPluginContextMenu>,
+    preset_load_ext: Option<*const ClapPluginPresetLoad>,
+    /// This effect's own most recent `process()` return status
+    /// (`CLAP_PROCESS_*`) — written from the audio thread after every
+    /// call, so a plain `AtomicI32` rather than a lock: real-time-safe
+    /// to write, and cheap enough to read from the GUI thread too. Not
+    /// currently read anywhere (see this field's own doc comment on
+    /// why an unconditional `eprintln!` on `CLAP_PROCESS_ERROR` from
+    /// inside the audio callback would itself be a real-time-safety
+    /// hazard) — tracked correctly so a future consumer (a status-bar
+    /// warning, a CPU-skip-when-quiet optimization keyed off `_SLEEP`/
+    /// `_TAIL`) has real data to read instead of needing to add the
+    /// tracking itself first.
+    last_process_status: AtomicI32,
     /// `clap.gui`/`clap.timer-support` embedding state — see `ClapGui`'s
     /// own doc comment. A hosted *effect* (a Surge XT filter, say) can
     /// implement `clap.gui` exactly as validly as an instrument can;
@@ -458,6 +718,10 @@ impl Effect for ClapEffect {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn latency_samples(&self) -> u32 {
+        ClapEffect::latency_samples(self)
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
@@ -571,7 +835,7 @@ impl Effect for ClapEffect {
 
         unsafe {
             let plugin = &*self.plugin_ptr;
-            (plugin.process)(self.plugin_ptr, &process);
+            self.last_process_status.store((plugin.process)(self.plugin_ptr, &process), Ordering::Relaxed);
         }
 
         let n_out = self.out_bufs.len();
@@ -600,7 +864,171 @@ impl Effect for ClapEffect {
     }
 }
 
+/// One `clap.context-menu` item, decoded from whatever raw `item_kind`/
+/// `item_data` a plugin's own `populate` handed the builder callbacks
+/// below into something `ui/effects_ui.rs` can draw directly with
+/// `egui::Ui::menu_button`/`selectable_label`/`separator` without
+/// touching the raw ABI itself.
+pub(crate) enum ClapMenuItem {
+    Entry { label: String, enabled: bool, action_id: u32 },
+    CheckEntry { label: String, enabled: bool, checked: bool, action_id: u32 },
+    Separator,
+    BeginSubmenu { label: String, enabled: bool },
+    EndSubmenu,
+    Title { title: String, enabled: bool },
+}
+
+/// Every item kind this host knows how to decode — used both to answer
+/// `supports` honestly and to decode `add_item`.
+unsafe extern "C" fn context_menu_builder_supports(_builder: *const ClapContextMenuBuilder, item_kind: u32) -> bool {
+    matches!(
+        item_kind,
+        CLAP_CONTEXT_MENU_ITEM_ENTRY | CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY | CLAP_CONTEXT_MENU_ITEM_SEPARATOR | CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU | CLAP_CONTEXT_MENU_ITEM_END_SUBMENU | CLAP_CONTEXT_MENU_ITEM_TITLE
+    )
+}
+/// `builder.ctx` is a `*mut Vec<ClapMenuItem>` for the whole `populate`
+/// call's duration — see `ClapEffect::context_menu_populate`/`ClapInstrument
+/// ::context_menu_populate`, the only two places that ever construct one.
+unsafe extern "C" fn context_menu_builder_add_item(builder: *const ClapContextMenuBuilder, item_kind: u32, item_data: *const c_void) -> bool {
+    let items = &mut *((*builder).ctx as *mut Vec<ClapMenuItem>);
+    match item_kind {
+        CLAP_CONTEXT_MENU_ITEM_ENTRY => {
+            let e = &*(item_data as *const ClapContextMenuEntry);
+            items.push(ClapMenuItem::Entry { label: c_str_to_string(e.label), enabled: e.is_enabled, action_id: e.action_id });
+        }
+        CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY => {
+            let e = &*(item_data as *const ClapContextMenuCheckEntry);
+            items.push(ClapMenuItem::CheckEntry { label: c_str_to_string(e.label), enabled: e.is_enabled, checked: e.is_checked, action_id: e.action_id });
+        }
+        CLAP_CONTEXT_MENU_ITEM_SEPARATOR => items.push(ClapMenuItem::Separator),
+        CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU => {
+            let e = &*(item_data as *const ClapContextMenuSubmenu);
+            items.push(ClapMenuItem::BeginSubmenu { label: c_str_to_string(e.label), enabled: e.is_enabled });
+        }
+        CLAP_CONTEXT_MENU_ITEM_END_SUBMENU => items.push(ClapMenuItem::EndSubmenu),
+        CLAP_CONTEXT_MENU_ITEM_TITLE => {
+            let e = &*(item_data as *const ClapContextMenuItemTitle);
+            items.push(ClapMenuItem::Title { title: c_str_to_string(e.title), enabled: e.is_enabled });
+        }
+        _ => return false,
+    }
+    true
+}
+
 impl ClapEffect {
+    /// `clap.latency`/`clap.tail` — `0` for a plugin that doesn't
+    /// implement either, same as a plugin that implements one but has
+    /// nothing to report right now. Re-queried fresh on every call
+    /// rather than cached — both are spec'd cheap/side-effect-free, and
+    /// this host's own PDC (`audio.rs::mix_callback`) already re-derives
+    /// its own compensation amounts fresh every block anyway (see that
+    /// function's own doc comment), so there's nothing a cache would
+    /// actually save here.
+    pub fn latency_samples(&self) -> u32 {
+        match self.latency_ext {
+            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
+            None => 0,
+        }
+    }
+    /// Not read anywhere yet — a real, future consumer (an offline
+    /// bounce/export feature's own "render this much extra tail past
+    /// the last note" need, or a live CPU-skip-when-quiet optimization)
+    /// would call this, but neither exists in this codebase today. See
+    /// `plans/L.ClapExtensionsReview.md`'s own "Tier 1 #2" for the full
+    /// reasoning on why this is tracked now anyway.
+    #[allow(dead_code)]
+    pub fn tail_samples(&self) -> u32 {
+        match self.tail_ext {
+            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
+            None => 0,
+        }
+    }
+    /// This effect's own most recent `process()` return status
+    /// (`CLAP_PROCESS_*`, `crates/clap_abi`) — not read anywhere yet;
+    /// see `last_process_status` (the field)'s own doc comment for why
+    /// an unconditional log-on-error from inside the audio callback
+    /// would itself be a real-time-safety hazard, and what a real
+    /// future consumer would look like.
+    #[allow(dead_code)]
+    pub fn last_process_status(&self) -> i32 {
+        self.last_process_status.load(Ordering::Relaxed)
+    }
+
+    /// Whether this effect implements `clap.context-menu` at all — `ui/
+    /// effects_ui.rs` only bothers building a right-click menu when this
+    /// is true.
+    pub fn context_menu_supported(&self) -> bool {
+        self.context_menu_ext.is_some()
+    }
+    /// Asks the plugin for its own menu items for `target_kind`/
+    /// `target_id` (`CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL`/`_PARAM`,
+    /// `target_id` meaningless for `GLOBAL`) — empty if unsupported or
+    /// the plugin has nothing to offer for this particular target.
+    pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
+        let Some(ext) = self.context_menu_ext else { return Vec::new() };
+        let mut items: Vec<ClapMenuItem> = Vec::new();
+        unsafe {
+            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
+            let builder = ClapContextMenuBuilder { ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void, add_item: context_menu_builder_add_item, supports: context_menu_builder_supports };
+            ((*ext).populate)(self.plugin_ptr, &target, &builder);
+        }
+        items
+    }
+    /// Tells the plugin to actually carry out `action_id` (an id handed
+    /// back from one of `context_menu_populate`'s own items) — called
+    /// when the user clicks a menu entry this host drew from that list.
+    pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
+        let Some(ext) = self.context_menu_ext else { return false };
+        unsafe {
+            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
+            ((*ext).perform)(self.plugin_ptr, &target, action_id)
+        }
+    }
+
+    /// Whether this effect implements `clap.preset-load` — `ui/
+    /// effects_ui.rs`'s wrapper bar only shows a "Load preset" field
+    /// when this is true.
+    pub fn preset_load_supported(&self) -> bool {
+        self.preset_load_ext.is_some()
+    }
+    /// Asks the plugin to load whatever preset lives at `path` on disk
+    /// (`CLAP_PRESET_DISCOVERY_LOCATION_FILE`, this host's own only
+    /// supported location kind — see that constant's own doc comment in
+    /// `crates/clap_abi` for why full preset-discovery-factory browsing
+    /// is out of scope). The return value is only whether the *call*
+    /// itself was accepted; success/failure arrives asynchronously via
+    /// `host_preset_load_loaded`/`_on_error`, polled through `take_
+    /// preset_result`.
+    pub fn load_preset(&self, path: &str) -> bool {
+        let Some(ext) = self.preset_load_ext else { return false };
+        let Ok(location) = std::ffi::CString::new(path) else { return false };
+        unsafe { ((*ext).from_location)(self.plugin_ptr, CLAP_PRESET_DISCOVERY_LOCATION_FILE, location.as_ptr(), std::ptr::null()) }
+    }
+    /// Drains whatever `clap_host_preset_load` result arrived since the
+    /// last poll — `Some(Ok(()))`/`Some(Err(message))` once, then `None`
+    /// again until another `load_preset` call resolves.
+    pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
+        self.host_state.pending_preset_result.take()
+    }
+
+    /// Drains whatever `clap.undo` host callbacks this plugin has made
+    /// since the last poll — see `PendingUndoEvent`'s own doc comment
+    /// for what each variant means and `ui/effects_ui.rs`'s own per-
+    /// frame call site for how they turn into real `SlimphonyApp::
+    /// push_app_undo`/`undo`/`redo` calls.
+    pub fn drain_undo_events(&mut self) -> Vec<PendingUndoEvent> {
+        std::mem::take(&mut self.host_state.pending_undo_events)
+    }
+
+    /// This slot's own `clap.params` id for `slot.controls[index]` —
+    /// `ui/effects_ui.rs`'s generic param panel needs the *real* CLAP
+    /// id (not just this list's own position) to build a correct
+    /// `CLAP_CONTEXT_MENU_TARGET_KIND_PARAM` target, since a plugin's
+    /// own param ids aren't guaranteed to be sequential/positional.
+    pub fn param_id_at_index(&self, index: usize) -> Option<u32> {
+        self.param_ids.get(index).copied()
+    }
+
     /// Polls the bundled Recorder's own `com.slimphony.recorder.status`
     /// extension — `None` for any other hosted effect (LADSPA, a
     /// third-party CLAP effect, or a CLAP effect that just doesn't
@@ -940,12 +1368,26 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
                 Some(ptr)
             }
         };
+        let latency_ext = query_ext::<ClapPluginLatency>(plugin, plugin_ptr, CLAP_EXT_LATENCY);
+        let tail_ext = query_ext::<ClapPluginTail>(plugin, plugin_ptr, CLAP_EXT_TAIL);
+        let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
+        let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
+        // `host_state.plugin_ptr`/`thread_pool_exec` are what `host_
+        // thread_pool_request_exec` (`ClapHostState`'s own doc comment)
+        // needs to call back into this exact plugin instance — set
+        // regardless of whether `clap.thread-pool` turns out to be
+        // supported, cheap either way.
+        let mut host_state = loaded.host_state;
+        host_state.plugin_ptr = plugin_ptr;
+        if let Some(ext) = query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL) {
+            host_state.thread_pool_exec = Some((*ext).exec);
+        }
 
         let effect = ClapEffect {
             _library: loaded.library,
             _host: loaded.host,
             _host_strings: loaded.host_strings,
-            host_state: loaded.host_state,
+            host_state,
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
@@ -958,6 +1400,11 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             transport: None,
             recorder_status_ext,
             recorder_control_ext,
+            latency_ext,
+            tail_ext,
+            context_menu_ext,
+            preset_load_ext,
+            last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             gui: ClapGui::lookup(plugin_ptr),
         };
 
@@ -967,12 +1414,15 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
 
 /// The audio-thread side of one loaded CLAP **instrument** instance — no
 /// audio input, one stereo output port, note-on/off delivered as
-/// `CLAP_EVENT_NOTE_ON`/`_OFF` events (this host always sends them on
-/// note port 0 without querying `clap.note-ports` first, since it only
-/// ever loads its own two bundled instruments; a plugin with no note
-/// input simply never reads them). Implements `instrument::Instrument`
-/// directly, so a channel's instrument slot never needs to know it's
-/// plugin-hosted.
+/// `CLAP_EVENT_NOTE_ON`/`_OFF` (or, for a plugin whose own `clap.note-
+/// ports` declares it only accepts plain MIDI on its note-input port,
+/// raw `CLAP_EVENT_MIDI` note bytes instead) on whichever port id that
+/// same query found — see `note_port_id`/`note_dialect` and `render`'s
+/// own note-dispatch loop. Falls back to `(port 0, CLAP-dialect)`, this
+/// host's own original hardcoded assumption, for a plugin with no
+/// `clap.note-ports` at all — every bundled instrument. Implements
+/// `instrument::Instrument` directly, so a channel's instrument slot
+/// never needs to know it's plugin-hosted.
 /// `clap.gui`/`clap.timer-support` embedding state and logic — shared by
 /// every hosted CLAP plugin type that can have a native GUI. Originally
 /// written only on `ClapInstrument` (Vital, hosted as an instrument, was
@@ -1237,6 +1687,27 @@ pub struct ClapInstrument {
     /// that extension's own doc comment. `None` for any plugin besides
     /// the bundled Sampler.
     sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
+    /// `clap.latency`/`clap.tail`/`clap.context-menu`/`clap.preset-load`
+    /// — same role as `ClapEffect`'s own identically-named fields; see
+    /// that struct's own doc comment.
+    latency_ext: Option<*const ClapPluginLatency>,
+    #[allow(dead_code)] // see `ClapEffect`'s own identical field's doc comment
+    tail_ext: Option<*const ClapPluginTail>,
+    #[allow(dead_code)] // queried, but this host's generic instrument fallback panel doesn't offer a context-menu surface yet — `ClapEffect`'s own equivalent (the generic *effect* panel) does; see `ui/effects_ui.rs`'s own context-menu wiring for the reasoning, not extended here this pass
+    context_menu_ext: Option<*const ClapPluginContextMenu>,
+    preset_load_ext: Option<*const ClapPluginPresetLoad>,
+    /// This instrument's own note-input port 0 id and the dialect this
+    /// host actually sends on it — queried once via `clap.note-ports`
+    /// at construction (`instantiate_instrument`) rather than assumed,
+    /// per `plans/L.ClapExtensionsReview.md`'s own finding. Falls back
+    /// to `(0, CLAP_NOTE_DIALECT_CLAP)` (this host's own long-standing
+    /// default) for a plugin with no `clap.note-ports` at all — the
+    /// common case for every bundled instrument.
+    note_port_id: u32,
+    note_dialect: u32,
+    /// Same role as `ClapEffect`'s own identically-named field — see
+    /// that struct's own doc comment.
+    last_process_status: AtomicI32,
     /// `clap.gui`/`clap.timer-support` embedding state — see `ClapGui`'s
     /// own doc comment for why this is a shared type rather than fields
     /// directly on `ClapInstrument` (only `ClapEffect`, below, is the
@@ -1325,6 +1796,10 @@ impl crate::instrument::Instrument for ClapInstrument {
         self.pending_midi_bytes.push([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]);
     }
 
+    fn latency_samples(&self) -> u32 {
+        ClapInstrument::latency_samples(self)
+    }
+
     fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, transport: &crate::instrument::TransportInfo) {
         if out_channels == 0 {
             return;
@@ -1378,21 +1853,39 @@ impl crate::instrument::Instrument for ClapInstrument {
                 self.last_values[i] = current;
             }
         }
+        // `self.note_port_id`/`note_dialect` — queried once via `clap.
+        // note-ports` at construction (`instantiate_instrument`) rather
+        // than the `port_index: 0`/always-CLAP-dialect assumption this
+        // host used to make unconditionally — see `plans/L.
+        // ClapExtensionsReview.md`'s own finding. A plugin that declared
+        // it only accepts plain MIDI on this port gets raw `CLAP_EVENT_
+        // MIDI` note-on/off bytes instead of a `ClapEventNote`, the same
+        // wire shape `pending_midi_bytes`'s own CC/pitch-bend passthrough
+        // already uses just below.
         for (note, velocity, is_on) in self.pending_notes.drain(..) {
-            events.push(ClapEventNote {
-                header: ClapEventHeader {
-                    size: std::mem::size_of::<ClapEventNote>() as u32,
-                    time: 0,
-                    space_id: CLAP_CORE_EVENT_SPACE_ID,
-                    event_type: if is_on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
-                    flags: 0,
-                },
-                note_id: -1,
-                port_index: 0,
-                channel: 0,
-                key: note as i16,
-                velocity: velocity as f64 / 127.0,
-            });
+            if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
+                let status = if is_on { 0x90 } else { 0x80 };
+                events.push(ClapEventMidi {
+                    header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
+                    port_index: self.note_port_id as u16,
+                    data: [status, note, velocity],
+                });
+            } else {
+                events.push(ClapEventNote {
+                    header: ClapEventHeader {
+                        size: std::mem::size_of::<ClapEventNote>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        event_type: if is_on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
+                        flags: 0,
+                    },
+                    note_id: -1,
+                    port_index: self.note_port_id as i16,
+                    channel: 0,
+                    key: note as i16,
+                    velocity: velocity as f64 / 127.0,
+                });
+            }
         }
         for data in self.pending_midi_bytes.drain(..) {
             events.push(ClapEventMidi {
@@ -1466,7 +1959,7 @@ impl crate::instrument::Instrument for ClapInstrument {
 
         unsafe {
             let plugin = &*self.plugin_ptr;
-            (plugin.process)(self.plugin_ptr, &process);
+            self.last_process_status.store((plugin.process)(self.plugin_ptr, &process), Ordering::Relaxed);
         }
 
         let n_out = self.out_bufs.len();
@@ -1527,6 +2020,65 @@ impl crate::instrument::Instrument for ClapInstrument {
 }
 
 impl ClapInstrument {
+    /// `clap.latency`/`clap.tail`/`clap.context-menu`/`clap.preset-load`/
+    /// `clap.undo` — thin delegations, identical in every respect to
+    /// `ClapEffect`'s own copies of the same methods (see that impl
+    /// block's own doc comments for the reasoning behind each).
+    pub fn latency_samples(&self) -> u32 {
+        match self.latency_ext {
+            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
+            None => 0,
+        }
+    }
+    #[allow(dead_code)] // see `ClapEffect::tail_samples`'s own doc comment
+    pub fn tail_samples(&self) -> u32 {
+        match self.tail_ext {
+            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
+            None => 0,
+        }
+    }
+    #[allow(dead_code)] // see `ClapEffect::last_process_status`'s own doc comment
+    pub fn last_process_status(&self) -> i32 {
+        self.last_process_status.load(Ordering::Relaxed)
+    }
+    #[allow(dead_code)] // see `context_menu_ext`'s own doc comment
+    pub fn context_menu_supported(&self) -> bool {
+        self.context_menu_ext.is_some()
+    }
+    #[allow(dead_code)]
+    pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
+        let Some(ext) = self.context_menu_ext else { return Vec::new() };
+        let mut items: Vec<ClapMenuItem> = Vec::new();
+        unsafe {
+            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
+            let builder = ClapContextMenuBuilder { ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void, add_item: context_menu_builder_add_item, supports: context_menu_builder_supports };
+            ((*ext).populate)(self.plugin_ptr, &target, &builder);
+        }
+        items
+    }
+    #[allow(dead_code)]
+    pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
+        let Some(ext) = self.context_menu_ext else { return false };
+        unsafe {
+            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
+            ((*ext).perform)(self.plugin_ptr, &target, action_id)
+        }
+    }
+    pub fn preset_load_supported(&self) -> bool {
+        self.preset_load_ext.is_some()
+    }
+    pub fn load_preset(&self, path: &str) -> bool {
+        let Some(ext) = self.preset_load_ext else { return false };
+        let Ok(location) = std::ffi::CString::new(path) else { return false };
+        unsafe { ((*ext).from_location)(self.plugin_ptr, CLAP_PRESET_DISCOVERY_LOCATION_FILE, location.as_ptr(), std::ptr::null()) }
+    }
+    pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
+        self.host_state.pending_preset_result.take()
+    }
+    pub fn drain_undo_events(&mut self) -> Vec<PendingUndoEvent> {
+        std::mem::take(&mut self.host_state.pending_undo_events)
+    }
+
     /// Forces one synchronous `render` call (its audio output discarded)
     /// with `clap.thread-check` answering as if this were the real audio
     /// thread — see `ClapHostState::pretend_audio_thread`. Used by
@@ -1703,17 +2255,62 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
                 Some(ptr)
             }
         };
+        let latency_ext = query_ext::<ClapPluginLatency>(plugin, plugin_ptr, CLAP_EXT_LATENCY);
+        let tail_ext = query_ext::<ClapPluginTail>(plugin, plugin_ptr, CLAP_EXT_TAIL);
+        let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
+        let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
+        // See `ClapEffect`'s own identical block for why `plugin_ptr`/
+        // `thread_pool_exec` are set on `host_state` regardless of
+        // whether this particular plugin turns out to support it.
+        let mut host_state = loaded.host_state;
+        host_state.plugin_ptr = plugin_ptr;
+        if let Some(ext) = query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL) {
+            host_state.thread_pool_exec = Some((*ext).exec);
+        }
+        // `clap.note-ports`: which port id note events should target,
+        // and whether this host's own `CLAP_NOTE_DIALECT_CLAP` events
+        // are even something the plugin declared it accepts on that
+        // port — falls back to `(0, CLAP_NOTE_DIALECT_CLAP)` (this
+        // host's own long-standing assumption) for a plugin with no
+        // `clap.note-ports` at all, which every bundled instrument is.
+        let (note_port_id, note_dialect) = {
+            let mut port_id = 0u32;
+            let mut dialect = CLAP_NOTE_DIALECT_CLAP;
+            if let Some(ext) = query_ext::<ClapPluginNotePorts>(plugin, plugin_ptr, CLAP_EXT_NOTE_PORTS) {
+                let count = ((*ext).count)(plugin_ptr, true);
+                let mut info: ClapNotePortInfo = std::mem::zeroed();
+                if count > 0 && ((*ext).get)(plugin_ptr, 0, true, &mut info) {
+                    port_id = info.id;
+                    // Prefer this host's own default dialect if the
+                    // plugin accepts it at all (most real-world synths
+                    // do) — only fall back to whatever the plugin's own
+                    // `preferred_dialect` says if CLAP-dialect note
+                    // events genuinely aren't in its supported set,
+                    // since `preferred_dialect` is about the plugin's
+                    // own *internal* preference, not a hard requirement.
+                    dialect = if info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0 { CLAP_NOTE_DIALECT_CLAP } else { info.preferred_dialect };
+                }
+            }
+            (port_id, dialect)
+        };
         let gui = ClapGui::lookup(plugin_ptr);
 
         let instrument = ClapInstrument {
             _library: loaded.library,
             _host: loaded.host,
             _host_strings: loaded.host_strings,
-            host_state: loaded.host_state,
+            host_state,
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             state_ext,
             sampler_playhead_ext,
+            latency_ext,
+            tail_ext,
+            context_menu_ext,
+            preset_load_ext,
+            note_port_id,
+            note_dialect,
+            last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             gui,
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             param_ids,

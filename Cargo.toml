@@ -39,6 +39,19 @@ sample_asset = { path = "crates/sample_asset" }
 # and `plugins/slimphony_sampler`'s own independent builds, so there's
 # exactly one hand-transcription of the wire format instead of three.
 clap_abi = { path = "crates/clap_abi" }
+# The raw VST3 COM/vtable ABI (`src/vst3_host.rs`) — same "hand-
+# transcribed, standalone crate" shape as `clap_abi`, its own crate
+# specifically so a wrong vtable field order (a real memory-safety risk
+# there, see that crate's own doc comment) is reviewable/testable on
+# its own, independent of the host logic built on top of it.
+vst3_abi = { path = "crates/vst3_abi" }
+# The circular fractional-delay buffer `plugins/slimphony_delay`/
+# `plugins/slimphony_reverb` build their own delay lines from — the main
+# app depends on it too now so `audio.rs`'s own plugin-delay-compensation
+# (mix_callback's own pre-pass, see its doc comment) can reuse the exact
+# same primitive for its per-track compensation delay instead of a
+# fourth hand-rolled copy.
+delay_line = { path = "crates/delay_line" }
 
 # Only used by src/embedded_gui.rs, to embed a CLAP plugin's native GUI (the
 # `clap.gui` x11 API) into its own companion window. Linux-only on purpose —

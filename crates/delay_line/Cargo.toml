@@ -1,0 +1,12 @@
+[package]
+name = "delay_line"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone workspace root — same reasoning as `crates/biquad`/
+# `crates/mix_law`: referenced by path from every bundled effect
+# plugin's own separate Cargo project without pulling either's
+# dependency tree into the other. `[workspace]` here is what stops
+# Cargo from folding this crate into whichever one references it first.
+[workspace]
