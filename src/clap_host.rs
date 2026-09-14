@@ -2193,6 +2193,15 @@ impl ClapInstrument {
         unsafe { ((*ext).load_pad)(self.plugin_ptr, pad_index, path.as_ptr(), path.len() as u32) }
     }
 
+    /// Overrides `pad_index`'s own display name — see `crates/
+    /// clap_abi`'s own `set_pad_name` doc comment. Used by the "Import
+    /// SFZ Kit" flow when a co-located MusE `.idf` file supplies a
+    /// nicer name than the loaded sample's own filename.
+    pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
+        let Some(ext) = self.drumkit_pad_ext else { return false };
+        unsafe { ((*ext).set_pad_name)(self.plugin_ptr, pad_index, name.as_ptr(), name.len() as u32) }
+    }
+
     /// Forces one synchronous `render` call (its audio output discarded)
     /// with `clap.thread-check` answering as if this were the real audio
     /// thread — see `ClapHostState::pretend_audio_thread`. Used by

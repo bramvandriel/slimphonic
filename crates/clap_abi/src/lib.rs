@@ -511,6 +511,15 @@ pub struct ClapPluginDrumkitPad {
     /// decode. Main-thread only (real file I/O) — same convention as
     /// `clap.state`'s own `load`.
     pub load_pad: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
+    /// Overrides pad `pad_index`'s own display name (what `clap.
+    /// note-name` reports for it), replacing the "derive from the
+    /// loaded sample's own file stem" default `load_pad` otherwise
+    /// falls back to. UTF-8, `name_len` bytes, not necessarily nul-
+    /// terminated. Used when a nicer name is available from elsewhere
+    /// — a co-located MusE `.idf` file's own human-readable drum names
+    /// (`crates/idf`), for the "Import SFZ Kit" flow. `false` for an
+    /// out-of-range pad index. Main-thread only, same as `load_pad`.
+    pub set_pad_name: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
 }
 
 // ============================================================

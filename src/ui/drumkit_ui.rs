@@ -20,21 +20,29 @@
 //! more prominent knob; it's the one control this feature was built
 //! around.
 //!
-//! **v1 scope cut, named explicitly**: sample assignment (per pad, and
-//! for "Import SFZ Kit") is a plain text field + "Load" button, not
-//! drag-and-drop from the main window's Browser — this panel lives in
-//! its own separate OS viewport (same as every other CLAP instrument
-//! editor), and this app's own `DragPayload` drag system is Tracks-
-//! region-local state that isn't threaded through to a plugin editor
-//! window. A real drag-and-drop target here is a legitimate, natural
-//! follow-up, not attempted this pass.
+//! **v1 scope cut, named explicitly**: sample assignment (per pad) is
+//! a plain text field + "Load" button, not drag-and-drop from the main
+//! window's Browser — this panel lives in its own separate OS viewport
+//! (same as every other CLAP instrument editor), and this app's own
+//! `DragPayload` drag system is Tracks-region-local state that isn't
+//! threaded through to a plugin editor window. A real drag-and-drop
+//! target here is a legitimate, natural follow-up, not attempted this
+//! pass. Importing a *whole kit* no longer has this limitation, though
+//! — "Browse for a Drum Kit…" is this panel's own small, self-
+//! contained in-app directory browser (`ui.memory()`-backed, same
+//! reasoning as everything else here: this function has no `&mut
+//! SlimphonyApp` to keep app-level browser state on, unlike `ui/
+//! file_browser.rs`'s own `MidiBrowser`/`PluginBrowser`), the same
+//! "navigate real folders, no native OS dialog" shape the main
+//! Browser's own "Browse for more" already established.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
 
 use super::widgets::{labeled_knob_control_sized, KnobFormat, KnobSize};
-use crate::{name_color, ClapInstrumentHandle};
+use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
 /// Must match `plugins/slimphony_drumkit/src/lib.rs`'s own
@@ -53,21 +61,72 @@ fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> b
     track.with_clap_instrument_mut(|inst| inst.load_drum_pad(pad as u32, path)).unwrap_or(false)
 }
 
-/// Parses `sfz_path` (via `sfz::parse`) and best-effort auto-assigns
-/// its own regions onto pads 1..16, in file order — one pad per
-/// distinct key/key-range found; if a key has more than one velocity-
-/// layered region, only the *highest*-velocity one is used (this
-/// plugin's own "one sample per pad" scope cut, same reasoning as its
-/// own top-of-file doc comment). Sample paths are resolved relative to
-/// the `.sfz` file's own directory, SFZ's own convention. Returns how
-/// many pads actually got a sample loaded.
-fn import_sfz_kit(track: &Arc<crate::audio::TrackHandle>, sfz_path: &str) -> usize {
-    let sfz_path = std::path::Path::new(sfz_path);
-    let base_dir = sfz_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+/// Overrides `pad`'s own display name — see `crates/clap_abi`'s own
+/// `set_pad_name` doc comment.
+fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) -> bool {
+    track.with_clap_instrument_mut(|inst| inst.set_drum_pad_name(pad as u32, name)).unwrap_or(false)
+}
+
+/// The default starting folder for "Browse for a Drum Kit…" — this
+/// project's own `assets/drumkits` (where this session's own real test
+/// kit, `assets/drumkits/tchimera-drum-kit`, was saved), if it exists;
+/// falls back to the user's home directory, then `.`, so the browser
+/// always opens somewhere real rather than an empty/missing folder.
+fn default_drumkit_browse_dir() -> PathBuf {
+    let project_default = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/drumkits"));
+    if project_default.is_dir() {
+        return project_default;
+    }
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Subdirectories and `.sfz`/`.idf` files directly inside `dir`,
+/// alphabetically — the browser's own one-directory-at-a-time listing.
+fn drumkit_browse_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(dir) {
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if matches!(path.extension().and_then(|e| e.to_str()), Some("sfz") | Some("idf")) {
+                files.push(path);
+            }
+        }
+    }
+    dirs.sort();
+    files.sort();
+    (dirs, files)
+}
+
+/// Imports a kit from whichever directory `picked` (an `.sfz` or
+/// `.idf` file the user just clicked in the browser) lives in: finds
+/// *some* `.sfz` file in that same directory for samples (preferring
+/// one whose name contains "full_kit", the common "the whole kit in
+/// one file" convention this session's own real test kit uses, else
+/// just the first found) and *some* `.idf` file for nicer names —
+/// independent of which of the two the user actually clicked, so
+/// clicking either one imports the same real kit. Returns a status
+/// message ready to show the user.
+fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
+    let Some(dir) = picked.parent() else { return "Couldn't resolve that file's own folder.".to_string() };
+    let (_, files) = drumkit_browse_entries(dir);
+    let sfz_files: Vec<&PathBuf> = files.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sfz")).collect();
+    let sfz_path = sfz_files
+        .iter()
+        .find(|p| p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.to_lowercase().contains("full_kit")))
+        .or(sfz_files.first())
+        .map(|p| (*p).clone());
+    let idf_path = files.iter().find(|p| p.extension().and_then(|e| e.to_str()) == Some("idf")).cloned();
+
+    let Some(sfz_path) = sfz_path else { return "No .sfz file found in that folder — nothing to import.".to_string() };
+    let names = idf_path.as_deref().map(idf::parse_file).unwrap_or_default();
+
     // `parse_file`, not `parse` — resolves `#include`/`#define` first,
     // both confirmed real, common conventions by testing against the
     // real Tchimera Drum Kit (`crates/sfz`'s own doc comment).
-    let regions = sfz::parse_file(sfz_path);
+    let regions = sfz::parse_file(&sfz_path);
 
     // Group by key (falling back to lokey if `key` itself wasn't set) —
     // one pad per distinct key, keeping only the highest-velocity
@@ -91,13 +150,25 @@ fn import_sfz_kit(track: &Arc<crate::audio::TrackHandle>, sfz_path: &str) -> usi
     by_key.sort_by_key(|(key, _)| *key);
 
     let mut loaded = 0;
-    for (pad, (_, region)) in by_key.into_iter().take(PAD_COUNT).enumerate() {
-        let sample_path = base_dir.join(&region.sample);
-        if load_pad(track, pad, &sample_path.display().to_string()) {
-            loaded += 1;
+    let mut named = 0;
+    for (pad, (key, region)) in by_key.into_iter().take(PAD_COUNT).enumerate() {
+        let sample_path = dir.join(&region.sample);
+        if !load_pad(track, pad, &sample_path.display().to_string()) {
+            continue;
+        }
+        loaded += 1;
+        // A `.idf` name, if one exists for this exact note — overrides
+        // `load_pad`'s own filename-derived default (see `crates/
+        // clap_abi`'s own `set_pad_name` doc comment).
+        if let Some(entry) = names.iter().find(|e| e.note == key) {
+            if set_pad_name(track, pad, &entry.name) {
+                named += 1;
+            }
         }
     }
-    loaded
+
+    let idf_note = if idf_path.is_some() { format!(", {named} named from the .idf") } else { String::new() };
+    format!("Loaded {loaded} pad(s) from {}{idf_note}.", sfz_path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) {
@@ -107,21 +178,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     });
     ui.separator();
 
-    ui.horizontal(|ui| {
-        ui.label("Import SFZ Kit:");
-        let path_id = ui.id().with("drumkit_sfz_path");
-        let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
-        ui.add(egui::TextEdit::singleline(&mut path).desired_width(220.0).hint_text("/path/to/kit.sfz"));
-        let import_clicked = ui.button("Import").clicked();
-        ui.memory_mut(|m| m.data.insert_temp(path_id, path.clone()));
-        if import_clicked && !path.is_empty() {
-            let loaded = import_sfz_kit(track, &path);
-            ui.memory_mut(|m| m.data.insert_temp(ui.id().with("drumkit_sfz_status"), format!("Loaded {loaded} pad(s) from this kit.")));
-        }
-        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(ui.id().with("drumkit_sfz_status"))) {
-            ui.weak(status);
-        }
-    });
+    draw_kit_browser_button(ui, track);
     ui.separator();
 
     egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize)).spacing([PAD_SPACING, PAD_SPACING]).show(ui, |ui| {
@@ -131,6 +188,71 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
             }
             ui.end_row();
         }
+    });
+}
+
+/// The "Browse for a Drum Kit…" button and the in-app directory
+/// browser popup it opens — the same "navigate real folders, no native
+/// OS dialog" shape the main Browser's own "Browse for more" already
+/// uses (`ui/file_browser.rs::draw_midi_file_browser`), kept entirely
+/// local to this panel (`ui.memory()`) since this function has no
+/// `&mut SlimphonyApp` to keep app-level browser state on the way that
+/// one does.
+fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>) {
+    let popup_id = ui.make_persistent_id("drumkit_browser_popup");
+    let dir_id = ui.id().with("drumkit_browser_dir");
+    let status_id = ui.id().with("drumkit_browser_status");
+
+    ui.horizontal(|ui| {
+        let button = ui.button("Browse for a Drum Kit…");
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+            ui.weak(status);
+        }
+
+        egui::popup::popup_below_widget(ui, popup_id, &button, egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_min_width(260.0);
+            let mut current_dir = ui.memory(|m| m.data.get_temp::<PathBuf>(dir_id)).unwrap_or_else(default_drumkit_browse_dir);
+
+            ui.horizontal(|ui| {
+                if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                    if let Some(parent) = current_dir.parent() {
+                        current_dir = parent.to_path_buf();
+                    }
+                }
+                let dir_name = current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| current_dir.display().to_string());
+                ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(current_dir.display().to_string());
+            });
+
+            let (dirs, files) = drumkit_browse_entries(&current_dir);
+            egui::ScrollArea::vertical().max_height(240.0).id_salt("drumkit_browse_scroll").show(ui, |ui| {
+                for dir in &dirs {
+                    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    if ui.selectable_label(false, format!("📁 {}", truncate_label(&name, 26))).on_hover_text(&name).clicked() {
+                        current_dir = dir.clone();
+                    }
+                }
+                if dirs.is_empty() && files.is_empty() {
+                    ui.weak("Nothing here.");
+                }
+                for file in &files {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    // Clicking either an .sfz or an .idf imports the
+                    // same kit — `import_kit_from_dir` resolves both
+                    // from whichever file's own directory was clicked,
+                    // see that function's own doc comment.
+                    if ui.selectable_label(false, format!("🥁 {}", truncate_label(&name, 26))).on_hover_text("Click to import the kit this file belongs to").clicked() {
+                        let status = import_kit_from_dir(track, file);
+                        ui.memory_mut(|m| m.data.insert_temp(status_id, status));
+                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                    }
+                }
+            });
+
+            ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
+        });
     });
 }
 

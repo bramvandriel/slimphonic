@@ -1731,6 +1731,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "idf"
+version = "0.1.0"
+
+[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3176,6 +3180,7 @@ dependencies = [
  "eframe",
  "egui",
  "fft",
+ "idf",
  "libc",
  "libloading",
  "midir",

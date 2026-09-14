@@ -315,6 +315,18 @@ impl PluginInstance {
         }
     }
 
+    /// Overrides `pad_index`'s own display name — see `com.slimphony.
+    /// drumkit.pad`'s own `set_pad_name` doc comment (`crates/clap_abi`)
+    /// for why this exists alongside `load_pad`'s own filename-derived
+    /// default. A no-op past setting the field: `note_name_get` already
+    /// reads `pad.sample_name` fresh every call, so the very next
+    /// `clap.note-name` query reflects this.
+    fn set_pad_name(&mut self, pad_index: usize, name: &str) -> bool {
+        let Some(pad) = self.pads.get_mut(pad_index) else { return false };
+        pad.sample_name = name.to_string();
+        true
+    }
+
     fn request_restart_if_needed(&self) {
         // Nothing here currently needs to force a host-side deactivate/
         // reactivate cycle (unlike, say, a change to audio-port layout)
@@ -573,7 +585,16 @@ unsafe extern "C" fn drumkit_pad_load(plugin: *const ClapPlugin, pad_index: u32,
     instance_of(plugin).load_pad(pad_index as usize, path)
 }
 
-static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad { load_pad: drumkit_pad_load };
+unsafe extern "C" fn drumkit_pad_set_name(plugin: *const ClapPlugin, pad_index: u32, name: *const u8, name_len: u32) -> bool {
+    if name.is_null() {
+        return false;
+    }
+    let bytes = std::slice::from_raw_parts(name, name_len as usize);
+    let Ok(name) = std::str::from_utf8(bytes) else { return false };
+    instance_of(plugin).set_pad_name(pad_index as usize, name)
+}
+
+static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad { load_pad: drumkit_pad_load, set_pad_name: drumkit_pad_set_name };
 
 // ============================================================
 // clap.params
