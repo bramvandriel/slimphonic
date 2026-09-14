@@ -467,16 +467,25 @@ unsafe fn descriptor_is_instrument(features: *const *const c_char) -> bool {
     }
 }
 
+/// Cached across the whole process — see `ladspa::scan_plugins`'s own
+/// doc comment (same reasoning, same fix, same motivating "many short-
+/// lived `SlimphonyApp` instances in the test suite" cost).
+static SCAN_CACHE: std::sync::OnceLock<Vec<ClapPluginInfo>> = std::sync::OnceLock::new();
+
 pub fn scan_plugins() -> Vec<ClapPluginInfo> {
-    let mut found = Vec::new();
-    for dir in default_search_paths() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            found.extend(plugins_in_file(&entry.path()));
-        }
-    }
-    found.sort_by_key(|a| a.name.to_lowercase());
-    found
+    SCAN_CACHE
+        .get_or_init(|| {
+            let mut found = Vec::new();
+            for dir in default_search_paths() {
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    found.extend(plugins_in_file(&entry.path()));
+                }
+            }
+            found.sort_by_key(|a| a.name.to_lowercase());
+            found
+        })
+        .clone()
 }
 
 /// Every plugin exported by one specific `.clap` file — dlopens it just

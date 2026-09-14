@@ -97,20 +97,37 @@ pub struct LadspaPluginInfo {
     pub control_count: usize,
 }
 
+/// Cached across the whole process — see `scan_plugins`'s own doc
+/// comment for why a fresh disk scan on every call is both wasted work
+/// and, multiplied across this app's own test suite (many short-lived
+/// `SlimphonyApp` instances each triggering one scan), a real source of
+/// slow/flaky test runs.
+static SCAN_CACHE: std::sync::OnceLock<Vec<LadspaPluginInfo>> = std::sync::OnceLock::new();
+
 /// Scans every plugin in every search-path `.so`, dlopen-ing each just
-/// long enough to read its metadata. Cheap enough (a handful of files, at
-/// startup only) that nothing needs to stay resident afterward —
-/// `instantiate` reopens whichever one actually gets used.
+/// long enough to read its metadata — but only the *first* time this is
+/// called in this process; every call after that just clones the same
+/// cached result (`SCAN_CACHE`). Nothing in this app ever rescans for a
+/// plugin installed mid-session (there's no "Rescan" button, and
+/// `SlimphonyApp::new` — the only production call site — only ever runs
+/// once per process), so there's no live-rescan behavior this trades
+/// away; it only removes redundant repeat work, most visible in the
+/// test suite, where dozens of short-lived `SlimphonyApp` instances used
+/// to each pay for their own fresh scan.
 pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
-    let mut found = Vec::new();
-    for dir in default_search_paths() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            found.extend(plugins_in_file(&entry.path()));
-        }
-    }
-    found.sort_by_key(|a| a.name.to_lowercase());
-    found
+    SCAN_CACHE
+        .get_or_init(|| {
+            let mut found = Vec::new();
+            for dir in default_search_paths() {
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    found.extend(plugins_in_file(&entry.path()));
+                }
+            }
+            found.sort_by_key(|a| a.name.to_lowercase());
+            found
+        })
+        .clone()
 }
 
 /// Every plugin exported by one specific `.so` — usually one, occasionally

@@ -141,9 +141,11 @@ pub struct Vst3PluginInfo {
     /// of at all. Probed once at scan time (`plugins_in_file`, below) by
     /// briefly instantiating the class's own `IComponent` — heavier than
     /// the plain factory-metadata enumeration this scan otherwise does,
-    /// but there's no cheaper spec-correct way to know without it, and
-    /// scanning a handful of installed bundles at app startup is not
-    /// where this host's own performance budget is spent.
+    /// but there's no cheaper spec-correct way to know without it.
+    /// `scan_plugins`'s own process-wide cache (`SCAN_CACHE`) is what
+    /// keeps this affordable in practice — a real per-`SlimphonyApp`
+    /// cost this test suite's own many short-lived instances made very
+    /// visible before that cache existed.
     pub is_instrument: bool,
 }
 
@@ -155,27 +157,43 @@ pub struct Vst3PluginInfo {
 /// establishes, and which the VST3 Module Architecture spec itself
 /// anticipates just as explicitly as CLAP's own spec does for its
 /// identical pattern.
+/// Cached across the whole process — see `ladspa::scan_plugins`'s own
+/// doc comment (same reasoning, same fix). Doubly worth it here
+/// specifically: this scan's own `is_instrument` probe briefly
+/// instantiates every discovered class's `IComponent` (real `dlopen`s,
+/// real `initialize`/`terminate` calls), by far the most expensive of
+/// the three formats' own scans — before this cache existed, this was
+/// the single biggest contributor to this app's own test suite running
+/// slow (and occasionally hitting a system OOM under parallel test
+/// execution), since dozens of short-lived `SlimphonyApp` instances
+/// each triggered a fresh one.
+static SCAN_CACHE: std::sync::OnceLock<Vec<Vst3PluginInfo>> = std::sync::OnceLock::new();
+
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
-    let mut found = Vec::new();
-    for root in default_search_paths() {
-        let Ok(entries) = std::fs::read_dir(&root) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
-                continue;
-            }
-            let so_dir = path.join(BUNDLE_SO_SUBDIR);
-            let Ok(so_entries) = std::fs::read_dir(&so_dir) else { continue };
-            for so_entry in so_entries.flatten() {
-                let so_path = so_entry.path();
-                if so_path.extension().and_then(|e| e.to_str()) == Some("so") {
-                    found.extend(plugins_in_file(&so_path));
+    SCAN_CACHE
+        .get_or_init(|| {
+            let mut found = Vec::new();
+            for root in default_search_paths() {
+                let Ok(entries) = std::fs::read_dir(&root) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
+                        continue;
+                    }
+                    let so_dir = path.join(BUNDLE_SO_SUBDIR);
+                    let Ok(so_entries) = std::fs::read_dir(&so_dir) else { continue };
+                    for so_entry in so_entries.flatten() {
+                        let so_path = so_entry.path();
+                        if so_path.extension().and_then(|e| e.to_str()) == Some("so") {
+                            found.extend(plugins_in_file(&so_path));
+                        }
+                    }
                 }
             }
-        }
-    }
-    found.sort_by_key(|p| p.name.to_lowercase());
-    found
+            found.sort_by_key(|p| p.name.to_lowercase());
+            found
+        })
+        .clone()
 }
 
 /// Every VST3 class exported by one specific bundle `.so`. See `scan_
