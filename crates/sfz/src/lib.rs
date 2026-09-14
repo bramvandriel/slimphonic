@@ -97,33 +97,43 @@ fn quoted(s: &str) -> Option<&str> {
     Some(&s[..end])
 }
 
-/// Collects every `#define $NAME value` line, then replaces every
-/// occurrence of each `$NAME` elsewhere in the text with its own
-/// value — a plain textual substitution (not scoped/hygienic the way
-/// a real macro system would be), good enough for this crate's own
-/// "best-effort drum-kit importer" scope. `#define` lines themselves
-/// are dropped from the output (they're not a recognized SFZ opcode).
+/// Walks `text` top to bottom, maintaining a *current* macro table
+/// (`$NAME -> value`) that only ever reflects `#define`s seen *so far*
+/// — each line is substituted against whatever's currently defined at
+/// that point, and a later `#define $NAME ...` for the same name
+/// replaces its value for every line *after* it, not before. This is
+/// the standard C-preprocessor-style scoping, and it's a real,
+/// necessary behavior here, not a nicety: the actual Tchimera Drum Kit
+/// redefines `$SAMPLE_DIR` once per drum-type file (`kick.sfz` sets it
+/// to `samples/kick`, `snare.sfz` later resets it to `samples/snare`,
+/// and so on) — an earlier version of this function collected every
+/// `#define` first and then blanket-replaced each name once across the
+/// *whole* document, so whichever definition was collected first (the
+/// first drum type `#include`d) silently won for every later drum
+/// type's own use of the same macro name too, resolving their sample
+/// paths into the wrong directory and making most of a real kit's own
+/// pads fail to load with no visible error (`ui/drumkit_ui.rs`'s own
+/// per-pad `load_pad` just returns `false` for a file that isn't
+/// there). `#define` lines themselves are dropped from the output
+/// (they're not a recognized SFZ opcode).
 fn substitute_defines(text: &str) -> String {
-    let mut defines: Vec<(&str, &str)> = Vec::new();
+    let mut current: Vec<(String, String)> = Vec::new();
+    let mut out = String::new();
     for line in text.lines() {
         if let Some(rest) = line.trim_start().strip_prefix("#define") {
             let mut parts = rest.trim().splitn(2, char::is_whitespace);
             if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
-                defines.push((name, value.trim()));
+                let value = value.trim().to_string();
+                match current.iter_mut().find(|(n, _)| n == name) {
+                    Some((_, v)) => *v = value,
+                    None => current.push((name.to_string(), value)),
+                }
             }
-        }
-    }
-    if defines.is_empty() {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("#define") {
             continue;
         }
         let mut line_out = line.to_string();
-        for (name, value) in &defines {
-            line_out = line_out.replace(name, value);
+        for (name, value) in &current {
+            line_out = line_out.replace(name.as_str(), value.as_str());
         }
         out.push_str(&line_out);
         out.push('\n');
@@ -458,5 +468,35 @@ mod tests {
         assert_eq!(regions[0].key, Some(36), "the <group>'s own key= should still apply to the region pulled in by the nested #include");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_macro_redefined_partway_through_only_affects_lines_after_it() {
+        // A real, previously-missed bug: the actual Tchimera Drum Kit
+        // redefines `$SAMPLE_DIR` once per drum-type file (kick.sfz ->
+        // "samples/kick", then snare.sfz -> "samples/snare", included
+        // one after another into the same top-level file) — an earlier
+        // version of `substitute_defines` collected every `#define`
+        // first, then blanket-replaced each name once across the whole
+        // document, so whichever definition it saw *first* silently won
+        // everywhere, resolving every later drum's own sample path into
+        // the *first* drum's directory. `load_pad` then just failed to
+        // find the file — no crash, no visible error, just most of a
+        // real kit's own pads staying empty after import.
+        let text = "\
+#define $SAMPLE_DIR samples/kick
+<region>
+sample=$SAMPLE_DIR/kick_hit.wav
+key=36
+
+#define $SAMPLE_DIR samples/snare
+<region>
+sample=$SAMPLE_DIR/snare_hit.wav
+key=38
+";
+        let regions = parse(&substitute_defines(text));
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].sample, "samples/kick/kick_hit.wav");
+        assert_eq!(regions[1].sample, "samples/snare/snare_hit.wav", "the second region should use the *redefined* $SAMPLE_DIR, not the first drum's own value");
     }
 }

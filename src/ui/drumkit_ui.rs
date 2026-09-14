@@ -138,8 +138,18 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     let choke_group = choke_group_of(handle, pad);
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
+
+    // Darken while actually pressed — the same `gamma_multiply` dimming
+    // `piano_roll.rs` already uses for its own active-key highlight —
+    // so a click reads as "the pad registered" at a glance, not just
+    // via the sound itself. `is_pointer_button_down_on()` is already
+    // recomputed fresh every frame, so this needs no extra state beyond
+    // what the press-and-hold logic below already tracks for triggering.
+    let is_pressed = response.is_pointer_button_down_on();
+    let fill = if is_pressed { color.gamma_multiply(0.55) } else { color };
+
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, color);
+    painter.rect_filled(rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)));
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, (pad + 1).to_string(), egui::FontId::proportional(15.0), egui::Color32::WHITE);
 
@@ -154,7 +164,7 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     let held_id = ui.id().with(("drumkit_pad_held", pad));
     let was_held = ui.memory(|m| m.data.get_temp::<bool>(held_id)).unwrap_or(false);
     let note = FIRST_PAD_NOTE + pad as u8;
-    if response.is_pointer_button_down_on() {
+    if is_pressed {
         if !was_held {
             track.note_on(note, 100);
         }
