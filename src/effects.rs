@@ -89,10 +89,25 @@ pub trait Effect: Send {
     /// `EffectChain::total_latency_samples`, which in turn feeds `audio::
     /// mix_callback`'s own plugin-delay-compensation pass — see that
     /// function's own doc comment. `clap_host::ClapEffect` is the one
-    /// real implementor that overrides this.
+    /// real implementor that overrides this, and it's a *cached* read
+    /// (a plain atomic) — never calls into the plugin directly, since
+    /// this is called from the audio thread every block. See
+    /// `refresh_latency_cache` for the only place the real value is
+    /// ever fetched.
     fn latency_samples(&self) -> u32 {
         0
     }
+    /// Refreshes whatever `latency_samples` reads, by actually calling
+    /// the plugin's own `clap.latency.get()` — default no-op (LADSPA has
+    /// no such concept). **Main-thread-only**: `clap.latency.get()` is
+    /// spec'd `[main-thread]`, unlike almost every other CLAP call this
+    /// host makes from the audio thread — calling it there was a real,
+    /// observed bug (some hosts, and at least one real plugin, assert on
+    /// this and print/abort). `SlimphonyApp` calls this once per GUI
+    /// frame (main thread) for every loaded effect slot; the audio
+    /// thread only ever reads the cache `latency_samples` exposes,
+    /// never triggers a fresh query itself.
+    fn refresh_latency_cache(&self) {}
 }
 
 /// One editable parameter on a loaded effect, shared lock-free between the

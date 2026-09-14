@@ -52,8 +52,15 @@ pub trait Instrument: Send {
     /// delay-compensation pass (see that function's own doc comment);
     /// `clap_host::ClapInstrument` is the one real implementor that
     /// overrides this, delegating to its own identically-named inherent
-    /// method (`clap_host.rs`'s own `latency_samples`).
+    /// method (`clap_host.rs`'s own `latency_samples`) — a *cached*
+    /// read, never a live call into the plugin (see
+    /// `refresh_latency_cache`).
     fn latency_samples(&self) -> u32 {
         0
     }
+    /// Refreshes whatever `latency_samples` reads — see
+    /// `effects::Effect::refresh_latency_cache`'s own doc comment for
+    /// why this must only ever be called from the main thread, and by
+    /// whom.
+    fn refresh_latency_cache(&self) {}
 }

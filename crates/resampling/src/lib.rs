@@ -654,6 +654,17 @@ impl VoicePool {
         }
     }
 
+    /// Immediately removes every currently-active voice matching `note`
+    /// — no release tail, same "hard cut" semantics `note_on_at`'s own
+    /// capacity-stealing already uses for the oldest voice. This is what
+    /// a choke group needs (e.g. a closed hi-hat choking an open one):
+    /// `note_off`'s graceful release still lets the envelope's own
+    /// release stage ring out, which is wrong for choke — the whole
+    /// point is an abrupt stop, not a fast fade.
+    pub fn choke(&mut self, note: u8) {
+        self.voices.retain(|v| v.note != note);
+    }
+
     /// Mixes every active voice into `out` (does **not** clear `out`
     /// first — a caller layering this pool over other audio should
     /// clear once, up front), reading from `source`, then drops any
@@ -920,6 +931,38 @@ mod tests {
         let mut out = vec![0.0f32; 4];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
         assert_eq!(out, vec![5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn choke_stops_a_voice_immediately_not_just_eventually() {
+        // A constant, always-audible source (unlike a real sample that
+        // could coincidentally read as 0.0) — silence after choke() is
+        // unambiguous, not a lucky sample value.
+        let source = [1.0f32; 20];
+        let mut pool = VoicePool::new(4, 1000.0);
+        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1.0, ..Default::default() };
+        pool.note_on(60, 0, 1.0, sustained);
+        let mut warm_up = vec![0.0f32; 2];
+        pool.render(&source[..], InterpolationQuality::None, &mut warm_up);
+        assert!(warm_up.iter().all(|&s| s != 0.0), "sanity check: the voice should be audible before choking it");
+
+        pool.choke(60);
+        assert_eq!(pool.active_voice_count(), 0, "choke should remove the voice outright, not just start its release");
+
+        let mut out = vec![1.0f32; 4]; // pre-fill with a non-zero sentinel so a no-op render would be caught too
+        out.fill(0.0);
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+        assert_eq!(out, vec![0.0, 0.0, 0.0, 0.0], "a choked voice must contribute nothing on the very next render, not fade out via its own release stage");
+    }
+
+    #[test]
+    fn choke_only_removes_the_matching_note() {
+        let mut pool = VoicePool::new(4, 1000.0);
+        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1.0, ..Default::default() };
+        pool.note_on(60, 0, 1.0, sustained);
+        pool.note_on(64, 1, 1.0, sustained);
+        pool.choke(60);
+        assert_eq!(pool.active_voice_count(), 1, "choking note 60 should leave note 64's own voice untouched");
     }
 
     #[test]

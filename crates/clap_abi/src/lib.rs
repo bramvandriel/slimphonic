@@ -487,6 +487,33 @@ pub struct ClapPluginRecorderControl {
 }
 
 // ============================================================
+// com.slimphony.drumkit.pad — a small custom (non-CLAP-spec) extension
+// only `plugins/slimphony_drumkit` implements, same spirit as `com.
+// slimphony.sampler.playhead`/`recorder.*` above: `clap.state` covers
+// the *whole* plugin's state, but the host also needs to target one
+// specific pad directly (a WAV dropped onto pad 7, say) without
+// resending every other pad's own state — a need specific enough to
+// this one bundled plugin that no generic CLAP extension for it exists.
+// What a pad is *named*/currently holds is read back through the
+// standard `clap.note-name` extension instead of a second bespoke
+// query here — this plugin reports each pad's own loaded sample's file
+// stem as its note name, so the host's existing `ClapInstrument::
+// note_names` already doubles as "what's loaded on this pad" display.
+// ============================================================
+
+pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphony.drumkit.pad\0";
+
+#[repr(C)]
+pub struct ClapPluginDrumkitPad {
+    /// Loads the audio file at `path` (UTF-8, `path_len` bytes, not
+    /// necessarily nul-terminated) onto pad `pad_index` (`0..16`).
+    /// `false` for an out-of-range pad index or a file that fails to
+    /// decode. Main-thread only (real file I/O) — same convention as
+    /// `clap.state`'s own `load`.
+    pub load_pad: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
+}
+
+// ============================================================
 // clap.gui (embedding a third-party plugin's own native GUI — see
 // `src/embedded_gui.rs`, which drives these through a safe wrapper
 // rather than touching this raw FFI directly). Field layout verified

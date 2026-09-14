@@ -1,0 +1,36 @@
+[package]
+name = "slimphony_drumkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks
+# up `clap_entry` in — same shape as every other bundled plugin (see
+# `src/lib.rs`'s own doc comment).
+crate-type = ["cdylib"]
+
+[dependencies]
+resampling = { path = "../../crates/resampling" }
+sample_asset = { path = "../../crates/sample_asset" }
+compressor = { path = "../../crates/compressor" }
+saturation = { path = "../../crates/saturation" }
+# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
+# `src/clap_host.rs` and every other bundled plugin's own build.
+clap_abi = { path = "../../crates/clap_abi" }
+# Same feature set `plugins/slimphony_sampler` already opts into (WAV
+# is a symphonia default; these four aren't) — a drum kit's own samples
+# realistically come in any of these formats too.
+symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
+
+[profile.release]
+# Matches the main `slimphony` binary's own choice — no reason for a
+# plugin built from the same DSP code to pick a different tradeoff.
+opt-level = 2
+
+# Standalone workspace root — same reasoning as every other bundled
+# plugin: built and committed as a prebuilt `.clap` binary (not a
+# member of the main `slimphony` package's own build), so both this
+# crate and the main package can depend on the shared `crates/*` by
+# path without fighting over which workspace owns them.
+[workspace]

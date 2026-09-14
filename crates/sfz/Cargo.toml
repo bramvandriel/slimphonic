@@ -1,0 +1,12 @@
+[package]
+name = "sfz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone workspace root — same reasoning as every other small crate
+# under `crates/`: referenced by path from the main `slimphony` binary
+# (`plugins/slimphony_drumkit`'s own "Import SFZ Kit" button) without
+# pulling its dependency tree into anything else, and independently
+# testable/reviewable on its own.
+[workspace]

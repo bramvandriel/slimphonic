@@ -3095,6 +3095,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sfz"
+version = "0.1.0"
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3180,6 +3184,7 @@ dependencies = [
  "sample_asset",
  "serde",
  "serde_json",
+ "sfz",
  "symphonia",
  "vst3_abi",
  "x11rb",

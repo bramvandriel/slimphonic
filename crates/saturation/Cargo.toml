@@ -1,0 +1,12 @@
+[package]
+name = "saturation"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone workspace root — same reasoning as `crates/compressor`/
+# `crates/mix_law`/`crates/biquad`: referenced by path from the main
+# `slimphony` binary and any bundled plugin's own separate Cargo
+# project (`plugins/slimphony_drumkit`'s own "warmth" stage) without
+# folding either's dependency tree into the other.
+[workspace]

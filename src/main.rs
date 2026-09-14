@@ -603,6 +603,14 @@ const BUNDLED_DELAY_ID: &str = "com.slimphony.delay";
 /// search_paths`'s own now-removed special case for it) — a real CLAP
 /// plugin discovered the same way as every other bundled effect now.
 const BUNDLED_REVERB_ID: &str = "com.slimphony.reverb";
+/// The Drum Kit (`plugins/slimphony_drumkit`) — like TriWave/Sampler,
+/// reached through the generic discovered-plugin path (`clap_host::
+/// default_search_paths` already includes `plugins/slimphony_drumkit`),
+/// not a "Basic" quick-add constructed directly; this id exists purely
+/// for `ui/effects_ui.rs`'s dedicated-panel dispatch, matching `BUNDLED_
+/// TRIWAVE_ID`'s own role. Must match `PLUGIN_ID` in `plugins/
+/// slimphony_drumkit/src/lib.rs` exactly.
+const BUNDLED_DRUMKIT_ID: &str = "com.slimphony.drumkit";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
 /// and `TriWave` are real bundled CLAP plugins (see
@@ -3512,7 +3520,23 @@ impl SlimphonyApp {
         if idx >= self.tracks.len() {
             return;
         }
-        let track = self.tracks.remove(idx);
+        let mut track = self.tracks.remove(idx);
+        // `remove_track` only routes through `close_editor` (which tears
+        // down the plugin's native GUI via `gui_destroy` before dropping
+        // our own companion window) when the editor is *open*
+        // (`show_editor`) at the moment of removal. A track whose editor
+        // was merely hidden (`hide_editor` — the common case: closing
+        // the wrapper window, or just switching focus away, leaves
+        // `embedded_gui` alive on purpose, see `hide_editor`'s own doc
+        // comment) skipped that path entirely and reached here with a
+        // live, un-torn-down `embedded_gui` still attached — dropping
+        // `track` below would then destroy our companion window
+        // directly (`EmbeddedPluginGui::drop`) with the plugin never
+        // told its GUI was going away, the exact ordering mismatch that
+        // produces a `BadWindow` X11 crash. `close_editor` is a no-op if
+        // there's nothing embedded, so calling it unconditionally here
+        // is always safe.
+        track.close_editor();
         if let Some(audio) = &self.audio {
             audio.remove_track(&track.track);
         }
@@ -3765,6 +3789,36 @@ impl SlimphonyApp {
             if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
                 slot.close_editor();
                 self.any_gui_destroyed_at = Some(now);
+            }
+        }
+    }
+
+    /// Refreshes every loaded plugin's cached `clap.latency` value —
+    /// every track's instrument, every track's effect chain, and
+    /// Master's — once per frame, from the main thread. This is the
+    /// *only* place the real `clap.latency.get()` ever gets called; see
+    /// `effects::Effect::refresh_latency_cache`'s own doc comment for
+    /// why it can't be the audio thread's own PDC pass doing this
+    /// instead (that's `latency_samples`, a plain cached read). A plain
+    /// blocking `.lock()` on each instrument/processor is fine here —
+    /// this runs on the main thread, same convention as every other
+    /// GUI-side lock in this codebase; the audio thread only ever
+    /// `try_lock()`s the same mutexes, so a brief hold here just means
+    /// one block, at worst, skips that one slot.
+    fn refresh_latency_caches(&self) {
+        for track in &self.tracks {
+            track.track.refresh_instrument_latency_cache();
+            for slot in track.track.effects.slots.lock().unwrap().iter() {
+                if let Ok(processor) = slot.processor.lock() {
+                    processor.refresh_latency_cache();
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.slots.lock().unwrap().iter() {
+                if let Ok(processor) = slot.processor.lock() {
+                    processor.refresh_latency_cache();
+                }
             }
         }
     }
@@ -4555,6 +4609,7 @@ impl eframe::App for SlimphonyApp {
         self.step_clip_preview(ctx);
         self.midi.poll_hotplug(self.ui_time);
         self.destroy_long_hidden_editors(self.ui_time);
+        self.refresh_latency_caches();
         if let Some(audio) = &self.audio {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
@@ -5049,6 +5104,57 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod app_instrument_flow_tests {
     use super::*;
+
+    /// Regression coverage for a user-reported "the Width knob doesn't
+    /// seem to do anything" investigation: it turned out to work
+    /// correctly at the DSP level all along, and the reason it's easy to
+    /// wrongly conclude otherwise (by ear, or with a naive per-channel-
+    /// energy measurement) is worth pinning down so it isn't
+    /// "re-discovered" as a bug later. TriWave's unison voices always
+    /// come in symmetric L/R pairs (equal detune magnitude, mirrored
+    /// pan), so *aggregate* L energy equals aggregate R energy
+    /// regardless of Width — that's an inherent property of the
+    /// symmetry, not evidence Width does nothing. The side/difference
+    /// signal (L-R) is what actually reveals stereo spread: exactly zero
+    /// at Width=0 (every voice centered, so L==R every single sample),
+    /// clearly nonzero at Width=100 if panning is genuinely happening.
+    /// (Width also has no audible effect at all while Unison Voices is
+    /// at its default of 1 — a single voice always plays at the
+    /// oscillator's own Pan, by design, per `osc_unison_width`'s own doc
+    /// comment in `triwave_clap.c` — this test raises Voices to 4 first
+    /// so Width has something to actually spread.)
+    #[test]
+    fn triwave_unison_width_spreads_voices_across_the_stereo_field() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriWave);
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else { panic!("expected Clap slot") };
+        let set = |name: &str, v: f32| handle.controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Osc 1 Unison Voices", 4.0);
+        app.tracks[idx].track.note_on(60, 127);
+
+        let side_channel_energy = |width: f32| -> f32 {
+            set("Osc 1 Unison Width", width);
+            let mut side_energy = 0.0f32;
+            let mut block = vec![0.0f32; 512 * 2];
+            // 2 real seconds, proper block-sized calls (matches real
+            // cpal-callback usage — a single giant call would exceed the
+            // plugin's own declared max_block).
+            for _ in 0..(48000 * 2 / 512) {
+                block.iter_mut().for_each(|s| *s = 0.0);
+                app.tracks[idx].track.render_for_test(&mut block, 2, 48000, 1.0, 1.0);
+                for frame in 0..block.len() / 2 {
+                    let side = block[frame * 2] - block[frame * 2 + 1];
+                    side_energy += side * side;
+                }
+            }
+            side_energy
+        };
+        let side_at_zero = side_channel_energy(0.0);
+        let side_at_max = side_channel_energy(100.0);
+        assert_eq!(side_at_zero, 0.0, "Width=0 should leave every voice dead center (L==R every sample), got side energy {side_at_zero}");
+        assert!(side_at_max > 1.0, "Width=100 should clearly spread the 4 unison voices across the stereo field, got side energy {side_at_max}");
+    }
 
     #[test]
     fn add_track_loads_bundled_sampler_and_produces_audio() {

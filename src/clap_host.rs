@@ -35,7 +35,7 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::audio;
@@ -435,6 +435,7 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_recorder")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_delay")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_reverb")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_drumkit")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -677,6 +678,10 @@ pub struct ClapEffect {
     /// above. See `latency_samples`/`tail_samples`/`context_menu_*`/
     /// `load_preset` for where each is actually used.
     latency_ext: Option<*const ClapPluginLatency>,
+    /// Backs `latency_samples`'s cached read — see that method's own
+    /// doc comment for why it's not just calling `latency_ext` fresh
+    /// every time the way it used to.
+    latency_cache: AtomicU32,
     #[allow(dead_code)] // queried and kept for parity with `latency_ext`; `tail_samples()` below has no UI consumer yet — see that method's own doc comment
     tail_ext: Option<*const ClapPluginTail>,
     context_menu_ext: Option<*const ClapPluginContextMenu>,
@@ -745,6 +750,10 @@ impl Effect for ClapEffect {
 
     fn latency_samples(&self) -> u32 {
         ClapEffect::latency_samples(self)
+    }
+
+    fn refresh_latency_cache(&self) {
+        ClapEffect::refresh_latency_cache(self)
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
@@ -953,19 +962,27 @@ unsafe extern "C" fn context_menu_builder_add_item(builder: *const ClapContextMe
 }
 
 impl ClapEffect {
-    /// `clap.latency`/`clap.tail` — `0` for a plugin that doesn't
-    /// implement either, same as a plugin that implements one but has
-    /// nothing to report right now. Re-queried fresh on every call
-    /// rather than cached — both are spec'd cheap/side-effect-free, and
-    /// this host's own PDC (`audio.rs::mix_callback`) already re-derives
-    /// its own compensation amounts fresh every block anyway (see that
-    /// function's own doc comment), so there's nothing a cache would
-    /// actually save here.
+    /// A cached read of `clap.latency` — `0` for a plugin that doesn't
+    /// implement it. **Not** a live call into the plugin: `clap_plugin_
+    /// latency::get()` is spec'd `[main-thread]`, but this is called
+    /// from the audio thread every block (`audio.rs::mix_callback`'s own
+    /// PDC pass), so calling the real thing here would violate that —
+    /// observed live as a real bug (a genuinely thread-checked
+    /// third-party plugin printing/asserting on it). See `refresh_
+    /// latency_cache` for the one place the real value is fetched.
     pub fn latency_samples(&self) -> u32 {
-        match self.latency_ext {
+        self.latency_cache.load(Ordering::Relaxed)
+    }
+    /// The real, main-thread-only `clap.latency.get()` call — refreshes
+    /// `latency_cache`, which `latency_samples` then just reads. Called
+    /// once per GUI frame, for every loaded slot, by `SlimphonyApp`
+    /// (main thread) — never from the audio thread.
+    pub fn refresh_latency_cache(&self) {
+        let value = match self.latency_ext {
             Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
             None => 0,
-        }
+        };
+        self.latency_cache.store(value, Ordering::Relaxed);
     }
     /// Not read anywhere yet — a real, future consumer (an offline
     /// bounce/export feature's own "render this much extra tail past
@@ -1438,6 +1455,7 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             recorder_status_ext,
             recorder_control_ext,
             latency_ext,
+            latency_cache: AtomicU32::new(0),
             tail_ext,
             context_menu_ext,
             preset_load_ext,
@@ -1728,16 +1746,22 @@ pub struct ClapInstrument {
     /// — same role as `ClapEffect`'s own identically-named fields; see
     /// that struct's own doc comment.
     latency_ext: Option<*const ClapPluginLatency>,
+    /// See `ClapEffect`'s own identically-named field's doc comment.
+    latency_cache: AtomicU32,
     #[allow(dead_code)] // see `ClapEffect`'s own identical field's doc comment
     tail_ext: Option<*const ClapPluginTail>,
     #[allow(dead_code)] // queried, but this host's generic instrument fallback panel doesn't offer a context-menu surface yet — `ClapEffect`'s own equivalent (the generic *effect* panel) does; see `ui/effects_ui.rs`'s own context-menu wiring for the reasoning, not extended here this pass
     context_menu_ext: Option<*const ClapPluginContextMenu>,
     preset_load_ext: Option<*const ClapPluginPresetLoad>,
     /// Cached `clap.note-name` extension pointer — see `note_names`'s
-    /// own doc comment for what it's used for. `None` for the common
-    /// case of a plugin that doesn't implement it (every bundled
-    /// instrument included — none of them are drum-kit-shaped).
+    /// own doc comment for what it's used for. `None` for a plugin that
+    /// doesn't implement it (every bundled instrument except the Drum
+    /// Kit, which reports each pad's own name).
     note_name_ext: Option<*const ClapPluginNoteName>,
+    /// Cached `com.slimphony.drumkit.pad` extension pointer — see
+    /// `load_drum_pad`'s own doc comment. `None` for any plugin besides
+    /// the bundled Drum Kit.
+    drumkit_pad_ext: Option<*const ClapPluginDrumkitPad>,
     /// This instrument's own note-input port 0 id and the dialect this
     /// host actually sends on it — queried once via `clap.note-ports`
     /// at construction (`instantiate_instrument`) rather than assumed,
@@ -1840,6 +1864,10 @@ impl crate::instrument::Instrument for ClapInstrument {
 
     fn latency_samples(&self) -> u32 {
         ClapInstrument::latency_samples(self)
+    }
+
+    fn refresh_latency_cache(&self) {
+        ClapInstrument::refresh_latency_cache(self)
     }
 
     fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, transport: &crate::instrument::TransportInfo) {
@@ -2067,10 +2095,15 @@ impl ClapInstrument {
     /// `ClapEffect`'s own copies of the same methods (see that impl
     /// block's own doc comments for the reasoning behind each).
     pub fn latency_samples(&self) -> u32 {
-        match self.latency_ext {
+        self.latency_cache.load(Ordering::Relaxed)
+    }
+    /// See `ClapEffect::refresh_latency_cache`'s own doc comment.
+    pub fn refresh_latency_cache(&self) {
+        let value = match self.latency_ext {
             Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
             None => 0,
-        }
+        };
+        self.latency_cache.store(value, Ordering::Relaxed);
     }
     #[allow(dead_code)] // see `ClapEffect::tail_samples`'s own doc comment
     pub fn tail_samples(&self) -> u32 {
@@ -2142,6 +2175,19 @@ impl ClapInstrument {
             }
             names
         }
+    }
+
+    /// Loads the audio file at `path` onto pad `pad_index` (`0..16`) of
+    /// a hosted drum-kit plugin, via `com.slimphony.drumkit.pad` — see
+    /// `crates/clap_abi`'s own doc comment for why this is a small
+    /// custom extension rather than routing every pad assignment
+    /// through `clap.state`. A no-op (`false`) for any plugin besides
+    /// the bundled Drum Kit, which doesn't implement it. Main-thread
+    /// only (real file I/O on the plugin's own side) — the GUI's own
+    /// per-pad WAV-drop handler is the one real caller.
+    pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
+        let Some(ext) = self.drumkit_pad_ext else { return false };
+        unsafe { ((*ext).load_pad)(self.plugin_ptr, pad_index, path.as_ptr(), path.len() as u32) }
     }
 
     /// Forces one synchronous `render` call (its audio output discarded)
@@ -2325,6 +2371,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
         let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
         let note_name_ext = query_ext::<ClapPluginNoteName>(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME);
+        let drumkit_pad_ext = query_ext::<ClapPluginDrumkitPad>(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD);
         // See `ClapEffect`'s own identical block for why `plugin_ptr`/
         // `thread_pool_exec` are set on `host_state` regardless of
         // whether this particular plugin turns out to support it.
@@ -2371,10 +2418,12 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             state_ext,
             sampler_playhead_ext,
             latency_ext,
+            latency_cache: AtomicU32::new(0),
             tail_ext,
             context_menu_ext,
             preset_load_ext,
             note_name_ext,
+            drumkit_pad_ext,
             note_port_id,
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
@@ -2670,5 +2719,137 @@ mod parametric_eq_hosting_tests {
             boosted_peak > flat_peak * 1.5,
             "expected a +12dB peaking boost at 1kHz to audibly raise a 1kHz tone's peak level in Linear Phase mode, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
         );
+    }
+}
+
+#[cfg(test)]
+mod drumkit_hosting_tests {
+    use super::*;
+
+    /// Same "real plugin, skip rather than fail if it hasn't been built
+    /// yet" discipline as `parametric_eq_hosting_tests`'s own
+    /// `find_parametric_eq`.
+    fn find_drum_kit() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Drum Kit")
+    }
+
+    fn temp_wav(name: &str, sample_rate: u32, frames: usize) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("slimphony_drumkit_test_{name}_{}.wav", std::process::id()));
+        // A constant, always-audible tone (not silence, not decaying) —
+        // still clearly playing many blocks later, so the choke test
+        // below can tell "actually stopped" apart from "happened to
+        // finish naturally" unambiguously.
+        let interleaved: Vec<f32> = (0..frames * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        crate::audio::write_wav_stereo_f32(&path, sample_rate, &interleaved).expect("write_wav_stereo_f32 failed");
+        path
+    }
+
+    #[test]
+    fn discovers_and_hosts_the_real_drum_kit() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        assert!(info.is_instrument, "a drum kit is an instrument — it must offer to load onto a track's instrument slot");
+
+        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        // 16 pads x (Volume, Pan, Tune, Choke Group) + Glue + Warmth.
+        assert_eq!(controls.len(), 66, "expected 66 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(controls.iter().any(|c| c.name == "Pad 1 Volume"));
+        assert!(controls.iter().any(|c| c.name == "Pad 16 Choke Group"));
+        assert!(controls.iter().any(|c| c.name == "Glue"));
+        assert!(controls.iter().any(|c| c.name == "Warmth"));
+    }
+
+    #[test]
+    fn note_names_default_to_plain_pad_labels() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+        let names = clap_instrument.note_names();
+        assert_eq!(names.len(), 16);
+        assert_eq!(names[0].name, "Pad 1");
+        assert_eq!(names[0].key, 36, "pad 1 should trigger on MIDI note 36 (this app's own MPC-style low-note convention)");
+        assert_eq!(names[15].key, 51);
+    }
+
+    #[test]
+    fn loading_a_sample_updates_that_pads_own_note_name() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+
+        let wav = temp_wav("note_name", 48_000, 4800);
+        let expected_stem = wav.file_stem().unwrap().to_string_lossy().into_owned();
+        assert!(clap_instrument.load_drum_pad(2, &wav.display().to_string()), "load_drum_pad should succeed for a real WAV file");
+        let names = clap_instrument.note_names();
+        assert_eq!(names[2].name, expected_stem, "pad 3's own note name should reflect the loaded sample's own file stem, not stay \"Pad 3\"");
+
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn a_choke_group_actually_stops_the_other_pad_not_just_a_graceful_fade() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+
+        // A long, sustained, always-audible tone on pad 1 only — pad 2
+        // stays empty. Both pads share choke group 1.
+        let wav = temp_wav("choke", 48_000, 48_000);
+        {
+            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+        }
+        controls.iter().find(|c| c.name == "Pad 1 Choke Group").expect("Pad 1 Choke Group control").value.set(1.0);
+        controls.iter().find(|c| c.name == "Pad 2 Choke Group").expect("Pad 2 Choke Group control").value.set(1.0);
+
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+
+        instrument.note_on(36, 100); // pad 1
+        let mut buf = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf.iter().any(|&s| s.abs() > 1e-6), "pad 1's own sustained tone should be audible right after triggering it");
+
+        instrument.note_on(37, 100); // pad 2 — empty, but shares pad 1's own choke group
+        let mut buf2 = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf2.iter().all(|&s| s == 0.0), "triggering pad 2 should choke pad 1's own still-sustaining voice immediately, not let it ring out — got {:?}", &buf2[..8]);
+
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn glue_and_warmth_never_produce_non_finite_output() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let wav = temp_wav("glue_warmth", 48_000, 4800);
+        {
+            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+        }
+        controls.iter().find(|c| c.name == "Glue").unwrap().value.set(100.0);
+        controls.iter().find(|c| c.name == "Warmth").unwrap().value.set(100.0);
+
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        instrument.note_on(36, 127);
+        for _ in 0..10 {
+            let mut buf = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+            assert!(buf.iter().all(|s| s.is_finite()), "Glue+Warmth at 100% should never produce non-finite output");
+        }
+
+        std::fs::remove_file(&wav).ok();
     }
 }

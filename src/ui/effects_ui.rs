@@ -448,6 +448,8 @@ fn draw_instrument_panel(
         super::triwave_ui::draw_triwave_panel(ui, handle, track, test_note_held);
     } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
         super::sampler_ui::draw_sampler_panel(ui, handle, track, sampler_waveform_cache, tempo_bpm, beats_per_bar);
+    } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
+        super::drumkit_ui::draw_panel(ui, handle, track);
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
     }
@@ -1461,6 +1463,15 @@ impl SlimphonyApp {
                     // (the previous estimate's own problem) noticeably
                     // taller than the panel actually needs.
                     [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
+                } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
+                    // The Drum Kit's own dedicated panel (`drumkit_ui`)
+                    // — hand-typed, same as the Sampler's own entry
+                    // just above (not every bundled panel goes through
+                    // `measure_panel_size`'s full treatment): wide/tall
+                    // enough for the Glue/Warmth knob row, the Import
+                    // SFZ row, and a 4x4 pad grid without a fresh
+                    // window opening pre-scrolled.
+                    [340.0, 420.0 + WRAPPER_BAR_HEIGHT]
                 } else {
                     generic_default
                 }

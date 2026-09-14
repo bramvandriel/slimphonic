@@ -501,6 +501,16 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
+    /// `[main-thread]` — see `instrument::Instrument::refresh_latency_
+    /// cache`'s own doc comment. `SlimphonyApp::refresh_latency_caches`
+    /// calls this once per frame for every track; a plain blocking
+    /// `.lock()`, same as `with_clap_instrument_mut` above.
+    pub fn refresh_instrument_latency_cache(&self) {
+        if let Some(instrument) = self.instrument.lock().unwrap().as_ref() {
+            instrument.refresh_latency_cache();
+        }
+    }
+
     /// Test-only direct access to render this track's instrument, without
     /// going through the real audio callback — lets a test exercise the
     /// exact instrument that `add_channel`/`load_wav_as_sampler` installed
