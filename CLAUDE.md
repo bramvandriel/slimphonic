@@ -50,8 +50,14 @@ instead of SDK crates) exist specifically to keep that true.
     concept), plugged into the same `effects::Effect`/`EffectChain`
     abstraction a CLAP effect uses, so the chain itself never needs to
     know which format backs a given slot.
-  - **VST3 is not implemented.** No dependency, no scaffolding for it
-    currently exists.
+  - **VST3** (`vst3_host.rs`, `crates/vst3_abi`) — a genuinely separate
+    wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
+    with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
+    trait line above it. Hosts both effects and instruments (note-on/
+    off, pitch bend via `IMidiMapping`), same-or-split processor/
+    controller classes, one main stereo bus. No GUI embedding, no MIDI
+    CC passthrough, no generic state persistence yet — see that file's
+    own top-of-file doc comment for the full, current scope list.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
   (blocking D-Bus client for RealtimeKit) — the standard *unprivileged*
   way desktop Linux grants real-time thread priority (what PipeWire/
