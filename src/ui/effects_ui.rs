@@ -1478,7 +1478,12 @@ impl SlimphonyApp {
             } else {
                 generic_default
             };
-            let mut builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", track.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now);
+            // `with_drag_and_drop(true)`: off by default per-viewport in
+            // this eframe version — needed for `drumkit_ui.rs`'s own
+            // pad drag-and-drop (this is the instrument-editor viewport
+            // the Drum Kit's own panel opens inside), and harmless for
+            // every other instrument panel besides.
+            let mut builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", track.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now).with_drag_and_drop(true);
             if let Some(main_rect) = main_window_rect {
                 // Centered on the main window, with a small per-track
                 // cascade so several instrument windows opened at once

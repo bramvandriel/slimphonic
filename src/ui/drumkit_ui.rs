@@ -20,21 +20,16 @@
 //! more prominent knob; it's the one control this feature was built
 //! around.
 //!
-//! **v1 scope cut, named explicitly**: sample assignment (per pad) is
-//! a plain text field + "Load" button, not drag-and-drop from the main
-//! window's Browser — this panel lives in its own separate OS viewport
-//! (same as every other CLAP instrument editor), and this app's own
-//! `DragPayload` drag system is Tracks-region-local state that isn't
-//! threaded through to a plugin editor window. A real drag-and-drop
-//! target here is a legitimate, natural follow-up, not attempted this
-//! pass. Importing a *whole kit* no longer has this limitation, though
-//! — "Browse for a Drum Kit…" is this panel's own small, self-
-//! contained in-app directory browser (`ui.memory()`-backed, same
-//! reasoning as everything else here: this function has no `&mut
-//! SlimphonyApp` to keep app-level browser state on, unlike `ui/
-//! file_browser.rs`'s own `MidiBrowser`/`PluginBrowser`), the same
-//! "navigate real folders, no native OS dialog" shape the main
-//! Browser's own "Browse for more" already established.
+//! **Drag-and-drop** a sample file from your OS file manager directly
+//! onto a pad to load it there — *not* this app's own internal
+//! `DragPayload` system (Tracks-region-local state that isn't threaded
+//! through to a plugin editor window's own separate OS viewport), but
+//! egui/eframe's own native OS file-drop mechanism
+//! (`RawInput::hovered_files`/`dropped_files`), which is viewport-
+//! independent and needed no new plumbing to reach here. A pad
+//! brightens while a file is dragged over it, and drops the moment it
+//! lands. "Browse for a Drum Kit…" (below) covers importing a *whole*
+//! kit at once; this covers a single pad.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -171,6 +166,30 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     format!("Loaded {loaded} pad(s) from {}{idf_note}.", sfz_path.file_name().unwrap_or_default().to_string_lossy())
 }
 
+/// This frame's own OS-level file drag-and-drop state, captured once
+/// (reading `egui::RawInput` is cheap, but there's no reason to repeat
+/// it 16 times) and handed to every pad so each can check whether *it
+/// specifically* is the one being hovered/dropped on.
+struct DragState {
+    /// Where the pointer is right now, while a drag is in progress or a
+    /// drop just landed this frame — `None` means neither is
+    /// happening.
+    pos: Option<egui::Pos2>,
+    /// A file is currently hovering over the window (dragged, not yet
+    /// released) — drives the "brighten while hovering" cue.
+    hovering: bool,
+    /// The first dropped file's own real filesystem path, if a file
+    /// was actually released this frame. Native (non-web) builds
+    /// always have a real path for a dropped file.
+    dropped_path: Option<PathBuf>,
+}
+
+impl DragState {
+    fn capture(ctx: &egui::Context) -> Self {
+        ctx.input(|i| Self { pos: i.pointer.hover_pos(), hovering: !i.raw.hovered_files.is_empty(), dropped_path: i.raw.dropped_files.first().and_then(|f| f.path.clone()) })
+    }
+}
+
 pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) {
     ui.horizontal(|ui| {
         labeled_knob_control_sized(ui, "Glue", "drumkit_glue", &handle.controls[64], KnobSize::L, KnobFormat::Percent { hundred_percent_at: 100.0 }, 50.0);
@@ -181,10 +200,16 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     draw_kit_browser_button(ui, track);
     ui.separator();
 
+    let drag = DragState::capture(ui.ctx());
+    // Fetched once for the whole grid (not once per pad) — a real
+    // `clap.note-name` FFI round trip, but cheap enough to call every
+    // frame (`ClapInstrument::note_names`'s own doc comment), and this
+    // is the same data every pad's own hover tooltip below reads.
+    let names = track.with_clap_instrument_mut(|inst| inst.note_names()).unwrap_or_default();
     egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize)).spacing([PAD_SPACING, PAD_SPACING]).show(ui, |ui| {
         for row in 0..4 {
             for col in 0..4 {
-                draw_pad(ui, handle, track, row * 4 + col);
+                draw_pad(ui, handle, track, row * 4 + col, &drag, &names);
             }
             ui.end_row();
         }
@@ -256,7 +281,7 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     });
 }
 
-fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize) {
+fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, drag: &DragState, names: &[crate::clap_host::ClapNoteNameEntry]) {
     let choke_group = choke_group_of(handle, pad);
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
@@ -270,10 +295,34 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     let is_pressed = response.is_pointer_button_down_on();
     let fill = if is_pressed { color.gamma_multiply(0.55) } else { color };
 
+    // Drag-and-drop: this pad is the *target* exactly when the pointer
+    // (mid-drag, or right at the moment of drop) sits inside its own
+    // rect — `DragState` is captured once for the whole grid, each pad
+    // just checks its own bounds against it, so at most one pad is ever
+    // highlighted/targeted in a given frame.
+    let note = FIRST_PAD_NOTE + pad as u8;
+    let is_drag_target = drag.pos.is_some_and(|p| rect.contains(p));
+    let border = if is_drag_target && drag.hovering {
+        // Thicker, bright — a clear "drop here" cue, deliberately more
+        // visually distinct than the press-darkening above so the two
+        // states are never confused with each other.
+        egui::Stroke::new(3.0_f32, egui::Color32::WHITE)
+    } else {
+        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20))
+    };
+
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, fill);
-    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)));
+    painter.rect_stroke(rect, 4.0, border);
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, (pad + 1).to_string(), egui::FontId::proportional(15.0), egui::Color32::WHITE);
+
+    if is_drag_target {
+        if let Some(path) = &drag.dropped_path {
+            load_pad(track, pad, &path.display().to_string());
+        }
+    }
+    let sample_hint = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
+    let response = response.on_hover_text(format!("Pad {} — {sample_hint}\nDrag a sample file here to load it.", pad + 1));
 
     // Press-and-hold preview — same shape every other bundled
     // instrument's own Test Note button already uses, just per-pad and
@@ -285,7 +334,6 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     // else.
     let held_id = ui.id().with(("drumkit_pad_held", pad));
     let was_held = ui.memory(|m| m.data.get_temp::<bool>(held_id)).unwrap_or(false);
-    let note = FIRST_PAD_NOTE + pad as u8;
     if is_pressed {
         if !was_held {
             track.note_on(note, 100);
