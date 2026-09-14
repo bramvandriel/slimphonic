@@ -162,6 +162,16 @@ pub struct EffectSlot {
     /// a while unused" timer `Track::gui_hidden_since` does on the
     /// instrument side. GUI-thread-only.
     pub gui_hidden_since: Mutex<Option<f64>>,
+    /// This slot's own most recent block's CPU load — the same "wall-
+    /// clock time this call actually took, against the block's own
+    /// real-time budget" percentage `audio::AudioEngine::cpu_load_
+    /// percent` computes for the *whole* callback, just scoped to this
+    /// one plugin's own `Effect::process` call (see `EffectChain::
+    /// process`'s own write site). Read by the CPU dropdown
+    /// (`ui/top_bar.rs::draw_cpu_button`), never smoothed here — that's
+    /// display-side, same as the existing single CPU light's own
+    /// `PeakHold`.
+    pub cpu_load: AtomicF32,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -181,6 +191,7 @@ impl EffectSlot {
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
             gui_hidden_since: Mutex::new(None),
+            cpu_load: AtomicF32::new(0.0),
         })
     }
 
@@ -342,8 +353,17 @@ impl EffectChain {
 
     pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32, transport: &crate::instrument::TransportInfo, playhead_samples: u64) {
         if let Ok(slots) = self.slots.try_lock() {
+            // This block's own real-time budget, shared by every slot's
+            // own CPU-load reading below — same "wall-clock used against
+            // wall-clock available" metric `audio::mix_callback`'s own
+            // whole-callback CPU meter computes, just measured per plugin
+            // instead of for the whole block.
+            let budget_secs = buffer.len().checked_div(channels).map(|frames| frames as f64 / sample_rate.max(1) as f64).unwrap_or(0.0);
             for slot in slots.iter() {
                 if slot.bypassed.load(Ordering::Relaxed) {
+                    // Not actually in the signal path right now — 0%,
+                    // not a stale reading from before it was bypassed.
+                    slot.cpu_load.set(0.0);
                     continue;
                 }
                 if let Some(tap) = &slot.spectrum_tap {
@@ -351,7 +371,11 @@ impl EffectChain {
                 }
                 if let Ok(mut processor) = slot.processor.try_lock() {
                     processor.set_transport(transport, playhead_samples);
+                    let call_start = std::time::Instant::now();
                     processor.process(buffer, channels, sample_rate);
+                    if budget_secs > 0.0 {
+                        slot.cpu_load.set((call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
+                    }
                 }
                 if let Some(tap) = &slot.spectrum_tap {
                     push_mono_downmix(&tap.post, buffer, channels);

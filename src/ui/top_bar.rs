@@ -8,7 +8,17 @@ use eframe::egui;
 
 use super::widgets::{vu_light_ui, KnobSize};
 use super::LeftTab;
-use crate::{audio, name_color, theme, ClipRef, DragPayload, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
+use crate::{audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
+
+/// One row of the CPU dropdown (`SlimphonyApp::draw_cpu_button`) — a
+/// stable id for that row's own `PeakHold` (see `SlimphonyApp::
+/// plugin_cpu_peak_holds`'s own doc comment), a human label, and this
+/// block's raw (unsmoothed) reading.
+struct PluginCpuReading {
+    id: String,
+    label: String,
+    raw_percent: f32,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
@@ -160,23 +170,7 @@ impl SlimphonyApp {
 
                 ui.separator();
 
-                // A round "light" reading how heavy the audio callback's
-                // own processing load is (`AudioEngine::cpu_load_percent`
-                // — the block's own wall-clock render time against its
-                // real-time budget, not overall system CPU usage). Reuses
-                // the generic VU-meter visual (`widgets::vu_light_ui`)
-                // for a non-loudness signal, per the plan's own spec:
-                // black at rest, sliding through green/yellow/orange/red
-                // as load climbs (`name_color::cpu_load_color`),
-                // flickering white once it's pegged at/over 100% — the
-                // same overload cue `vu_knob_ui` uses for clipping.
-                let cpu_dt = ui.input(|i| i.stable_dt);
-                let cpu_load = self.audio.as_ref().map(|a| a.cpu_load_percent()).unwrap_or(0.0);
-                let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
-                let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
-                let cpu_overloaded = held_cpu_load >= 100.0;
-                ui.label("CPU");
-                vu_light_ui(ui, egui::Id::new("cpu_load_light"), KnobSize::S, cpu_fill, cpu_overloaded).on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
+                self.draw_cpu_button(ui);
 
                 ui.separator();
 
@@ -350,6 +344,105 @@ impl SlimphonyApp {
                 ui.end_row();
             });
         });
+    }
+
+    /// Every currently-loaded plugin's own most recent block's CPU-load
+    /// reading — every track's instrument (if any), every track's own
+    /// effect-chain slots, and Master's effect-chain slots — flattened
+    /// into one unsorted list; `draw_cpu_button` sorts it after applying
+    /// its own per-row smoothing.
+    fn collect_plugin_cpu_readings(&self) -> Vec<PluginCpuReading> {
+        let mut readings = Vec::new();
+        for track in &self.tracks {
+            let instrument_label = match &track.slot {
+                InstrumentSlot::Empty => None,
+                InstrumentSlot::Clap(handle) => Some(handle.display_name.clone()),
+                InstrumentSlot::Vst3(handle) => Some(handle.display_name.clone()),
+            };
+            if let Some(label) = instrument_label {
+                readings.push(PluginCpuReading { id: format!("instrument:{}", track.id), label: format!("{} — {label}", track.name), raw_percent: track.track.instrument_cpu_load_percent() });
+            }
+            if let Ok(slots) = track.track.effects.slots.lock() {
+                for slot in slots.iter() {
+                    readings.push(PluginCpuReading { id: format!("effect:{}", slot.id), label: format!("{} — {}", track.name, slot.display_name), raw_percent: slot.cpu_load.get() });
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            if let Ok(slots) = audio.master_effects.slots.lock() {
+                for slot in slots.iter() {
+                    readings.push(PluginCpuReading { id: format!("effect:{}", slot.id), label: format!("Master — {}", slot.display_name), raw_percent: slot.cpu_load.get() });
+                }
+            }
+        }
+        readings
+    }
+
+    /// The top bar's CPU light, now a button: clicking it opens a
+    /// dropdown breaking the single aggregate reading (still shown on
+    /// the light itself, unchanged) down by individual plugin, sorted
+    /// descending by load — so a heavy synth or effect is easy to spot
+    /// without a dedicated panel. Uses `popup_below_widget`, same
+    /// reasoning as `draw_audio_settings_button`'s own popup.
+    ///
+    /// Each row gets its own `PeakHold` (`SlimphonyApp::plugin_cpu_peak_
+    /// holds`), identical ballistics to the single light this replaces
+    /// — but that map is only ever touched while the popup is actually
+    /// open (cleared fresh on every open, so a since-removed plugin's
+    /// old row can never linger), so this costs nothing while closed.
+    fn draw_cpu_button(&mut self, ui: &mut egui::Ui) {
+        let popup_id = ui.make_persistent_id("cpu_dropdown_popup");
+        let cpu_dt = ui.input(|i| i.stable_dt);
+        let cpu_load = self.audio.as_ref().map(|a| a.cpu_load_percent()).unwrap_or(0.0);
+        let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
+        let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
+        let cpu_overloaded = held_cpu_load >= 100.0;
+
+        let button = ui.button("CPU").on_hover_text("Click to break this down by plugin");
+        if button.clicked() {
+            let was_open = ui.memory(|m| m.is_popup_open(popup_id));
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+            if !was_open {
+                self.plugin_cpu_peak_holds.clear();
+            }
+        }
+        vu_light_ui(ui, egui::Id::new("cpu_load_light"), KnobSize::S, cpu_fill, cpu_overloaded).on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
+
+        let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+        egui::popup::popup_below_widget(ui, popup_id, &button, egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_min_width(280.0);
+            ui.strong("CPU load by plugin");
+            ui.separator();
+            let readings = self.collect_plugin_cpu_readings();
+            if readings.is_empty() {
+                ui.weak("No plugins loaded.");
+                return;
+            }
+            let mut rows: Vec<(String, f32)> = readings
+                .into_iter()
+                .map(|r| {
+                    let held = self.plugin_cpu_peak_holds.entry(r.id).or_insert_with(|| metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND)).update(r.raw_percent, cpu_dt);
+                    (r.label, held)
+                })
+                .collect();
+            rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for (label, percent) in rows {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(&label).truncate());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(format!("{percent:.1}%"));
+                        });
+                    });
+                }
+            });
+        });
+        // Keeps each row's own `PeakHold` decaying smoothly frame to
+        // frame while the popup is open, same as every other meter in
+        // this app that only updates while its own panel is visible.
+        if is_open {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Draws the New/Open folder-picker window, if one is active. Unlike

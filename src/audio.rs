@@ -260,6 +260,13 @@ pub struct TrackHandle {
     /// on the audio thread would allocate.
     compensation_delay_l: Mutex<delay_line::DelayLine>,
     compensation_delay_r: Mutex<delay_line::DelayLine>,
+    /// This track's own instrument's most recent block's CPU load —
+    /// same "wall-clock used against this block's own real-time budget"
+    /// percentage `effects::EffectSlot::cpu_load` computes for an
+    /// effect-chain slot, just for the one `Instrument::render` call a
+    /// track's instrument slot gets instead (see `mix_callback`'s own
+    /// write site). `0.0` for a track with no instrument loaded.
+    instrument_cpu_load_bits: AtomicU32,
 }
 
 /// Generous headroom for realistic plugin latency (a linear-phase EQ's
@@ -293,6 +300,7 @@ impl TrackHandle {
             level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
+            instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
         })
     }
 
@@ -308,6 +316,13 @@ impl TrackHandle {
     }
     pub fn is_note_active(&self, note: u8) -> bool {
         self.active_notes.get(note as usize).map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+    }
+
+    /// This track's own instrument's most recent block's CPU load, as a
+    /// percentage of that block's real-time budget — see `instrument_
+    /// cpu_load_bits`'s own doc comment.
+    pub fn instrument_cpu_load_percent(&self) -> f32 {
+        load_f32(&self.instrument_cpu_load_bits)
     }
 
     /// This track's own peak level, in dBFS, from the most recent audio
@@ -1817,7 +1832,17 @@ fn mix_callback(
                             }
                         }
                     }
+                    let render_start = std::time::Instant::now();
                     instrument.render(track_scratch, out_channels, sample_rate, in_gain, in_gain, &transport);
+                    let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
+                    if budget_secs > 0.0 {
+                        store_f32(&track.instrument_cpu_load_bits, (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
+                    }
+                } else {
+                    // No instrument loaded on this track (any more) —
+                    // 0%, not whatever the last-loaded one's reading
+                    // happened to be.
+                    store_f32(&track.instrument_cpu_load_bits, 0.0);
                 }
             }
 

@@ -1501,6 +1501,19 @@ struct SlimphonyApp {
     /// moment rather than vanishing the instant load drops, without
     /// smearing into a meter that reads as constantly hot.
     cpu_load_peak_hold: metering::PeakHold,
+    /// Same `PeakHold` ballistics as `cpu_load_peak_hold`, one per row
+    /// of the CPU dropdown (`ui/top_bar.rs::draw_cpu_button`) — keyed by
+    /// a stable per-plugin id (`"effect:<EffectSlot::id>"`/
+    /// `"instrument:<Track::id>"`) rather than display name, so two
+    /// same-named plugins never collide and a renamed/reordered track
+    /// doesn't reset its own row's smoothing. Only ever populated/
+    /// updated while the dropdown is actually open — see that
+    /// function's own doc comment for why there's no point maintaining
+    /// it every frame otherwise. A row for a since-removed plugin just
+    /// stops being touched and ages out next time the dropdown opens
+    /// fresh (`draw_cpu_button` clears the whole map on open), so this
+    /// never accumulates stale entries.
+    plugin_cpu_peak_holds: std::collections::HashMap<String, metering::PeakHold>,
     audio_error: Option<String>,
     midi: midi::MidiManager,
 
@@ -1645,6 +1658,7 @@ impl SlimphonyApp {
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             oversampling_factor: audio.as_ref().map(|a| a.oversampling_factor()).unwrap_or_else(|| audio::default_oversampling_factor(48_000)),
             cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
+            plugin_cpu_peak_holds: std::collections::HashMap::new(),
             audio,
             audio_error,
             midi,

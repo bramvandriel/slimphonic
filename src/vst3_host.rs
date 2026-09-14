@@ -32,15 +32,17 @@
 //!   plain note-on/note-off through a host-implemented `IEventList`
 //!   (`crates/vst3_abi::IEventListVtbl`/this module's own `EventListObj`)
 //!   on the plugin's main event input bus — no velocity curves beyond a
-//!   linear `0..127 -> 0.0..1.0` map, no per-note tuning/expression, no
-//!   MIDI CC/pitch-bend passthrough yet (`control_change`/`pitch_bend`
-//!   stay the `Instrument` trait's own no-op default — VST3's own CC
-//!   story goes through `IMidiMapping`, mapping a CC number to a
-//!   parameter id, not a raw passthrough event, and isn't implemented
-//!   here yet). `Vst3Effect` still can't receive events at all — a VST3
-//!   class is only ever hosted as an instrument (via `instantiate_
-//!   instrument`) if `scan_plugins` found it declaring a `kEvent`/input
-//!   bus (see `Vst3PluginInfo::is_instrument`'s own doc comment); every
+//!   linear `0..127 -> 0.0..1.0` map, no per-note tuning/expression.
+//!   Pitch bend *is* implemented, via `IMidiMapping` (see `crates/
+//!   vst3_abi`'s own doc comment) rather than a raw passthrough event —
+//!   VST3 has none — but plain MIDI CC/mod wheel passthrough still isn't
+//!   (`control_change` stays the `Instrument` trait's own no-op
+//!   default); the same `IMidiMapping` mechanism would cover it too,
+//!   just not built yet. `Vst3Effect` still can't receive events at
+//!   all — a VST3 class is only ever hosted as an instrument (via
+//!   `instantiate_instrument`) if `scan_plugins` found it declaring a
+//!   `kEvent`/input bus (see `Vst3PluginInfo::is_instrument`'s own doc
+//!   comment); every
 //!   other class is only ever offered as an effect.
 //! - **No GUI embedding (`IPlugView`) yet.** Every hosted VST3 effect
 //!   renders through the same generic slider fallback panel a CLAP
