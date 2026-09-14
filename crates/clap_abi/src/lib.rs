@@ -812,6 +812,37 @@ pub struct ClapHostUndo {
 }
 
 // ============================================================
+// clap.note-name — lets a plugin (typically a drum machine/sampler)
+// label specific keys with a human-readable name ("Kick", "Snare")
+// instead of this host's own generic pitch-name formatting
+// (`piano_roll`'s own note-name helper). `port`/`key`/`channel` on
+// `ClapNoteName` are each independently `-1` for "every port/key/
+// channel" — a plugin can name one specific key, or a whole range at
+// once, the same wildcard convention `clap.note-ports` uses for ports.
+// ============================================================
+
+pub const CLAP_EXT_NOTE_NAME: &[u8] = b"clap.note-name\0";
+
+#[repr(C)]
+pub struct ClapNoteName {
+    pub name: [c_char; 256],
+    pub port: i16,
+    pub key: i16,
+    pub channel: i16,
+}
+
+#[repr(C)]
+pub struct ClapPluginNoteName {
+    pub count: unsafe extern "C" fn(*const ClapPlugin) -> u32,
+    pub get: unsafe extern "C" fn(*const ClapPlugin, u32, *mut ClapNoteName) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapHostNoteName {
+    pub changed: unsafe extern "C" fn(*const ClapHost),
+}
+
+// ============================================================
 // A tiny lock-free f32 cell — GUI/host thread writes, audio thread
 // reads, no locking either side. Deliberately a separate type from
 // this project's own host-side `src/atomic_value.rs::AtomicF32` (identical

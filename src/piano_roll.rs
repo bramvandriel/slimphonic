@@ -353,6 +353,21 @@ pub(crate) fn note_name(note: u8) -> String {
     format!("{}{octave}", NOTE_NAMES[note as usize % 12])
 }
 
+/// The `clap.note-name` entry (if any) covering `note` — the spec's own
+/// `-1` on `key` means "every key", so a plugin can name one specific
+/// key or a whole range with a single entry; the *first* matching entry
+/// in iteration order wins (matches `ClapInstrument::note_names`' own
+/// order, which is the plugin's own `get(index, ...)` order — a plugin
+/// wanting a specific key to win over a wildcard is expected to list
+/// the specific one first, same convention `clap.note-ports`/most CLAP
+/// extensions use for "first match wins" lookups). Shared by `draw_
+/// panel`'s own key-column labels and `midi::MidiManager::last_event_
+/// text`'s live-activity readout, so both surfaces agree on which name
+/// wins for the same note.
+pub(crate) fn note_name_override(note: u8, overrides: &[crate::clap_host::ClapNoteNameEntry]) -> Option<&str> {
+    overrides.iter().find(|e| e.key == note as i16 || e.key == -1).map(|e| e.name.as_str())
+}
+
 
 fn snap(beat: f32, grid_division: u32) -> f32 {
     let step = 1.0 / grid_division as f32;
@@ -710,6 +725,7 @@ pub fn draw_panel(
     ghost_clips: &[GhostClip],
     playhead_beat: Option<f32>,
     automation_library: &[crate::automation::AutomationLibraryClip],
+    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),
@@ -1187,18 +1203,30 @@ pub fn draw_panel(
             // not black, so it doesn't visually fuse with (and appear to
             // widen) a black key sitting right below it.
             painter.line_segment([egui::pos2(key_rect.left(), key_rect.bottom()), egui::pos2(key_rect.right(), key_rect.bottom())], egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)));
+            // A `clap.note-name` entry (e.g. a drum kit's "Kick"/"Snare"
+            // labels) takes over this row's own label — drawn on *every*
+            // named row, not just octave boundaries, since that's the
+            // whole point of a plugin providing one: skip the raw pitch
+            // entirely for a key that means something more specific.
+            // `key == -1` is the spec's own "every key" wildcard;
+            // `port`/`channel` are ignored — this host has no multi-
+            // port/multi-channel piano-roll concept for them to
+            // distinguish between.
+            let override_name = note_name_override(note, note_name_overrides);
             if note % 12 == 0 {
                 painter.line_segment(
                     [egui::pos2(full_rect.left(), row_top), egui::pos2(full_rect.right(), row_top)],
                     egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
                 );
+            }
+            if note % 12 == 0 || override_name.is_some() {
                 // Always sits on a white key (C is never black), so the
                 // label needs a fixed dark color rather than the theme's
                 // usual light-on-dark text.
                 painter.text(
                     egui::pos2(full_rect.left() + 4.0, row_top + 1.0),
                     egui::Align2::LEFT_TOP,
-                    note_name(note),
+                    override_name.map(str::to_string).unwrap_or_else(|| note_name(note)),
                     egui::FontId::proportional(9.0),
                     egui::Color32::from_gray(25),
                 );
@@ -1872,6 +1900,44 @@ mod tests {
         assert_eq!(note_name(72), "C5");
         assert_eq!(note_name(63), "D#4");
         assert_eq!(note_name(0), "C-1");
+    }
+
+    fn entry(name: &str, key: i16) -> crate::clap_host::ClapNoteNameEntry {
+        crate::clap_host::ClapNoteNameEntry { name: name.to_string(), port: -1, key, channel: -1 }
+    }
+
+    #[test]
+    fn note_name_override_matches_a_specific_key() {
+        let overrides = vec![entry("Kick", 36), entry("Snare", 38)];
+        assert_eq!(note_name_override(36, &overrides), Some("Kick"));
+        assert_eq!(note_name_override(38, &overrides), Some("Snare"));
+    }
+
+    #[test]
+    fn note_name_override_falls_back_to_none_with_no_match() {
+        let overrides = vec![entry("Kick", 36)];
+        assert_eq!(note_name_override(60, &overrides), None);
+        assert_eq!(note_name_override(60, &[]), None);
+    }
+
+    #[test]
+    fn note_name_override_key_minus_one_means_every_key() {
+        let overrides = vec![entry("Anything", -1)];
+        assert_eq!(note_name_override(0, &overrides), Some("Anything"));
+        assert_eq!(note_name_override(127, &overrides), Some("Anything"));
+    }
+
+    #[test]
+    fn note_name_override_first_match_in_order_wins() {
+        // A plugin wanting a specific key to win over a wildcard is
+        // expected to list the specific one first — see `note_name_
+        // override`'s own doc comment.
+        let specific_first = vec![entry("Kick", 36), entry("Everything Else", -1)];
+        assert_eq!(note_name_override(36, &specific_first), Some("Kick"));
+        assert_eq!(note_name_override(50, &specific_first), Some("Everything Else"));
+
+        let wildcard_first = vec![entry("Everything Else", -1), entry("Kick", 36)];
+        assert_eq!(note_name_override(36, &wildcard_first), Some("Everything Else"), "the wildcard was listed first, so it wins even over an exact match later");
     }
 
     // --- resize_note_left_result: the pure arithmetic behind dragging a

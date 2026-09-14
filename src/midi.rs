@@ -158,14 +158,19 @@ impl MidiManager {
     }
 
     /// The most recent note on/off, formatted in its simplest form, e.g.
-    /// "C5 ↓" for a note-on or "C5 ↑" for a note-off. Persists (rather than
-    /// expiring) until the next event, so it always reads as "last thing
-    /// that happened" instead of flickering blank between notes.
+    /// "C5 ↓" for a note-on or "C5 ↑" for a note-off — or, if the
+    /// currently active track's own instrument implements `clap.note-
+    /// name` and names this specific key, that name instead ("Kick ↓"),
+    /// same override `piano_roll::draw_panel`'s own key labels use.
+    /// Persists (rather than expiring) until the next event, so it
+    /// always reads as "last thing that happened" instead of flickering
+    /// blank between notes.
     pub fn last_event_text(&self) -> Option<String> {
-        self.last_event
-            .lock()
-            .unwrap()
-            .map(|(note, is_on)| format!("{} {}", crate::piano_roll::note_name(note), if is_on { "↓" } else { "↑" }))
+        self.last_event.lock().unwrap().map(|(note, is_on)| {
+            let overrides = self.active_track.lock().unwrap().as_ref().and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names())).unwrap_or_default();
+            let label = crate::piano_roll::note_name_override(note, &overrides).map(str::to_string).unwrap_or_else(|| crate::piano_roll::note_name(note));
+            format!("{label} {}", if is_on { "↓" } else { "↑" })
+        })
     }
 
     /// Names of all currently available MIDI input ports. Cheap to call

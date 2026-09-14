@@ -719,6 +719,16 @@ impl SlimphonyApp {
                     }
                     let preview_track_on = preview_track.clone();
                     let preview_track_off = preview_track.clone();
+                    // `clap.note-name` (a drum kit labeling its own keys,
+                    // e.g. "Kick"/"Snare") — resolved fresh every frame
+                    // from whichever track's instrument this clip
+                    // previews through, same "cheap enough to just re-
+                    // ask" reasoning `ClapInstrument::note_names` itself
+                    // documents. Empty (the common case: no CLAP
+                    // instrument here, or one with no note names) just
+                    // means the piano roll's own default pitch labels
+                    // (C4, D#3, ...) show unchanged.
+                    let note_name_overrides = preview_track.as_ref().and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names())).unwrap_or_default();
                     let panel_result = piano_roll::draw_panel(
                         ui,
                         clip,
@@ -726,6 +736,7 @@ impl SlimphonyApp {
                         &ghosts,
                         playhead_beat,
                         automation_library,
+                        &note_name_overrides,
                         |note| tracks.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
                         move |pitch, vel| {
                             if let Some(t) = &preview_track_on {

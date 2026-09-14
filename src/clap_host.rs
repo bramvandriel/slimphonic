@@ -256,6 +256,19 @@ unsafe extern "C" fn host_tail_changed(_host: *const ClapHost) {}
 static HOST_TAIL: ClapHostTail = ClapHostTail { changed: host_tail_changed };
 
 // ============================================================
+// clap.note-name — `note_names` (below, on `ClapInstrument`) always
+// re-queries `count`/`get` fresh on demand rather than caching a
+// snapshot (same "cheap enough to just re-ask" reasoning as `clap.
+// latency`/`clap.tail`'s own `changed` no-ops above), so this callback
+// doesn't need to track a dirty flag either — a well-behaved plugin is
+// allowed to call it (e.g. after switching drum kits), this host just
+// doesn't need the notification to stay correct.
+// ============================================================
+
+unsafe extern "C" fn host_note_name_changed(_host: *const ClapHost) {}
+static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName { changed: host_note_name_changed };
+
+// ============================================================
 // clap.note-ports (host-side half) — `supported_dialects` answers "which
 // dialects can this host actually send," `rescan` means "my own port
 // layout changed, re-query me." This host always sends plain CLAP note
@@ -549,6 +562,7 @@ unsafe extern "C" fn clap_host_get_extension(_host: *const ClapHost, id: *const 
         b"clap.thread-pool" => &HOST_THREAD_POOL as *const ClapHostThreadPool as *const c_void,
         b"clap.undo/4" => &HOST_UNDO as *const ClapHostUndo as *const c_void,
         b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
+        b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
         _ => std::ptr::null(),
     }
 }
@@ -885,6 +899,20 @@ pub(crate) enum ClapMenuItem {
     BeginSubmenu { label: String, enabled: bool },
     EndSubmenu,
     Title { title: String, enabled: bool },
+}
+
+/// One `clap.note-name` entry, decoded from the raw `ClapNoteName` —
+/// see `ClapInstrument::note_names`. `port`/`key`/`channel` are each
+/// independently `-1` for "every port/key/channel" (the same wildcard
+/// convention `clap.note-ports` uses for ports), so a plugin can name
+/// one specific key or a whole range with a single entry.
+pub struct ClapNoteNameEntry {
+    pub name: String,
+    #[allow(dead_code)] // faithfully kept from the raw extension entry even though this host's own single-port/single-channel piano roll has no use for it yet — see `piano_roll::draw_panel`'s own note on ignoring these
+    pub port: i16,
+    pub key: i16,
+    #[allow(dead_code)] // see `port`'s own doc comment
+    pub channel: i16,
 }
 
 /// Every item kind this host knows how to decode — used both to answer
@@ -1705,6 +1733,11 @@ pub struct ClapInstrument {
     #[allow(dead_code)] // queried, but this host's generic instrument fallback panel doesn't offer a context-menu surface yet — `ClapEffect`'s own equivalent (the generic *effect* panel) does; see `ui/effects_ui.rs`'s own context-menu wiring for the reasoning, not extended here this pass
     context_menu_ext: Option<*const ClapPluginContextMenu>,
     preset_load_ext: Option<*const ClapPluginPresetLoad>,
+    /// Cached `clap.note-name` extension pointer — see `note_names`'s
+    /// own doc comment for what it's used for. `None` for the common
+    /// case of a plugin that doesn't implement it (every bundled
+    /// instrument included — none of them are drum-kit-shaped).
+    note_name_ext: Option<*const ClapPluginNoteName>,
     /// This instrument's own note-input port 0 id and the dialect this
     /// host actually sends on it — queried once via `clap.note-ports`
     /// at construction (`instantiate_instrument`) rather than assumed,
@@ -2088,6 +2121,29 @@ impl ClapInstrument {
         std::mem::take(&mut self.host_state.pending_undo_events)
     }
 
+    /// This instrument's own `clap.note-name` list, if it implements the
+    /// extension — re-queried fresh every call rather than cached (see
+    /// `HOST_NOTE_NAME`'s own doc comment for why no dirty-flag tracking
+    /// is needed: cheap enough, and explicitly allowed from either
+    /// thread per spec, to just re-ask), so it's safe for `piano_roll`'s
+    /// own key-label drawing to call this every frame the roll is open.
+    /// Empty for the common case of a plugin with no note names at all
+    /// (every bundled instrument included).
+    pub fn note_names(&self) -> Vec<ClapNoteNameEntry> {
+        let Some(ext) = self.note_name_ext else { return Vec::new() };
+        unsafe {
+            let count = ((*ext).count)(self.plugin_ptr);
+            let mut names = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let mut raw: ClapNoteName = std::mem::zeroed();
+                if ((*ext).get)(self.plugin_ptr, i, &mut raw) {
+                    names.push(ClapNoteNameEntry { name: c_char_array_to_string(&raw.name), port: raw.port, key: raw.key, channel: raw.channel });
+                }
+            }
+            names
+        }
+    }
+
     /// Forces one synchronous `render` call (its audio output discarded)
     /// with `clap.thread-check` answering as if this were the real audio
     /// thread — see `ClapHostState::pretend_audio_thread`. Used by
@@ -2268,6 +2324,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         let tail_ext = query_ext::<ClapPluginTail>(plugin, plugin_ptr, CLAP_EXT_TAIL);
         let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
         let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
+        let note_name_ext = query_ext::<ClapPluginNoteName>(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME);
         // See `ClapEffect`'s own identical block for why `plugin_ptr`/
         // `thread_pool_exec` are set on `host_state` regardless of
         // whether this particular plugin turns out to support it.
@@ -2317,6 +2374,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             tail_ext,
             context_menu_ext,
             preset_load_ext,
+            note_name_ext,
             note_port_id,
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
