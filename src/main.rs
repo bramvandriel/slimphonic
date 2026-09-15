@@ -1591,6 +1591,17 @@ struct SlimphonyApp {
     /// one-frame staleness is the same trade-off `any_gui_destroyed_at`
     /// and friends already accept elsewhere in this struct).
     audio_settings_popup_rect: Option<egui::Rect>,
+    /// Whether either of the Audio Settings popup's own nested Sample
+    /// Rate/Buffer `ComboBox` dropdowns was open as of the *previous*
+    /// frame — read-then-written each frame `draw_audio_settings_
+    /// button` runs, purely to suppress that function's own manual
+    /// click-outside check while a combo's own dropdown (a separate
+    /// `Area`, not contained within `audio_settings_popup_rect`) is
+    /// showing. See that function's own doc comment for the regression
+    /// this fixes: without it, clicking a Sample Rate/Buffer option
+    /// closed the whole panel before the combo's own click handling
+    /// ever got to apply the new value.
+    audio_settings_child_combo_open: bool,
     /// Ballistics for the top bar's CPU-load light (`vu_light_ui` in
     /// `ui/top_bar.rs`) — same `PeakHold` idea as `master_vu_peak_hold`,
     /// just fed `audio.cpu_load_percent()` each frame instead of a dB
@@ -1757,6 +1768,7 @@ impl SlimphonyApp {
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
             audio_settings_popup_rect: None,
+            audio_settings_child_combo_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
             plugin_cpu_peak_holds: std::collections::HashMap::new(),
             audio,

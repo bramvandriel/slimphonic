@@ -299,10 +299,22 @@ impl SlimphonyApp {
             self.audio_settings_popup_open = !self.audio_settings_popup_open;
         }
         if self.audio_settings_popup_open {
-            let clicked_outside = ui.input(|i| {
-                i.pointer.any_click()
-                    && i.pointer.interact_pos().is_some_and(|pos| !button.rect.contains(pos) && self.audio_settings_popup_rect.is_none_or(|r| !r.contains(pos)))
-            });
+            // Suppressed for as long as either nested `ComboBox` was
+            // open as of *last* frame (`audio_settings_child_combo_
+            // open`, read here then rewritten at the bottom of this
+            // function) — its own dropdown list is a separate `Area`,
+            // positioned below the combo and not contained within this
+            // panel's own `audio_settings_popup_rect`, so a click on
+            // one of its options would otherwise always read as
+            // "outside" and close this whole panel *before* the combo's
+            // own click handling ever got a chance to apply the new
+            // value — exactly the regression reported directly:
+            // "the dropdown for Audio works... but what I select does
+            // not matter... everything is back to its original
+            // settings." Escape still always closes it regardless, even
+            // mid-dropdown — a deliberate, stronger signal than a click.
+            let clicked_outside = !self.audio_settings_child_combo_open
+                && ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| !button.rect.contains(pos) && self.audio_settings_popup_rect.is_none_or(|r| !r.contains(pos))));
             if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.audio_settings_popup_open = false;
             }
@@ -310,6 +322,7 @@ impl SlimphonyApp {
         if !self.audio_settings_popup_open {
             return;
         }
+        let mut child_combo_open = false;
         let frame = egui::Frame::popup(ui.style());
         let area_response = egui::Area::new(ui.make_persistent_id("audio_settings_popup")).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(button.rect.left_bottom()).pivot(egui::Align2::LEFT_TOP).show(ui.ctx(), |ui| {
             frame.show(ui, |ui| {
@@ -328,7 +341,7 @@ impl SlimphonyApp {
                 // or workflow better.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
-                let _sr_combo = egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
+                let sr_combo = egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
                     let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
                         Some(a) => {
                             let (min, max) = a.sample_rate_range();
@@ -347,6 +360,7 @@ impl SlimphonyApp {
                         }
                     }
                 });
+                child_combo_open |= egui::ComboBox::is_open(ui.ctx(), sr_combo.response.id);
                 ui.end_row();
 
                 // Lets a plugin-heavy chain (or just a slower machine)
@@ -366,7 +380,7 @@ impl SlimphonyApp {
                         None => "Default".to_string(),
                     },
                 };
-                let _buf_combo = egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
+                let buf_combo = egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
                     for option in BUFFER_SIZE_OPTIONS {
                         let label = match option {
                             Some(n) => format!("{n}"),
@@ -385,12 +399,14 @@ impl SlimphonyApp {
                         }
                     }
                 });
+                child_combo_open |= egui::ComboBox::is_open(ui.ctx(), buf_combo.response.id);
                 ui.end_row();
             });
             });
             });
         });
         self.audio_settings_popup_rect = Some(area_response.response.rect);
+        self.audio_settings_child_combo_open = child_combo_open;
     }
 
     /// Every currently-loaded plugin's own most recent block's CPU-load

@@ -232,6 +232,24 @@ pub struct EffectSlot {
     /// audio thread never reads this), but a plain `AtomicBool` rather
     /// than requiring a lock anyway, same as `bypassed`.
     pub sidechain_source_cleared: AtomicBool,
+    /// Whether this plugin implements `clap.gui`'s `x11` embedding API
+    /// — computed once, the first time it's asked for, and cached here
+    /// forever after (a plugin's own declared API support never
+    /// changes for the life of the instance, so there's nothing to
+    /// ever invalidate). Read every single GUI frame (it decides the
+    /// wrapper's own tab strip and, critically, whether the Native tab
+    /// stays showing at all — see `ui/effects_ui.rs`'s `PluginGuiAccess::
+    /// gui_supported`), which is exactly why this needs to be a cheap,
+    /// lock-free read rather than a fresh `try_lock` into `processor`
+    /// every frame: a *transient* `try_lock` failure used to read as a
+    /// false "no, doesn't support a GUI" for that one frame, which fed
+    /// straight into hiding (and Vital's own JUCE toolkit then
+    /// rebuilding) an already-open, genuinely-supported native GUI —
+    /// reported directly as "Vital now oftentimes reverts to only the
+    /// wrapper and then rebuilds its interface." `OnceLock` rather than
+    /// a plain `Mutex`-guarded bool specifically so every read *after*
+    /// the first is lock-free.
+    pub gui_supported_cache: std::sync::OnceLock<bool>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -254,6 +272,7 @@ impl EffectSlot {
             cpu_load: AtomicF32::new(0.0),
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
             sidechain_source_cleared: AtomicBool::new(false),
+            gui_supported_cache: std::sync::OnceLock::new(),
         })
     }
 

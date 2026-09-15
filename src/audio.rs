@@ -283,6 +283,15 @@ pub struct TrackHandle {
     /// track's instrument slot gets instead (see `mix_callback`'s own
     /// write site). `0.0` for a track with no instrument loaded.
     instrument_cpu_load_bits: AtomicU32,
+    /// Whether this track's own hosted instrument implements `clap.gui`
+    /// — cached forever after the first successful check, exposed via
+    /// `gui_supported_cache()` below. See `effects::EffectSlot::gui_
+    /// supported_cache`'s own doc comment for why a per-frame `try_
+    /// lock` into `instrument` for this specific value was a real bug,
+    /// not just a missed optimization: a transient lock failure used to
+    /// read as "no GUI," which fed straight into hiding an already-
+    /// embedded native GUI window for that one frame.
+    gui_supported_cache: std::sync::OnceLock<bool>,
 }
 
 /// Generous headroom for realistic plugin latency (a linear-phase EQ's
@@ -318,6 +327,7 @@ impl TrackHandle {
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
             instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
+            gui_supported_cache: std::sync::OnceLock::new(),
         })
     }
 
@@ -572,6 +582,11 @@ impl TrackHandle {
         let instrument = guard.as_mut()?;
         let clap_instrument = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()?;
         Some(f(clap_instrument))
+    }
+
+    /// See `gui_supported_cache`'s own field doc comment.
+    pub fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
+        &self.gui_supported_cache
     }
 
     /// `[main-thread]` — see `instrument::Instrument::refresh_latency_

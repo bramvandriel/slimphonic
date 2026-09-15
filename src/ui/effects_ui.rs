@@ -180,8 +180,18 @@ struct InstrumentGuiAccess<'a>(&'a Arc<crate::audio::TrackHandle>);
 // frame's worth of GUI upkeep on contention is inaudible; the next
 // frame (at most ~16ms later) just tries again.
 impl PluginGuiAccess for InstrumentGuiAccess<'_> {
+    // Cached, not a fresh `try_lock` every frame — see `audio::
+    // TrackHandle::gui_supported_cache`'s own doc comment for why a
+    // *transient* lock failure here used to read as "no GUI" and
+    // directly caused Vital's own native window to flicker: hidden,
+    // then rebuilt, every time the audio thread happened to be mid-
+    // render of that same instrument on the exact frame this was
+    // checked. `get_or_init`'s own closure runs at most once per
+    // instance, ever — a single blocking lock at that point is a
+    // one-time, harmless cost, not a per-frame one, since a plugin's
+    // own declared GUI support never changes afterward.
     fn gui_supported(&self) -> bool {
-        self.0.try_with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false)
+        *self.0.gui_supported_cache().get_or_init(|| self.0.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false))
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
         self.0.try_with_clap_instrument_mut(|inst| inst.gui_create()).flatten()
@@ -221,8 +231,10 @@ struct EffectGuiAccess<'a>(&'a Arc<effects::EffectSlot>);
 // Same "try_lock throughout, except the one-shot embed/hide/destroy
 // transitions" reasoning as `InstrumentGuiAccess` above.
 impl PluginGuiAccess for EffectGuiAccess<'_> {
+    // Cached, not a fresh `try_lock` every frame — see `effects::
+    // EffectSlot::gui_supported_cache`'s own doc comment.
     fn gui_supported(&self) -> bool {
-        self.0.try_with_clap_effect_mut(|e| e.gui_supported()).unwrap_or(false)
+        *self.0.gui_supported_cache.get_or_init(|| self.0.with_clap_effect_mut(|e| e.gui_supported()).unwrap_or(false))
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
         self.0.try_with_clap_effect_mut(|e| e.gui_create()).flatten()
@@ -1537,7 +1549,9 @@ impl SlimphonyApp {
             // bar's tab strip (or lack of one) can be decided before the
             // viewport even opens. `None`/no-Clap-slot both read as
             // unsupported.
-            let gui_supported = track.track.try_with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false);
+            // Cached, not a fresh `try_lock` every frame — see `audio::
+            // TrackHandle::gui_supported_cache`'s own doc comment.
+            let gui_supported = *track.track.gui_supported_cache().get_or_init(|| track.track.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false));
             let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
             let viewport_id = instrument_viewport_id(track.id);
