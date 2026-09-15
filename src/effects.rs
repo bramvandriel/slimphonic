@@ -449,17 +449,32 @@ impl EffectChain {
         slots.iter().filter_map(|slot| slot.sidechain_source()).collect()
     }
 
-    /// `sidechain_lookup(source_track_id)` resolves a slot's own
-    /// `sidechain_source` to that track's most recent block of audio —
-    /// an owned copy (not a borrow) specifically so this doesn't need
-    /// to hold any other track's own lock for the duration of this
-    /// call, see `audio::mix_callback`'s own closure for what actually
-    /// backs it. Returns `None` for a slot with no source connected, an
+    /// `sidechain_lookup(source_track_id, scratch)` resolves a slot's
+    /// own `sidechain_source` to that track's most recent block of
+    /// audio, written into caller-owned `scratch` (resized in place,
+    /// never freshly allocated here) rather than returned as a new
+    /// `Vec` — see `audio::mix_callback`'s own closure for what
+    /// actually backs it, and its own doc comment for why a per-call
+    /// heap allocation on the audio thread was worth eliminating.
+    /// Returns `false` for a slot with no source connected, an
     /// unresolvable one (deleted track, or the very first block before
     /// ordering settles), or when the lookup itself declines (Master's
     /// own effect chain currently has none wired up — see that call
-    /// site's own doc comment).
-    pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32, transport: &crate::instrument::TransportInfo, playhead_samples: u64, sidechain_lookup: &dyn Fn(u64) -> Option<Vec<f32>>) {
+    /// site's own doc comment) — `scratch`'s own contents are left
+    /// untouched in that case, but the caller only ever reads it when
+    /// this returns `true`, so a stale leftover from a previous slot's
+    /// own lookup is never mistaken for real data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process(
+        &self,
+        buffer: &mut [f32],
+        channels: usize,
+        sample_rate: u32,
+        transport: &crate::instrument::TransportInfo,
+        playhead_samples: u64,
+        sidechain_scratch: &mut Vec<f32>,
+        sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
+    ) {
         if let Ok(slots) = self.slots.try_lock() {
             // This block's own real-time budget, shared by every slot's
             // own CPU-load reading below — same "wall-clock used against
@@ -479,9 +494,10 @@ impl EffectChain {
                 }
                 if let Ok(mut processor) = slot.processor.try_lock() {
                     processor.set_transport(transport, playhead_samples);
-                    let sidechain = slot.sidechain_source().and_then(sidechain_lookup);
+                    let has_sidechain = slot.sidechain_source().is_some_and(|id| sidechain_lookup(id, sidechain_scratch));
+                    let sidechain = has_sidechain.then_some(sidechain_scratch.as_slice());
                     let call_start = std::time::Instant::now();
-                    processor.process_with_sidechain(buffer, sidechain.as_deref(), channels, sample_rate);
+                    processor.process_with_sidechain(buffer, sidechain, channels, sample_rate);
                     if budget_secs > 0.0 {
                         slot.cpu_load.set((call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
                     }
@@ -491,5 +507,141 @@ impl EffectChain {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sidechain_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Records whatever `sidechain` slice it was handed, for the
+    /// functional-correctness test below — deliberately allocates on
+    /// every call (`.to_vec()`), so this mock is *only* used where
+    /// we're checking values, never in the allocation-counting test,
+    /// which needs a mock that's itself alloc-free so any measured
+    /// allocation is attributable to `EffectChain::process` alone.
+    struct RecordingEffect {
+        last_sidechain: Mutex<Option<Vec<f32>>>,
+    }
+    impl Effect for RecordingEffect {
+        fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+        fn process_with_sidechain(&mut self, _buffer: &mut [f32], sidechain: Option<&[f32]>, _channels: usize, _sample_rate: u32) {
+            *self.last_sidechain.lock().unwrap() = sidechain.map(|s| s.to_vec());
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Alloc-free by construction: records only the *length* of
+    /// whatever `sidechain` slice it was handed (a plain atomic, no
+    /// heap touched), so it's safe to use inside the allocation-
+    /// counting test without polluting the count it's measuring.
+    struct LenRecordingEffect {
+        last_sidechain_len: AtomicUsize,
+    }
+    impl Effect for LenRecordingEffect {
+        fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+        fn process_with_sidechain(&mut self, _buffer: &mut [f32], sidechain: Option<&[f32]>, _channels: usize, _sample_rate: u32) {
+            self.last_sidechain_len.store(sidechain.map(|s| s.len()).unwrap_or(0), Ordering::Relaxed);
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn chain_with_sidechain_slot(processor: Box<dyn Effect>, sidechain_source: u64) -> EffectChain {
+        let chain = EffectChain::new();
+        let slot = EffectSlot::new("Test".to_string(), EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, Vec::new(), processor, None);
+        slot.set_sidechain_source(Some(sidechain_source));
+        chain.slots.lock().unwrap().push(slot);
+        chain
+    }
+
+    #[test]
+    fn sidechain_slice_reaches_the_processor_with_the_right_values() {
+        let effect = RecordingEffect { last_sidechain: Mutex::new(None) };
+        let chain = chain_with_sidechain_slot(Box::new(effect), 42);
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let mut buffer = vec![0.0f32; 8];
+        let mut scratch = Vec::new();
+        let source_signal = vec![0.5f32; 8];
+        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
+            if id != 42 {
+                return false;
+            }
+            scratch.clear();
+            scratch.extend_from_slice(&source_signal);
+            true
+        };
+        chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+
+        let slots = chain.slots.lock().unwrap();
+        let captured = slots[0].processor.lock().unwrap().as_any_mut().downcast_mut::<RecordingEffect>().unwrap().last_sidechain.lock().unwrap().clone();
+        assert_eq!(captured, Some(vec![0.5f32; 8]), "expected the exact sidechain samples the lookup provided to reach the processor");
+    }
+
+    #[test]
+    fn no_sidechain_source_means_the_processor_sees_none() {
+        let effect = RecordingEffect { last_sidechain: Mutex::new(None) };
+        let chain = EffectChain::new();
+        let slot = EffectSlot::new("Test".to_string(), EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, Vec::new(), Box::new(effect), None);
+        // No `set_sidechain_source` call — this slot never asks for one.
+        chain.slots.lock().unwrap().push(slot);
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let mut buffer = vec![0.0f32; 8];
+        let mut scratch = Vec::new();
+        let mut lookup = |_id: u64, _scratch: &mut Vec<f32>| -> bool { panic!("the lookup must never be called for a slot with no sidechain_source") };
+        chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+    }
+
+    /// The actual point of `plans/P.Sidechain.md`'s own follow-up fix:
+    /// once `sidechain_scratch` has grown to the block's own size on a
+    /// first call (a real, expected, one-time allocation, same as
+    /// `track_scratch`'s own resize-once-then-reuse pattern), every
+    /// *subsequent* call with the same block size must allocate
+    /// nothing at all — proving `EffectChain::process`'s own sidechain
+    /// resolution no longer `.clone()`s a fresh `Vec` per call, using a
+    /// real allocation-counting global allocator (`super::super::
+    /// alloc_tracking`, `#[cfg(test)]`-only) rather than trusting the
+    /// code by inspection alone.
+    #[test]
+    fn sidechain_scratch_reuse_allocates_nothing_after_the_first_call() {
+        let effect = LenRecordingEffect { last_sidechain_len: AtomicUsize::new(0) };
+        let chain = chain_with_sidechain_slot(Box::new(effect), 7);
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let source_signal = vec![0.25f32; 1024];
+        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
+            if id != 7 {
+                return false;
+            }
+            if scratch.len() != source_signal.len() {
+                scratch.resize(source_signal.len(), 0.0);
+            }
+            scratch.copy_from_slice(&source_signal);
+            true
+        };
+        let mut scratch = Vec::new();
+
+        // Warm-up call: `scratch` grows from empty to the real size —
+        // allowed, expected, and deliberately excluded from the count
+        // below (this is the exact one-time cost `track_scratch`'s own
+        // resize-once pattern already accepts elsewhere).
+        let mut buffer = vec![0.0f32; 1024];
+        chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+
+        let before = crate::alloc_tracking::thread_alloc_count();
+        for _ in 0..50 {
+            // Reused, not reallocated each iteration — same "the caller
+            // owns a stable buffer across blocks" shape `track_scratch`
+            // has in the real callback; reallocating `buffer` itself
+            // here would contaminate the very count this test exists
+            // to check.
+            buffer.fill(0.0);
+            chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+        }
+        let after = crate::alloc_tracking::thread_alloc_count();
+        assert_eq!(before, after, "expected zero heap allocations across 50 repeated calls with a stable block size — the reused sidechain_scratch buffer should never need to grow again after the first call");
     }
 }

@@ -1375,6 +1375,7 @@ fn build_stream(
     eprintln!("Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}", config.buffer_size);
 
     let mut track_scratch: Vec<f32> = Vec::new();
+    let mut sidechain_scratch: Vec<f32> = Vec::new();
     // One weighting-filter instance per output channel, not one shared
     // across the whole interleaved stream — an IIR filter has memory, so
     // running it straight over interleaved L/R/L/R samples would corrupt
@@ -1457,6 +1458,7 @@ fn build_stream(
                         &tracks,
                         &master_effects,
                         &mut track_scratch,
+                        &mut sidechain_scratch,
                         &mut master_a_weighting,
                         &mut master_k_weighting,
                         &mut oversamplers,
@@ -1580,6 +1582,13 @@ fn mix_callback(
     tracks: &Mutex<Vec<Arc<TrackHandle>>>,
     master_effects: &EffectChain,
     track_scratch: &mut Vec<f32>,
+    // Reused scratch for `EffectChain::process`'s own sidechain lookup
+    // (`plans/P.Sidechain.md`) — resized in place, never a fresh `Vec`
+    // per call, same "owned once outside the callback, reused every
+    // block" pattern `track_scratch` itself already establishes. See
+    // the `sidechain_lookup` closure's own doc comment below for why
+    // this exists.
+    sidechain_scratch: &mut Vec<f32>,
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
@@ -1909,18 +1918,32 @@ fn mix_callback(
         }
 
         // Resolves an `EffectSlot::sidechain_source` track id to that
-        // track's own most recent `sidechain_tap` — an owned copy
-        // (never a borrow into another track's `Mutex`) specifically so
-        // `EffectChain::process` doesn't need to hold two tracks' locks
-        // at once. The topological order above guarantees the source
-        // track's tap for *this* block is already written by the time
-        // any later-ordered consumer reaches it (see the tap's own
-        // write site, right after this loop's own `effects.process`
-        // call below) — `try_lock` failing, or the id simply not
-        // resolving to a live track, both just read as "no sidechain
-        // signal" the same way the plugins themselves already treat an
-        // unconnected sidechain port.
-        let sidechain_lookup = |source_id: u64| -> Option<Vec<f32>> { tracks.iter().find(|t| t.id() == source_id).and_then(|t| t.sidechain_tap.try_lock().ok().map(|g| g.clone())) };
+        // track's own most recent `sidechain_tap`, copied into the
+        // caller-owned `scratch` buffer (resized in place, never a
+        // fresh `Vec` — see `sidechain_scratch`'s own doc comment on
+        // `mix_callback`'s parameter list) rather than returned as a
+        // new allocation. This used to `.clone()` a fresh `Vec` on
+        // every single call — a real heap allocation on the audio
+        // thread, once per sidechain-consuming effect slot, every
+        // block. Safe to reuse one buffer across every slot/track that
+        // calls this within one callback: `EffectChain::process`'s own
+        // per-slot loop is strictly sequential (never two slots'
+        // lookups overlapping), and the topological order above already
+        // guarantees a source track's tap for *this* block is fully
+        // written before any consumer reaches it — `try_lock` failing,
+        // or the id simply not resolving to a live track, both just
+        // read as "no sidechain signal" (returns `false`, leaving
+        // `scratch` untouched) the same way the plugins themselves
+        // already treat an unconnected sidechain port.
+        let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> bool {
+            let Some(track) = tracks.iter().find(|t| t.id() == source_id) else { return false };
+            let Ok(tap) = track.sidechain_tap.try_lock() else { return false };
+            if scratch.len() != tap.len() {
+                scratch.resize(tap.len(), 0.0);
+            }
+            scratch.copy_from_slice(&tap);
+            true
+        };
 
         for &i in &order {
             let track = &tracks[i];
@@ -2047,7 +2070,7 @@ fn mix_callback(
 
             // Insert effects run on the combined signal — post-gain,
             // pre-mix — before it's forwarded onward.
-            track.effects.process(track_scratch, out_channels, sample_rate, &transport, base_sample, &sidechain_lookup);
+            track.effects.process(track_scratch, out_channels, sample_rate, &transport, base_sample, sidechain_scratch, &mut sidechain_lookup);
 
             // Publish this block's post-effects, pre-fader signal for
             // any other track's sidechain-aware effect to read — see
@@ -2142,7 +2165,7 @@ fn mix_callback(
     // own effect slots for exactly this reason (`ui/effects_ui.rs`), so
     // this always resolving to "no signal" is consistent with what the
     // UI actually offers today, not a silent gap.
-    master_effects.process(output, out_channels, sample_rate, &transport, base_sample, &|_source_id| None);
+    master_effects.process(output, out_channels, sample_rate, &transport, base_sample, sidechain_scratch, &mut |_source_id, _scratch| false);
 
     // Master pan: a final stereo balance applied once, after all per-track
     // mixing, rather than a per-track parameter — same knob shape as every
@@ -2614,6 +2637,7 @@ mod bus_routing_tests {
         fn render_block(&self) -> Vec<f32> {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
+            let mut sidechain_scratch = Vec::new();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
@@ -2644,6 +2668,7 @@ mod bus_routing_tests {
                 &self.tracks,
                 &self.master_effects,
                 &mut track_scratch,
+                &mut sidechain_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
@@ -2668,6 +2693,7 @@ mod bus_routing_tests {
         fn render_block_with_master_dither(&self) -> Vec<f32> {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
+            let mut sidechain_scratch = Vec::new();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
@@ -2691,6 +2717,7 @@ mod bus_routing_tests {
                 &self.tracks,
                 &self.master_effects,
                 &mut track_scratch,
+                &mut sidechain_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
