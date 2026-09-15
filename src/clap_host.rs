@@ -3406,6 +3406,52 @@ mod drumkit_hosting_tests {
         std::fs::remove_file(&wav).ok();
     }
 
+    /// Was reported directly: "Samples always seem to sound with same
+    /// loudness, even if I change velocity in midi." Root cause: the
+    /// real CLAP `NOTE_ON` event's own `velocity` was read off the
+    /// event and immediately discarded — never reached `VoicePool::
+    /// note_on` at all. Fixed by threading it through as that call's
+    /// own `gain`. Drives the real, hosted plugin (not `resampling`'s
+    /// own unit tests, which only prove the crate-level math) through
+    /// `Instrument::note_on`'s real MIDI `u8` velocity, confirming a
+    /// soft hit is measurably quieter than a hard one.
+    #[test]
+    fn velocity_actually_scales_pad_loudness() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let wav = temp_wav("velocity", 48_000, 48_000);
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+
+        // A fresh instrument instance per velocity, not two triggers on
+        // the same one: pads are one-shot by default (note-off is a
+        // no-op unless "Note-Off Stops Sample" is on, per this same
+        // module's own `note_off_stops_a_pad_only_when_its_own_setting_
+        // is_on`), so a second `note_on` on the same instance would
+        // start a *second*, overlapping voice on top of the first
+        // still-sustaining one rather than replacing it — summing both
+        // together, which is exactly what produced this test's own
+        // first, wrong failure (a "quiet" reading louder than "loud").
+        let peak_at_velocity = |velocity: u8| -> f32 {
+            let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+            instrument.note_on(36, velocity);
+            let mut buf = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+            buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
+        };
+
+        let loud_peak = peak_at_velocity(127);
+        let quiet_peak = peak_at_velocity(20);
+
+        assert!(loud_peak > 0.3, "expected a velocity-127 hit to be clearly audible, got peak {loud_peak}");
+        assert!(quiet_peak < loud_peak * 0.5, "expected a soft (velocity 20) hit to be measurably quieter than a hard (velocity 127) one, got quiet={quiet_peak} loud={loud_peak}");
+
+        std::fs::remove_file(&wav).ok();
+    }
+
     #[test]
     fn glue_and_warmth_never_produce_non_finite_output() {
         let Some(info) = find_drum_kit() else {

@@ -473,11 +473,24 @@ pub struct Voice {
     /// (`plans/G.BetterSampler.md` section 2), not priority- or
     /// quietest-voice-based.
     age: u64,
+    /// This voice's own fixed linear gain, applied on top of the
+    /// envelope in [`Self::render`]/[`Self::render_stereo`] — set once
+    /// at trigger time (typically from the incoming note's own
+    /// velocity, `0.0..=1.0` per CLAP's own normalized convention) and
+    /// never changed afterward; a real, no-op-preserving fix for a
+    /// confirmed gap where neither bundled instrument built on this
+    /// crate (`plugins/slimphony_sampler`, `plugins/slimphony_drumkit`)
+    /// ever read the incoming note's velocity at all — every pad/key
+    /// played back at the same fixed level no matter how hard it was
+    /// struck. `1.0` (full velocity, i.e. no attenuation) reproduces
+    /// every caller's previous behavior exactly.
+    gain: f32,
 }
 
 impl Voice {
-    fn new(note: u8, note_id: i64, playback_ratio: f32, envelope: AdsrEnvelope, age: u64, start_frame: f64) -> Self {
-        Self { note, note_id, playhead: start_frame, playback_ratio, envelope, release_started_at: None, age }
+    #[allow(clippy::too_many_arguments)]
+    fn new(note: u8, note_id: i64, playback_ratio: f32, envelope: AdsrEnvelope, age: u64, start_frame: f64, gain: f32) -> Self {
+        Self { note, note_id, playhead: start_frame, playback_ratio, envelope, release_started_at: None, age, gain }
     }
 
     pub fn is_finished(&self, source_len: usize) -> bool {
@@ -528,7 +541,7 @@ impl Voice {
                 break;
             }
             let raw = Self::read_at(source, self.playhead, quality, cutoff_scale, self.release_started_at);
-            *slot += raw * self.envelope.advance();
+            *slot += raw * self.envelope.advance() * self.gain;
             self.playhead += self.playback_ratio as f64;
         }
     }
@@ -556,8 +569,8 @@ impl Voice {
             let raw_l = Self::read_at(left, self.playhead, quality, cutoff_scale, self.release_started_at);
             let raw_r = Self::read_at(right, self.playhead, quality, cutoff_scale, self.release_started_at);
             let env = self.envelope.advance();
-            out_l[i] += raw_l * env;
-            out_r[i] += raw_r * env;
+            out_l[i] += raw_l * env * self.gain;
+            out_r[i] += raw_r * env * self.gain;
             self.playhead += self.playback_ratio as f64;
         }
     }
@@ -621,9 +634,14 @@ impl VoicePool {
 
     /// Triggers a new voice. If every voice slot is already in use,
     /// steals (removes, with no release tail — a hard cut, same as any
-    /// oldest-voice-stealing sampler) the oldest one first.
-    pub fn note_on(&mut self, note: u8, note_id: i64, playback_ratio: f32, envelope_params: AdsrParams) {
-        self.note_on_at(note, note_id, playback_ratio, envelope_params, 0.0);
+    /// oldest-voice-stealing sampler) the oldest one first. `gain` is a
+    /// fixed linear multiplier for this one voice's whole lifetime —
+    /// `1.0` for full, unattenuated playback; a caller triggering from a
+    /// MIDI/CLAP note-on would typically pass its own normalized
+    /// `0.0..=1.0` velocity straight through here (see [`Voice::gain`]'s
+    /// own doc comment for the real gap this fixes).
+    pub fn note_on(&mut self, note: u8, note_id: i64, playback_ratio: f32, envelope_params: AdsrParams, gain: f32) {
+        self.note_on_at(note, note_id, playback_ratio, envelope_params, 0.0, gain);
     }
 
     /// Same as [`Self::note_on`], but the new voice's playhead starts at
@@ -632,7 +650,8 @@ impl VoicePool {
     /// own trim/mid-playback-catch-up needs (`plans/G.BetterSampler.md`
     /// section 6's `PARAM_START_OFFSET`-equivalent mechanism, ported
     /// from the old C Sampler's identical "Start Offset" param).
-    pub fn note_on_at(&mut self, note: u8, note_id: i64, playback_ratio: f32, envelope_params: AdsrParams, start_frame: f64) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_on_at(&mut self, note: u8, note_id: i64, playback_ratio: f32, envelope_params: AdsrParams, start_frame: f64, gain: f32) {
         if self.voices.len() >= self.capacity {
             if let Some((steal_idx, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age) {
                 self.voices.remove(steal_idx);
@@ -641,7 +660,7 @@ impl VoicePool {
         let envelope = AdsrEnvelope::new(envelope_params, self.sample_rate);
         let age = self.next_age;
         self.next_age += 1;
-        self.voices.push(Voice::new(note, note_id, playback_ratio, envelope, age, start_frame));
+        self.voices.push(Voice::new(note, note_id, playback_ratio, envelope, age, start_frame, gain));
     }
 
     /// Releases every currently-active voice matching `note` (a voice
@@ -927,7 +946,7 @@ mod tests {
         let source: Vec<f32> = (0..20).map(|i| i as f32).collect();
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
-        pool.note_on_at(60, 0, 1.0, sustained, 5.0);
+        pool.note_on_at(60, 0, 1.0, sustained, 5.0, 1.0);
         let mut out = vec![0.0f32; 4];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
         assert_eq!(out, vec![5.0, 6.0, 7.0, 8.0]);
@@ -941,7 +960,7 @@ mod tests {
         let source = [1.0f32; 20];
         let mut pool = VoicePool::new(4, 1000.0);
         let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1.0, ..Default::default() };
-        pool.note_on(60, 0, 1.0, sustained);
+        pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut warm_up = vec![0.0f32; 2];
         pool.render(&source[..], InterpolationQuality::None, &mut warm_up);
         assert!(warm_up.iter().all(|&s| s != 0.0), "sanity check: the voice should be audible before choking it");
@@ -959,8 +978,8 @@ mod tests {
     fn choke_only_removes_the_matching_note() {
         let mut pool = VoicePool::new(4, 1000.0);
         let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1.0, ..Default::default() };
-        pool.note_on(60, 0, 1.0, sustained);
-        pool.note_on(64, 1, 1.0, sustained);
+        pool.note_on(60, 0, 1.0, sustained, 1.0);
+        pool.note_on(64, 1, 1.0, sustained, 1.0);
         pool.choke(60);
         assert_eq!(pool.active_voice_count(), 1, "choking note 60 should leave note 64's own voice untouched");
     }
@@ -968,10 +987,10 @@ mod tests {
     #[test]
     fn voice_pool_caps_polyphony_and_steals_oldest() {
         let mut pool = VoicePool::new(2, 48_000.0);
-        pool.note_on(60, 0, 1.0, AdsrParams::default());
-        pool.note_on(61, 1, 1.0, AdsrParams::default());
+        pool.note_on(60, 0, 1.0, AdsrParams::default(), 1.0);
+        pool.note_on(61, 1, 1.0, AdsrParams::default(), 1.0);
         assert_eq!(pool.active_voice_count(), 2);
-        pool.note_on(62, 2, 1.0, AdsrParams::default());
+        pool.note_on(62, 2, 1.0, AdsrParams::default(), 1.0);
         // Still capped at capacity, and the oldest (note 60) should be
         // the one that got stolen, leaving 61 and 62.
         assert_eq!(pool.active_voice_count(), 2);
@@ -984,7 +1003,7 @@ mod tests {
     fn voice_pool_render_removes_finished_voices() {
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
-        pool.note_on(60, 0, 1.0, params);
+        pool.note_on(60, 0, 1.0, params, 1.0);
         pool.note_off(60);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 50];
@@ -1005,7 +1024,7 @@ mod tests {
         let source: Vec<f32> = (0..20).map(|i| i as f32).collect();
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
-        pool.note_on(60, 0, 1.0, sustained);
+        pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut out_l = vec![0.0f32; 10];
         let mut out_r = vec![0.0f32; 10];
         pool.render_stereo(&source[..], &source[..], InterpolationQuality::None, &mut out_l, &mut out_r);
@@ -1019,9 +1038,9 @@ mod tests {
         let mut pool = VoicePool::new(4, 1000.0);
         assert_eq!(pool.max_active_playback_ratio(), None);
         let params = AdsrParams::default();
-        pool.note_on(60, 0, 1.2, params);
-        pool.note_on(61, 1, 3.5, params);
-        pool.note_on(62, 2, 0.5, params);
+        pool.note_on(60, 0, 1.2, params, 1.0);
+        pool.note_on(61, 1, 3.5, params, 1.0);
+        pool.note_on(62, 2, 0.5, params, 1.0);
         assert!((pool.max_active_playback_ratio().unwrap() - 3.5).abs() < 1e-6);
     }
 
@@ -1030,7 +1049,7 @@ mod tests {
         let mut pool = VoicePool::new(4, 1000.0);
         assert_eq!(pool.newest_voice_playhead(), None);
         let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
-        pool.note_on(60, 0, 1.0, params);
+        pool.note_on(60, 0, 1.0, params, 1.0);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 10];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
@@ -1039,7 +1058,7 @@ mod tests {
         assert_eq!(released, None);
 
         // A second, newer voice takes over as "newest".
-        pool.note_on(64, 1, 1.0, params);
+        pool.note_on(64, 1, 1.0, params, 1.0);
         let (second_playhead, _) = pool.newest_voice_playhead().unwrap();
         assert_eq!(second_playhead, 0.0, "the just-triggered voice should now be reported, not the older one");
 
@@ -1052,7 +1071,7 @@ mod tests {
     fn render_and_collect_finished_reports_note_and_note_id() {
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0001, ..Default::default() };
-        pool.note_on(64, 42, 1.0, params);
+        pool.note_on(64, 42, 1.0, params, 1.0);
         pool.note_off(64);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 50];
@@ -1135,7 +1154,7 @@ mod tests {
 
         let mut pool = VoicePool::new(1, sample_rate);
         let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
-        pool.note_on(60, 0, playback_ratio_value, sustained);
+        pool.note_on(60, 0, playback_ratio_value, sustained, 1.0);
 
         // Cubic quality at ratio > 1 now requires the caller to
         // band-limit the source *before* rendering — see
@@ -1234,7 +1253,7 @@ mod tests {
         let source = FakeForeverLoopingSource { loop_len: 8 };
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
-        pool.note_on(60, 0, 1.0, sustained);
+        pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut out = vec![0.0f32; 10_000];
         pool.render(&source, InterpolationQuality::None, &mut out);
         assert_eq!(pool.active_voice_count(), 1, "a held, looping voice should never finish just from running past its loop length");
@@ -1250,7 +1269,7 @@ mod tests {
         // shape — that's the ADSR tests' job) — so `out2` should track
         // the fake source's raw index-as-value output almost exactly.
         let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1000.0, ..Default::default() };
-        pool.note_on(60, 0, 1.0, params);
+        pool.note_on(60, 0, 1.0, params, 1.0);
 
         // No release yet: reads keep wrapping into [0, 8) forever.
         let mut out = vec![0.0f32; 20];

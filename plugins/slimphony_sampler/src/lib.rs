@@ -732,7 +732,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // starts/stops exactly at its event's offset, not just at the block
     // boundary.
     enum Pending {
-        NoteOn { key: u8, note_id: i64 },
+        // `velocity`: the incoming note's own normalized `0.0..=1.0`
+        // CLAP velocity, carried through to `VoicePool::note_on_at`'s
+        // own `gain` — a real, confirmed gap being fixed here: this
+        // used to be read off the event and immediately discarded, so
+        // every triggered voice played back at the same fixed level
+        // regardless of velocity.
+        NoteOn { key: u8, note_id: i64, velocity: f32 },
         NoteOff { key: u8 },
         Choke,
     }
@@ -753,7 +759,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 CLAP_EVENT_NOTE_ON => {
                     let ev = &*(header as *const ClapEventNote);
                     if ev.key >= 0 {
-                        segments.push(((*header).time, Pending::NoteOn { key: ev.key as u8, note_id: ev.note_id as i64 }));
+                        // CLAP's own velocity is already normalized
+                        // `0.0..=1.0` — clamped defensively anyway
+                        // (FFI-sourced, never fully trusted), not
+                        // because a well-behaved host would ever send
+                        // something outside that range.
+                        let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
+                        segments.push(((*header).time, Pending::NoteOn { key: ev.key as u8, note_id: ev.note_id as i64, velocity }));
                     }
                 }
                 CLAP_EVENT_NOTE_OFF => {
@@ -794,7 +806,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             finished_notes.extend(finished.into_iter().map(|(note, note_id)| (time, note, note_id)));
         }
         match pending {
-            Pending::NoteOn { key, note_id } => {
+            Pending::NoteOn { key, note_id, velocity } => {
                 let ratio = inst.playback_ratio_for_note(key as i32);
                 let envelope = inst.envelope_params();
                 // Read once, at the moment of note-on, same as the old
@@ -802,7 +814,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 // own doc comment) — a later change to this param
                 // doesn't retroactively move a voice already playing.
                 let start_frame = inst.start_offset.get().clamp(0.0, 1.0) as f64 * inst.asset.frame_count() as f64;
-                inst.voice_pool.note_on_at(key, note_id, ratio, envelope, start_frame);
+                inst.voice_pool.note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
             }
             Pending::NoteOff { key } => inst.voice_pool.note_off(key),
             Pending::Choke => {

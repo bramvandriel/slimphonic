@@ -239,7 +239,7 @@ impl Pad {
         }
     }
 
-    fn trigger(&mut self, sample_rate: f64) {
+    fn trigger(&mut self, sample_rate: f64, velocity: f32) {
         let Some(sample) = &self.sample else { return };
         let tuning_ratio = playback_ratio(0, 0, false, self.tune_semitones.get().round(), 0.0);
         let sample_rate_ratio = sample.sample_rate as f32 / sample_rate.max(1.0) as f32;
@@ -250,7 +250,7 @@ impl Pad {
         // runs out (`VoicePool`'s own "finished" detection), not until
         // any envelope stage decides to end it.
         let envelope = AdsrParams { attack_secs: 0.001, attack_tension: 0.0, hold_secs: 0.0, decay_secs: 0.0, decay_tension: 0.0, sustain_level: 1.0, release_secs: 0.0, release_tension: 0.0 };
-        self.voice_pool.note_on(PAD_VOICE_NOTE, 0, ratio, envelope);
+        self.voice_pool.note_on(PAD_VOICE_NOTE, 0, ratio, envelope, velocity);
     }
 
     fn choke(&mut self) {
@@ -441,7 +441,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // `PARAM_VALUE` stays block-granular, applied here at scan time
     // (same reasoning as that doc comment).
     enum PadEvent {
-        NoteOn { pad_index: usize },
+        // `velocity`: the incoming note's own normalized `0.0..=1.0`
+        // CLAP velocity, carried through to `VoicePool::note_on`'s own
+        // `gain` — a real, confirmed gap being fixed here: this used to
+        // be read off the event and immediately discarded, so every
+        // pad played back at the same fixed level no matter how hard
+        // it was struck.
+        NoteOn { pad_index: usize, velocity: f32 },
         NoteOff { pad_index: usize },
         ChokeAll,
     }
@@ -463,7 +469,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     let ev = &*(header as *const ClapEventNote);
                     if ev.key >= FIRST_PAD_NOTE as i16 && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT {
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                        segments.push(((*header).time, PadEvent::NoteOn { pad_index }));
+                        // CLAP's own velocity is already normalized
+                        // `0.0..=1.0` — clamped defensively anyway
+                        // (FFI-sourced, never fully trusted).
+                        let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
+                        segments.push(((*header).time, PadEvent::NoteOn { pad_index, velocity }));
                     }
                 }
                 CLAP_EVENT_NOTE_OFF => {
@@ -489,7 +499,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             render_pads_segment(inst, cursor as usize, time as usize, out_l, out_r);
         }
         match event {
-            PadEvent::NoteOn { pad_index } => {
+            PadEvent::NoteOn { pad_index, velocity } => {
                 let group = inst.pads[pad_index].choke_group.get();
                 if group > 0.0 {
                     for j in 0..PAD_COUNT {
@@ -498,7 +508,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         }
                     }
                 }
-                inst.pads[pad_index].trigger(inst.sample_rate);
+                inst.pads[pad_index].trigger(inst.sample_rate, velocity);
             }
             // A no-op unless this pad's own "Note-off stops sample" is
             // on — see this file's own top-of-file doc comment.

@@ -288,7 +288,15 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
             });
 
             let (dirs, files) = drumkit_browse_entries(&current_dir);
-            egui::ScrollArea::vertical().max_height(240.0).id_salt("drumkit_browse_scroll").show(ui, |ui| {
+            // Reported directly: "it only holds three lines making
+            // browsing confusing" — 240px worked out to roughly a
+            // dozen plain-text rows in an isolated measurement, but
+            // real folder/kit browsing routinely needs to scan well
+            // past that (a big sample library folder, say), so this is
+            // deliberately generous rather than tuned to the bare
+            // minimum "12 lines" ask — comfortably fits well more than
+            // 12 rows of this popup's own row height.
+            egui::ScrollArea::vertical().max_height(420.0).id_salt("drumkit_browse_scroll").show(ui, |ui| {
                 for dir in &dirs {
                     let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
                     if ui.selectable_label(false, format!("📁 {}", truncate_label(&name, 26))).on_hover_text(&name).clicked() {
