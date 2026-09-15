@@ -3886,25 +3886,42 @@ impl SlimphonyApp {
     /// *only* place the real `clap.latency.get()` ever gets called; see
     /// `effects::Effect::refresh_latency_cache`'s own doc comment for
     /// why it can't be the audio thread's own PDC pass doing this
-    /// instead (that's `latency_samples`, a plain cached read). A plain
-    /// blocking `.lock()` on each instrument/processor is fine here —
-    /// this runs on the main thread, same convention as every other
-    /// GUI-side lock in this codebase; the audio thread only ever
-    /// `try_lock()`s the same mutexes, so a brief hold here just means
-    /// one block, at worst, skips that one slot.
+    /// instead (that's `latency_samples`, a plain cached read).
+    ///
+    /// `try_lock`, not a blocking `.lock()`, on every mutex here
+    /// (instrument, each chain's own slot list, each slot's own
+    /// processor) — this used to block, on the reasoning that "a brief
+    /// hold here just means one block, at worst, skips that one slot."
+    /// That reasoning held for this codebase's own fast Rust code, but
+    /// not once a loaded plugin's own native `clap.gui`/`clap.timer-
+    /// support` calls (driven from the very same main thread, in the
+    /// very same frame — `ui/effects_ui.rs`'s `PluginGuiAccess`) can run
+    /// for a real, third-party-controlled, unbounded duration: a
+    /// blocking `.lock()` here, across *every* track and slot, widened
+    /// the odds of colliding with the audio thread's own `try_lock()`
+    /// on any of them — confirmed, not assumed, as a real source of
+    /// audible stutter that got worse the more a hosted plugin's native
+    /// GUI (Vital, say) had to do in response to mouse movement. A
+    /// skipped refresh here is inaudible and self-heals next frame,
+    /// same staleness this codebase already accepts everywhere else a
+    /// GUI-side value is rebuilt from a `try_lock`'d read.
     fn refresh_latency_caches(&self) {
         for track in &self.tracks {
             track.track.refresh_instrument_latency_cache();
-            for slot in track.track.effects.slots.lock().unwrap().iter() {
-                if let Ok(processor) = slot.processor.lock() {
-                    processor.refresh_latency_cache();
+            if let Ok(slots) = track.track.effects.slots.try_lock() {
+                for slot in slots.iter() {
+                    if let Ok(processor) = slot.processor.try_lock() {
+                        processor.refresh_latency_cache();
+                    }
                 }
             }
         }
         if let Some(audio) = &self.audio {
-            for slot in audio.master_effects.slots.lock().unwrap().iter() {
-                if let Ok(processor) = slot.processor.lock() {
-                    processor.refresh_latency_cache();
+            if let Ok(slots) = audio.master_effects.slots.try_lock() {
+                for slot in slots.iter() {
+                    if let Ok(processor) = slot.processor.try_lock() {
+                        processor.refresh_latency_cache();
+                    }
                 }
             }
         }

@@ -167,33 +167,49 @@ trait PluginGuiAccess {
 
 struct InstrumentGuiAccess<'a>(&'a Arc<crate::audio::TrackHandle>);
 
+// Every method here runs somewhere in the per-frame native-GUI-driving
+// path (`draw_native_gui_or_fallback`, called ~60x/sec while a `clap.
+// gui` window is open) — `try_with_clap_instrument_mut`, not the
+// blocking `with_clap_instrument_mut`, throughout. See that method's
+// own doc comment (`audio.rs`) for why: several of these calls (`gui_
+// show`/`gui_set_size`/`gui_pump` in particular) run real, unbounded-
+// duration third-party plugin code, and a blocking lock here held the
+// same `Mutex` the audio thread's own `try_lock()` needs every block —
+// confirmed as a real source of audible stutter that scaled with mouse
+// movement over a hosted plugin's native GUI (Vital, say). Skipping one
+// frame's worth of GUI upkeep on contention is inaudible; the next
+// frame (at most ~16ms later) just tries again.
 impl PluginGuiAccess for InstrumentGuiAccess<'_> {
     fn gui_supported(&self) -> bool {
-        self.0.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false)
+        self.0.try_with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false)
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0.with_clap_instrument_mut(|inst| inst.gui_create()).flatten()
+        self.0.try_with_clap_instrument_mut(|inst| inst.gui_create()).flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
+        // The one exception: a one-shot transition (Native tab just
+        // opened), not a steady-state per-frame call — this must
+        // actually succeed, not silently no-op on a rare contended
+        // frame and leave the tab looking broken.
         self.0.with_clap_instrument_mut(|inst| inst.gui_embed(x11_window)).unwrap_or(false)
     }
     fn gui_show(&self) {
-        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_show());
+        let _ = self.0.try_with_clap_instrument_mut(|inst| inst.gui_show());
     }
     fn gui_hide(&self) {
         let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_hide());
     }
     fn gui_set_size(&self, width: u32, height: u32) -> bool {
-        self.0.with_clap_instrument_mut(|inst| inst.gui_set_size(width, height)).unwrap_or(false)
+        self.0.try_with_clap_instrument_mut(|inst| inst.gui_set_size(width, height)).unwrap_or(false)
     }
     fn gui_pump(&self) {
-        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_pump());
+        let _ = self.0.try_with_clap_instrument_mut(|inst| inst.gui_pump());
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
-        self.0.with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten()
+        self.0.try_with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten()
     }
     fn gui_was_closed(&self) -> bool {
-        self.0.with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false)
+        self.0.try_with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false)
     }
     fn gui_destroy(&self) {
         let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_destroy());
@@ -202,33 +218,35 @@ impl PluginGuiAccess for InstrumentGuiAccess<'_> {
 
 struct EffectGuiAccess<'a>(&'a Arc<effects::EffectSlot>);
 
+// Same "try_lock throughout, except the one-shot embed/hide/destroy
+// transitions" reasoning as `InstrumentGuiAccess` above.
 impl PluginGuiAccess for EffectGuiAccess<'_> {
     fn gui_supported(&self) -> bool {
-        self.0.with_clap_effect_mut(|e| e.gui_supported()).unwrap_or(false)
+        self.0.try_with_clap_effect_mut(|e| e.gui_supported()).unwrap_or(false)
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0.with_clap_effect_mut(|e| e.gui_create()).flatten()
+        self.0.try_with_clap_effect_mut(|e| e.gui_create()).flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
         self.0.with_clap_effect_mut(|e| e.gui_embed(x11_window)).unwrap_or(false)
     }
     fn gui_show(&self) {
-        let _ = self.0.with_clap_effect_mut(|e| e.gui_show());
+        let _ = self.0.try_with_clap_effect_mut(|e| e.gui_show());
     }
     fn gui_hide(&self) {
         let _ = self.0.with_clap_effect_mut(|e| e.gui_hide());
     }
     fn gui_set_size(&self, width: u32, height: u32) -> bool {
-        self.0.with_clap_effect_mut(|e| e.gui_set_size(width, height)).unwrap_or(false)
+        self.0.try_with_clap_effect_mut(|e| e.gui_set_size(width, height)).unwrap_or(false)
     }
     fn gui_pump(&self) {
-        let _ = self.0.with_clap_effect_mut(|e| e.gui_pump());
+        let _ = self.0.try_with_clap_effect_mut(|e| e.gui_pump());
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
-        self.0.with_clap_effect_mut(|e| e.gui_take_pending_resize()).flatten()
+        self.0.try_with_clap_effect_mut(|e| e.gui_take_pending_resize()).flatten()
     }
     fn gui_was_closed(&self) -> bool {
-        self.0.with_clap_effect_mut(|e| e.gui_was_closed()).unwrap_or(false)
+        self.0.try_with_clap_effect_mut(|e| e.gui_was_closed()).unwrap_or(false)
     }
     fn gui_destroy(&self) {
         let _ = self.0.with_clap_effect_mut(|e| e.gui_destroy());
@@ -1494,7 +1512,7 @@ impl SlimphonyApp {
             // bar's tab strip (or lack of one) can be decided before the
             // viewport even opens. `None`/no-Clap-slot both read as
             // unsupported.
-            let gui_supported = track.track.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false);
+            let gui_supported = track.track.try_with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false);
             let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
             let viewport_id = instrument_viewport_id(track.id);
@@ -1522,7 +1540,7 @@ impl SlimphonyApp {
             // wrapper bar reserved above it. The fallback for every case
             // below that isn't TriWave's own measured size.
             let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
-            let native_size_hint = if gui_supported { track.track.with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
+            let native_size_hint = if gui_supported { track.track.try_with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
             let default_size = if let Some(native_size) = native_size_hint {
                 let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
                 [v.x, v.y]

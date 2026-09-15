@@ -281,6 +281,19 @@ impl EffectSlot {
         Some(f(clap_effect))
     }
 
+    /// Same as `with_clap_effect_mut`, but `try_lock()` — see `audio::
+    /// TrackHandle::try_with_clap_instrument_mut`'s own doc comment for
+    /// why: the per-frame native-GUI-driving path (`ui/effects_ui.rs`'s
+    /// `PluginGuiAccess`) runs real, unbounded-duration third-party
+    /// plugin code under this call, and this is the exact same `Mutex`
+    /// the audio thread's own `try_lock()` needs every block to run
+    /// this slot's DSP.
+    pub fn try_with_clap_effect_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R) -> Option<R> {
+        let mut guard = self.processor.try_lock().ok()?;
+        let clap_effect = guard.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>()?;
+        Some(f(clap_effect))
+    }
+
     /// Tears down this slot's native GUI for real — own companion
     /// window plus CLAP's own `gui.destroy()` — for whenever it
     /// genuinely isn't coming back for this instance: the slot is being

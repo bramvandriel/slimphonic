@@ -1650,6 +1650,22 @@ struct ClapGui {
     /// that continuously; this remembers the answer instead. Reset on
     /// `create`/`destroy`, so a later re-embed gets a fresh try.
     resize_confirmed_unsupported: bool,
+    /// The `(width, height)` last actually sent to the plugin's own
+    /// `set_size()`, if any — `set_size` skips the call entirely when
+    /// asked for the exact same size again, same "cheap to call every
+    /// frame: a no-op once the rect stops changing" convention
+    /// `embedded_gui::EmbeddedPluginGui::sync_rect` already uses one
+    /// layer down. Without this, `ui/effects_ui.rs`'s `draw_native_gui_
+    /// or_fallback` called `set_size()` on every single frame (~60x/sec
+    /// while a native GUI is open) even when the wrapper window's own
+    /// size hadn't changed at all — a real, unconditional per-frame
+    /// call into a plugin's own native resize/layout handling that a
+    /// JUCE-toolkit plugin like Vital does not treat as free, and a
+    /// direct contributor to the audio-thread lock-contention stutter
+    /// `try_with_clap_instrument_mut`'s own doc comment describes.
+    /// Reset on `create`/`destroy`, same as `resize_confirmed_
+    /// unsupported`.
+    last_size: Option<(u32, u32)>,
 }
 
 impl ClapGui {
@@ -1675,7 +1691,7 @@ impl ClapGui {
                 Some(ptr)
             }
         };
-        Self { gui_ext, timer_ext, created: false, native_size: None, resize_confirmed_unsupported: false }
+        Self { gui_ext, timer_ext, created: false, native_size: None, resize_confirmed_unsupported: false, last_size: None }
     }
 
     /// Whether this plugin can embed its own GUI into a window we own,
@@ -1707,6 +1723,7 @@ impl ClapGui {
             }
             self.created = true;
             self.resize_confirmed_unsupported = false;
+            self.last_size = None;
             let mut width = 0u32;
             let mut height = 0u32;
             if !(gui.get_size)(plugin_ptr, &mut width, &mut height) {
@@ -1784,12 +1801,23 @@ impl ClapGui {
         if self.resize_confirmed_unsupported {
             return false;
         }
+        // Already exactly this size — skip the call into the plugin
+        // entirely, same "cheap to call every frame: a no-op once the
+        // rect stops changing" convention `embedded_gui::
+        // EmbeddedPluginGui::sync_rect` already uses. See `last_size`'s
+        // own field doc comment for why this matters beyond a plain
+        // micro-optimization.
+        if self.last_size == Some((width, height)) {
+            return true;
+        }
         let Some(gui_ext) = self.gui_ext else { return false };
         let ok = unsafe {
             let gui = &*gui_ext;
             (gui.set_size)(plugin_ptr, width, height)
         };
-        if !ok {
+        if ok {
+            self.last_size = Some((width, height));
+        } else {
             self.resize_confirmed_unsupported = true;
         }
         ok
@@ -1855,6 +1883,7 @@ impl ClapGui {
         self.created = false;
         self.native_size = None;
         self.resize_confirmed_unsupported = false;
+        self.last_size = None;
         host_state.timers.clear();
         host_state.pending_resize = None;
     }

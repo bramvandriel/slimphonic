@@ -549,13 +549,46 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
+    /// Same as `with_clap_instrument_mut`, but `try_lock()` instead of a
+    /// blocking `.lock()` — for the one class of caller where that
+    /// matters: the per-frame native-GUI-driving path (`ui/effects_ui.
+    /// rs`'s `PluginGuiAccess`, called ~60x/sec while a `clap.gui`
+    /// window is open). Those calls run real, unbounded-duration
+    /// third-party plugin code (`clap.gui`'s `show`/`set_size`, `clap.
+    /// timer-support`'s `on_timer` — what a JUCE-toolkit plugin like
+    /// Vital animates its own GUI off, taking measurably longer the
+    /// more the user interacts with it) — a blocking `.lock()` there
+    /// held this same `Mutex` the audio thread's own `try_lock()` needs
+    /// every block, for however long the plugin's own native call took,
+    /// which is exactly what was producing audible stutter that scaled
+    /// with mouse movement over a plugin's native GUI (confirmed by
+    /// direct investigation, not assumed). `None` here just means "skip
+    /// this one frame's GUI upkeep, try again next frame" — never a
+    /// user-visible failure, unlike every other caller of `with_clap_
+    /// instrument_mut` (preset loads, sample drops, ...) which must
+    /// still always succeed and so keeps the blocking version.
+    pub fn try_with_clap_instrument_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R) -> Option<R> {
+        let mut guard = self.instrument.try_lock().ok()?;
+        let instrument = guard.as_mut()?;
+        let clap_instrument = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()?;
+        Some(f(clap_instrument))
+    }
+
     /// `[main-thread]` — see `instrument::Instrument::refresh_latency_
     /// cache`'s own doc comment. `SlimphonyApp::refresh_latency_caches`
-    /// calls this once per frame for every track; a plain blocking
-    /// `.lock()`, same as `with_clap_instrument_mut` above.
+    /// calls this once per frame for every track. `try_lock`, not a
+    /// blocking `.lock()` (this used to be one — see `try_with_clap_
+    /// instrument_mut`'s own doc comment for the stutter that produced,
+    /// compounded across every track at once here): a stale/skipped
+    /// latency-cache refresh for one frame is inaudible and self-heals
+    /// next frame, exactly the same staleness this codebase already
+    /// accepts everywhere else a GUI-side value is rebuilt from a
+    /// `try_lock`'d read.
     pub fn refresh_instrument_latency_cache(&self) {
-        if let Some(instrument) = self.instrument.lock().unwrap().as_ref() {
-            instrument.refresh_latency_cache();
+        if let Ok(guard) = self.instrument.try_lock() {
+            if let Some(instrument) = guard.as_ref() {
+                instrument.refresh_latency_cache();
+            }
         }
     }
 
