@@ -582,6 +582,43 @@ impl SlimphonyApp {
                                 new_edge_gains.push((selected_source_id.unwrap(), RouteTarget::Track(track.id), endpoint_value));
                             }
 
+                            // Any track is a valid drop target now —
+                            // hit-tested against the *whole row*, not
+                            // just the small knob (easy to miss with a
+                            // real mouse release), same as effects
+                            // already drop anywhere on a track's row
+                            // rather than needing a precise slot. A plain
+                            // click anywhere in the row (not a drag)
+                            // activates the track, same idea.
+                            //
+                            // Registered *before* the connector's own
+                            // right-click-to-connect interact just below
+                            // — egui resolves an overlapping pointer
+                            // position to whichever widget was added
+                            // last, so this whole-row catcher has to go
+                            // first, or it silently wins every click
+                            // inside its much bigger rect (including
+                            // ones landing on the small connector nested
+                            // within it) and the connector's own
+                            // `secondary_clicked()` never sees them —
+                            // confirmed via a standalone egui repro: with
+                            // this block ordered second, its own widget
+                            // shadowed the connector's, and no amount of
+                            // clicking precisely on the connector ever
+                            // opened its context menu.
+                            if let Some(DragPayload::RouteConnection { source_track_id }) = &self.dragging {
+                                if pointer_released && *source_track_id != track.id {
+                                    if let Some(pos) = pointer_pos {
+                                        if row_rect.contains(pos) {
+                                            new_connection = Some((*source_track_id, RouteTarget::Track(track.id), 100.0));
+                                        }
+                                    }
+                                }
+                            }
+                            if ui.interact(row_rect, egui::Id::new(("mixer_row_click", i)), egui::Sense::click()).clicked() {
+                                select_track_idx = Some(i);
+                            }
+
                             // Right-click an *empty* connector on a
                             // *different* (not-currently-selected) track
                             // to create a connection without dragging —
@@ -608,27 +645,6 @@ impl SlimphonyApp {
                                         }
                                     });
                                 }
-                            }
-
-                            // Any track is a valid drop target now —
-                            // hit-tested against the *whole row*, not
-                            // just the small knob (easy to miss with a
-                            // real mouse release), same as effects
-                            // already drop anywhere on a track's row
-                            // rather than needing a precise slot. A plain
-                            // click anywhere in the row (not a drag)
-                            // activates the track, same idea.
-                            if let Some(DragPayload::RouteConnection { source_track_id }) = &self.dragging {
-                                if pointer_released && *source_track_id != track.id {
-                                    if let Some(pos) = pointer_pos {
-                                        if row_rect.contains(pos) {
-                                            new_connection = Some((*source_track_id, RouteTarget::Track(track.id), 100.0));
-                                        }
-                                    }
-                                }
-                            }
-                            if ui.interact(row_rect, egui::Id::new(("mixer_row_click", i)), egui::Sense::click()).clicked() {
-                                select_track_idx = Some(i);
                             }
                         }
                     });
