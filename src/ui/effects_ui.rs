@@ -695,6 +695,7 @@ fn draw_effect_editor_window(
     let is_gate = slot.source.plugin_id() == Some(crate::BUNDLED_GATE_ID);
     let is_compressor = slot.source.plugin_id() == Some(crate::BUNDLED_COMPRESSOR_ID);
     let is_limiter = slot.source.plugin_id() == Some(crate::BUNDLED_LIMITER_ID);
+    let is_wumsgeber = slot.source.plugin_id() == Some(crate::BUNDLED_WUMSGEBER_ID);
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front (cheap — see `ClapGui::supported`'s own doc
     // comment on `ClapInstrument`'s identical check) so both the
@@ -772,6 +773,9 @@ fn draw_effect_editor_window(
         [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
     } else if is_limiter {
         let content = super::limiter_ui::measure_panel_size();
+        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+    } else if is_wumsgeber {
+        let content = super::wumsgeber_ui::measure_panel_size();
         [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
@@ -883,6 +887,8 @@ fn draw_effect_editor_window(
                         super::compressor_ui::draw_panel(ui, slot);
                     } else if is_limiter {
                         super::limiter_ui::draw_panel(ui, slot, sample_rate);
+                    } else if is_wumsgeber {
+                        super::wumsgeber_ui::draw_panel(ui, slot);
                     } else if slot.controls.is_empty() {
                         ui.weak("No adjustable parameters.");
                     } else {

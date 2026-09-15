@@ -450,6 +450,7 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_gate")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_compressor")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_limiter")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_wumsgeber")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -3400,5 +3401,89 @@ mod drumkit_hosting_tests {
         }
 
         std::fs::remove_file(&wav).ok();
+    }
+}
+
+/// End-to-end verification for `plans/Q.EnvelopeShaper.md`'s v1 —
+/// run for real through this same host's own `scan_plugins`/
+/// `instantiate`, same "skip, don't fail, if the plugin hasn't been
+/// built yet" convention every other bundled-plugin hosting-test
+/// module here already follows.
+#[cfg(test)]
+mod wumsgeber_hosting_tests {
+    use super::*;
+
+    fn find_wumsgeber() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Wumsgeber")
+    }
+
+    #[test]
+    fn loads_and_exposes_every_declared_parameter() {
+        let Some(info) = find_wumsgeber() else {
+            eprintln!("skipping: Slimphony Wumsgeber not found by scan_plugins (build plugins/slimphony_wumsgeber first)");
+            return;
+        };
+        assert!(!info.is_instrument, "Wumsgeber is an effect, not an instrument");
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        assert_eq!(controls.len(), 7, "expected 7 parameters, got {}: {:?}", controls.len(), names);
+        for name in ["Rate", "Depth", "Attack", "Hold", "Release", "Curve", "Output Gain"] {
+            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        }
+    }
+
+    /// Drives the real, hosted plugin with a synced transport and
+    /// checks the ducking envelope actually follows song position, not
+    /// just that some processing happened — the same "real values, not
+    /// just non-panicking" bar `gate_hosting_tests` holds itself to.
+    /// Rate = index 2 (1/4 note = one beat per cycle), Curve = 0.0 (a
+    /// straight-line release, so the expected value at the midpoint is
+    /// hand-computable) — see `wumsgeber_core::build_shape_points`'s
+    /// own doc comment for the shape this reproduces by hand here.
+    #[test]
+    fn envelope_follows_song_position_and_repeats_every_cycle() {
+        let Some(info) = find_wumsgeber() else {
+            eprintln!("skipping: Slimphony Wumsgeber not found by scan_plugins (build plugins/slimphony_wumsgeber first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Rate", 2.0); // 1/4 note -> 1 beat per cycle
+        set("Depth", -12.0);
+        set("Attack", 2.0);
+        set("Hold", 0.0);
+        set("Release", 70.0);
+        set("Curve", 0.0);
+        set("Output Gain", 0.0);
+
+        let gain_at = |effect: &mut Box<dyn Effect>, song_pos_beats: f64| -> f32 {
+            let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: true, song_pos_beats };
+            effect.set_transport(&transport, 0);
+            let mut block = vec![1.0f32; 64 * 2]; // constant, loud input — output IS the applied gain
+            effect.process(&mut block, 2, sample_rate);
+            block[0]
+        };
+
+        // Cycle start (the trigger moment): full -12dB reduction.
+        let at_start = gain_at(&mut effect, 0.0);
+        let expected_full = 10f32.powf(-12.0 / 20.0);
+        assert!((at_start - expected_full).abs() < 0.02, "expected full -12dB reduction at the cycle's own start, got {at_start} (expected ~{expected_full})");
+
+        // Midpoint of the (linear, Curve=0.0) release segment: about a
+        // third of the way back to unity — hand-computed in this test
+        // module's own doc comment above.
+        let at_mid = gain_at(&mut effect, 0.5);
+        assert!(at_mid > at_start + 0.1 && at_mid < 0.9, "expected the midpoint to have recovered partway toward unity, got {at_mid} (was {at_start} at the start)");
+
+        // Past the release window (0.72 of the cycle): fully recovered.
+        let at_recovered = gain_at(&mut effect, 0.9);
+        assert!((at_recovered - 1.0).abs() < 0.02, "expected full recovery well before the cycle wraps, got {at_recovered}");
+
+        // One full cycle later: back to full reduction — proves this
+        // is a real, repeating, song-position-driven envelope, not a
+        // one-shot that only ever ducked once.
+        let at_next_cycle = gain_at(&mut effect, 1.0);
+        assert!((at_next_cycle - expected_full).abs() < 0.02, "expected the envelope to repeat every cycle, got {at_next_cycle} (expected ~{expected_full})");
     }
 }

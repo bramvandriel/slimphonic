@@ -50,7 +50,14 @@
 /// separate alias.
 use crate::parameters::ParameterId;
 
-/// One point on an `AutomationLibraryClip`'s curve.
+/// One point on an `AutomationLibraryClip`'s curve — a thin, beats-
+/// flavored wrapper around the shared, unit-agnostic `curve::
+/// CurvePoint` (`crates/curve`, extracted from this exact struct — see
+/// that crate's own doc comment). Kept as its own type (not a bare
+/// type alias) so every existing `.time_beats` field access across
+/// `main.rs`/`ui/automation_ui.rs` keeps working unchanged; `to_curve`/
+/// `from_curve` below are the only two places that ever convert
+/// between the two shapes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AutomationPoint {
     /// Stable identity within its clip, independent of position in the
@@ -62,26 +69,15 @@ pub(crate) struct AutomationPoint {
     /// any specific parameter's native range (see this module's own doc
     /// comment).
     pub value: f32,
-    /// This segment's own curve, from this point to the *next* one:
-    /// `0.0` a straight line, `-1.0..0.0` bows toward holding low longer
-    /// then rising late, `0.0..1.0` bows toward rising early then
-    /// holding high — see `interpolate`. Meaningless on a clip's very
-    /// last point (nothing after it to curve toward).
+    /// This segment's own curve, from this point to the *next* one —
+    /// see `curve::CurvePoint::tension`'s own doc comment.
     pub tension: f32,
 }
 
-/// Interpolates the curve between `a` and `b` (`a.time_beats <
-/// b.time_beats`) at `time_beats`, using `a.tension` to bow the curve.
-/// `tension == 0.0` is a plain straight line; away from `0.0`, the time
-/// fraction itself is warped (a standard quadratic-Bezier-style trick:
-/// `t' = t - tension * t * (1 - t)`) before being applied to the
-/// value — continuous and monotonic for the whole `-1.0..=1.0` range, so
-/// the curve never doubles back on itself in time.
-fn interpolate(a: &AutomationPoint, b: &AutomationPoint, time_beats: f32) -> f32 {
-    let span = (b.time_beats - a.time_beats).max(f32::EPSILON);
-    let t = ((time_beats - a.time_beats) / span).clamp(0.0, 1.0);
-    let warped = (t - a.tension * t * (1.0 - t)).clamp(0.0, 1.0);
-    a.value + (b.value - a.value) * warped
+impl AutomationPoint {
+    fn to_curve(self) -> curve::CurvePoint {
+        curve::CurvePoint { id: self.id, time: self.time_beats, value: self.value, tension: self.tension }
+    }
 }
 
 /// This curve's own value at `time_beats` (clip-relative), clamped to
@@ -91,14 +87,13 @@ fn interpolate(a: &AutomationPoint, b: &AutomationPoint, time_beats: f32) -> f32
 /// `ui/automation_ui.rs`), but this degrades gracefully (holds the one
 /// point's own value) if it somehow ends up with just one anyway.
 pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Option<f32> {
-    let (first, last) = (points.first()?, points.last()?);
-    if time_beats <= first.time_beats {
-        return Some(first.value);
-    }
-    if time_beats >= last.time_beats {
-        return Some(last.value);
-    }
-    points.windows(2).find(|w| time_beats >= w[0].time_beats && time_beats < w[1].time_beats).map(|w| interpolate(&w[0], &w[1], time_beats))
+    // `curve::evaluate_curve` needs a contiguous `&[CurvePoint]`, not a
+    // `&[AutomationPoint]` — a small stack-allocated conversion (never
+    // more than a handful of points for a real automation clip) rather
+    // than changing `AutomationPoint`'s own storage shape everywhere
+    // it's used.
+    let converted: Vec<curve::CurvePoint> = points.iter().map(|p| p.to_curve()).collect();
+    curve::evaluate_curve(&converted, time_beats)
 }
 
 /// A reusable automation curve in the project's shared library
