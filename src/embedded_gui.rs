@@ -26,8 +26,15 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, StackMode, WindowClass};
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, InputFocus, ModMask, StackMode, WindowClass};
+    use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
+
+    /// The X11 keysym for the space bar (same numeric value as ASCII
+    /// `' '`, per the X11 keysym table) — used to find which keycode on
+    /// this connection's own keyboard mapping actually produces it, so
+    /// `new` can grab the right physical key regardless of layout.
+    const XK_SPACE: u32 = 0x0020;
 
     pub struct EmbeddedPluginGui {
         conn: RustConnection,
@@ -36,6 +43,18 @@ mod linux {
         /// pixels) — lets `sync_rect` skip the X round-trip on a frame
         /// where nothing moved, which is most of them.
         rect: Option<(i32, i32, u32, u32)>,
+        /// This connection's own keycode for the space bar, if it could
+        /// be looked up — see `new`'s own doc comment for why a real
+        /// plugin GUI's Space key can never be trusted to reach the main
+        /// transport on its own. `None` on some exotic layout or if the
+        /// query itself failed, in which case the grab below is simply
+        /// skipped rather than erroring out — that one machine just
+        /// keeps the old behavior (Space goes to the plugin) instead of
+        /// this fix applying.
+        space_keycode: Option<u8>,
+        /// Set by `pump()` when a `KeyPress` for the grabbed Space key
+        /// arrives — see `take_space_pressed`.
+        space_pressed: bool,
     }
 
     impl EmbeddedPluginGui {
@@ -67,8 +86,47 @@ mod linux {
                 &CreateWindowAux::new().background_pixel(black_pixel).override_redirect(1).event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .map_err(|e| e.to_string())?;
+
+            // Grab the space bar on this window, unconditionally, right
+            // away — not something toggled per-instrument or per-tab.
+            // Once a plugin's own reparented GUI has real X11 keyboard
+            // focus (see `sync_rect`'s `set_input_focus`), a Space press
+            // goes straight to it over raw X11, never through egui/
+            // winit's own event loop at all — no amount of checking
+            // `ctx.wants_keyboard_input()` on the *wrapper* viewport (see
+            // `ui/effects_ui.rs`'s own Space handling) can ever see it.
+            // Reported directly: "In all instances where an instrument
+            // is open (TriWave, Vital, etc.), make sure that pressing
+            // spacebar is always passed through to the main window ...
+            // starting and stopping the song" — a plugin's own GUI
+            // toolkit is free to bind Space to whatever it wants
+            // internally (a preset browser's own preview, say), and
+            // there's no way to ask it not to.
+            //
+            // `XGrabKey` on *this* window intercepts a matching KeyPress
+            // for the whole X11 subtree rooted here — including the
+            // plugin's own child window nested inside it — and reports
+            // it to us instead (`owner_events: false`), before the
+            // plugin's own toolkit ever sees it. Four separate grabs,
+            // not one with `modifiers: 0`: X11 requires an *exact*
+            // modifier-mask match, and NumLock/CapsLock (conventionally
+            // `Mod2`/`Lock`) show up as extra bits in that mask whenever
+            // either happens to be on — a single `modifiers: 0` grab
+            // would silently stop matching the instant either is
+            // engaged. Deliberately *not* `ModMask::ANY`: that would
+            // also steal Shift/Ctrl/Alt+Space, which a plugin's own GUI
+            // may have a legitimate use for (typing a literal space into
+            // a preset-name field, say) — only a bare, unmodified Space
+            // press is meant to always reach the transport.
+            let space_keycode = space_keycode(&conn).ok().flatten();
+            if let Some(keycode) = space_keycode {
+                for extra in [ModMask::from(0u16), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
+                    let _ = conn.grab_key(false, win_id, extra, keycode, GrabMode::ASYNC, GrabMode::ASYNC);
+                }
+            }
+
             conn.flush().map_err(|e| e.to_string())?;
-            Ok(Self { conn, win_id, rect: None })
+            Ok(Self { conn, win_id, rect: None, space_keycode, space_pressed: false })
         }
 
         pub fn window_id(&self) -> u64 {
@@ -124,11 +182,30 @@ mod linux {
 
         /// Drains any pending X11 events for our own window. The embedded
         /// plugin manages its own reparented child window fully
-        /// independently once shown, so there's nothing to act on here —
-        /// this just keeps the connection's incoming event buffer from
-        /// growing unbounded.
+        /// independently once shown, so there's nothing else to act on
+        /// here besides the grabbed Space key (see `new`'s own doc
+        /// comment) — this also keeps the connection's incoming event
+        /// buffer from growing unbounded either way.
         pub fn pump(&mut self) {
-            while let Ok(Some(_event)) = self.conn.poll_for_event() {}
+            while let Ok(Some(event)) = self.conn.poll_for_event() {
+                if let Event::KeyPress(ev) = event {
+                    if Some(ev.detail) == self.space_keycode {
+                        self.space_pressed = true;
+                    }
+                }
+            }
+        }
+
+        /// Whether the grabbed Space key (see `new`'s own doc comment)
+        /// was pressed since this was last checked — cleared as a side
+        /// effect of reading it, same "swap and report once" shape as
+        /// `audio::AudioEngine::take_loop_wrapped`. Polled once per frame
+        /// by `SlimphonyApp::draw_instrument_windows`/`draw_effect_
+        /// windows` and folded into the same `space_toggled` path a
+        /// wrapper viewport's own (non-embedded) Space check already
+        /// feeds.
+        pub fn take_space_pressed(&mut self) -> bool {
+            std::mem::take(&mut self.space_pressed)
         }
     }
 
@@ -137,6 +214,29 @@ mod linux {
             let _ = self.conn.destroy_window(self.win_id);
             let _ = self.conn.flush();
         }
+    }
+
+    /// Looks up which keycode this connection's own keyboard mapping
+    /// assigns to the space bar (`XK_SPACE`) — needed because `XGrabKey`
+    /// (see `new`'s own doc comment) takes a keycode, not a keysym, and
+    /// that mapping is per-connection/layout, never assumed to be a
+    /// fixed number.
+    fn space_keycode(conn: &RustConnection) -> Result<Option<u8>, x11rb::errors::ReplyError> {
+        let (min_keycode, count) = {
+            let setup = conn.setup();
+            (setup.min_keycode, setup.max_keycode.saturating_sub(setup.min_keycode).saturating_add(1))
+        };
+        let reply = conn.get_keyboard_mapping(min_keycode, count)?.reply()?;
+        let per_keycode = reply.keysyms_per_keycode as usize;
+        if per_keycode == 0 {
+            return Ok(None);
+        }
+        for (i, keysyms_for_this_keycode) in reply.keysyms.chunks(per_keycode).enumerate() {
+            if keysyms_for_this_keycode.contains(&XK_SPACE) {
+                return Ok(Some(min_keycode + i as u8));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -157,4 +257,7 @@ impl EmbeddedPluginGui {
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
     pub fn pump(&mut self) {}
+    pub fn take_space_pressed(&mut self) -> bool {
+        false
+    }
 }

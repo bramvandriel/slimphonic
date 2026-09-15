@@ -13,10 +13,37 @@
 //! thread, so callers there must pre-size every buffer and never call
 //! this from inside an allocation).
 
+/// One entry per `k` in `0..n/2`: `(cos(-TAU*k/n), sin(-TAU*k/n))` — the
+/// full-resolution twiddle table for an FFT of size `n`. Every smaller
+/// butterfly stage inside `fft_in_place_with_twiddles` reads this same
+/// table at a stride (`n / size`), rather than each stage carrying its
+/// own — the standard iterative-FFT twiddle layout.
+///
+/// Build once, at whatever fixed size a caller repeatedly transforms at
+/// (`OverlapAddConvolver::new`, for `plugins/slimphony_parametric_eq`'s
+/// Linear Phase mode, is the motivating case — see that struct's own
+/// `twiddles` field), and reuse it across every subsequent call via
+/// `fft_in_place_with_twiddles`/`ifft_real_in_place_with_twiddles`,
+/// instead of recomputing `cos`/`sin` from scratch on every single call
+/// the plain `fft_in_place`/`ifft_real_in_place` below do (fine for an
+/// occasional caller like the GUI spectrum analyzer, a real, avoidable
+/// per-call cost for a real-time caller running the same size every
+/// block).
+pub fn precompute_twiddles(n: usize) -> Vec<(f32, f32)> {
+    (0..n / 2)
+        .map(|k| {
+            let angle = -std::f32::consts::TAU * k as f32 / n as f32;
+            (angle.cos(), angle.sin())
+        })
+        .collect()
+}
+
 /// In-place iterative radix-2 FFT (decimation in time), classic
 /// Cooley-Tukey with a bit-reversal permutation up front. `re`/`im` must
 /// have equal, power-of-two length; on return they hold the complex
-/// spectrum (bin 0 = DC).
+/// spectrum (bin 0 = DC). Builds its own twiddle table fresh every call
+/// — fine for an occasional caller; see `fft_in_place_with_twiddles` for
+/// a caller that runs the same size repeatedly.
 pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     assert_eq!(n, im.len(), "fft_in_place: re/im length mismatch");
@@ -24,7 +51,32 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     if n <= 1 {
         return;
     }
+    let twiddles = precompute_twiddles(n);
+    fft_butterflies(re, im, &twiddles);
+}
 
+/// Same transform as [`fft_in_place`], but reads twiddle factors from a
+/// table the caller precomputed once via [`precompute_twiddles`] (for
+/// this exact `re.len()`) instead of recomputing `cos`/`sin` every call.
+pub fn fft_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
+    let n = re.len();
+    assert_eq!(n, im.len(), "fft_in_place_with_twiddles: re/im length mismatch");
+    assert!(n.is_power_of_two(), "fft_in_place_with_twiddles: length must be a power of two");
+    if n <= 1 {
+        return;
+    }
+    assert!(twiddles.len() >= n / 2, "fft_in_place_with_twiddles: twiddle table too small for this FFT size");
+    fft_butterflies(re, im, twiddles);
+}
+
+/// The bit-reversal permutation plus every butterfly stage, shared by
+/// `fft_in_place` (which builds `twiddles` fresh) and `fft_in_place_
+/// with_twiddles` (which reuses a caller-owned one) — the one place
+/// that actually implements the transform. `twiddles` must have at
+/// least `re.len() / 2` entries, per [`precompute_twiddles`]'s own
+/// layout; both public callers above already guarantee that.
+fn fft_butterflies(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
+    let n = re.len();
     let bits = n.trailing_zeros();
     for i in 0..n {
         let j = (i.reverse_bits()) >> (usize::BITS - bits);
@@ -37,11 +89,10 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     let mut size = 2;
     while size <= n {
         let half = size / 2;
-        let angle_step = -std::f32::consts::TAU / size as f32;
+        let stride = n / size;
         for start in (0..n).step_by(size) {
             for k in 0..half {
-                let angle = angle_step * k as f32;
-                let (wr, wi) = (angle.cos(), angle.sin());
+                let (wr, wi) = twiddles[k * stride];
                 let i_even = start + k;
                 let i_odd = start + k + half;
                 let (odd_re, odd_im) = (re[i_odd] * wr - im[i_odd] * wi, re[i_odd] * wi + im[i_odd] * wr);
@@ -111,6 +162,21 @@ pub fn ifft_real_in_place(re: &mut [f32], im: &mut [f32]) {
         *x = -*x;
     }
     fft_in_place(re, im);
+    let scale = 1.0 / n.max(1) as f32;
+    for x in re.iter_mut() {
+        *x *= scale;
+    }
+}
+
+/// Same as [`ifft_real_in_place`], but via [`fft_in_place_with_twiddles`]
+/// — see that function's own doc comment for when to prefer it.
+pub fn ifft_real_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
+    let n = re.len();
+    assert_eq!(n, im.len(), "ifft_real_in_place_with_twiddles: re/im length mismatch");
+    for x in im.iter_mut() {
+        *x = -*x;
+    }
+    fft_in_place_with_twiddles(re, im, twiddles);
     let scale = 1.0 / n.max(1) as f32;
     for x in re.iter_mut() {
         *x *= scale;
@@ -234,6 +300,40 @@ mod tests {
         let mut im = vec![0.0; n];
         fft_in_place(&mut re, &mut im);
         ifft_real_in_place(&mut re, &mut im);
+        for i in 0..n {
+            assert!((re[i] - original[i]).abs() < 1e-3, "sample {i}: got {}, expected {}", re[i], original[i]);
+        }
+    }
+
+    #[test]
+    fn precomputed_twiddles_give_the_same_result_as_the_plain_fft() {
+        let n = 256;
+        let samples: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+
+        let mut re_plain = samples.clone();
+        let mut im_plain = vec![0.0; n];
+        fft_in_place(&mut re_plain, &mut im_plain);
+
+        let twiddles = precompute_twiddles(n);
+        let mut re_table = samples.clone();
+        let mut im_table = vec![0.0; n];
+        fft_in_place_with_twiddles(&mut re_table, &mut im_table, &twiddles);
+
+        for i in 0..n {
+            assert!((re_plain[i] - re_table[i]).abs() < 1e-3, "re[{i}]: {} vs {}", re_plain[i], re_table[i]);
+            assert!((im_plain[i] - im_table[i]).abs() < 1e-3, "im[{i}]: {} vs {}", im_plain[i], im_table[i]);
+        }
+    }
+
+    #[test]
+    fn ifft_with_precomputed_twiddles_recovers_the_original_real_signal() {
+        let n = 64;
+        let original: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+        let twiddles = precompute_twiddles(n);
+        let mut re = original.clone();
+        let mut im = vec![0.0; n];
+        fft_in_place_with_twiddles(&mut re, &mut im, &twiddles);
+        ifft_real_in_place_with_twiddles(&mut re, &mut im, &twiddles);
         for i in 0..n {
             assert!((re[i] - original[i]).abs() < 1e-3, "sample {i}: got {}, expected {}", re[i], original[i]);
         }

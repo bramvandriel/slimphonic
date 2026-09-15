@@ -471,6 +471,37 @@ impl TrackHandle {
         }
     }
 
+    /// A gentler sibling of `reset_instrument`: sends `note_off` for
+    /// whatever's currently held, same as `reset_instrument`, but
+    /// deliberately skips `Instrument::reset()` (the CLAP `reset()` call
+    /// plus the choke event that follows it) — a full DSP-state reset
+    /// (filters, oscillators, envelopes, LFOs all forced back to their
+    /// startup state) is jarring for some instruments (an evolving pad,
+    /// a long release tail, anything with internal timing state) right
+    /// as a seamless loop crosses back to the top. Plain note-offs let
+    /// the plugin's own release phase (or lack of one) play out
+    /// naturally, exactly as it would mid-song, while `stop_instrument`
+    /// on the plugin itself never happens — it just keeps running. Used
+    /// by `AudioEngine::stop_all_notes` for the loop-wrap case;
+    /// `reset_instrument` remains what an explicit, user-initiated Stop
+    /// uses, where an immediate hard silence is the expected DAW
+    /// behavior.
+    pub fn stop_all_notes(&self) {
+        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+            for (note, cell) in self.active_notes.iter().enumerate() {
+                if cell.load(Ordering::Relaxed) {
+                    instrument.note_off(note as u8);
+                }
+            }
+            if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
+                clap_instrument.flush_pending_events();
+            }
+        }
+        for cell in &self.active_notes {
+            cell.store(false, Ordering::Relaxed);
+        }
+    }
+
     /// Feeds `buffer` into this track's instrument via `clap.state`, if
     /// it's a `ClapInstrument` with one (the bundled Sampler is; a plain
     /// effect-only plugin or one with no `clap.state` extension isn't).
@@ -836,9 +867,10 @@ impl AudioEngine {
     /// playback since this was last checked — cleared as a side effect
     /// of reading it, so each real wrap is only ever reported once.
     /// Polled once per frame by `SlimphonyApp::update` — a wrap calls
-    /// `reset_all_instruments()` so a loop point behaves like a quick
-    /// stop+restart (see `mix_callback`'s own `loop_wrapped` doc comment
-    /// for why that reset can't happen on the audio thread itself).
+    /// `stop_all_notes()` so nothing keeps ringing across the seam
+    /// without forcing every instrument's DSP state back to startup the
+    /// way a real Stop does (see `mix_callback`'s own `loop_wrapped` doc
+    /// comment for why that can't happen on the audio thread itself).
     pub fn take_loop_wrapped(&self) -> bool {
         self.loop_wrapped.swap(false, Ordering::Relaxed)
     }
@@ -1015,6 +1047,22 @@ impl AudioEngine {
         }
     }
 
+    /// Sends note-offs for everything currently held, across every
+    /// track's instrument, without the harder full-DSP-reset
+    /// `reset_all_instruments` does — see `TrackHandle::stop_all_notes`'s
+    /// own doc comment. Used by the loop-wrap case (`SlimphonyApp`'s
+    /// per-frame `take_loop_wrapped` poll) instead of `reset_all_
+    /// instruments`, so a seamless loop's own evolving/long-tailed
+    /// instruments keep running rather than being forced back to their
+    /// startup DSP state on every single pass.
+    pub fn stop_all_notes(&self) {
+        if let Ok(tracks) = self.tracks.lock() {
+            for track in tracks.iter() {
+                track.stop_all_notes();
+            }
+        }
+    }
+
     pub fn seek(&self, beats: f32) {
         let tempo = load_f32(&self.tempo_bpm_bits);
         let samples = (beats.max(0.0) / tempo * 60.0 * self.sample_rate as f32) as u64;
@@ -1146,51 +1194,71 @@ impl AudioEngine {
 fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
-
-        let param = libc::sched_param { sched_priority: 80 };
-        let sched_fifo_ok = unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) == 0 };
-        if sched_fifo_ok {
-            eprintln!("Audio thread: running at SCHED_FIFO real-time priority 80");
-            return;
-        }
-
-        let Ok(conn) = zbus::blocking::Connection::system() else { return };
-        let pid = std::process::id() as u64;
-        // RealtimeKit's own real-time priority range is typically
-        // capped well below the kernel's own 1..99 (a conservative
-        // desktop policy default, usually single digits to ~20) — 10
-        // sits comfortably inside that for practically any
-        // configuration without needing to first query
-        // `Get(MaxRealtimePriority)` just to pick a number.
-        const RTKIT_PRIORITY: u32 = 10;
-        let realtime = conn.call_method(
-            Some("org.freedesktop.RealtimeKit1"),
-            "/org/freedesktop/RealtimeKit1",
-            Some("org.freedesktop.RealtimeKit1"),
-            "MakeThreadRealtime",
-            &(pid, tid as u64, RTKIT_PRIORITY),
-        );
-        if realtime.is_ok() {
-            eprintln!("Audio thread: running at real-time priority {RTKIT_PRIORITY} (via RealtimeKit)");
-            return;
-        }
-
-        const RTKIT_NICE: i32 = -10;
-        let high_priority = conn.call_method(
-            Some("org.freedesktop.RealtimeKit1"),
-            "/org/freedesktop/RealtimeKit1",
-            Some("org.freedesktop.RealtimeKit1"),
-            "MakeThreadHighPriority",
-            &(pid, tid as u64, RTKIT_NICE),
-        );
-        if high_priority.is_ok() {
-            eprintln!("Audio thread: raised to niceness {RTKIT_NICE} (via RealtimeKit)");
-        }
+        raise_thread_priority_sync(tid, "Audio thread");
     });
 }
 
 #[cfg(not(target_os = "linux"))]
 fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
+
+/// The actual three-tier escalation logic, factored out of
+/// `raise_audio_thread_priority_async` so `thread_pool::ThreadPool::new`
+/// can apply the exact same mechanism to its own `clap-thread-pool-N`
+/// worker threads — those threads would otherwise sit at plain
+/// `SCHED_OTHER` priority while the real-time audio thread blocks
+/// waiting on them (`ThreadPool::execute`'s `cv.wait_while`), a textbook
+/// priority-inversion setup. Unlike the audio callback thread (whose own
+/// first invocation must not stall on a D-Bus round trip — see the
+/// caller above), a worker thread has no deadline until its first task
+/// arrives, so it's fine to call this synchronously right at the top of
+/// the thread, before `worker_loop` starts waiting for work. `label` is
+/// just for the log line (which thread this was, since several threads
+/// now call this).
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
+    let param = libc::sched_param { sched_priority: 80 };
+    let sched_fifo_ok = unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) == 0 };
+    if sched_fifo_ok {
+        eprintln!("{label}: running at SCHED_FIFO real-time priority 80");
+        return;
+    }
+
+    let Ok(conn) = zbus::blocking::Connection::system() else { return };
+    let pid = std::process::id() as u64;
+    // RealtimeKit's own real-time priority range is typically
+    // capped well below the kernel's own 1..99 (a conservative
+    // desktop policy default, usually single digits to ~20) — 10
+    // sits comfortably inside that for practically any
+    // configuration without needing to first query
+    // `Get(MaxRealtimePriority)` just to pick a number.
+    const RTKIT_PRIORITY: u32 = 10;
+    let realtime = conn.call_method(
+        Some("org.freedesktop.RealtimeKit1"),
+        "/org/freedesktop/RealtimeKit1",
+        Some("org.freedesktop.RealtimeKit1"),
+        "MakeThreadRealtime",
+        &(pid, tid as u64, RTKIT_PRIORITY),
+    );
+    if realtime.is_ok() {
+        eprintln!("{label}: running at real-time priority {RTKIT_PRIORITY} (via RealtimeKit)");
+        return;
+    }
+
+    const RTKIT_NICE: i32 = -10;
+    let high_priority = conn.call_method(
+        Some("org.freedesktop.RealtimeKit1"),
+        "/org/freedesktop/RealtimeKit1",
+        Some("org.freedesktop.RealtimeKit1"),
+        "MakeThreadHighPriority",
+        &(pid, tid as u64, RTKIT_NICE),
+    );
+    if high_priority.is_ok() {
+        eprintln!("{label}: raised to niceness {RTKIT_NICE} (via RealtimeKit)");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn raise_thread_priority_sync(_tid: i32, _label: &str) {}
 
 /// The calling thread's own OS thread id — a plain `i32` (not
 /// `libc::pid_t`) specifically so this stays callable from
@@ -1199,12 +1267,12 @@ fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
 /// outside a `#[cfg(target_os = "linux")]`-gated function body may
 /// name any of its types directly.
 #[cfg(target_os = "linux")]
-fn current_thread_id() -> i32 {
+pub(crate) fn current_thread_id() -> i32 {
     unsafe { libc::syscall(libc::SYS_gettid) as i32 }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn current_thread_id() -> i32 {
+pub(crate) fn current_thread_id() -> i32 {
     0
 }
 
@@ -2033,10 +2101,9 @@ fn mix_callback(
         };
         // A real wrap happened this block if the position rolled past
         // the loop's end — flagged for the GUI thread to notice next
-        // frame and hard-silence every instrument
-        // (`AudioEngine::reset_all_instruments`, the same thing
-        // `stop()` already does). Can't do that instrument reset here
-        // directly: it locks a `Mutex` blockingly and calls CLAP
+        // frame and send note-offs for everything still held on every
+        // instrument (`AudioEngine::stop_all_notes`). Can't do that
+        // directly here: it locks a `Mutex` blockingly and calls CLAP
         // `note_off`, which is main-thread-only — not something this
         // real-time callback is allowed to do.
         if total_samples > 0 && new_pos >= total_samples {
@@ -2706,10 +2773,11 @@ mod bus_routing_tests {
     }
 
     /// `AudioEngine::loop_wrapped` (via `take_loop_wrapped`) is how the
-    /// GUI thread notices a loop point was crossed and hard-silences
-    /// every instrument — see that field's own doc comment for why the
-    /// audio thread can't do the reset itself. Must be set exactly on a
-    /// real wrap, not on ordinary forward advance.
+    /// GUI thread notices a loop point was crossed and sends note-offs
+    /// for everything still held on every instrument — see that field's
+    /// own doc comment for why the audio thread can't do that itself.
+    /// Must be set exactly on a real wrap, not on ordinary forward
+    /// advance.
     #[test]
     fn loop_wrapped_flag_is_set_only_when_a_wrap_actually_happens() {
         let harness = MixHarness::new(vec![]);
@@ -2825,5 +2893,70 @@ mod sample_rate_selection_tests {
         // standard rate the range actually covers, same as the old
         // always-maximize policy did for every device.
         assert_eq!(pick_target_sample_rate(88_200, 96_000), 96_000);
+    }
+}
+
+/// Regression coverage for `TrackHandle::stop_all_notes` vs. `reset_
+/// instrument` — the loop-wrap fix that keeps a long-tailed/evolving
+/// instrument running smoothly across a seamless loop instead of
+/// forcing it back to its startup DSP state every pass (see `main.rs`'s
+/// own `take_loop_wrapped` handling and `AudioEngine::stop_all_notes`'s
+/// doc comment).
+#[cfg(test)]
+mod stop_all_notes_tests {
+    use super::*;
+
+    /// Records which `Instrument` methods actually got called — the
+    /// whole point of `stop_all_notes` is what it *doesn't* call
+    /// (`reset`), not just what it does (`note_off`), so both need to be
+    /// independently observable.
+    #[derive(Default)]
+    struct SpyInstrument {
+        reset_calls: Arc<Mutex<u32>>,
+        note_offs: Arc<Mutex<Vec<u8>>>,
+    }
+    impl Instrument for SpyInstrument {
+        fn note_on(&mut self, _note: u8, _velocity: u8) {}
+        fn note_off(&mut self, note: u8) {
+            self.note_offs.lock().unwrap().push(note);
+        }
+        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn reset(&mut self) {
+            *self.reset_calls.lock().unwrap() += 1;
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn stop_all_notes_sends_note_offs_but_never_calls_instrument_reset() {
+        let track = TrackHandle::new(1);
+        let reset_calls = Arc::new(Mutex::new(0u32));
+        let note_offs = Arc::new(Mutex::new(Vec::new()));
+        track.set_instrument(Some(Box::new(SpyInstrument { reset_calls: reset_calls.clone(), note_offs: note_offs.clone() })));
+        track.note_on(60, 100);
+        track.note_on(64, 100);
+
+        track.stop_all_notes();
+
+        assert_eq!(*reset_calls.lock().unwrap(), 0, "stop_all_notes must never call Instrument::reset — that's reset_instrument's job, used only by an explicit Stop");
+        let mut offs = note_offs.lock().unwrap().clone();
+        offs.sort_unstable();
+        assert_eq!(offs, vec![60, 64], "stop_all_notes must send a note_off for every note that was actually held");
+    }
+
+    #[test]
+    fn reset_instrument_still_calls_instrument_reset_for_an_explicit_stop() {
+        let track = TrackHandle::new(1);
+        let reset_calls = Arc::new(Mutex::new(0u32));
+        let note_offs = Arc::new(Mutex::new(Vec::new()));
+        track.set_instrument(Some(Box::new(SpyInstrument { reset_calls: reset_calls.clone(), note_offs: note_offs.clone() })));
+        track.note_on(60, 100);
+
+        track.reset_instrument();
+
+        assert_eq!(*reset_calls.lock().unwrap(), 1, "an explicit Stop must still get the harder full-DSP reset");
+        assert_eq!(*note_offs.lock().unwrap(), vec![60]);
     }
 }

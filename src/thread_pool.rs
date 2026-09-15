@@ -60,7 +60,27 @@ impl ThreadPool {
         let workers = (0..worker_count)
             .map(|i| {
                 let shared = shared.clone();
-                std::thread::Builder::new().name(format!("clap-thread-pool-{i}")).spawn(move || worker_loop(&shared)).expect("failed to spawn a clap.thread-pool worker thread")
+                std::thread::Builder::new()
+                    .name(format!("clap-thread-pool-{i}"))
+                    .spawn(move || {
+                        // The real-time audio thread can block on this
+                        // worker (`ThreadPool::execute`'s `cv.wait_
+                        // while`), so a plain `SCHED_OTHER` worker is a
+                        // priority-inversion hazard: under contention the
+                        // scheduler is free to starve it while the
+                        // real-time thread sits waiting. Raise it to the
+                        // same priority class the audio callback thread
+                        // itself uses, via the same mechanism — see
+                        // `raise_thread_priority_sync`'s own doc comment
+                        // for why doing this synchronously here (rather
+                        // than off-thread and async, the way the audio
+                        // callback thread's own escalation has to be) is
+                        // fine for a worker: it has no deadline until its
+                        // first task arrives.
+                        crate::audio::raise_thread_priority_sync(crate::audio::current_thread_id(), "clap.thread-pool worker");
+                        worker_loop(&shared)
+                    })
+                    .expect("failed to spawn a clap.thread-pool worker thread")
             })
             .collect();
         Self { shared, workers }

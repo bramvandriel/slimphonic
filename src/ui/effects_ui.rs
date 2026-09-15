@@ -864,6 +864,16 @@ fn draw_effect_editor_window(
                     }
                 },
             );
+            // A grabbed Space press from the plugin's own embedded GUI
+            // (see `embedded_gui::EmbeddedPluginGui::new`'s own doc
+            // comment) never reaches `ctx.input(...)` below — it's
+            // delivered on this connection's own event queue instead,
+            // which `draw_native_gui_or_fallback` -> `pump()` just
+            // drained. Folded into the same `space_toggled` the wrapper
+            // window's own (non-embedded) Space check feeds.
+            if embedded_gui.as_mut().is_some_and(|w| w.take_space_pressed()) {
+                space_toggled = true;
+            }
         });
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
@@ -1499,7 +1509,6 @@ impl SlimphonyApp {
 
             let slot = &track.slot;
             let test_note_held = &mut track.test_note_held;
-            let sampler_space_note_held = &mut track.sampler_space_note_held;
             let sampler_waveform_cache = &mut track.sampler_waveform_cache;
             let wrapper_tab = &mut track.wrapper_tab;
             let embedded_gui = &mut track.embedded_gui;
@@ -1519,13 +1528,6 @@ impl SlimphonyApp {
                 // viewport down would).
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
                 if !editor_visible_now {
-                    // Hidden while a Space-triggered preview note was
-                    // still sounding (held, then closed/hidden before
-                    // release) — let it go rather than leaving it stuck
-                    // on with no window left to release it from.
-                    if let Some(note) = sampler_space_note_held.take() {
-                        track_handle.note_off(note);
-                    }
                     // Hidden but kept alive (see the loop's own comment
                     // above) — nothing else to do this frame. In
                     // particular: no `gui_show`/`sync_rect`/repaint-
@@ -1620,6 +1622,17 @@ impl SlimphonyApp {
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }
+                // A grabbed Space press from the plugin's own embedded
+                // GUI (see `embedded_gui::EmbeddedPluginGui::new`'s own
+                // doc comment) never reaches `ctx.input(...)` below —
+                // it's delivered on this connection's own event queue
+                // instead, which `draw_native_gui_or_fallback` -> the
+                // embedded window's own `pump()` just drained. Folded
+                // into the same `space_toggled` the wrapper window's own
+                // (non-embedded) Space check feeds below.
+                if embedded_gui.as_mut().is_some_and(|w| w.take_space_pressed()) {
+                    space_toggled = true;
+                }
                 // Its own OS window — the main window's own key checks
                 // never see a key press that landed here.
                 //
@@ -1632,31 +1645,17 @@ impl SlimphonyApp {
                 if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
                     space_toggled = true;
                 }
-                // Plain Space's own meaning depends on which instrument
-                // this window wraps: everywhere else it's still "toggle
-                // the main transport" (the original behavior); in the
-                // Sampler's own wrapper it instead retriggers the loaded
-                // sample at its own Root Key — "as recorded", no pitch
-                // shift from whichever note happened to sound last — for
-                // as long as it's held, the same press-and-hold shape as
-                // the generic panel's mouse-driven "Test Note" button,
-                // just reached from the keyboard and pinned to Root Key
-                // instead of the fixed `TEST_NOTE`.
-                let is_sampler = matches!(slot, InstrumentSlot::Clap(handle) if handle.plugin_id == crate::BUNDLED_SAMPLER_ID);
-                if !ctx.wants_keyboard_input() && is_sampler {
-                    let space_down = ctx.input(|i| i.key_down(egui::Key::Space) && !i.modifiers.ctrl);
-                    if space_down {
-                        if sampler_space_note_held.is_none() {
-                            if let InstrumentSlot::Clap(handle) = slot {
-                                let root_key = handle.controls.iter().find(|c| c.name == "Root Key").map(|c| c.value.get().round().clamp(0.0, 127.0) as u8).unwrap_or(TEST_NOTE);
-                                track_handle.note_on(root_key, 100);
-                                *sampler_space_note_held = Some(root_key);
-                            }
-                        }
-                    } else if let Some(note) = sampler_space_note_held.take() {
-                        track_handle.note_off(note);
-                    }
-                } else if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl) {
+                // Plain Space always means "toggle the main transport"
+                // here, same as everywhere else in the app — the
+                // Sampler's own wrapper used to instead retrigger the
+                // loaded sample at its Root Key, which read as "the
+                // spacebar sometimes doesn't control playback, it just
+                // plays a sample instead" (reported directly): an
+                // instrument's own editor window being open must never
+                // change what the spacebar does to the transport. A
+                // sample preview is still one click away on the generic
+                // panel's own "Test Note" button.
+                if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl) {
                     space_toggled = true;
                 }
             });

@@ -1037,9 +1037,9 @@ pub fn draw_panel(
         // Center the initial view around the clip's own first notes (the
         // earliest `start_beat`, averaged if there's a chord) so opening
         // an already-written clip immediately shows what's actually in
-        // it — falling back to C5 (our sampler's root note) only when
-        // there's nothing to center on yet (a freshly created, empty
-        // clip).
+        // it — falling back to G4 (67 — "C4 = middle C = 60" per this
+        // module's own `note_name` convention) only when there's nothing
+        // to center on yet (a freshly created, empty clip).
         let center_note = notes
             .iter()
             .map(|n| n.start_beat)
@@ -1048,7 +1048,7 @@ pub fn draw_panel(
                 let first: Vec<u8> = notes.iter().filter(|n| (n.start_beat - min_start).abs() < 1e-3).map(|n| n.note).collect();
                 (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
             })
-            .unwrap_or(72);
+            .unwrap_or(67);
         let viewport_h = ui.available_height();
         let default_offset = ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
         scroll_area = scroll_area.vertical_scroll_offset(default_offset);
@@ -1069,8 +1069,10 @@ pub fn draw_panel(
     // it — anchoring it to the scroll content's own top edge would put it
     // off-screen the moment the view scrolls away from the very highest
     // pitch, which is not where this ever opens by default (it centers
-    // on C5). The vertical bar itself is still drawn the full height of
-    // the note grid, further down, so it reads as one continuous marker.
+    // on the clip's own first note, or G4 if empty — see the scroll-reset
+    // block above). The vertical bar itself is still drawn the full
+    // height of the note grid, further down, so it reads as one
+    // continuous marker.
     let ruler_height = 14.0_f32;
     let (ruler_rect, _) = ui.allocate_exact_size(egui::vec2(content_width, ruler_height), egui::Sense::hover());
     let ruler_grid_rect = egui::Rect::from_min_max(egui::pos2(ruler_rect.left() + KEY_COL_WIDTH, ruler_rect.top()), ruler_rect.max);

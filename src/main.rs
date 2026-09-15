@@ -997,16 +997,6 @@ struct Track {
     /// down. Lives per-track (not per-app) since more than one editor
     /// window can be open at once.
     test_note_held: bool,
-    /// The MIDI note currently sounding because the Sampler's own
-    /// wrapper window has plain Space held down — `Some(note)` between
-    /// the key-down and key-up, `None` otherwise, so release always
-    /// turns off the exact note that was actually triggered even if
-    /// Root Key gets changed mid-hold. See `SlimphonyApp::draw_
-    /// instrument_windows`' own Space handling for why this needs to be
-    /// a distinct mechanism from `test_note_held` (a *different* pitch —
-    /// the Sampler's own Root Key, not the fixed `TEST_NOTE` — and a
-    /// different trigger, the keyboard rather than a mouse-held button).
-    sampler_space_note_held: Option<u8>,
     /// The bundled Sampler's own dedicated editor panel
     /// (`ui/sampler_ui.rs`) keeps a GUI-side decoded copy of the loaded
     /// sample purely to draw its waveform — lives here (not recomputed
@@ -1082,7 +1072,6 @@ impl Track {
             route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
             show_editor: false,
             test_note_held: false,
-            sampler_space_note_held: None,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
             wrapper_tab: None,
             embedded_gui: None,
@@ -1494,6 +1483,14 @@ struct SlimphonyApp {
     /// read/compare against without borrowing `audio` — kept in sync
     /// whenever `set_buffer_size` succeeds.
     buffer_size_frames: Option<u32>,
+    /// Whether either of the Audio Settings popup's own nested Sample
+    /// Rate/Buffer `ComboBox` dropdowns was open as of the *previous*
+    /// frame — see `draw_audio_settings_button`'s own doc comment for
+    /// why this one-frame-stale read is exactly what lets that popup's
+    /// own close-on-click-outside logic tell "the user clicked an option
+    /// inside a nested dropdown" apart from "the user clicked away from
+    /// the whole panel."
+    audio_settings_child_combo_open: bool,
     /// Ballistics for the top bar's CPU-load light (`vu_light_ui` in
     /// `ui/top_bar.rs`) — same `PeakHold` idea as `master_vu_peak_hold`,
     /// just fed `audio.cpu_load_percent()` each frame instead of a dB
@@ -1658,6 +1655,7 @@ impl SlimphonyApp {
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
+            audio_settings_child_combo_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
             plugin_cpu_peak_holds: std::collections::HashMap::new(),
             audio,
@@ -1696,12 +1694,30 @@ impl SlimphonyApp {
     }
 
     /// Picks a name unique among current tracks: the instrument's plain
-    /// type name if free, else postfixed "N 2", "N 3", ... "N 9", "N A",
+    /// type name if free, else postfixed "N 1", "N 2", ... "N 9", "N A",
     /// "N B", ... "N Z" — same scheme (and same `make_unique_name` helper)
     /// as MIDI clip naming, so loading the same plugin twice reads the
     /// same way as placing the same clip twice.
     fn unique_instrument_name(&self, base: &str) -> String {
         self.unique_name_excluding(base, None)
+    }
+
+    /// Trims a leading "Slimphony " off a plugin's own declared name
+    /// before it becomes a track name or effect-chain slot label — every
+    /// bundled plugin's own descriptor name is "Slimphony <Thing>" (see
+    /// e.g. `plugins/slimphony_parametric_eq/src/lib.rs`'s own name
+    /// constant), and in the width available for a track name or an
+    /// effect row's label that reads as a truncated "Slimphony…"
+    /// everywhere, which is never more informative than the plugin's own
+    /// actual name. Left untouched for a third-party plugin, whose name
+    /// never carries this prefix to begin with — and left untouched
+    /// wherever a plugin's *raw* name is still wanted verbatim (the
+    /// plugin browser's own listing, an error message naming which
+    /// plugin failed to load), so this is applied only at the specific
+    /// call sites that turn a plugin name into a track/effect label, not
+    /// inside `AnyPluginInfo::name` itself.
+    fn strip_slimphony_prefix(name: &str) -> &str {
+        name.strip_prefix("Slimphony ").unwrap_or(name)
     }
 
     /// Same as `unique_instrument_name`, but a specific track's own
@@ -3057,7 +3073,7 @@ impl SlimphonyApp {
                 // has nothing to draw one on, so skip the (cheap but
                 // non-zero) tap for those.
                 let spectrum_tap = if source.plugin_id() == Some(BUNDLED_PARAMETRIC_EQ_ID) { Some(effects::SpectrumTap::new()) } else { None };
-                slots.push(effects::EffectSlot::new(plugin.name().to_string(), source, controls, processor, spectrum_tap));
+                slots.push(effects::EffectSlot::new(Self::strip_slimphony_prefix(plugin.name()).to_string(), source, controls, processor, spectrum_tap));
             }
             Err(e) => {
                 drop(slots);
@@ -3254,6 +3270,7 @@ impl SlimphonyApp {
     /// used by drag-onto-the-+-slot and click-to-add for those rows.
     fn add_track_with_clap_plugin(&mut self, plugin_path: &Path, plugin_id: &str, display_name: &str) -> usize {
         self.push_app_undo();
+        let display_name = Self::strip_slimphony_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
         self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None, true);
@@ -3265,6 +3282,7 @@ impl SlimphonyApp {
     /// plugin rather than one of the two bundled kinds.
     fn change_instrument_to_clap_plugin(&mut self, idx: usize, plugin_path: &Path, plugin_id: &str, display_name: &str) {
         self.push_app_undo();
+        let display_name = Self::strip_slimphony_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         self.load_clap_instrument_onto_track(idx, plugin_path, plugin_id, display_name, &[], &None, true);
         if let Some(track) = self.tracks.get_mut(idx) {
@@ -3276,6 +3294,7 @@ impl SlimphonyApp {
     /// instrument class.
     fn add_track_with_vst3_plugin(&mut self, so_path: &Path, class_id: [u8; 16], display_name: &str) -> usize {
         self.push_app_undo();
+        let display_name = Self::strip_slimphony_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
         self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
@@ -3287,6 +3306,7 @@ impl SlimphonyApp {
     /// instrument class.
     fn change_instrument_to_vst3_plugin(&mut self, idx: usize, so_path: &Path, class_id: [u8; 16], display_name: &str) {
         self.push_app_undo();
+        let display_name = Self::strip_slimphony_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
         if let Some(track) = self.tracks.get_mut(idx) {
@@ -3544,14 +3564,16 @@ impl SlimphonyApp {
         // (any other destinations it also had stay untouched) rather than
         // pointing at a track that no longer exists — the per-frame
         // sync below would otherwise just never find it and silently
-        // drop that audio instead. A track left with nowhere at all to
-        // go falls back to Master rather than going silently silent as a
-        // side effect of an unrelated deletion.
+        // drop that audio instead. Deliberately does *not* fall back to
+        // Master when that leaves a track with nowhere at all to go: a
+        // track routed only into a Bus that just got deleted (or into
+        // any other track that just got deleted) ends up silent, same
+        // as `clear_incoming_connections`'s own "removing a connection
+        // must never create a different one" rule — the user has to
+        // deliberately route it somewhere again, not have this deletion
+        // guess Master on their behalf.
         for other in &mut self.tracks {
             other.route_targets.retain(|e| e.target != RouteTarget::Track(track.id));
-            if other.route_targets.is_empty() {
-                other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
-            }
         }
         // Any automation track bound to this one's volume/pan/plugin
         // params goes back to "unbound" rather than pointing at a track
@@ -3575,17 +3597,17 @@ impl SlimphonyApp {
 
     /// A Bus track's own "Clear incoming connections" context-menu
     /// action: unbinds every *other* track currently routed into
-    /// `track_id`, same reasoning/fallback as the routing cleanup
-    /// `finish_remove_track` already does when a track disappears
-    /// entirely — a track left with nowhere to go falls back to Master
-    /// rather than going silently silent.
+    /// `track_id`, full stop — deliberately does *not* fall back to
+    /// routing those tracks to Master the way `finish_remove_track` does
+    /// when a track disappears entirely. Removing a connection here must
+    /// never create a different one in the same action: a track left
+    /// with nowhere to go afterward is just silent until the user
+    /// deliberately routes it somewhere else, which is the whole point
+    /// of asking to clear connections in the first place.
     fn clear_incoming_connections(&mut self, track_id: u64) {
         self.push_app_undo();
         for other in &mut self.tracks {
             other.route_targets.retain(|e| e.target != RouteTarget::Track(track_id));
-            if other.route_targets.is_empty() {
-                other.route_targets.push(RouteEdge { target: RouteTarget::Master, gain: 100.0 });
-            }
         }
     }
 
@@ -4621,16 +4643,20 @@ impl eframe::App for SlimphonyApp {
             audio.set_master_pan(self.master_pan);
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
-            // A loop wrap gets the same "everything stops cleanly"
-            // guarantee a manual Stop already has — hard-silence every
-            // track's instrument (release tails included) right as
-            // playback crosses back to the top, without actually
-            // touching the transport (the callback already handled the
-            // wrap/playhead reset itself; see `AudioEngine::stop`'s own
-            // `reset_all_instruments` call for the reference behavior
-            // this mirrors).
+            // A loop wrap sends note-offs for whatever's still held on
+            // every track, right as playback crosses back to the top,
+            // without actually touching the transport (the callback
+            // already handled the wrap/playhead reset itself) — but
+            // deliberately does *not* use the harder `reset_all_
+            // instruments` a manual Stop uses: that forces every
+            // instrument's full DSP state (filters, oscillators,
+            // envelopes, LFOs) back to startup, which for an evolving
+            // pad or anything with a real release tail is an audible,
+            // jarring hard cut on every single pass through a seamless
+            // loop. `stop_all_notes` lets each instrument keep running
+            // and release naturally, exactly as it would mid-song.
             if audio.take_loop_wrapped() {
-                audio.reset_all_instruments();
+                audio.stop_all_notes();
             }
         }
         self.check_audio_watchdog();
@@ -4749,9 +4775,15 @@ impl eframe::App for SlimphonyApp {
 
         self.draw_folder_picker_window(ctx);
         self.draw_sample_library_manager_window(ctx);
-        let (_, recorder_actions) = self.draw_effect_windows(ctx);
+        let (effects_space_toggled, recorder_actions) = self.draw_effect_windows(ctx);
         for action in recorder_actions {
             self.apply_recorder_panel_action(action);
+        }
+        // `draw_effect_windows`' own return value — pressing Space in an
+        // open effect editor window must reach the main transport, same
+        // as everywhere else, instead of being silently dropped here.
+        if effects_space_toggled {
+            self.toggle_playback();
         }
 
         // Push every knob's current value — and the piano roll's notes —
@@ -5423,6 +5455,35 @@ mod track_kind_tests {
     }
 
     #[test]
+    fn clear_incoming_connections_never_reroutes_the_freed_tracks_to_master() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        let synth_idx = app.add_track(InstrumentKind::Sampler);
+        let bus_id = app.tracks[bus_idx].id;
+        app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 100.0 }];
+
+        app.clear_incoming_connections(bus_id);
+
+        assert!(app.tracks[synth_idx].route_targets.is_empty(), "clearing incoming connections must leave the freed track with no route at all, not silently fall back to Master");
+    }
+
+    #[test]
+    fn deleting_a_bus_leaves_tracks_that_only_routed_into_it_with_no_route() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        let synth_idx = app.add_track(InstrumentKind::Sampler);
+        let bus_id = app.tracks[bus_idx].id;
+        app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 100.0 }];
+
+        app.remove_track(bus_idx);
+
+        let synth = app.tracks.iter().find(|t| t.id != bus_id).expect("the synth track should still be there");
+        assert!(synth.route_targets.is_empty(), "deleting a bus must leave tracks that only routed into it with no route at all, not silently fall back to Master");
+    }
+
+    #[test]
     fn adding_a_sample_track_sets_sample_kind_with_a_hidden_sampler() {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
@@ -5469,6 +5530,98 @@ mod track_kind_tests {
         let sample_idx = app.add_track(InstrumentKind::Sample);
         assert_eq!(app.tracks[bus_idx].name, "Bus");
         assert_eq!(app.tracks[sample_idx].name, "Sample");
+    }
+
+    #[test]
+    fn strip_slimphony_prefix_trims_only_a_leading_slimphony() {
+        assert_eq!(SlimphonyApp::strip_slimphony_prefix("Slimphony Parametric EQ"), "Parametric EQ");
+        assert_eq!(SlimphonyApp::strip_slimphony_prefix("Slimphony Delay"), "Delay");
+        // A third-party plugin's own name never carries the prefix —
+        // left completely untouched.
+        assert_eq!(SlimphonyApp::strip_slimphony_prefix("Surge XT"), "Surge XT");
+        // Not a prefix *match* unless followed by the separating space —
+        // a hypothetical "SlimphonySomething" (no space) is left alone
+        // rather than mangled.
+        assert_eq!(SlimphonyApp::strip_slimphony_prefix("SlimphonySomething"), "SlimphonySomething");
+    }
+
+    #[test]
+    fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphony_prefix() {
+        let Some(eq_info) = clap_host::scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ") else {
+            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriWave);
+        let handle = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
+        let slots = handle.effects.slots.lock().unwrap();
+        let slot = slots.first().expect("the EQ should have loaded into a slot");
+        assert_eq!(slot.display_name, "Parametric EQ", "the chain slot's own label should have the redundant 'Slimphony' prefix trimmed off");
+    }
+
+    #[test]
+    fn adding_a_bundled_instrument_track_by_discovery_names_it_without_the_slimphony_prefix() {
+        let Some(info) = clap_host::scan_plugins().into_iter().find(|p| p.is_instrument && p.name == "Slimphony Drum Kit") else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+        assert_eq!(app.tracks[idx].name, "Drum Kit", "a track named after a discovered bundled instrument should have the redundant 'Slimphony' prefix trimmed off");
+    }
+
+    /// Regression guard for a real, reported bug: manually renaming a
+    /// track (shift-click/right-click Rename/long-press, type, Enter)
+    /// used to assign `candidate` straight to `track.name` with no
+    /// uniqueness check at all — renaming a track into a name that
+    /// collides with another track's own left two rows reading the same
+    /// name, which at a glance reads exactly like "renaming a track
+    /// spawned an extra track" (reported verbatim). Drives the real
+    /// `draw_central_panel` UI across two real frames (egui's own
+    /// singleline `TextEdit` only surrenders focus, and hence fires
+    /// `lost_focus()`, on the frame *after* it was requested) rather
+    /// than calling the rename-commit logic directly, so this exercises
+    /// the exact code path a real click-type-Enter gesture does.
+    #[test]
+    fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplicated() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let idx_a = app.add_track(InstrumentKind::TriWave);
+        let idx_b = app.add_track(InstrumentKind::TriWave);
+        assert_eq!(app.tracks[idx_a].name, "TriWave");
+        assert_eq!(app.tracks[idx_b].name, "TriWave 1");
+
+        // Frame 1: start renaming track A — the same state a shift-
+        // click/right-click Rename/long-press gesture leaves behind.
+        // `request_focus()` (called inside `draw_central_panel` because
+        // `rename_needs_focus` is set) only takes effect for the *next*
+        // frame's own interaction, not this one.
+        app.renaming_track = Some(idx_a);
+        app.rename_buffer = "TriWave".to_string();
+        app.rename_needs_focus = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        // Frame 2: the rename `TextEdit` now genuinely has focus. Set
+        // the buffer to a name that collides with track B's own — same
+        // end state real typing would leave — then feed a real Enter
+        // keypress so the `TextEdit` itself surrenders focus and
+        // `response.lost_focus() && enter` actually fires.
+        app.rename_buffer = "TriWave 1".to_string();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        let _ = ctx.run(raw, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        assert_eq!(app.tracks.len(), 2, "renaming a track must never change the track count");
+        assert_eq!(app.tracks[idx_b].name, "TriWave 1", "the other track's own name must stay untouched");
+        assert_ne!(app.tracks[idx_a].name, "TriWave 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+        assert!(app.renaming_track.is_none(), "committing the rename should exit rename mode");
     }
 }
 

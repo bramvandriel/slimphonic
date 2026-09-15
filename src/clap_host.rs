@@ -292,6 +292,17 @@ static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts { supported_dialec
 // gets populated.
 // ============================================================
 
+/// Builds the pool (spawning its worker threads — a blocking syscall
+/// each) the *first* time this is called. `instantiate`/`instantiate_
+/// instrument` below call this unconditionally and eagerly, on the
+/// `[main-thread]`-only plugin-load path — regardless of whether the
+/// plugin being loaded actually implements `clap.thread-pool` — so by
+/// the time any hosted plugin's `process()` first calls `request_exec`,
+/// on the real-time audio thread, the pool already exists. Without that,
+/// `OnceLock::get_or_init` would run this same initializer on whichever
+/// thread calls it first — which, per the CLAP spec, `request_exec` can
+/// only ever be the audio thread itself, making the one-time worker-
+/// thread-spawn cost land squarely on a real-time deadline instead.
 fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
     static POOL: std::sync::OnceLock<crate::thread_pool::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(crate::thread_pool::ThreadPool::new)
@@ -614,6 +625,17 @@ impl EventList {
         self.arena.extend_from_slice(bytes);
         self.offsets.push(offset);
     }
+
+    /// Empties both buffers for reuse without releasing their allocated
+    /// capacity — `ClapEffect`/`ClapInstrument` each keep one `EventList`
+    /// as a struct field and call this at the top of every `process`/
+    /// `render` instead of building a fresh `EventList::default()` (a
+    /// zero-capacity `Vec` pair that would otherwise reallocate on the
+    /// very first event of every single block).
+    fn clear(&mut self) {
+        self.arena.clear();
+        self.offsets.clear();
+    }
 }
 
 unsafe extern "C" fn events_size(list: *const ClapInputEvents) -> u32 {
@@ -652,6 +674,19 @@ pub struct ClapEffect {
     plugin_ptr: *const ClapPlugin,
     in_bufs: Vec<Vec<f32>>,
     out_bufs: Vec<Vec<f32>>,
+    /// Raw pointers into `in_bufs`/`out_bufs`'s own per-channel buffers —
+    /// sized once here at construction (same length as `in_bufs`/
+    /// `out_bufs`) and just overwritten in place at the top of every
+    /// `process()` call, rather than a fresh `.collect()` into a new
+    /// `Vec` every block (a real per-block heap allocation on the audio
+    /// thread — see `AUDIO_REVIEW.md` finding #3).
+    in_ptrs: Vec<*mut f32>,
+    out_ptrs: Vec<*mut f32>,
+    /// Reused across every `process()` call (`.clear()`d at the top of
+    /// each, keeping its allocated capacity) instead of a fresh
+    /// `EventList::default()` per block — see `EventList::clear`'s own
+    /// doc comment.
+    pending_events: EventList,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
     last_values: Vec<f32>,
@@ -784,29 +819,33 @@ impl Effect for ClapEffect {
             }
         }
 
-        let mut in_ptrs: Vec<*mut f32> = self.in_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
-        let mut out_ptrs: Vec<*mut f32> = self.out_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        for (dst, buf) in self.in_ptrs.iter_mut().zip(self.in_bufs.iter_mut()) {
+            *dst = buf.as_mut_ptr();
+        }
+        for (dst, buf) in self.out_ptrs.iter_mut().zip(self.out_bufs.iter_mut()) {
+            *dst = buf.as_mut_ptr();
+        }
 
         let audio_in = ClapAudioBuffer {
-            data32: in_ptrs.as_mut_ptr(),
+            data32: self.in_ptrs.as_mut_ptr(),
             data64: std::ptr::null_mut(),
             channel_count: self.in_bufs.len() as u32,
             latency: 0,
             constant_mask: 0,
         };
         let mut audio_out = ClapAudioBuffer {
-            data32: out_ptrs.as_mut_ptr(),
+            data32: self.out_ptrs.as_mut_ptr(),
             data64: std::ptr::null_mut(),
             channel_count: self.out_bufs.len() as u32,
             latency: 0,
             constant_mask: 0,
         };
 
-        let mut pending = EventList::default();
+        self.pending_events.clear();
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
             if (current - self.last_values[i]).abs() > f32::EPSILON {
-                pending.push(ClapEventParamValue {
+                self.pending_events.push(ClapEventParamValue {
                     header: ClapEventHeader {
                         size: std::mem::size_of::<ClapEventParamValue>() as u32,
                         time: 0,
@@ -825,7 +864,7 @@ impl Effect for ClapEffect {
                 self.last_values[i] = current;
             }
         }
-        let in_events = ClapInputEvents { ctx: &mut pending as *mut EventList as *mut c_void, size: events_size, get: events_get };
+        let in_events = ClapInputEvents { ctx: &mut self.pending_events as *mut EventList as *mut c_void, size: events_size, get: events_get };
         let out_events = ClapOutputEvents { ctx: std::ptr::null_mut(), try_push: out_events_try_push };
 
         // Same real `clap.transport` event `ClapInstrument::render`
@@ -1384,6 +1423,10 @@ unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<
 /// audio ports' channel counts and its `params` extension (if any) for
 /// the GUI-facing control list.
 pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    // Eager, off-audio-thread `clap.thread-pool` init — see `global_
+    // thread_pool`'s own doc comment for why this must happen here
+    // rather than being left lazy.
+    let _ = global_thread_pool();
     unsafe {
         let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block)?;
         let plugin_ptr = loaded.plugin_ptr;
@@ -1449,6 +1492,9 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             plugin_ptr,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
+            in_ptrs: vec![std::ptr::null_mut(); in_channels],
+            out_ptrs: vec![std::ptr::null_mut(); out_channels],
+            pending_events: EventList::default(),
             param_ids,
             param_atomics,
             last_values,
@@ -1783,6 +1829,12 @@ pub struct ClapInstrument {
     /// other user today, but nothing here is instrument-specific).
     gui: ClapGui,
     out_bufs: Vec<Vec<f32>>,
+    /// See `ClapEffect`'s own identically-named field's doc comment —
+    /// same "sized once, overwritten in place" reasoning, just with no
+    /// `in_ptrs` counterpart since an instrument has no audio input.
+    out_ptrs: Vec<*mut f32>,
+    /// See `ClapEffect`'s own identically-named field's doc comment.
+    pending_events: EventList,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
     /// Parallel to `param_ids`/`param_atomics` — kept on this (audio-side)
@@ -1882,16 +1934,18 @@ impl crate::instrument::Instrument for ClapInstrument {
             return;
         }
 
-        let mut out_ptrs: Vec<*mut f32> = self.out_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        for (dst, buf) in self.out_ptrs.iter_mut().zip(self.out_bufs.iter_mut()) {
+            *dst = buf.as_mut_ptr();
+        }
         let mut audio_out = ClapAudioBuffer {
-            data32: out_ptrs.as_mut_ptr(),
+            data32: self.out_ptrs.as_mut_ptr(),
             data64: std::ptr::null_mut(),
             channel_count: self.out_bufs.len() as u32,
             latency: 0,
             constant_mask: 0,
         };
 
-        let mut events = EventList::default();
+        self.pending_events.clear();
         // Params pushed *before* note on/off/choke below — deliberately:
         // every event here still carries `time: 0` (this host is block-
         // granular, not sample-accurate, throughout), so array order is
@@ -1907,7 +1961,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
             if (current - self.last_values[i]).abs() > f32::EPSILON {
-                events.push(ClapEventParamValue {
+                self.pending_events.push(ClapEventParamValue {
                     header: ClapEventHeader {
                         size: std::mem::size_of::<ClapEventParamValue>() as u32,
                         time: 0,
@@ -1938,13 +1992,13 @@ impl crate::instrument::Instrument for ClapInstrument {
         for (note, velocity, is_on) in self.pending_notes.drain(..) {
             if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
                 let status = if is_on { 0x90 } else { 0x80 };
-                events.push(ClapEventMidi {
+                self.pending_events.push(ClapEventMidi {
                     header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
                     port_index: self.note_port_id as u16,
                     data: [status, note, velocity],
                 });
             } else {
-                events.push(ClapEventNote {
+                self.pending_events.push(ClapEventNote {
                     header: ClapEventHeader {
                         size: std::mem::size_of::<ClapEventNote>() as u32,
                         time: 0,
@@ -1961,7 +2015,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             }
         }
         for data in self.pending_midi_bytes.drain(..) {
-            events.push(ClapEventMidi {
+            self.pending_events.push(ClapEventMidi {
                 header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
                 port_index: 0,
                 data,
@@ -1972,7 +2026,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             // port/channel/key/note_id all -1: a wildcard per the spec's
             // own PCKN convention, matching every currently-sounding
             // voice regardless of which port/channel/key it's on.
-            events.push(ClapEventNote {
+            self.pending_events.push(ClapEventNote {
                 header: ClapEventHeader {
                     size: std::mem::size_of::<ClapEventNote>() as u32,
                     time: 0,
@@ -1988,7 +2042,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             });
         }
 
-        let in_events = ClapInputEvents { ctx: &events as *const EventList as *mut c_void, size: events_size, get: events_get };
+        let in_events = ClapInputEvents { ctx: &mut self.pending_events as *mut EventList as *mut c_void, size: events_size, get: events_get };
         let out_events = ClapOutputEvents { ctx: std::ptr::null_mut(), try_push: out_events_try_push };
 
         let transport_event = ClapEventTransport {
@@ -2341,6 +2395,10 @@ unsafe extern "C" fn slice_istream_read(stream: *const ClapIStream, buffer: *mut
 /// audio-in deinterleaving, and a cached `clap.state` pointer for sample
 /// loading.
 pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn crate::instrument::Instrument>, Vec<EffectControl>), String> {
+    // Eager, off-audio-thread `clap.thread-pool` init — see `global_
+    // thread_pool`'s own doc comment for why this must happen here
+    // rather than being left lazy.
+    let _ = global_thread_pool();
     unsafe {
         let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block)?;
         let plugin_ptr = loaded.plugin_ptr;
@@ -2441,6 +2499,8 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             gui,
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
+            out_ptrs: vec![std::ptr::null_mut(); out_channels],
+            pending_events: EventList::default(),
             param_ids,
             param_atomics,
             param_names,
@@ -2453,6 +2513,56 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         };
 
         Ok((Box::new(instrument) as Box<dyn crate::instrument::Instrument>, controls))
+    }
+}
+
+#[cfg(test)]
+mod thread_pool_hosting_tests {
+    use super::*;
+
+    /// End-to-end verification of `AUDIO_FIX_PLAN.md`'s fix #1 (`clap.
+    /// thread-pool` priority inversion / audio-thread-side lazy init)
+    /// against a *real* third-party plugin known to actually implement
+    /// `clap.thread-pool` for per-voice fan-out — Vital, the same plugin
+    /// the user reported stutter with. Same "skip rather than fail if
+    /// not present on this machine" discipline as `parametric_eq_
+    /// hosting_tests`/`vst3_host.rs`'s own `surge_xt_hosting_tests`.
+    ///
+    /// This can't directly assert the worker threads run at real-time
+    /// priority (that's an OS-level property, not something the pool's
+    /// own public surface exposes to a test) — what it *can* prove is
+    /// the two concrete failure modes fix #1 targets don't happen: a
+    /// panic/hang from the eager, off-audio-thread `global_thread_pool()`
+    /// init this test's own call to `instantiate_instrument` now
+    /// triggers, and non-finite/garbage output if that init or the
+    /// pool's own `execute`/`wait_while` handshake were broken.
+    fn find_vital() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.is_instrument && p.name.to_lowercase().contains("vital"))
+    }
+
+    #[test]
+    fn a_real_thread_pool_using_plugin_instantiates_and_renders_many_blocks_without_panicking() {
+        let Some(info) = find_vital() else {
+            eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
+            return;
+        };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+
+        instrument.note_on(60, 100);
+        // Enough blocks that if `request_exec` is ever going to run
+        // (Vital fans oscillator/voice rendering across `clap.thread-
+        // pool` workers whenever a voice is actually sounding), it runs
+        // here — this is the exact code path fix #1 changes.
+        for _ in 0..50 {
+            let mut buf = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+            assert!(buf.iter().all(|s| s.is_finite()), "rendered output while a note is held should never be non-finite");
+        }
+        instrument.note_off(60);
+        let mut buf = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(buf.iter().all(|s| s.is_finite()), "rendered output right after note-off should never be non-finite");
     }
 }
 

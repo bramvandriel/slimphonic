@@ -944,6 +944,12 @@ impl SlimphonyApp {
             let mut duplicate_automation_to_create: Option<(usize, u64, AutomationClipInstance)> = None;
             let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
             let mut remove_track_idx: Option<usize> = None;
+            // A track rename was just committed (Enter) — deferred like
+            // `remove_track_idx`: giving it a real, collision-free name
+            // needs `self.unique_name_excluding` (`&self` as a whole),
+            // which isn't available while this loop already holds a
+            // `&mut Track` borrow of the very row being renamed.
+            let mut rename_commit: Option<(usize, String)> = None;
             // A Bus's own "Clear incoming connections" context-menu item
             // — deferred like `remove_track_idx`, since it needs to walk
             // and mutate every *other* track's `route_targets` while
@@ -1166,7 +1172,7 @@ impl SlimphonyApp {
                                 if response.lost_focus() && enter {
                                     let candidate = self.rename_buffer.trim().to_string();
                                     if is_valid_track_name(&candidate) {
-                                        track.name = candidate;
+                                        rename_commit = Some((i, candidate));
                                     }
                                     self.renaming_track = None;
                                 } else if escape || (response.lost_focus() && !enter) {
@@ -1261,6 +1267,23 @@ impl SlimphonyApp {
                                     if name_response.clicked() || name_response.double_clicked() {
                                         select_track_idx = Some(i);
                                         ui.memory_mut(|m| m.open_popup(instrument_popup_id));
+                                    }
+                                } else if track.kind != crate::TrackKind::Instrument {
+                                    // Bus and Sample both draw through
+                                    // this same generic name-button path,
+                                    // but neither has a user-facing
+                                    // instrument editor to open: a Bus
+                                    // never has anything loaded, and a
+                                    // Sample track's own Sampler is pure
+                                    // internal plumbing that plays back
+                                    // whatever sample clips get placed on
+                                    // it (see `add_track`'s own Sample
+                                    // branch) — not something the user
+                                    // ever "loaded" and should be able to
+                                    // pop open from here. Click (single or
+                                    // double) just selects.
+                                    if name_response.clicked() || name_response.double_clicked() {
+                                        select_track_idx = Some(i);
                                     }
                                 } else if name_response.double_clicked() {
                                     // Double-click is the shortcut to
@@ -2282,6 +2305,21 @@ impl SlimphonyApp {
             }
             if let Some(idx) = remove_track_idx {
                 self.remove_track(idx);
+            }
+            if let Some((idx, candidate)) = rename_commit {
+                // Never assigned directly — a manual rename must never
+                // silently produce a name that collides with another
+                // track's own (`unique_name_excluding` is exactly the
+                // "this track's own current name doesn't count as a
+                // collision" variant of the same uniquifying scheme
+                // `add_track` already uses for a freshly created track).
+                // Two rows both reading the same name after a rename
+                // reads, at a glance, exactly like "an extra track got
+                // created" — reported directly.
+                let unique = self.unique_name_excluding(&candidate, Some(idx));
+                if let Some(track) = self.tracks.get_mut(idx) {
+                    track.name = unique;
+                }
             }
             if let Some(track_id) = clear_incoming_connections_for {
                 self.clear_incoming_connections(track_id);

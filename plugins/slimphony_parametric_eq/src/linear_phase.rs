@@ -174,6 +174,15 @@ pub struct OverlapAddConvolver {
     tail_scratch: Vec<f32>,
     chunk_re: Vec<f32>,
     chunk_im: Vec<f32>,
+    /// Precomputed once, at this convolver's own fixed `fft_size` — see
+    /// `fft::precompute_twiddles`'s own doc comment. Every FFT this
+    /// struct runs (`set_impulse_response`'s forward transform,
+    /// `process_chunk`'s forward and inverse) is at this same size, so
+    /// there's never a mismatch to worry about; reused instead of each
+    /// of those recomputing `cos`/`sin` from scratch every single
+    /// `process_chunk` call (every `CHUNK` samples, the real-time audio
+    /// thread's own hot path for Linear Phase mode).
+    twiddles: Vec<(f32, f32)>,
 }
 
 impl OverlapAddConvolver {
@@ -189,6 +198,7 @@ impl OverlapAddConvolver {
             tail_scratch: vec![0.0; tail_len],
             chunk_re: vec![0.0; fft_size],
             chunk_im: vec![0.0; fft_size],
+            twiddles: fft::precompute_twiddles(fft_size),
         }
     }
 
@@ -203,7 +213,7 @@ impl OverlapAddConvolver {
         self.ir_fft_re[..self.ir_len].copy_from_slice(ir);
         self.ir_fft_re[self.ir_len..].fill(0.0);
         self.ir_fft_im.fill(0.0);
-        fft::fft_in_place(&mut self.ir_fft_re, &mut self.ir_fft_im);
+        fft::fft_in_place_with_twiddles(&mut self.ir_fft_re, &mut self.ir_fft_im, &self.twiddles);
     }
 
     /// Clears the carried-over overlap tail — call before reusing a
@@ -227,7 +237,7 @@ impl OverlapAddConvolver {
         self.chunk_re[..chunk].copy_from_slice(input);
         self.chunk_re[chunk..].fill(0.0);
         self.chunk_im.fill(0.0);
-        fft::fft_in_place(&mut self.chunk_re, &mut self.chunk_im);
+        fft::fft_in_place_with_twiddles(&mut self.chunk_re, &mut self.chunk_im, &self.twiddles);
 
         for i in 0..self.fft_size {
             let (ar, ai) = (self.chunk_re[i], self.chunk_im[i]);
@@ -235,7 +245,7 @@ impl OverlapAddConvolver {
             self.chunk_re[i] = ar * br - ai * bi;
             self.chunk_im[i] = ar * bi + ai * br;
         }
-        fft::ifft_real_in_place(&mut self.chunk_re, &mut self.chunk_im);
+        fft::ifft_real_in_place_with_twiddles(&mut self.chunk_re, &mut self.chunk_im, &self.twiddles);
 
         let tail_len = self.tail.len();
         for (i, out) in output.iter_mut().enumerate() {
