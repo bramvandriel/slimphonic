@@ -335,6 +335,7 @@ pub const CPU_LOAD_DECAY_PERCENT_PER_SECOND: f32 = 150.0;
 /// settles at whatever floor `update` is fed. Works in dB (or any
 /// already-logarithmic unit) — pass in `dbfs_peak`/`dba_rms`/
 /// `lufs_momentary`'s own output each block.
+#[derive(Clone)]
 pub struct PeakHold {
     hold_seconds: f32,
     decay_db_per_second: f32,

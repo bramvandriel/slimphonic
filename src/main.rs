@@ -611,6 +611,19 @@ const BUNDLED_REVERB_ID: &str = "com.slimphony.reverb";
 /// TRIWAVE_ID`'s own role. Must match `PLUGIN_ID` in `plugins/
 /// slimphony_drumkit/src/lib.rs` exactly.
 const BUNDLED_DRUMKIT_ID: &str = "com.slimphony.drumkit";
+/// The Gate/Expander (`plugins/slimphony_gate`) — same "effect,
+/// discovered generically, no `_PATH` quick-add constant" role as
+/// `BUNDLED_PARAMETRIC_EQ_ID` above. Must match `PLUGIN_ID` in
+/// `plugins/slimphony_gate/src/lib.rs` exactly.
+const BUNDLED_GATE_ID: &str = "com.slimphony.gate";
+/// The Compressor (`plugins/slimphony_compressor`) — same role as
+/// `BUNDLED_GATE_ID` above. Must match `PLUGIN_ID` in `plugins/
+/// slimphony_compressor/src/lib.rs` exactly.
+const BUNDLED_COMPRESSOR_ID: &str = "com.slimphony.compressor";
+/// The Limiter (`plugins/slimphony_limiter`) — same role as `BUNDLED_
+/// GATE_ID` above. Must match `PLUGIN_ID` in `plugins/slimphony_
+/// limiter/src/lib.rs` exactly.
+const BUNDLED_LIMITER_ID: &str = "com.slimphony.limiter";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
 /// and `TriWave` are real bundled CLAP plugins (see
@@ -3068,11 +3081,18 @@ impl SlimphonyApp {
                     AnyPluginInfo::Vst3(info) => effects::EffectSource::Vst3 { so_path: info.so_path.clone(), class_id: info.class_id },
                 };
                 // The Parametric EQ's own dedicated panel overlays a
-                // spectrum analyzer on its response graph — every other
-                // slot (LADSPA, third-party CLAP, no dedicated panel)
-                // has nothing to draw one on, so skip the (cheap but
-                // non-zero) tap for those.
-                let spectrum_tap = if source.plugin_id() == Some(BUNDLED_PARAMETRIC_EQ_ID) { Some(effects::SpectrumTap::new()) } else { None };
+                // spectrum analyzer on its response graph, and each
+                // Dynamics plugin's own dedicated panel overlays a dim
+                // "original" + accent-color "gain-reduced" waveform pair
+                // (`plans/O.Dynamics.md` section 2's own "waveform-with-
+                // processing overlay") plus, for the Limiter, a LUFS
+                // reading computed from the tapped *post* audio (see that
+                // section's own reuse note on `metering::KWeighting`) —
+                // every other slot (LADSPA, third-party CLAP, no
+                // dedicated panel) has nothing to draw one on, so skip
+                // the (cheap but non-zero) tap for those.
+                let wants_spectrum_tap = matches!(source.plugin_id(), Some(BUNDLED_PARAMETRIC_EQ_ID | BUNDLED_GATE_ID | BUNDLED_COMPRESSOR_ID | BUNDLED_LIMITER_ID));
+                let spectrum_tap = if wants_spectrum_tap { Some(effects::SpectrumTap::new()) } else { None };
                 slots.push(effects::EffectSlot::new(Self::strip_slimphony_prefix(plugin.name()).to_string(), source, controls, processor, spectrum_tap));
             }
             Err(e) => {

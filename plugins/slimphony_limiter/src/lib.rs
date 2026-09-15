@@ -12,80 +12,29 @@
 //!   cargo build --release
 //!   cp target/release/libslimphony_limiter.so limiter.clap
 //!
-//! **Deliberately out of scope this pass** — see `plugins/
-//! slimphony_gate/src/lib.rs`'s own top-of-file doc comment for the
-//! shared reasoning (no `clap.state`, external-sidechain N/A for a
-//! limiter per `plans/O.Dynamics.md` section 1's own note, no dedicated
-//! GUI panel yet). **LUFS metering** (the plan's own section 5 item)
-//! specifically needs a display surface this pass doesn't build (no
-//! dedicated GUI panel, and CLAP has no standard "expose a meter
-//! reading" extension the way `com.slimphony.sampler.playhead` is a
-//! one-off custom one) — computing a LUFS value with nowhere to show it
-//! would be dead code, so it's deferred to land together with the
-//! dedicated GUI panel (`plans/O.Dynamics.md` section 2's "Shared UI
-//! widgets" phase), not built here.
+//! Implements `clap.state` and `com.slimphony.dynamics.meter` — see
+//! `plugins/slimphony_gate/src/lib.rs`'s own top-of-file doc comment for
+//! the shared reasoning. The dedicated GUI panel (`ui/limiter_ui.rs`)
+//! reads gain reduction through that extension and computes **LUFS
+//! metering** (the plan's own section 5 item) host-side, from the
+//! plugin's own tapped post-processing audio (`effects::SpectrumTap`,
+//! reusing `metering::KWeighting`/`lufs_momentary`) — nothing extra
+//! needed on the plugin side for that. External-sidechain is N/A for a
+//! limiter per `plans/O.Dynamics.md` section 1's own note (no sidechain
+//! port declared here at all, unlike the Gate/Compressor).
 //!
 //! Real-time safety in `process()`: every parameter is a plain atomic
 //! (`clap_abi::AtomicF32`), written from whichever thread a host calls
 //! `params.flush`/delivers events from, and read fresh each block on
 //! the audio thread — no locks, no allocation, on the audio thread's
-//! own path. `Dither`'s own PRNG state is per-instance, touched only
-//! from the audio thread that owns this plugin instance.
+//! own path. `TpdfDither`'s own PRNG state (`crates/dither`) is
+//! per-instance, touched only from the audio thread that owns this
+//! plugin instance.
 
 use clap_abi::*;
+use dither::TpdfDither;
 use dynamics_core::{db_to_linear, linear_to_db, link_levels, EnvelopeFollower, GainComputer, GainMode, LookaheadBuffer, TruePeakDetector};
 use std::ffi::{c_char, c_void, CStr};
-
-// ============================================================
-// Dither — triangular-PDF noise at a chosen target bit depth, added
-// just before output. Standard practice on a limiter since it's
-// commonly the last plugin before a bit-depth-reducing export, even
-// though this host's own signal path stays float throughout — the
-// dither is prepared *for* that eventual reduction, the same reasoning
-// any standalone limiter plugin dithering its own float output has.
-// ============================================================
-
-/// A tiny, dependency-free xorshift32 PRNG — good enough for dither
-/// noise (no cryptographic or scientific-simulation quality
-/// requirement here), and avoids pulling in a `rand` crate dependency
-/// for one small feature, matching this project's own minimal-
-/// dependencies stance.
-struct Xorshift32 {
-    state: u32,
-}
-
-impl Xorshift32 {
-    fn new(seed: u32) -> Self {
-        Self { state: seed.max(1) }
-    }
-    /// Roughly uniform in `-0.5..=0.5`.
-    fn next_uniform(&mut self) -> f32 {
-        self.state ^= self.state << 13;
-        self.state ^= self.state >> 17;
-        self.state ^= self.state << 5;
-        (self.state as f32 / u32::MAX as f32) - 0.5
-    }
-}
-
-struct Dither {
-    rng: Xorshift32,
-}
-
-impl Dither {
-    fn new(seed: u32) -> Self {
-        Self { rng: Xorshift32::new(seed) }
-    }
-
-    /// One sample of TPDF (triangular probability density function)
-    /// dither noise, scaled to a `bits`-deep signed PCM target's own
-    /// least-significant bit (the sum of two independent uniform
-    /// values is what makes it triangular rather than rectangular —
-    /// the standard construction).
-    fn sample(&mut self, bits: u32) -> f32 {
-        let lsb = 2f32.powi(-(bits as i32 - 1));
-        (self.rng.next_uniform() + self.rng.next_uniform()) * lsb * 0.5
-    }
-}
 
 // ============================================================
 // Parameters — deliberately no Attack or Ratio: a limiter's attack is
@@ -150,9 +99,14 @@ struct PluginInstance {
     true_peak_r: TruePeakDetector,
     lookahead_l: LookaheadBuffer,
     lookahead_r: LookaheadBuffer,
-    dither_l: Dither,
-    dither_r: Dither,
-    last_gain_reduction_db: f32,
+    dither_l: TpdfDither,
+    dither_r: TpdfDither,
+    /// An atomic (not a plain `f32`) specifically because this is also
+    /// read from the main thread by `com.slimphony.dynamics.meter` (see
+    /// `dynamics_meter_get` below) while `process()` keeps writing it
+    /// from the audio thread — see `plugins/slimphony_gate/src/lib.rs`'s
+    /// own identically-named field for the shared reasoning.
+    last_gain_reduction_db: AtomicF32,
 }
 
 impl PluginInstance {
@@ -170,9 +124,9 @@ impl PluginInstance {
             true_peak_r: TruePeakDetector::new(),
             lookahead_l: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
             lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
-            dither_l: Dither::new(0x9E37_79B9),
-            dither_r: Dither::new(0x8564_1234),
-            last_gain_reduction_db: 0.0,
+            dither_l: TpdfDither::new(0x9E37_79B9),
+            dither_r: TpdfDither::new(0x8564_1234),
+            last_gain_reduction_db: AtomicF32::new(0.0),
         }
     }
 
@@ -192,7 +146,7 @@ impl PluginInstance {
 
         let auto_release = self.params[PARAM_AUTO_RELEASE as usize].get() >= 0.5;
         let release_ms = if auto_release {
-            let engagement = (-self.last_gain_reduction_db / AUTO_RELEASE_FULLY_ENGAGED_DB).clamp(0.0, 1.0);
+            let engagement = (-self.last_gain_reduction_db.get() / AUTO_RELEASE_FULLY_ENGAGED_DB).clamp(0.0, 1.0);
             AUTO_RELEASE_FAST_MS + (AUTO_RELEASE_SLOW_MS - AUTO_RELEASE_FAST_MS) * engagement
         } else {
             self.params[PARAM_RELEASE as usize].get()
@@ -326,7 +280,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             let target_r = inst.computer.gain_db(level_r_db);
             let smoothed_l = inst.envelope_l.process(target_l);
             let smoothed_r = inst.envelope_r.process(target_r);
-            inst.last_gain_reduction_db = (smoothed_l + smoothed_r) * 0.5;
+            inst.last_gain_reduction_db.set((smoothed_l + smoothed_r) * 0.5);
             let limited_l = dl * db_to_linear(smoothed_l);
             let limited_r = dr * db_to_linear(smoothed_r);
             let mut result_l = if delta_monitor { dl - limited_l } else { limited_l };
@@ -356,6 +310,95 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 }
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
+// ============================================================
+// clap.state — see `plugins/slimphony_gate/src/lib.rs`'s own
+// identically-shaped section for the full reasoning; not repeated here.
+// Note this only persists the *params* (Ceiling, Release, ...), not
+// `Dither`'s own PRNG state — a fresh dither seed on every reload is
+// fine, dither noise has no meaningful "continuity" to preserve.
+// ============================================================
+
+const STATE_MAGIC: u32 = 0x4c49_4d54; // "LIMT"
+const STATE_VERSION: u32 = 1;
+
+unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
+    let ostream = &*stream;
+    while !bytes.is_empty() {
+        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
+        if n <= 0 {
+            return false;
+        }
+        bytes = &bytes[n as usize..];
+    }
+    true
+}
+
+unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
+    let istream = &*stream;
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        if n <= 0 {
+            return false;
+        }
+        filled += n as usize;
+    }
+    true
+}
+
+unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
+    let inst = instance_of(plugin);
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+        return false;
+    }
+    for id in 0..PARAM_COUNT {
+        let value = inst.param_value(id).unwrap_or(0.0);
+        if !stream_write_all(stream, &value.to_le_bytes()) {
+            return false;
+        }
+    }
+    true
+}
+
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let inst = instance_of(plugin);
+    let mut magic_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut magic_buf) || u32::from_le_bytes(magic_buf) != STATE_MAGIC {
+        return false;
+    }
+    let mut version_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut version_buf) || u32::from_le_bytes(version_buf) != STATE_VERSION {
+        return false;
+    }
+    for id in 0..PARAM_COUNT {
+        let mut buf = [0u8; 8];
+        if !stream_read_exact(stream, &mut buf) {
+            return false;
+        }
+        inst.apply_param_value(id, f64::from_le_bytes(buf));
+    }
+    inst.apply_derived_state();
+    true
+}
+
+static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+
+// ============================================================
+// com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
+// comment. Reports `last_gain_reduction_db`, written every sample by
+// `plugin_process`.
+// ============================================================
+
+unsafe extern "C" fn dynamics_meter_get(plugin: *const ClapPlugin, out: *mut ClapDynamicsMeter) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    (*out).gain_reduction_db = instance_of(plugin).last_gain_reduction_db.get();
+    true
+}
+
+static DYNAMICS_METER_EXT: ClapPluginDynamicsMeter = ClapPluginDynamicsMeter { get: dynamics_meter_get };
+
 unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
@@ -364,6 +407,10 @@ unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const
         &PARAMS_EXT as *const ClapPluginParams as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+    } else if id == CLAP_EXT_DYNAMICS_METER {
+        &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &STATE_EXT as *const ClapPluginState as *const c_void
     } else {
         std::ptr::null()
     }

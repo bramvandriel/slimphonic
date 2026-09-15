@@ -15,6 +15,10 @@ name = "delay_line"
 version = "0.1.0"
 
 [[package]]
+name = "dither"
+version = "0.1.0"
+
+[[package]]
 name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
@@ -35,5 +39,6 @@ name = "slimphony_limiter"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "dither",
  "dynamics_core",
 ]

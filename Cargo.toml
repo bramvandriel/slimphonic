@@ -61,6 +61,19 @@ sfz = { path = "crates/sfz" }
 # filename; `ui/drumkit_ui.rs`'s "Import SFZ Kit" flow uses it to name
 # pads when one's found.
 idf = { path = "crates/idf" }
+# The shared Gate/Compressor/Limiter DSP core (plans/O.Dynamics.md) —
+# same "standalone crate, not a module" reasoning as `biquad`/`resampling`
+# above: shared with `plugins/slimphony_gate`/`_compressor`/`_limiter`'s
+# own builds. The main app depends on it too now so its GUI (`ui/
+# gate_ui.rs`/`compressor_ui.rs`/`limiter_ui.rs`) can draw each plugin's
+# own transfer-curve graph from the exact same `GainComputer` math the
+# plugin itself runs, instead of a second hand-derived copy.
+dynamics_core = { path = "crates/dynamics_core" }
+# TPDF dither (plans/C.AudioQual.md's own "master-bus dithering" ask) —
+# same standalone-crate reasoning as the others above: shared with
+# `plugins/slimphony_limiter`'s own Dither param, which used to hand-roll
+# this exact math itself.
+dither = { path = "crates/dither" }
 
 # Only used by src/embedded_gui.rs, to embed a CLAP plugin's native GUI (the
 # `clap.gui` x11 API) into its own companion window. Linux-only on purpose —

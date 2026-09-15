@@ -13,13 +13,13 @@
 //!   cargo build --release
 //!   cp target/release/libslimphony_compressor.so compressor.clap
 //!
-//! **Deliberately out of scope this pass** — see `plugins/
-//! slimphony_gate/src/lib.rs`'s own top-of-file doc comment for the
-//! full reasoning (identical here): no `clap.state` (params round-trip
-//! through `src/project.rs`'s own `EffectSlotData` already), the
-//! external-sidechain port is declared and handled honestly but inert
-//! until the host gains multi-input-port support, no dedicated GUI
-//! panel yet.
+//! Implements `clap.state` and `com.slimphony.dynamics.meter` (drives
+//! this plugin's dedicated GUI panel, `ui/compressor_ui.rs`) — see
+//! `plugins/slimphony_gate/src/lib.rs`'s own top-of-file doc comment
+//! for the full reasoning, identical here. **Deliberately still out of
+//! scope**: the external-sidechain port is declared and handled
+//! honestly but inert until the host gains multi-input-port support —
+//! same reasoning, that same doc comment.
 //!
 //! **Auto Release**: a simple, honest program-dependent heuristic, not
 //! a sophisticated transient/sustain classifier — the *effective*
@@ -105,8 +105,12 @@ struct PluginInstance {
     sidechain_lp_applied_hz: f32,
     /// The average (L/R) smoothed gain reduction (dB) the *previous*
     /// block settled at — Auto Release's own feedback signal, see this
-    /// file's own top-of-file doc comment.
-    last_gain_reduction_db: f32,
+    /// file's own top-of-file doc comment. An atomic (not a plain
+    /// `f32`) specifically because this is also read from the main
+    /// thread by `com.slimphony.dynamics.meter` (see `dynamics_meter_
+    /// get` below) while `process()` keeps writing it from the audio
+    /// thread.
+    last_gain_reduction_db: AtomicF32,
 }
 
 impl PluginInstance {
@@ -121,7 +125,7 @@ impl PluginInstance {
             processor,
             sidechain_hp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].default as f32,
             sidechain_lp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].default as f32,
-            last_gain_reduction_db: 0.0,
+            last_gain_reduction_db: AtomicF32::new(0.0),
         }
     }
 
@@ -148,7 +152,7 @@ impl PluginInstance {
         let attack_secs = self.params[PARAM_ATTACK as usize].get() / 1000.0;
         let auto_release = self.params[PARAM_AUTO_RELEASE as usize].get() >= 0.5;
         let release_ms = if auto_release {
-            let engagement = (-self.last_gain_reduction_db / AUTO_RELEASE_FULLY_ENGAGED_DB).clamp(0.0, 1.0);
+            let engagement = (-self.last_gain_reduction_db.get() / AUTO_RELEASE_FULLY_ENGAGED_DB).clamp(0.0, 1.0);
             AUTO_RELEASE_FAST_MS + (AUTO_RELEASE_SLOW_MS - AUTO_RELEASE_FAST_MS) * engagement
         } else {
             self.params[PARAM_RELEASE as usize].get()
@@ -281,7 +285,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let mix = inst.params[PARAM_MIX as usize].get() / 100.0;
         for i in segment_start..segment_end {
             let (gain_l, gain_r) = inst.processor.process_stereo(detector_l[i], detector_r[i]);
-            inst.last_gain_reduction_db = (gain_l.gain_db + gain_r.gain_db) * 0.5;
+            inst.last_gain_reduction_db.set((gain_l.gain_db + gain_r.gain_db) * 0.5);
             let makeup_linear = dynamics_core::db_to_linear(inst.processor.makeup.resolve_db(&inst.processor.computer));
             let wet_l = main_l[i] * gain_l.gain_linear * makeup_linear;
             let wet_r = main_r[i] * gain_r.gain_linear * makeup_linear;
@@ -297,12 +301,102 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
+// ============================================================
+// clap.state — see `plugins/slimphony_gate/src/lib.rs`'s own
+// identically-shaped section for the full reasoning; not repeated here.
+// ============================================================
+
+const STATE_MAGIC: u32 = 0x434d_5052; // "CMPR"
+const STATE_VERSION: u32 = 1;
+
+unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
+    let ostream = &*stream;
+    while !bytes.is_empty() {
+        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
+        if n <= 0 {
+            return false;
+        }
+        bytes = &bytes[n as usize..];
+    }
+    true
+}
+
+unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
+    let istream = &*stream;
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        if n <= 0 {
+            return false;
+        }
+        filled += n as usize;
+    }
+    true
+}
+
+unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
+    let inst = instance_of(plugin);
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+        return false;
+    }
+    for id in 0..PARAM_COUNT {
+        let value = inst.param_value(id).unwrap_or(0.0);
+        if !stream_write_all(stream, &value.to_le_bytes()) {
+            return false;
+        }
+    }
+    true
+}
+
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let inst = instance_of(plugin);
+    let mut magic_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut magic_buf) || u32::from_le_bytes(magic_buf) != STATE_MAGIC {
+        return false;
+    }
+    let mut version_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut version_buf) || u32::from_le_bytes(version_buf) != STATE_VERSION {
+        return false;
+    }
+    for id in 0..PARAM_COUNT {
+        let mut buf = [0u8; 8];
+        if !stream_read_exact(stream, &mut buf) {
+            return false;
+        }
+        inst.apply_param_value(id, f64::from_le_bytes(buf));
+    }
+    inst.apply_derived_state();
+    true
+}
+
+static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+
+// ============================================================
+// com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
+// comment. Reports `last_gain_reduction_db`, written every sample by
+// `plugin_process`.
+// ============================================================
+
+unsafe extern "C" fn dynamics_meter_get(plugin: *const ClapPlugin, out: *mut ClapDynamicsMeter) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    (*out).gain_reduction_db = instance_of(plugin).last_gain_reduction_db.get();
+    true
+}
+
+static DYNAMICS_METER_EXT: ClapPluginDynamicsMeter = ClapPluginDynamicsMeter { get: dynamics_meter_get };
+
 unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
     } else if id == CLAP_EXT_PARAMS {
         &PARAMS_EXT as *const ClapPluginParams as *const c_void
+    } else if id == CLAP_EXT_DYNAMICS_METER {
+        &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &STATE_EXT as *const ClapPluginState as *const c_void
     } else {
         std::ptr::null()
     }

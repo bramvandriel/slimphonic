@@ -1339,6 +1339,19 @@ fn build_stream(
     // (already used for CLAP/LADSPA block-size negotiation), comfortably
     // covering every entry in `BUFFER_SIZE_OPTIONS` with room to spare.
     let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels).map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)).collect();
+    // Very subtle, always-on TPDF dither on the master bus's own final
+    // output (`plans/C.AudioQual.md`'s own "master-bus dithering" ask) —
+    // one `dither::TpdfDither` per output channel (independent PRNG
+    // state/seed per channel, same reasoning `plugins/slimphony_
+    // limiter`'s own `dither_l`/`dither_r` fields have), each seeded
+    // differently so two channels never produce correlated noise. Fixed
+    // at 24-bit rather than a user-facing control — this is meant to be
+    // inaudible insurance against quantization artifacts further down
+    // the chain, not a mastering-stage feature with its own settings;
+    // `plugins/slimphony_limiter`'s own Dither toggle (16-/24-bit,
+    // on/off) is still there for whoever wants deliberate control over
+    // this right before a final bit-depth-reducing export.
+    let mut master_dither: Vec<dither::TpdfDither> = (0..out_channels).map(|ch| dither::TpdfDither::new(0x9E37_79B9_u32.wrapping_add(ch as u32))).collect();
     let mut last_base_sample: Option<i64> = None;
     let mut priority_tid_sent = false;
     // The housekeeping thread does the actual (potentially slow, D-Bus-
@@ -1397,6 +1410,7 @@ fn build_stream(
                         &mut master_a_weighting,
                         &mut master_k_weighting,
                         &mut oversamplers,
+                        &mut master_dither,
                         &cpu_load_bits,
                         &mut last_base_sample,
                         &automation_tracks,
@@ -1519,6 +1533,7 @@ fn mix_callback(
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
+    master_dither: &mut [dither::TpdfDither],
     cpu_load_bits: &AtomicU32,
     last_base_sample: &mut Option<i64>,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
@@ -2049,6 +2064,20 @@ fn mix_callback(
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
+    // Very subtle, always-on TPDF dither — the last thing that touches
+    // the signal before it leaves the digital domain, same "dither is
+    // the final stage" convention `plugins/slimphony_limiter`'s own
+    // Dither toggle follows. Fixed at 24-bit (see `master_dither`'s own
+    // construction comment in `build_stream` for why this has no
+    // user-facing control) — its own magnitude is a small fraction of
+    // one 24-bit LSB, negligible next to the hard clip that already ran,
+    // so there's no need to re-clip after adding it.
+    for (ch, dither) in master_dither.iter_mut().enumerate().take(out_channels) {
+        for frame in 0..frame_count {
+            output[frame * out_channels + ch] += dither.sample(24);
+        }
+    }
+
     // For the mixer's Master volume-knob VU meter — after the hard clip,
     // so this can never itself read past 0dBFS.
     store_f32(master_level_dbfs_bits, crate::metering::dbfs_peak(output));
@@ -2478,6 +2507,14 @@ mod bus_routing_tests {
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
+            // Empty, not one-per-channel like the real `build_stream`
+            // does — `mix_callback`'s own dither loop is bounded by
+            // *this* slice's length, so an empty one is a clean way to
+            // keep dither inert here without a second code path: several
+            // tests using this harness assert exact sample values, which
+            // even TPDF dither's own tiny (~1 LSB at 24-bit) noise would
+            // perturb.
+            let mut master_dither: Vec<dither::TpdfDither> = Vec::new();
             mix_callback(
                 &mut output,
                 2,
@@ -2500,6 +2537,54 @@ mod bus_routing_tests {
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
+                &mut master_dither,
+                &self.cpu_load_bits,
+                &mut self.last_base_sample.lock().unwrap(),
+                &self.automation_tracks,
+                &self.midi_automation,
+                &self.pending_seek,
+                &self.loop_wrapped,
+                &self.preview,
+            );
+            output
+        }
+
+        /// Same as `render_block`, but with a real, one-per-channel
+        /// `master_dither` — used only by the dither regression test
+        /// itself, kept separate from `render_block` so every other
+        /// test using this harness stays exempt from even TPDF dither's
+        /// own tiny perturbation (see `render_block`'s own comment on
+        /// why it passes an empty `master_dither`).
+        fn render_block_with_master_dither(&self) -> Vec<f32> {
+            let mut output = vec![0.0f32; 256 * 2];
+            let mut track_scratch = Vec::new();
+            let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
+            let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
+            let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
+            let mut master_dither: Vec<dither::TpdfDither> = (0..2).map(|ch| dither::TpdfDither::new(1 + ch as u32)).collect();
+            mix_callback(
+                &mut output,
+                2,
+                48000,
+                &self.playing,
+                &self.playhead_samples,
+                &self.tempo_bpm_bits,
+                &self.time_sig_num,
+                &self.time_sig_den,
+                &self.loop_length_beats_bits,
+                &self.oversampling_factor_bits,
+                &self.master_volume_bits,
+                &self.master_pan_bits,
+                &self.master_level_dbfs_bits,
+                &self.master_level_lufs_bits,
+                &self.master_level_dba_bits,
+                &self.tracks,
+                &self.master_effects,
+                &mut track_scratch,
+                &mut a_weighting,
+                &mut k_weighting,
+                &mut oversamplers,
+                &mut master_dither,
                 &self.cpu_load_bits,
                 &mut self.last_base_sample.lock().unwrap(),
                 &self.automation_tracks,
@@ -2514,6 +2599,17 @@ mod bus_routing_tests {
 
     fn energy(buf: &[f32]) -> f32 {
         buf.iter().map(|s| s.abs()).sum()
+    }
+
+    #[test]
+    fn master_dither_adds_a_tiny_amount_of_noise_to_an_otherwise_silent_block() {
+        let harness = MixHarness::new(vec![]);
+        let dithered = harness.render_block_with_master_dither();
+        assert!(dithered.iter().any(|&s| s != 0.0), "expected TPDF dither to add some non-zero noise to an otherwise silent block");
+        // "Very subtle" — every sample should stay within a couple of
+        // 24-bit LSBs, nowhere close to an audible level.
+        let lsb_24 = 2f32.powi(-(24 - 1));
+        assert!(dithered.iter().all(|&s| s.abs() < lsb_24 * 2.0), "expected dither noise to stay within a couple of 24-bit LSBs, found a sample exceeding that");
     }
 
     #[test]

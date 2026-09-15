@@ -14,7 +14,11 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::effects;
+use crate::metering;
+use crate::name_color;
+use crate::theme;
 use crate::ClapInstrumentHandle;
+use dynamics_core::{GainComputer, GainMode};
 
 /// Named knob diameters, threaded through every knob widget
 /// (`knob_ui`/`vu_knob_ui`/`nested_knob_ui`) in place of a raw pixel
@@ -1263,6 +1267,246 @@ pub(crate) fn drag_point_2d<T: Copy + PartialEq + Send + Sync + 'static>(
         ui.memory_mut(|m| m.data.insert_temp(grabbed_key, item));
     }
     hit
+}
+
+// ============================================================
+// Dynamics transfer-curve graph + gain-reduction meter — the Gate/
+// Compressor/Limiter panels' own shared widgets (`plans/O.Dynamics.md`
+// section 2), built on `drag_axis_value`/`drag_point_2d` above rather
+// than a fourth bespoke drag implementation (that section's own reuse
+// note). Generic over `dynamics_core::GainComputer` so the exact same
+// function draws a Compressor's above-threshold curve and a Gate's
+// below-threshold one — the same curve family under the hood (see that
+// struct's own doc comment), just a different `GainMode`.
+// ============================================================
+
+/// Which of [`transfer_curve_graph`]'s two draggable handles a press
+/// grabbed — which control it adjusts, and hence which axis its drag
+/// moves along.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferCurveHandle {
+    Threshold,
+    Ratio,
+}
+
+/// Vertical screen pixels of ratio-handle drag per unit of `ratio` — a
+/// fixed sensitivity, not an analytic inverse of the curve (the curve
+/// isn't linear in ratio at a fixed screen position, so there's no
+/// single correct "pixels per ratio unit" to solve for) — the same
+/// pragmatic "good enough to feel responsive" approach a curve-handle
+/// drag gesture takes in every researched reference plugin.
+const RATIO_DRAG_PIXELS_PER_UNIT: f32 = 6.0;
+
+/// Draws a static "input level (dB) on x, output level (dB) on y"
+/// transfer curve for `computer` into a `size`-sized area, with a
+/// draggable threshold marker and a draggable ratio marker — the
+/// dynamics equivalent of the Parametric EQ's own frequency-response
+/// graph (`ui/parametric_eq_ui.rs`), same underlying approach (hand-
+/// painted via `egui::Painter`, coordinate-mapping closures, draggable
+/// control points via `drag_point_2d`/`drag_axis_value`), different
+/// axes. `db_range` is the same span on both axes (a square plot,
+/// matching every reference dynamics-plugin UI researched for `plans/
+/// O.Dynamics.md`); `threshold_range`/`ratio_range` bound what a drag
+/// can push `computer.threshold_db`/`.ratio` to (matching the real
+/// `clap.params` range for each).
+///
+/// Mutates `computer` directly and returns whether either value changed
+/// this frame — the caller pushes whichever changed back into the real
+/// `clap.params` control (`computer` itself is caller-owned scratch,
+/// rebuilt fresh from the live params every frame the same way every
+/// other per-frame UI-side derived value already is, so there's nothing
+/// further to reconcile).
+pub(crate) fn transfer_curve_graph(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    size: egui::Vec2,
+    computer: &mut GainComputer,
+    db_range: std::ops::RangeInclusive<f32>,
+    threshold_range: std::ops::RangeInclusive<f32>,
+    ratio_range: std::ops::RangeInclusive<f32>,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    // Every color pulled out as an owned `Color32` up front, rather than
+    // a long-lived `&Visuals` borrow of `ui` — `drag_point_2d` below
+    // needs `&mut ui`, which a live `ui.visuals()` reference would
+    // conflict with.
+    let bg_color = ui.visuals().extreme_bg_color;
+    let weak_text_color = ui.visuals().weak_text_color();
+    let strong_text_color = ui.visuals().strong_text_color();
+    let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    ui.painter().rect_filled(rect, 2.0, bg_color);
+
+    let db_min = *db_range.start();
+    let db_max = *db_range.end();
+    let span = (db_max - db_min).max(1.0);
+    let to_x = |db: f32| rect.left() + (db - db_min) / span * rect.width();
+    let to_y = |db: f32| rect.bottom() - (db - db_min) / span * rect.height();
+    let x_to_db = |x: f32| db_min + (x - rect.left()) / rect.width().max(1.0) * span;
+
+    // Reference gridlines every 20dB — same "skip drawing noise once
+    // lines would be closer together than they'd read as separate
+    // marks" spirit `draw_tempo_grid` already uses, just a fixed step
+    // here since a dB axis (unlike a beat grid) never needs to adapt to
+    // a live tempo.
+    const GRID_STEP_DB: f32 = 20.0;
+    let grid_color = weak_text_color.gamma_multiply(0.25);
+    let mut grid_db = (db_min / GRID_STEP_DB).ceil() * GRID_STEP_DB;
+    while grid_db <= db_max {
+        let x = to_x(grid_db);
+        let y = to_y(grid_db);
+        ui.painter().line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, grid_color));
+        ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(1.0_f32, grid_color));
+        grid_db += GRID_STEP_DB;
+    }
+
+    // The unity diagonal — the baseline reference every researched
+    // dynamics-plugin transfer graph draws the real curve against.
+    ui.painter().line_segment([egui::pos2(to_x(db_min), to_y(db_min)), egui::pos2(to_x(db_max), to_y(db_max))], egui::Stroke::new(1.0_f32, weak_text_color));
+
+    // The curve itself, one segment per pixel column — cheap enough (a
+    // few hundred `gain_db` calls) to just recompute every frame, same
+    // as the EQ's own frequency-response curve.
+    let accent = theme::palette().active_note;
+    let output_db = |input_db: f32| (input_db + computer.gain_db(input_db)).clamp(db_min, db_max);
+    let steps = (rect.width().round() as usize).max(2);
+    let curve_points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let x_db = db_min + span * i as f32 / steps as f32;
+            egui::pos2(to_x(x_db), to_y(output_db(x_db)))
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(curve_points, egui::Stroke::new(2.0_f32, accent)));
+
+    // Threshold handle sits on the curve directly above/below the
+    // threshold itself; the ratio handle sits on the curve at the far
+    // edge in whichever direction it actually bends (Compress: the loud
+    // end; Expand: the quiet end) — the point where the curve's own
+    // slope is most visibly "ratio", same place a user's eye already
+    // goes to judge how strong the effect is.
+    let threshold_pos = egui::pos2(to_x(computer.threshold_db), to_y(output_db(computer.threshold_db)));
+    let ratio_x_db = if computer.mode == GainMode::Compress { db_max } else { db_min };
+    let ratio_pos = egui::pos2(to_x(ratio_x_db), to_y(output_db(ratio_x_db)));
+
+    let grabbed = drag_point_2d(ui, id.with("handle"), rect, 14.0, [(TransferCurveHandle::Threshold, threshold_pos), (TransferCurveHandle::Ratio, ratio_pos)].into_iter());
+
+    let mut changed = false;
+    if response.dragged() {
+        let delta = response.drag_delta();
+        match grabbed {
+            Some(TransferCurveHandle::Threshold) => {
+                let new_threshold = drag_axis_value(threshold_pos.x, delta.x, rect.left()..=rect.right(), x_to_db).clamp(*threshold_range.start(), *threshold_range.end());
+                if (new_threshold - computer.threshold_db).abs() > f32::EPSILON {
+                    computer.threshold_db = new_threshold;
+                    changed = true;
+                }
+            }
+            Some(TransferCurveHandle::Ratio) => {
+                // Dragging away from the diagonal (down, for a
+                // Compress curve bending down-right; up, for an Expand
+                // curve bending down-left) increases ratio — toward it
+                // decreases.
+                let away_from_diagonal = if computer.mode == GainMode::Compress { delta.y } else { -delta.y };
+                let new_ratio = (computer.ratio + away_from_diagonal / RATIO_DRAG_PIXELS_PER_UNIT).clamp(*ratio_range.start(), *ratio_range.end());
+                if (new_ratio - computer.ratio).abs() > f32::EPSILON {
+                    computer.ratio = new_ratio;
+                    changed = true;
+                }
+            }
+            None => {}
+        }
+    }
+
+    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    for (pos, weight) in [(threshold_pos, 1.0), (ratio_pos, 0.7)] {
+        ui.painter().circle_filled(pos, 4.0, accent.gamma_multiply(weight));
+        ui.painter().circle_stroke(pos, 4.0, egui::Stroke::new(1.0_f32, strong_text_color));
+    }
+
+    changed
+}
+
+/// Ballistics for every [`gain_reduction_meter`] — a short hold (long
+/// enough that a brief, fast-recovering reduction is still visible for a
+/// moment) then a decay quick enough to still read as "current," same
+/// spirit as `metering::CPU_LOAD_HOLD_SECONDS`/`_DECAY_PERCENT_PER_SECOND`.
+const GAIN_REDUCTION_METER_HOLD_SECONDS: f32 = 0.15;
+const GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND: f32 = 40.0;
+
+/// A small moving bar showing the current gain reduction in dB, shared
+/// verbatim across the Gate/Compressor/Limiter panels (`plans/
+/// O.Dynamics.md` section 2's own "Gain-reduction meter" — deliberately
+/// small/simple, not overthought). Reuses `metering::PeakHold`/
+/// `vu_fraction` for the ballistics/mapping rather than re-deriving
+/// hold/decay math a third time; its own `PeakHold` lives in egui's
+/// per-widget memory, keyed by `id` (same "small continuous state, no
+/// need for a dedicated struct field" idiom `ui/delay_ui.rs`'s own
+/// `time_knob` already uses for its raw drag position), so each caller
+/// just needs a stable, unique `id` rather than a field of its own to
+/// thread through. `gain_reduction_db` is the plugin's own real
+/// per-block value (`clap_host::ClapEffect::dynamics_meter`), never a
+/// display-side approximation — see `plans/O.Dynamics.md` section 4's
+/// own explicit requirement on this. `max_db` is how much reduction
+/// reads as "full" (the bar's own dB range is `0.0..=max_db`, unlike a
+/// level VU meter's dB-below-full-scale range).
+pub(crate) fn gain_reduction_meter(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, gain_reduction_db: f32, max_db: f32, dt_seconds: f32) {
+    // `PeakHold` is built for "louder is bigger" — gain reduction is
+    // "more negative is more active," so it's held/decayed on the
+    // *positive* magnitude of the reduction instead, then mapped back.
+    let held_reduction_db = ui
+        .memory_mut(|m| {
+            let hold = m.data.get_temp_mut_or_insert_with(id, || metering::PeakHold::new(GAIN_REDUCTION_METER_HOLD_SECONDS, GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND));
+            hold.update(-gain_reduction_db, dt_seconds)
+        })
+        .max(0.0);
+    let fraction = metering::vu_fraction(held_reduction_db, 0.0, max_db.max(1.0));
+
+    let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let visuals = ui.visuals();
+    ui.painter().rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color));
+    if fraction > 0.0 {
+        // Fills from the *top* down — a gain-reduction meter reads as
+        // "how far it's pulled down from nothing," the mirror of a
+        // level meter's own "how far it's filled up from silence."
+        let filled = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + rect.height() * fraction));
+        ui.painter().rect_filled(filled, 2.0, theme::palette().mute_active);
+    }
+    ui.painter().text(rect.center_top() + egui::vec2(0.0, 2.0), egui::Align2::CENTER_TOP, format!("-{held_reduction_db:.1} dB"), egui::FontId::proportional(9.0), visuals.strong_text_color());
+}
+
+/// How many of the most recent mono-downmixed samples a [`dynamics_
+/// waveform_overlay_ui`] plot shows — about 170ms at 48kHz, enough to
+/// read a transient's own shape without needing a scroll/zoom control
+/// for what's meant as a "what's happening right now" strip, not a
+/// Sampler-style whole-file editor.
+const DYNAMICS_WAVEFORM_WINDOW_SAMPLES: usize = 8192;
+
+/// The dim-original + accent-processed waveform overlay `plans/
+/// O.Dynamics.md` section 2 asks for, on top of the exact same two-
+/// layer primitive the Sampler's own editor uses (`waveform_frame_ui`/
+/// `waveform_peaks_ui`) — draws `tap`'s own most recent pre- and post-
+/// processing audio (`effects::SpectrumTap`, already captured host-side
+/// by `EffectChain::process` for whichever slot opted in) so a user
+/// sees exactly what's being pulled down/gated out in context, not just
+/// an abstract meter. Same trace colors `ui/sampler_ui.rs` already
+/// established for "dim original behind an accent-color edited trace."
+pub(crate) fn dynamics_waveform_overlay_ui(ui: &mut egui::Ui, height: f32, tap: &effects::SpectrumTap) {
+    let mut pre = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
+    let mut post = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
+    if let Ok(ring) = tap.pre.lock() {
+        ring.copy_latest(&mut pre);
+    }
+    if let Ok(ring) = tap.post.lock() {
+        ring.copy_latest(&mut post);
+    }
+
+    let response = waveform_frame_ui(ui, height);
+    let rect = response.rect;
+    let bucket_count = (rect.width().round() as usize).max(1);
+    let pre_peaks = compute_waveform_peaks_with(DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 1, bucket_count, |_ch, frame| pre[frame as usize]);
+    let post_peaks = compute_waveform_peaks_with(DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 1, bucket_count, |_ch, frame| post[frame as usize]);
+    waveform_peaks_ui(ui, rect, &pre_peaks, name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2));
+    waveform_peaks_ui(ui, rect, &post_peaks, ui.visuals().widgets.inactive.fg_stroke.color);
 }
 
 // ============================================================

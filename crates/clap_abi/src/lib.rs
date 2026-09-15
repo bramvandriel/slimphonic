@@ -487,6 +487,49 @@ pub struct ClapPluginRecorderControl {
 }
 
 // ============================================================
+// com.slimphony.dynamics.meter — a small custom (non-CLAP-spec)
+// extension the three Dynamics plugins implement (`plugins/
+// slimphony_gate`/`_compressor`/`_limiter`), same spirit as `com.
+// slimphony.sampler.playhead`/`recorder.status` above: CLAP has no
+// standard "expose a live meter reading" extension, and the plan's own
+// explicit requirement (`plans/O.Dynamics.md` section 4's "make sure
+// the gain-reduction meter... [is] driven from the *actual* per-block
+// computed gain value, not a separately-approximated display
+// calculation") rules out reconstructing it host-side from the
+// `SpectrumTap` pre/post audio (an amplitude-ratio approximation would
+// be exactly the kind of drift that requirement calls out). One
+// instance of this extension, one shared `ClapDynamicsMeter` reading —
+// unlike `com.slimphony.recorder.status`, none of the three plugins
+// needs anything else in this struct (no arm state, no take path), so
+// there's no reason for three separate one-field extensions.
+// ============================================================
+
+pub const CLAP_EXT_DYNAMICS_METER: &[u8] = b"com.slimphony.dynamics.meter\0";
+
+/// `gain_reduction_db`: the current, smoothed gain reduction in dB,
+/// averaged across channels — always `<= 0.0` for these three plugins'
+/// own downward-only gain computers (`0.0` = no reduction happening
+/// right now, whether because the signal is under threshold or nothing
+/// is playing).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ClapDynamicsMeter {
+    pub gain_reduction_db: f32,
+}
+
+#[repr(C)]
+pub struct ClapPluginDynamicsMeter {
+    /// Writes this instance's current reading into `*out` and returns
+    /// `true` — or leaves `*out` untouched and returns `false` if this
+    /// plugin doesn't have a reading yet (nothing has ever been
+    /// processed). `[main-thread]`; called once per frame from the
+    /// plugin's own dedicated GUI panel (`ui/gate_ui.rs`/`compressor_
+    /// ui.rs`/`limiter_ui.rs`) to drive its gain-reduction meter and
+    /// transfer-curve graph, same cost class as `ClapPluginSamplerPlayhead`.
+    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDynamicsMeter) -> bool,
+}
+
+// ============================================================
 // com.slimphony.drumkit.pad — a small custom (non-CLAP-spec) extension
 // only `plugins/slimphony_drumkit` implements, same spirit as `com.
 // slimphony.sampler.playhead`/`recorder.*` above: `clap.state` covers

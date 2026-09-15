@@ -24,6 +24,9 @@ mod recorder_ui;
 mod delay_ui;
 mod reverb_ui;
 mod drumkit_ui;
+mod gate_ui;
+mod compressor_ui;
+mod limiter_ui;
 
 pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
 pub(crate) use file_browser::{FileBrowser, LeftTab, SampleLibrary, SampleLibraryManager};

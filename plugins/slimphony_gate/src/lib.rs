@@ -13,32 +13,28 @@
 //!   cargo build --release
 //!   cp target/release/libslimphony_gate.so gate.clap
 //!
-//! **Deliberately out of scope this pass** (see `plans/O.Dynamics.md`'s
-//! own "Current task"/deferred notes):
-//! - `clap.state`: every parameter here round-trips through `clap.
-//!   params` already (`src/project.rs`'s own `EffectSlotData` saves/
-//!   restores every effect slot's params by name, the same mechanism
-//!   any hosted LADSPA/CLAP effect already uses) — there is no
-//!   additional non-param state (no loaded sample, nothing binary) to
-//!   persist the way the Sampler's `clap.state` needs to. A fully
-//!   CLAP-compliant third-party host that doesn't itself track params
-//!   across a save the way Slimphony does would lose them; adding
-//!   `clap.state` later is a small, self-contained addition if that
-//!   ever matters.
-//! - The external-sidechain audio port is declared (`clap.audio-ports`
-//!   reports 2 optional inputs) and handled honestly when unconnected
-//!   (falls back to the main input), but `src/clap_host.rs` — this
-//!   app's own host — only ever connects a single audio input to any
-//!   effect today, so hosting this plugin in Slimphony itself won't
-//!   exercise the external-sidechain path until the host gains multi-
-//!   port support (`plans/O.Dynamics.md` section 6's own deferred
-//!   "Routing" tab note). A fully CLAP-compliant host that *does*
-//!   connect a second input gets a real, working external sidechain.
-//! - No dedicated GUI panel (the transfer-curve graph / gain-reduction
-//!   meter from `plans/O.Dynamics.md` section 2) — every parameter is
-//!   reachable through `clap.params`/the host's generic slider editor,
-//!   same "plumbing first, GUI later" phasing `plugins/slimphony_
-//!   sampler` phase 4 used.
+//! Implements `clap.state` (params only — no binary blob like the
+//! Sampler's loaded-sample needs, so `state_save`/`state_load` below
+//! are just a magic/version prefix plus every param as an f64) so a
+//! fully CLAP-compliant third-party host that doesn't itself track
+//! params across a save (Slimphony's own `src/project.rs`'s
+//! `EffectSlotData` already does, independent of this) doesn't lose
+//! them. Also implements `com.slimphony.dynamics.meter` (see `crates/
+//! clap_abi`'s own doc comment), which drives this plugin's dedicated
+//! GUI panel host-side (`ui/gate_ui.rs`) — the transfer-curve graph,
+//! gain-reduction meter, and waveform overlay from `plans/O.Dynamics.md`
+//! section 2.
+//!
+//! **Deliberately still out of scope**: the external-sidechain audio
+//! port is declared (`clap.audio-ports` reports 2 optional inputs) and
+//! handled honestly when unconnected (falls back to the main input),
+//! but `src/clap_host.rs` — this app's own host — only ever connects a
+//! single audio input to any effect today, so hosting this plugin in
+//! Slimphony itself won't exercise the external-sidechain path until
+//! the host gains multi-port support (`plans/O.Dynamics.md` section 6's
+//! own deferred "Routing" tab note). A fully CLAP-compliant host that
+//! *does* connect a second input gets a real, working external
+//! sidechain.
 //!
 //! Real-time safety in `process()`: every parameter is a plain atomic
 //! (`clap_abi::AtomicF32`), written from whichever thread a host calls
@@ -173,6 +169,15 @@ struct PluginInstance {
     lookahead_r: LookaheadBuffer,
     sidechain_hp_applied_hz: f32,
     sidechain_lp_applied_hz: f32,
+    /// The average (L/R) smoothed gain reduction (dB) applied to the
+    /// *most recently processed* sample — an atomic (not a plain `f32`,
+    /// unlike every other per-instance field here) specifically because
+    /// this one is read from the main thread by `com.slimphony.dynamics.
+    /// meter` (see `dynamics_meter_get` below) while `process()` keeps
+    /// writing it from the audio thread; every other field here is only
+    /// ever touched from whichever thread owns this instance's own
+    /// `process()` calls.
+    last_gain_reduction_db: AtomicF32,
 }
 
 impl PluginInstance {
@@ -192,6 +197,7 @@ impl PluginInstance {
             lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
             sidechain_hp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].default as f32,
             sidechain_lp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].default as f32,
+            last_gain_reduction_db: AtomicF32::new(0.0),
         }
     }
 
@@ -393,6 +399,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             let target_l = inst.gate_l.target_gain_db(level_l_db, threshold_db, hysteresis_db, hold_samples, range_db, &inst.processor.computer);
             let target_r = inst.gate_r.target_gain_db(level_r_db, threshold_db, hysteresis_db, hold_samples, range_db, &inst.processor.computer);
             let (gain_l, gain_r) = inst.processor.drive_envelope_stereo(target_l, target_r);
+            inst.last_gain_reduction_db.set((gain_l.gain_db + gain_r.gain_db) * 0.5);
             out_l[i] = dl * gain_l.gain_linear;
             out_r[i] = dr * gain_r.gain_linear;
         }
@@ -415,6 +422,99 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
+// ============================================================
+// clap.state — every param, in id order, magic-prefixed and versioned
+// the same way `plugins/slimphony_sampler`'s own `state_save`/`state_
+// load` already established (`stream_write_all`/`stream_read_exact`
+// loop-until-done helpers included). No binary blob to persist beyond
+// the params themselves (unlike the Sampler's own loaded-sample path) —
+// this plugin's own params already round-trip through `src/project.rs`'s
+// `EffectSlotData` when hosted in Slimphony itself, so this exists for
+// a fully CLAP-compliant third-party host that doesn't do that on its
+// own.
+// ============================================================
+
+const STATE_MAGIC: u32 = 0x4741_5445; // "GATE"
+const STATE_VERSION: u32 = 1;
+
+unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
+    let ostream = &*stream;
+    while !bytes.is_empty() {
+        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
+        if n <= 0 {
+            return false;
+        }
+        bytes = &bytes[n as usize..];
+    }
+    true
+}
+
+unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
+    let istream = &*stream;
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        if n <= 0 {
+            return false;
+        }
+        filled += n as usize;
+    }
+    true
+}
+
+unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
+    let inst = instance_of(plugin);
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+        return false;
+    }
+    for id in 0..PARAM_COUNT {
+        let value = inst.param_value(id).unwrap_or(0.0);
+        if !stream_write_all(stream, &value.to_le_bytes()) {
+            return false;
+        }
+    }
+    true
+}
+
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let inst = instance_of(plugin);
+    let mut magic_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut magic_buf) || u32::from_le_bytes(magic_buf) != STATE_MAGIC {
+        return false;
+    }
+    let mut version_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut version_buf) || u32::from_le_bytes(version_buf) != STATE_VERSION {
+        return false;
+    }
+    for id in 0..PARAM_COUNT {
+        let mut buf = [0u8; 8];
+        if !stream_read_exact(stream, &mut buf) {
+            return false;
+        }
+        inst.apply_param_value(id, f64::from_le_bytes(buf));
+    }
+    inst.apply_derived_state();
+    true
+}
+
+static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+
+// ============================================================
+// com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
+// comment. Reports `last_gain_reduction_db`, written every sample by
+// `plugin_process`.
+// ============================================================
+
+unsafe extern "C" fn dynamics_meter_get(plugin: *const ClapPlugin, out: *mut ClapDynamicsMeter) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    (*out).gain_reduction_db = instance_of(plugin).last_gain_reduction_db.get();
+    true
+}
+
+static DYNAMICS_METER_EXT: ClapPluginDynamicsMeter = ClapPluginDynamicsMeter { get: dynamics_meter_get };
+
 unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
@@ -423,6 +523,10 @@ unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const
         &PARAMS_EXT as *const ClapPluginParams as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+    } else if id == CLAP_EXT_DYNAMICS_METER {
+        &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &STATE_EXT as *const ClapPluginState as *const c_void
     } else {
         std::ptr::null()
     }

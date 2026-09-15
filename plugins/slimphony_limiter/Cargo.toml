@@ -18,6 +18,10 @@ dynamics_core = { path = "../../crates/dynamics_core" }
 # The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
 # `src/clap_host.rs` and every other Rust-authored bundled plugin.
 clap_abi = { path = "../../crates/clap_abi" }
+# TPDF dither (the Dither param/toggle) — shared with `src/audio.rs`'s
+# own master-bus dither stage, one implementation instead of two that
+# could quietly drift.
+dither = { path = "../../crates/dither" }
 
 [profile.release]
 # Matches the main `slimphony` binary's own choice — no reason for a

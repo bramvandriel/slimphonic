@@ -683,6 +683,9 @@ fn draw_effect_editor_window(
     let is_recorder = slot.source.plugin_id() == Some(crate::BUNDLED_RECORDER_ID);
     let is_delay = slot.source.plugin_id() == Some(crate::BUNDLED_DELAY_ID);
     let is_reverb = slot.source.plugin_id() == Some(crate::BUNDLED_REVERB_ID);
+    let is_gate = slot.source.plugin_id() == Some(crate::BUNDLED_GATE_ID);
+    let is_compressor = slot.source.plugin_id() == Some(crate::BUNDLED_COMPRESSOR_ID);
+    let is_limiter = slot.source.plugin_id() == Some(crate::BUNDLED_LIMITER_ID);
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front (cheap — see `ClapGui::supported`'s own doc
     // comment on `ClapInstrument`'s identical check) so both the
@@ -746,6 +749,16 @@ fn draw_effect_editor_window(
         // "12px too small" bug once already — see `reverb_ui.rs`'s own
         // top-of-file doc comment.
         let content = super::reverb_ui::measure_panel_size();
+        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+    } else if is_gate {
+        // Same measured-layout approach as `is_delay`/`is_reverb` above.
+        let content = super::gate_ui::measure_panel_size();
+        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+    } else if is_compressor {
+        let content = super::compressor_ui::measure_panel_size();
+        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+    } else if is_limiter {
+        let content = super::limiter_ui::measure_panel_size();
         [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
@@ -830,6 +843,12 @@ fn draw_effect_editor_window(
                         super::delay_ui::draw_panel(ui, slot);
                     } else if is_reverb {
                         super::reverb_ui::draw_panel(ui, slot);
+                    } else if is_gate {
+                        super::gate_ui::draw_panel(ui, slot);
+                    } else if is_compressor {
+                        super::compressor_ui::draw_panel(ui, slot);
+                    } else if is_limiter {
+                        super::limiter_ui::draw_panel(ui, slot, sample_rate);
                     } else if slot.controls.is_empty() {
                         ui.weak("No adjustable parameters.");
                     } else {

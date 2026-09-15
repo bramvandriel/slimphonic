@@ -710,6 +710,10 @@ pub struct ClapEffect {
     /// `set_recorder_output_dir`/`recorder_last_take_path`.
     recorder_status_ext: Option<*const ClapPluginRecorderStatus>,
     recorder_control_ext: Option<*const ClapPluginRecorderControl>,
+    /// Cached `com.slimphony.dynamics.meter` extension pointer — `None`
+    /// for every hosted effect except the three bundled Dynamics
+    /// plugins. See `dynamics_meter`.
+    dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     /// `clap.latency`/`clap.tail`/`clap.context-menu`/`clap.preset-load`
     /// — queried once at construction, same "cache the extension
     /// pointer, not just a bool" convention as `recorder_status_ext`
@@ -1164,6 +1168,26 @@ impl ClapEffect {
         }
     }
 
+    /// Polls a bundled Dynamics plugin's own `com.slimphony.dynamics.
+    /// meter` extension — `None` for any other hosted effect (LADSPA, a
+    /// third-party CLAP effect, or a CLAP effect that doesn't implement
+    /// this Slimphony-specific extension). `[main-thread]`; called once
+    /// per frame from `ui/gate_ui.rs`/`compressor_ui.rs`/`limiter_ui.rs`
+    /// to drive their own gain-reduction meter and transfer-curve graph,
+    /// same cost class as `recorder_status`.
+    pub fn dynamics_meter(&self) -> Option<ClapDynamicsMeter> {
+        let ext = self.dynamics_meter_ext?;
+        let mut meter = ClapDynamicsMeter::default();
+        unsafe {
+            let ext = &*ext;
+            if (ext.get)(self.plugin_ptr, &mut meter) {
+                Some(meter)
+            } else {
+                None
+            }
+        }
+    }
+
     /// Tells the bundled Recorder which directory to write its next
     /// take(s) into — a no-op for any hosted effect that doesn't
     /// implement `com.slimphony.recorder.control`. `[main-thread]`;
@@ -1472,6 +1496,7 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
         let tail_ext = query_ext::<ClapPluginTail>(plugin, plugin_ptr, CLAP_EXT_TAIL);
         let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
         let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
+        let dynamics_meter_ext = query_ext::<ClapPluginDynamicsMeter>(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER);
         // `host_state.plugin_ptr`/`thread_pool_exec` are what `host_
         // thread_pool_request_exec` (`ClapHostState`'s own doc comment)
         // needs to call back into this exact plugin instance — set
@@ -1503,6 +1528,7 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             transport: None,
             recorder_status_ext,
             recorder_control_ext,
+            dynamics_meter_ext,
             latency_ext,
             latency_cache: AtomicU32::new(0),
             tail_ext,
@@ -2909,6 +2935,15 @@ mod gate_hosting_tests {
             quiet_out = block[0];
         }
         assert!(quiet_out.abs() < 0.0005, "expected a quiet signal well below threshold to be gated down close to silence once settled, got {quiet_out}");
+
+        // `com.slimphony.dynamics.meter` — see `crates/clap_abi`'s own
+        // doc comment. The gate just settled fully closed (Range: 80dB),
+        // so its own last-reported reduction should reflect real,
+        // substantial gain reduction, not the `0.0`dB "nothing happening
+        // yet" default.
+        let clap_effect = effect.as_any_mut().downcast_mut::<ClapEffect>().expect("a hosted CLAP effect must downcast back to ClapEffect");
+        let meter = clap_effect.dynamics_meter().expect("Slimphony Gate must implement com.slimphony.dynamics.meter");
+        assert!(meter.gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {}", meter.gain_reduction_db);
     }
 }
 

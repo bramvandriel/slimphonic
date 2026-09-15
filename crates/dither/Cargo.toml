@@ -1,0 +1,15 @@
+[package]
+name = "dither"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone workspace root, same pattern as `crates/biquad`/`crates/
+# dynamics_core`/etc.: this crate is referenced by path from two
+# otherwise-unrelated Cargo projects (the main `slimphony` binary's own
+# master bus in `src/audio.rs`, and `plugins/slimphony_limiter`'s own
+# independent project, which used to hand-roll this exact TPDF dither
+# math itself) — one implementation instead of two that could quietly
+# drift, per this project's own established "reuse before you build a
+# second copy" convention.
+[workspace]
