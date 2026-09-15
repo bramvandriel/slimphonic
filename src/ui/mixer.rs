@@ -653,8 +653,12 @@ impl SlimphonyApp {
                 // "Master" sits on its own line above the knob row — not
                 // inline to their left — so the knobs themselves still
                 // line up on the same x positions as every track row's
-                // pan/vol/endpoint above.
-                ui.label("Master");
+                // pan/vol/endpoint above. Also clickable in its own
+                // right (`Sense::click()`, checked alongside the row's
+                // own click below) — a regular track's own name is
+                // always a clickable selector, and clicking this label
+                // is the natural first thing to try to select Master.
+                let master_label_response = ui.add(egui::Label::new("Master").sense(egui::Sense::click()));
                 // Same VU-fill idea as each track row, but Master has
                 // no name to derive a hue from — its own fixed accent
                 // color instead, same fallback already used elsewhere in
@@ -744,7 +748,7 @@ impl SlimphonyApp {
                         }
                     }
                 }
-                if ui.interact(master_row_rect, egui::Id::new("mixer_master_click"), egui::Sense::click()).clicked() {
+                if master_label_response.clicked() || ui.interact(master_row_rect, egui::Id::new("mixer_master_click"), egui::Sense::click()).clicked() {
                     select_master = true;
                 }
             });
