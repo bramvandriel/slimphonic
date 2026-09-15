@@ -1509,14 +1509,29 @@ struct SlimphonyApp {
     /// read/compare against without borrowing `audio` — kept in sync
     /// whenever `set_buffer_size` succeeds.
     buffer_size_frames: Option<u32>,
-    /// Whether either of the Audio Settings popup's own nested Sample
-    /// Rate/Buffer `ComboBox` dropdowns was open as of the *previous*
-    /// frame — see `draw_audio_settings_button`'s own doc comment for
-    /// why this one-frame-stale read is exactly what lets that popup's
-    /// own close-on-click-outside logic tell "the user clicked an option
-    /// inside a nested dropdown" apart from "the user clicked away from
-    /// the whole panel."
-    audio_settings_child_combo_open: bool,
+    /// Whether the Audio Settings popup (Sample Rate/Buffer) is open —
+    /// tracked ourselves, deliberately *not* through egui's own
+    /// `Memory::open_popup`/`toggle_popup`/`is_popup_open`, which share
+    /// one single global slot for "the currently open popup" (`Memory::
+    /// popup: Option<Id>`, its own doc comment: "at most, only one
+    /// popup can be open at a time"). This popup nests two real
+    /// `ComboBox`es (Sample Rate, Buffer), and each one opening its own
+    /// dropdown calls that exact same `toggle_popup`, silently evicting
+    /// *this* popup's id from that shared slot the instant either combo
+    /// is clicked — confirmed directly (a standalone multi-frame egui
+    /// repro), not assumed: no `PopupCloseBehavior` tuning on the outer
+    /// popup can fix this, since the eviction isn't `close_behavior`-
+    /// driven at all, it's `Memory::popup` simply being reassigned to
+    /// the inner combo's own id. This was reported directly: "clicking
+    /// on the buffer dropdown immediately hides the entire dialog." See
+    /// `draw_audio_settings_button`'s own doc comment for the fix.
+    audio_settings_popup_open: bool,
+    /// The Audio Settings popup's own outer rect, as of the frame it
+    /// was last drawn — used for `draw_audio_settings_button`'s own
+    /// manual "did a click land truly outside this panel" check (the
+    /// one-frame staleness is the same trade-off `any_gui_destroyed_at`
+    /// and friends already accept elsewhere in this struct).
+    audio_settings_popup_rect: Option<egui::Rect>,
     /// Ballistics for the top bar's CPU-load light (`vu_light_ui` in
     /// `ui/top_bar.rs`) — same `PeakHold` idea as `master_vu_peak_hold`,
     /// just fed `audio.cpu_load_percent()` each frame instead of a dB
@@ -1681,7 +1696,8 @@ impl SlimphonyApp {
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
-            audio_settings_child_combo_open: false,
+            audio_settings_popup_open: false,
+            audio_settings_popup_rect: None,
             cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
             plugin_cpu_peak_holds: std::collections::HashMap::new(),
             audio,
@@ -3863,8 +3879,14 @@ impl SlimphonyApp {
         // reasoning as above, now spanning both instrument and effect
         // editors combined rather than just the former.
         let is_overdue = |slot: &Arc<effects::EffectSlot>| slot.gui_hidden_since.lock().unwrap().is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS);
+        // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
+        // every frame, for every track, on the same `Mutex` `EffectChain::
+        // process` itself `try_lock()`s every audio block. A reclaim
+        // timer measured in minutes doesn't care about a one-frame-late
+        // check on contention, so there's no reason to risk blocking the
+        // audio thread out of its own read here.
         for track in &self.tracks {
-            let slots = track.track.effects.slots.lock().unwrap();
+            let Ok(slots) = track.track.effects.slots.try_lock() else { continue };
             if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
                 slot.close_editor();
                 self.any_gui_destroyed_at = Some(now);
@@ -3872,10 +3894,11 @@ impl SlimphonyApp {
             }
         }
         if let Some(audio) = &self.audio {
-            let slots = audio.master_effects.slots.lock().unwrap();
-            if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
-                slot.close_editor();
-                self.any_gui_destroyed_at = Some(now);
+            if let Ok(slots) = audio.master_effects.slots.try_lock() {
+                if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
+                    slot.close_editor();
+                    self.any_gui_destroyed_at = Some(now);
+                }
             }
         }
     }

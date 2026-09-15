@@ -1412,27 +1412,42 @@ impl SlimphonyApp {
         // — every track's `(id, name, output-fader volume)`, built once
         // here rather than per slot.
         let track_picker: Vec<(u64, String, f32)> = self.tracks.iter().map(|t| (t.id, t.name.clone(), t.track.output_gain())).collect();
+        // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
+        // every frame, for every track, on the same `Mutex` `EffectChain::
+        // process` itself `try_lock()`s every audio block just to read
+        // this same slot list. A contended frame just skips drawing
+        // that track's own effect-editor windows for one frame (self-
+        // heals the next) rather than blocking the audio thread out of
+        // its own read — same reasoning as `try_with_clap_instrument_
+        // mut` above.
         for track in &self.tracks {
-            let slots: Vec<Arc<effects::EffectSlot>> = track.track.effects.slots.lock().unwrap().clone();
+            let Ok(slots) = track.track.effects.slots.try_lock() else { continue };
+            let slots: Vec<Arc<effects::EffectSlot>> = slots.clone();
             for slot in &slots {
                 let (toggled, action) =
                     draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, Some(track.id), &track_picker);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
-                if let Some(events) = slot.with_clap_effect_mut(|e| e.drain_undo_events()) {
+                // `try_with_clap_effect_mut` — same reasoning as `try_
+                // with_clap_instrument_mut` above, for the identical
+                // reason: this is `EffectSlot::processor`'s own `Mutex`,
+                // not just the slot list.
+                if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
                     undo_events.extend(events);
                 }
             }
         }
         if let Some(audio) = &self.audio {
-            let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock().unwrap().clone();
-            for slot in &slots {
-                let (toggled, action) =
-                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, None, &track_picker);
-                space_toggled |= toggled;
-                recorder_actions.extend(action);
-                if let Some(events) = slot.with_clap_effect_mut(|e| e.drain_undo_events()) {
-                    undo_events.extend(events);
+            if let Ok(slots) = audio.master_effects.slots.try_lock() {
+                let slots: Vec<Arc<effects::EffectSlot>> = slots.clone();
+                for slot in &slots {
+                    let (toggled, action) =
+                        draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, None, &track_picker);
+                    space_toggled |= toggled;
+                    recorder_actions.extend(action);
+                    if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
+                        undo_events.extend(events);
+                    }
                 }
             }
         }
@@ -1479,7 +1494,17 @@ impl SlimphonyApp {
         // mut()` is still borrowed).
         let mut undo_events = Vec::new();
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
-            if let Some(events) = track.track.with_clap_instrument_mut(|inst| inst.drain_undo_events()) {
+            // `try_with_clap_instrument_mut`, not the blocking `with_
+            // clap_instrument_mut` — this runs for *every* track, every
+            // frame, regardless of whether that instrument's own window
+            // is even open, on the exact `Mutex` the audio thread `try_
+            // lock()`s every block to render it. A contended frame just
+            // means these undo events drain one frame late, which is
+            // inaudible; see `audio::TrackHandle::try_with_clap_
+            // instrument_mut`'s own doc comment for the full reasoning
+            // (the same class of bug the native-GUI-driving path was
+            // already fixed for).
+            if let Some(events) = track.track.try_with_clap_instrument_mut(|inst| inst.drain_undo_events()) {
                 undo_events.extend(events);
             }
             // Keep the wrapper's own OS window alive — just invisible —

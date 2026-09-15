@@ -366,7 +366,16 @@ impl SlimphonyApp {
         // Applied after the panel closes: a connection add (drag a cable
         // out and drop it), removal (right-click on an existing rope), an
         // edited connection gain, or a plain click activating a track.
-        let mut new_connection: Option<(u64, RouteTarget)> = None;
+        // The `f32` is the new edge's own starting gain — `100.0` for an
+        // ordinary drag-and-drop or "Route to this track" connection,
+        // `0.0` for "Sidechain to this track" (the empty-connector
+        // context menu's own second option): a zero-gain route
+        // contributes no audible signal at all, which is exactly what a
+        // track feeding a sidechain-style detector through the routing
+        // graph rather than the audible mix looks like — the rope
+        // itself then dims to signal this (see `draw_rope`'s own call
+        // site).
+        let mut new_connection: Option<(u64, RouteTarget, f32)> = None;
         let mut removed_connection: Option<(u64, RouteTarget)> = None;
         // A `Vec`, not a single slot: a track row's own edit and
         // Master's can both happen in the same frame (each is
@@ -497,6 +506,13 @@ impl SlimphonyApp {
                                 any_vu_signal = true;
                             }
 
+                            // Hoisted out of `row_frame`'s own closure
+                            // below (same "declare before, assign
+                            // inside" pattern Master's own row uses for
+                            // `master_endpoint_rect` and friends) so the
+                            // empty-connector context menu just after it
+                            // can attach to this exact rect.
+                            let mut endpoint_rect = egui::Rect::NOTHING;
                             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                                 // Both knobs now read/write through
                                 // `parameters::Parameter` rather than a
@@ -557,7 +573,8 @@ impl SlimphonyApp {
                                 }
 
                                 let already_pulling = dragging_source_id == Some(track.id);
-                                let (endpoint_rect, pulling_cable) =
+                                let pulling_cable;
+                                (endpoint_rect, pulling_cable) =
                                     routing_endpoint_ui(ui, egui::Id::new(("mixer_endpoint", i)), &mut endpoint_value, already_pulling, allow_cable_pull, editable, visual, track_color(track));
                                 if pulling_cable {
                                     self.dragging = Some(DragPayload::RouteConnection { source_track_id: track.id });
@@ -569,6 +586,34 @@ impl SlimphonyApp {
                             });
                             if editable {
                                 new_edge_gains.push((selected_source_id.unwrap(), RouteTarget::Track(track.id), endpoint_value));
+                            }
+
+                            // Right-click an *empty* connector on a
+                            // *different* (not-currently-selected) track
+                            // to create a connection without dragging —
+                            // same underlying `new_connection` mechanism
+                            // a drag-and-drop uses, just with a menu
+                            // offering either a full-gain "Route" or a
+                            // zero-gain "Sidechain" connection (see
+                            // `new_connection`'s own doc comment on why
+                            // zero gain is what "sidechain" means here).
+                            // Gated on `selected_source_id` being real —
+                            // `None` exactly when Master is selected (or
+                            // nothing is), and Master must never gain an
+                            // outgoing cable.
+                            if !already_selected && matches!(visual, EndpointVisual::EmptyCircle) {
+                                if let Some(source_id) = selected_source_id {
+                                    ui.interact(endpoint_rect, egui::Id::new(("mixer_endpoint_ctx", i)), egui::Sense::click()).context_menu(|ui| {
+                                        if ui.button("Route to this track").clicked() {
+                                            new_connection = Some((source_id, RouteTarget::Track(track.id), 100.0));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Sidechain to this track").clicked() {
+                                            new_connection = Some((source_id, RouteTarget::Track(track.id), 0.0));
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
                             }
 
                             // Any track is a valid drop target now —
@@ -583,7 +628,7 @@ impl SlimphonyApp {
                                 if pointer_released && *source_track_id != track.id {
                                     if let Some(pos) = pointer_pos {
                                         if row_rect.contains(pos) {
-                                            new_connection = Some((*source_track_id, RouteTarget::Track(track.id)));
+                                            new_connection = Some((*source_track_id, RouteTarget::Track(track.id), 100.0));
                                         }
                                     }
                                 }
@@ -684,7 +729,7 @@ impl SlimphonyApp {
                     if pointer_released {
                         if let Some(pos) = pointer_pos {
                             if master_row_rect.contains(pos) {
-                                new_connection = Some((*source_track_id, RouteTarget::Master));
+                                new_connection = Some((*source_track_id, RouteTarget::Master, 100.0));
                             }
                         }
                     }
@@ -709,10 +754,10 @@ impl SlimphonyApp {
             self.select_track(idx);
         }
 
-        if let Some((source_id, target)) = new_connection {
+        if let Some((source_id, target, gain)) = new_connection {
             if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
                 if !track.route_targets.iter().any(|e| e.target == target) {
-                    track.route_targets.push(RouteEdge { target, gain: 100.0 });
+                    track.route_targets.push(RouteEdge { target, gain });
                     // Freshly plugged in — hand this rope the same spring
                     // state a manual pluck uses (see the relax step
                     // below), pre-loaded with a sideways displacement
@@ -749,7 +794,7 @@ impl SlimphonyApp {
         let mut any_rope_drawn = false;
         if let Some(track) = selected {
             let source_id = track.id;
-            let color = track_color(track);
+            let base_color = track_color(track);
             if let Some(&from) = track_endpoint_positions.get(&source_id) {
                 for edge in track.route_targets.clone() {
                     let target = edge.target;
@@ -762,6 +807,19 @@ impl SlimphonyApp {
                     let key = (source_id, target);
                     let is_plucked_rope = self.rope_pluck_key == Some(key);
                     let pluck_offset = if is_plucked_rope { self.rope_pluck_offset } else { 0.0 };
+                    // Dimmed to 30% brightness while this edge's own
+                    // receiving knob is pulled to zero — a zero-gain
+                    // connection contributes no audible signal at all
+                    // (see `RouteEdge::gain`'s own doc comment), so in
+                    // practice that's what a track's feeding a sidechain-
+                    // style detector through a route rather than the
+                    // audible mix looks like: dimming the rope reads as
+                    // "this cable is carrying signal but you won't hear
+                    // it," rather than looking identical to a normal,
+                    // fully-audible connection. Snaps straight back to
+                    // the sending track's own full color the moment the
+                    // knob is raised above zero again.
+                    let color = if edge.gain <= 0.001 { base_color.gamma_multiply(0.3) } else { base_color };
                     let belly = draw_rope(&rope_painter, from, to, color, pluck_offset);
 
                     if let Some(pos) = secondary_click_pos {

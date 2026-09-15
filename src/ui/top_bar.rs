@@ -254,47 +254,66 @@ impl SlimphonyApp {
     /// default_oversampling_factor` alone now decides it, re-applied
     /// automatically on every `set_sample_rate` — see that function's
     /// own doc comment.)
-    /// Uses the same `popup_below_widget` pattern as every other
-    /// "click a button, get a small panel of more controls" spot in
-    /// this app (the automation track's connect picker, an empty
-    /// Instrument track's instrument picker, ...) rather than
-    /// `egui::menu_button` — nesting a `ComboBox` inside a menu's own
-    /// popup is a known source of premature-close glitches in egui.
     ///
-    /// That glitch isn't actually specific to `menu_button` — it's
-    /// inherent to nesting *any* popup-closing-on-click-outside
-    /// container inside another one: a `ComboBox`'s own dropdown list is
-    /// a separate `egui::Area`, positioned below the combo box and not
-    /// contained within this outer popup's own rect. `egui::popup::
-    /// popup_above_or_below_widget`'s `CloseOnClickOutside` behavior only
-    /// checks whether a click landed inside *its own* Area's rect — a
-    /// click on one of the Sample Rate/Buffer dropdown's own options
-    /// therefore always reads as "outside," closing this whole Audio
-    /// Settings panel the instant the user tries to pick a value (this
-    /// was reported directly: "I cannot click the dropdowns and change
-    /// either of them because the Audio Settings dialog is removed
-    /// before I can do anything").
+    /// **Deliberately not `egui::popup::popup_below_widget`/`egui::
+    /// menu_button`** — both are built on `egui::Memory`'s own
+    /// `open_popup`/`toggle_popup`/`is_popup_open`, which share *one*
+    /// global slot for "the currently open popup" (`Memory::popup:
+    /// Option<Id>` — its own doc comment: "at most, only one popup can
+    /// be open at a time"). This panel nests two real `ComboBox`es
+    /// (Sample Rate, Buffer), and a `ComboBox`'s own dropdown is itself
+    /// built on that exact same mechanism — so the instant either one
+    /// is clicked, its own `toggle_popup` call silently evicts *this*
+    /// panel's id from that single shared slot, and `is_popup_open` for
+    /// this panel starts reading `false` immediately, not on the next
+    /// frame. No `PopupCloseBehavior` tuning on the outer popup can fix
+    /// this (an earlier attempt tried exactly that, toggling
+    /// `IgnoreClicks` based on whether a nested combo was open — it
+    /// didn't touch the actual cause, `Memory::popup` simply being
+    /// reassigned, so the panel still vanished the instant a dropdown
+    /// was clicked open). Confirmed directly with a standalone multi-
+    /// frame egui repro, not assumed — this was reported twice, in
+    /// near-identical words each time: *"I cannot click the dropdowns
+    /// and change either of them because the Audio Settings dialog is
+    /// removed before I can do anything"*, and later *"clicking on the
+    /// buffer dropdown immediately hides the entire dialog."*
     ///
-    /// Fixed by driving the outer popup's own close behavior manually:
-    /// `IgnoreClicks` whenever either nested `ComboBox` was open as of
-    /// last frame (`audio_settings_child_combo_open`, read-then-written
-    /// each frame this fn runs), `CloseOnClickOutside` otherwise. A
-    /// combo box's own dropdown always closes itself on the same frame
-    /// its own click lands (`ComboBox`'s built-in `CloseOnClick`), so by
-    /// the *next* frame `audio_settings_child_combo_open` has already
-    /// gone back to `false` and outside-click-to-dismiss works normally
-    /// again — the one-frame lag is invisible in practice, since a
-    /// dropdown visibly stays open across many real frames before any
-    /// click ever lands in it.
+    /// The actual fix: this panel's own open/closed state
+    /// (`SlimphonyApp::audio_settings_popup_open`) never touches
+    /// `egui::Memory::popup` at all — a plain bool we own and toggle
+    /// ourselves, immune to whatever any nested `ComboBox` does to that
+    /// shared slot. Drawn with a bare `egui::Area` (not `popup_below_
+    /// widget`) gated on that bool. Dismissal is reimplemented by hand
+    /// for the same reason: Escape, or a primary click this frame
+    /// landing outside both the "Audio" button's own rect and this
+    /// panel's own rect as of the *last* frame it was drawn
+    /// (`audio_settings_popup_rect` — the one-frame staleness is the
+    /// same trade-off `any_gui_destroyed_at` and friends already accept
+    /// elsewhere in this struct) — clicking a widget *inside* the
+    /// panel, including either nested combo's own button or its
+    /// dropdown's own options, never satisfies "outside," so it can
+    /// never trigger this.
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
-        let popup_id = ui.make_persistent_id("audio_settings_popup");
         let button = ui.button("Audio").on_hover_text("Sample rate and buffer size");
         if button.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(popup_id));
+            self.audio_settings_popup_open = !self.audio_settings_popup_open;
         }
-        let close_behavior = if self.audio_settings_child_combo_open { egui::popup::PopupCloseBehavior::IgnoreClicks } else { egui::popup::PopupCloseBehavior::CloseOnClickOutside };
-        let mut child_combo_open = false;
-        egui::popup::popup_below_widget(ui, popup_id, &button, close_behavior, |ui| {
+        if self.audio_settings_popup_open {
+            let clicked_outside = ui.input(|i| {
+                i.pointer.any_click()
+                    && i.pointer.interact_pos().is_some_and(|pos| !button.rect.contains(pos) && self.audio_settings_popup_rect.is_none_or(|r| !r.contains(pos)))
+            });
+            if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.audio_settings_popup_open = false;
+            }
+        }
+        if !self.audio_settings_popup_open {
+            return;
+        }
+        let frame = egui::Frame::popup(ui.style());
+        let area_response = egui::Area::new(ui.make_persistent_id("audio_settings_popup")).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(button.rect.left_bottom()).pivot(egui::Align2::LEFT_TOP).show(ui.ctx(), |ui| {
+            frame.show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
             ui.set_min_width(220.0);
             ui.strong("Audio Settings");
             ui.separator();
@@ -309,7 +328,7 @@ impl SlimphonyApp {
                 // or workflow better.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
-                let sr_combo = egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
+                let _sr_combo = egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
                     let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
                         Some(a) => {
                             let (min, max) = a.sample_rate_range();
@@ -328,7 +347,6 @@ impl SlimphonyApp {
                         }
                     }
                 });
-                child_combo_open |= egui::ComboBox::is_open(ui.ctx(), sr_combo.response.id);
                 ui.end_row();
 
                 // Lets a plugin-heavy chain (or just a slower machine)
@@ -348,7 +366,7 @@ impl SlimphonyApp {
                         None => "Default".to_string(),
                     },
                 };
-                let buf_combo = egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
+                let _buf_combo = egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
                     for option in BUFFER_SIZE_OPTIONS {
                         let label = match option {
                             Some(n) => format!("{n}"),
@@ -367,11 +385,12 @@ impl SlimphonyApp {
                         }
                     }
                 });
-                child_combo_open |= egui::ComboBox::is_open(ui.ctx(), buf_combo.response.id);
                 ui.end_row();
             });
+            });
+            });
         });
-        self.audio_settings_child_combo_open = child_combo_open;
+        self.audio_settings_popup_rect = Some(area_response.response.rect);
     }
 
     /// Every currently-loaded plugin's own most recent block's CPU-load
