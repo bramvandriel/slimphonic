@@ -2,6 +2,7 @@
 name = "clap_abi"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 publish = false
 
 # Standalone workspace root, deliberately: same reasoning as
