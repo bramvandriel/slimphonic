@@ -1285,7 +1285,7 @@ impl ClapEffect {
     pub fn gui_hide(&mut self) {
         self.gui.hide(self.plugin_ptr)
     }
-    pub fn gui_set_size(&mut self, width: u32, height: u32) -> bool {
+    pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui.set_size(self.plugin_ptr, width, height)
     }
     pub fn gui_pump(&mut self) {
@@ -1650,22 +1650,34 @@ struct ClapGui {
     /// that continuously; this remembers the answer instead. Reset on
     /// `create`/`destroy`, so a later re-embed gets a fresh try.
     resize_confirmed_unsupported: bool,
-    /// The `(width, height)` last actually sent to the plugin's own
-    /// `set_size()`, if any — `set_size` skips the call entirely when
-    /// asked for the exact same size again, same "cheap to call every
-    /// frame: a no-op once the rect stops changing" convention
-    /// `embedded_gui::EmbeddedPluginGui::sync_rect` already uses one
-    /// layer down. Without this, `ui/effects_ui.rs`'s `draw_native_gui_
-    /// or_fallback` called `set_size()` on every single frame (~60x/sec
-    /// while a native GUI is open) even when the wrapper window's own
-    /// size hadn't changed at all — a real, unconditional per-frame
-    /// call into a plugin's own native resize/layout handling that a
-    /// JUCE-toolkit plugin like Vital does not treat as free, and a
-    /// direct contributor to the audio-thread lock-contention stutter
-    /// `try_with_clap_instrument_mut`'s own doc comment describes.
+    /// The raw `(width, height)` last *requested* via `set_size()`, if
+    /// any — matched against the next call's own raw request to skip
+    /// the call entirely when asked for the exact same size again, same
+    /// "cheap to call every frame: a no-op once the rect stops
+    /// changing" convention `embedded_gui::EmbeddedPluginGui::sync_rect`
+    /// already uses one layer down. Without this, `ui/effects_ui.rs`'s
+    /// `draw_native_gui_or_fallback` called `set_size()` on every
+    /// single frame (~60x/sec while a native GUI is open) even when the
+    /// wrapper window's own size hadn't changed at all — a real,
+    /// unconditional per-frame call into a plugin's own native resize/
+    /// layout handling that a JUCE-toolkit plugin like Vital does not
+    /// treat as free, and a direct contributor to the audio-thread
+    /// lock-contention stutter `try_with_clap_instrument_mut`'s own doc
+    /// comment describes. Deliberately the *requested* size, not
+    /// `last_applied_size` below — those two can permanently differ
+    /// (see `adjust_size`'s own doc comment on `set_size`), and this
+    /// field's whole job is recognizing "we were asked for this exact
+    /// same thing again," not "the plugin already sits at this size."
     /// Reset on `create`/`destroy`, same as `resize_confirmed_
     /// unsupported`.
     last_size: Option<(u32, u32)>,
+    /// The `(width, height)` `set_size()` actually applied the last
+    /// time it ran for real (post-`adjust_size`) — what the fast-path
+    /// early return above hands back when `last_size` matches, so a
+    /// repeated identical request still reports the plugin's true
+    /// current size rather than the raw, pre-adjustment one. Reset
+    /// alongside `last_size`.
+    last_applied_size: Option<(u32, u32)>,
 }
 
 impl ClapGui {
@@ -1691,7 +1703,7 @@ impl ClapGui {
                 Some(ptr)
             }
         };
-        Self { gui_ext, timer_ext, created: false, native_size: None, resize_confirmed_unsupported: false, last_size: None }
+        Self { gui_ext, timer_ext, created: false, native_size: None, resize_confirmed_unsupported: false, last_size: None, last_applied_size: None }
     }
 
     /// Whether this plugin can embed its own GUI into a window we own,
@@ -1724,6 +1736,7 @@ impl ClapGui {
             self.created = true;
             self.resize_confirmed_unsupported = false;
             self.last_size = None;
+            self.last_applied_size = None;
             let mut width = 0u32;
             let mut height = 0u32;
             if !(gui.get_size)(plugin_ptr, &mut width, &mut height) {
@@ -1797,9 +1810,14 @@ impl ClapGui {
     /// this, not drag-resize by the plugin itself — the embedded GUI
     /// tracks the wrapper viewport's own reserved rect, see
     /// `embedded_gui`). `[main-thread]`.
-    fn set_size(&mut self, plugin_ptr: *const ClapPlugin, width: u32, height: u32) -> bool {
+    ///
+    /// Returns the size actually applied, which may differ from
+    /// `(width, height)` — see `adjust_size`'s own doc comment for why
+    /// that return value, not the requested one, is what the caller
+    /// must feed back into the companion window and its own layout.
+    fn set_size(&mut self, plugin_ptr: *const ClapPlugin, width: u32, height: u32) -> Option<(u32, u32)> {
         if self.resize_confirmed_unsupported {
-            return false;
+            return None;
         }
         // Already exactly this size — skip the call into the plugin
         // entirely, same "cheap to call every frame: a no-op once the
@@ -1808,19 +1826,40 @@ impl ClapGui {
         // own field doc comment for why this matters beyond a plain
         // micro-optimization.
         if self.last_size == Some((width, height)) {
-            return true;
+            return self.last_applied_size;
         }
-        let Some(gui_ext) = self.gui_ext else { return false };
+        let gui_ext = self.gui_ext?;
+        // The spec requires `adjust_size()` first and `set_size()` to
+        // then be called with *exactly* that adjusted size — skipping
+        // straight to `set_size(width, height)` with our own raw
+        // target (as this used to do) asks a size-constrained plugin
+        // (fixed aspect ratio, integer scale steps, ...) for something
+        // it was never going to honor as-is. A spec-compliant plugin
+        // then silently applies its own adjusted size instead while
+        // still returning `true` from `set_size` — Surge XT instead
+        // logs a loud warning ("was not adjusted by adjust_size()") and
+        // presumably does the same silent substitution — either way,
+        // our companion window and content-rect math kept assuming the
+        // size we *asked* for, not the one actually rendered, feeding a
+        // continuous resize-fight-with-itself every frame (the reported
+        // "plugin keeps resizing"/flicker/window-snaps-back symptoms).
+        let (mut adjusted_w, mut adjusted_h) = (width, height);
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.adjust_size)(plugin_ptr, &mut adjusted_w, &mut adjusted_h);
+        }
         let ok = unsafe {
             let gui = &*gui_ext;
-            (gui.set_size)(plugin_ptr, width, height)
+            (gui.set_size)(plugin_ptr, adjusted_w, adjusted_h)
         };
         if ok {
             self.last_size = Some((width, height));
+            self.last_applied_size = Some((adjusted_w, adjusted_h));
+            Some((adjusted_w, adjusted_h))
         } else {
             self.resize_confirmed_unsupported = true;
+            None
         }
-        ok
     }
 
     /// Services any `clap.timer-support` timers due since the last
@@ -1884,6 +1923,7 @@ impl ClapGui {
         self.native_size = None;
         self.resize_confirmed_unsupported = false;
         self.last_size = None;
+        self.last_applied_size = None;
         host_state.timers.clear();
         host_state.pending_resize = None;
     }
@@ -2471,7 +2511,7 @@ impl ClapInstrument {
     pub fn gui_hide(&mut self) {
         self.gui.hide(self.plugin_ptr)
     }
-    pub fn gui_set_size(&mut self, width: u32, height: u32) -> bool {
+    pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui.set_size(self.plugin_ptr, width, height)
     }
     pub fn gui_pump(&mut self) {

@@ -158,7 +158,7 @@ trait PluginGuiAccess {
     fn gui_embed(&self, x11_window: u64) -> bool;
     fn gui_show(&self);
     fn gui_hide(&self);
-    fn gui_set_size(&self, width: u32, height: u32) -> bool;
+    fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)>;
     fn gui_pump(&self);
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)>;
     fn gui_was_closed(&self) -> bool;
@@ -209,8 +209,8 @@ impl PluginGuiAccess for InstrumentGuiAccess<'_> {
     fn gui_hide(&self) {
         let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_hide());
     }
-    fn gui_set_size(&self, width: u32, height: u32) -> bool {
-        self.0.try_with_clap_instrument_mut(|inst| inst.gui_set_size(width, height)).unwrap_or(false)
+    fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.0.try_with_clap_instrument_mut(|inst| inst.gui_set_size(width, height)).flatten()
     }
     fn gui_pump(&self) {
         let _ = self.0.try_with_clap_instrument_mut(|inst| inst.gui_pump());
@@ -248,8 +248,8 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
     fn gui_hide(&self) {
         let _ = self.0.with_clap_effect_mut(|e| e.gui_hide());
     }
-    fn gui_set_size(&self, width: u32, height: u32) -> bool {
-        self.0.try_with_clap_effect_mut(|e| e.gui_set_size(width, height)).unwrap_or(false)
+    fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.0.try_with_clap_effect_mut(|e| e.gui_set_size(width, height)).flatten()
     }
     fn gui_pump(&self) {
         let _ = self.0.try_with_clap_effect_mut(|e| e.gui_pump());
@@ -398,23 +398,31 @@ fn draw_native_gui_or_fallback(
         // resizability — the CLAP spec doesn't gate `set_size()` on it,
         // and in practice Vital honors a `set_size()` call and shrinks
         // its own content to fit even though it reports itself as
-        // non-resizable. Whether it actually took is read back from
-        // `gui_set_size()`'s own return value, not assumed. A plugin
-        // that genuinely refuses falls back to its native size — either
-        // way, still clamped to never exceed the *current* content
-        // rect: the companion window is a separate top-level X11
-        // window (see `embedded_gui.rs`), not a true child, so nothing
-        // else would clip an oversized one, and without this clamp a
-        // plugin that refused to shrink would leave a stray black
-        // rectangle hanging past the wrapper's edges instead of
-        // shrinking with it.
+        // non-resizable. `gui_set_size()` returns the size the plugin
+        // actually applied (after its own `adjust_size()` rounding —
+        // see `ClapGui::set_size`'s own doc comment for why that,
+        // rather than the size we asked for, is load-bearing here: a
+        // plugin with size constraints — fixed aspect ratio, integer
+        // scale steps — silently applies its own adjusted size
+        // regardless of what we requested, and syncing the companion
+        // window to our *requested* size instead of what was actually
+        // applied left it fighting the plugin's own layout every frame,
+        // which is what the visible "plugin keeps resizing"/flicker
+        // symptom traced back to). A plugin that genuinely refuses
+        // falls back to its native size — either way, still clamped to
+        // never exceed the *current* content rect: the companion window
+        // is a separate top-level X11 window (see `embedded_gui.rs`),
+        // not a true child, so nothing else would clip an oversized
+        // one, and without this clamp a plugin that refused to shrink
+        // would leave a stray black rectangle hanging past the
+        // wrapper's edges instead of shrinking with it.
         let native_size = gui.gui_create();
         if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
             let ppp = ctx.pixels_per_point();
             let content_w = (content_rect.width() * ppp).round() as u32;
             let content_h = (content_rect.height() * ppp).round() as u32;
-            let honored = gui.gui_set_size(content_w.max(1), content_h.max(1));
-            let (mut target_w, mut target_h) = if honored { (content_w, content_h) } else { native_size.unwrap_or((content_w, content_h)) };
+            let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
+            let (mut target_w, mut target_h) = applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
             target_w = target_w.min(content_w.max(1));
             target_h = target_h.min(content_h.max(1));
             let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
@@ -427,7 +435,7 @@ fn draw_native_gui_or_fallback(
             // why a real scrollable viewport isn't implemented here
             // (the companion window has no true child-window clipping
             // to pan within safely).
-            if !honored {
+            if applied_size.is_none() {
                 if let Some(native) = native_size {
                     if native.0 > content_w || native.1 > content_h {
                         let msg = format!("{slot_label} needs at least {}x{} — enlarge this window to see all of it", native.0, native.1);
