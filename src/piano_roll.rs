@@ -1222,15 +1222,18 @@ pub fn draw_panel(
                 );
             }
             if note % 12 == 0 || override_name.is_some() {
-                // Always sits on a white key (C is never black), so the
-                // label needs a fixed dark color rather than the theme's
-                // usual light-on-dark text.
+                // C-note labels always sit on a white key, but an
+                // override name (e.g. a Drum Kit pad name) can land on
+                // any row, including a black key — pick a color that
+                // stays legible against whichever background this row
+                // actually has instead of assuming white.
+                let label_color = if black { egui::Color32::from_gray(180) } else { egui::Color32::from_gray(25) };
                 painter.text(
                     egui::pos2(full_rect.left() + 4.0, row_top + 1.0),
                     egui::Align2::LEFT_TOP,
                     override_name.map(str::to_string).unwrap_or_else(|| note_name(note)),
                     egui::FontId::proportional(9.0),
-                    egui::Color32::from_gray(25),
+                    label_color,
                 );
             }
         }
