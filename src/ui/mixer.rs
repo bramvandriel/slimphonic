@@ -336,14 +336,6 @@ impl SlimphonyApp {
         // has to paint on an unclipped layer that extends past the panel.
         let mut track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2> = std::collections::HashMap::new();
         let mut master_endpoint_pos: Option<egui::Pos2> = None;
-        // Every track currently named as *anyone's* route target — its
-        // endpoint paints as the receiving knob regardless of who's
-        // selected. Built ahead of the panel since it needs to see every
-        // track's `route_targets` at once, before the loop below starts
-        // mutably borrowing them one at a time.
-        let receiving_ids: std::collections::HashSet<u64> =
-            self.tracks.iter().flat_map(|c| c.route_targets.iter().filter_map(|e| if let RouteTarget::Track(id) = e.target { Some(id) } else { None })).collect();
-        let receiving_master = self.tracks.iter().any(|c| c.route_targets.iter().any(|e| e.target == RouteTarget::Master));
         // Which track (if any) is currently having a cable pulled out
         // of its own endpoint — checked against every track's widget so
         // exactly one can claim `already_pulling`, and read back
@@ -444,30 +436,32 @@ impl SlimphonyApp {
                             }
                             let already_selected = self.selected_track == Some(i) && !self.master_selected;
                             let is_selected_sender = already_selected && !track.route_targets.is_empty();
+                            // A receiving endpoint's visual, value, and
+                            // editability all reflect the *selected*
+                            // track's own edge into this one, and nothing
+                            // else — matching the fact that the only
+                            // ropes ever drawn are the selected track's
+                            // own outgoing cables (see the rope-painting
+                            // pass below). A track someone *else* routes
+                            // into, with no rope currently visible to it,
+                            // reads as an empty connector rather than a
+                            // gain knob for a connection this view isn't
+                            // showing.
+                            let edge_idx = selected_edges.iter().position(|e| e.target == RouteTarget::Track(track.id));
                             // The selected track's own row is *never*
-                            // shown as a receiving Knob, even if some
-                            // other track also routes into it (e.g. a
-                            // Bus fed by a Synth) — otherwise, once
-                            // anyone routes into this track, its own
-                            // endpoint gets permanently stuck showing
-                            // that incoming gain control instead of its
-                            // own outgoing connector, and there's no way
-                            // left to ever start a *new* cable out of it
-                            // (a receiving Knob never allows a cable
-                            // pull — see `allow_cable_pull` below).
-                            let visual = if !already_selected && receiving_ids.contains(&track.id) {
+                            // shown as a receiving Knob, even if it
+                            // (invalidly) had an edge into itself —
+                            // otherwise there'd be no way left to ever
+                            // start a *new* cable out of it (a receiving
+                            // Knob never allows a cable pull — see
+                            // `allow_cable_pull` below).
+                            let visual = if !already_selected && edge_idx.is_some() {
                                 EndpointVisual::Knob
                             } else if is_selected_sender {
                                 EndpointVisual::SendDot
                             } else {
                                 EndpointVisual::EmptyCircle
                             };
-                            // A receiving endpoint's value/editability
-                            // reflects the *selected* track's own edge
-                            // into this one, if it has one — never
-                            // anyone else's, even if several tracks
-                            // route in at once.
-                            let edge_idx = selected_edges.iter().position(|e| e.target == RouteTarget::Track(track.id));
                             let editable = matches!(visual, EndpointVisual::Knob) && edge_idx.is_some();
                             let mut endpoint_value = edge_idx.map(|idx| selected_edges[idx].gain).unwrap_or(100.0);
                             // Never a valid place to *start* a new cable
@@ -695,7 +689,7 @@ impl SlimphonyApp {
                     // other strip) or an empty circle, never the
                     // selected-sender dot.
                     let edge_idx = selected_edges.iter().position(|e| e.target == RouteTarget::Master);
-                    let master_visual = if receiving_master { EndpointVisual::Knob } else { EndpointVisual::EmptyCircle };
+                    let master_visual = if edge_idx.is_some() { EndpointVisual::Knob } else { EndpointVisual::EmptyCircle };
                     let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
                     let mut endpoint_value = edge_idx.map(|idx| selected_edges[idx].gain).unwrap_or(100.0);
                     // `master_visual` is never `SendDot` (see the comment
