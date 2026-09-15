@@ -125,6 +125,18 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
+        /// This slot's own `EffectSlot::sidechain_source`
+        /// (`plans/P.Sidechain.md`), saved by the source track's
+        /// *position* in this file's own `channels` array — same
+        /// convention as `RouteTargetData::Track`'s own `channel_
+        /// index`, for the identical reason (a runtime `Track::id`
+        /// isn't stable across a reload). `#[serde(default)]` for a
+        /// project saved before sidechain routing existed. LADSPA
+        /// itself has no sidechain concept, but the field lives on
+        /// every variant uniformly rather than only `Clap`/`Vst3`, same
+        /// as `bypassed` above.
+        #[serde(default)]
+        sidechain_source_channel_index: Option<usize>,
     },
     Clap {
         plugin_path: String,
@@ -132,6 +144,8 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
+        #[serde(default)]
+        sidechain_source_channel_index: Option<usize>,
     },
     /// `vst3_host`'s own first pass — see that module's own doc
     /// comment for scope. `class_id` is the plugin's own raw 16-byte
@@ -142,7 +156,19 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
+        #[serde(default)]
+        sidechain_source_channel_index: Option<usize>,
     },
+}
+
+impl EffectSlotData {
+    pub fn sidechain_source_channel_index(&self) -> Option<usize> {
+        match self {
+            EffectSlotData::Ladspa { sidechain_source_channel_index, .. }
+            | EffectSlotData::Clap { sidechain_source_channel_index, .. }
+            | EffectSlotData::Vst3 { sidechain_source_channel_index, .. } => *sidechain_source_channel_index,
+        }
+    }
 }
 
 /// Same idea as `AutomationTargetData`: a route's destination track is
@@ -634,16 +660,18 @@ mod tests {
             display_name: "Surge XT Effects".to_string(),
             params: vec![("Mix".to_string(), 0.75)],
             bypassed: true,
+            sidechain_source_channel_index: Some(2),
         };
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
         match read_back {
-            EffectSlotData::Vst3 { so_path, class_id, display_name, params, bypassed } => {
+            EffectSlotData::Vst3 { so_path, class_id, display_name, params, bypassed, sidechain_source_channel_index } => {
                 assert_eq!(so_path, "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so");
                 assert_eq!(class_id, [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]);
                 assert_eq!(display_name, "Surge XT Effects");
                 assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
                 assert!(bypassed);
+                assert_eq!(sidechain_source_channel_index, Some(2));
             }
             other => panic!("expected Vst3 slot data, got a differently-tagged variant: {}", serde_json::to_string(&other).unwrap()),
         }

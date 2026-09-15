@@ -675,6 +675,15 @@ fn draw_effect_editor_window(
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
+    // `None` for a slot on Master's own chain — the Routing tab never
+    // offers itself there (`audio::mix_callback`'s own master-effects
+    // call site doc comment has the reasoning); `Some(id)` excludes
+    // `id` from `track_picker`, since a track can't sidechain off
+    // itself. `track_picker`: every track's own `(id, name, output-
+    // fader volume)`, for the Routing tab's source dropdown —
+    // `plans/P.Sidechain.md`.
+    owner_track_id: Option<u64>,
+    track_picker: &[(u64, String, f32)],
 ) -> (bool, Option<crate::RecorderPanelAction>) {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return (false, None);
@@ -696,6 +705,10 @@ fn draw_effect_editor_window(
     // host.rs`'s own module doc comment.
     let access = EffectGuiAccess(slot);
     let gui_supported = access.gui_supported();
+    // Master's own chain never offers this (`owner_track_id` is `None`
+    // there) — see `audio::mix_callback`'s master-effects call site for
+    // why. `plans/P.Sidechain.md`.
+    let has_sidechain_port = owner_track_id.is_some() && slot.with_clap_effect_mut(|e| e.has_sidechain_port()) == Some(true);
     let effective_tab = slot.wrapper_tab.lock().unwrap().unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
     // Dedicated panels (Parametric EQ, Recorder) each already have a
@@ -775,16 +788,33 @@ fn draw_effect_editor_window(
         egui::TopBottomPanel::top("effect_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if gui_supported {
+                {
                     let mut wrapper_tab = slot.wrapper_tab.lock().unwrap();
-                    if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
-                        *wrapper_tab = Some(crate::WrapperTab::Native);
-                    }
-                    if ui.selectable_label(effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
+                    if gui_supported {
+                        if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
+                            *wrapper_tab = Some(crate::WrapperTab::Native);
+                        }
+                        if ui.selectable_label(effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
+                            *wrapper_tab = Some(crate::WrapperTab::Generic);
+                        }
+                    } else if ui.selectable_label(effective_tab != crate::WrapperTab::Routing, "Generic").clicked() {
                         *wrapper_tab = Some(crate::WrapperTab::Generic);
                     }
-                } else {
-                    let _ = ui.selectable_label(true, "Generic");
+                    if has_sidechain_port {
+                        // ⚠ while this slot's own sidechain source just
+                        // got cleared out from under it (its track was
+                        // deleted, `SlimphonyApp::finish_remove_track`)
+                        // — cleared the moment the user opens this tab,
+                        // same "acknowledge once, then quiet" shape as
+                        // `focus_until`'s own one-shot timing elsewhere
+                        // in this struct.
+                        let cleared = slot.sidechain_source_cleared.load(Ordering::Relaxed);
+                        let label = if cleared { "Routing ⚠" } else { "Routing" };
+                        if ui.selectable_label(effective_tab == crate::WrapperTab::Routing, label).clicked() {
+                            *wrapper_tab = Some(crate::WrapperTab::Routing);
+                            slot.sidechain_source_cleared.store(false, Ordering::Relaxed);
+                        }
+                    }
                 }
 
                 // `clap.preset-load` — a plain path field + Load button
@@ -822,6 +852,10 @@ fn draw_effect_editor_window(
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
+                draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
+                return;
+            }
             let mut embedded_gui = slot.embedded_gui.lock().unwrap();
             let mut gui_hidden_since = slot.gui_hidden_since.lock().unwrap();
             draw_native_gui_or_fallback(
@@ -924,6 +958,40 @@ fn draw_effect_editor_window(
     }
     drop(focus_until);
     (space_toggled, recorder_action)
+}
+
+/// The Routing tab's own content (`plans/P.Sidechain.md`): a single
+/// dropdown picking which other track this slot reads as its sidechain
+/// detector input. Every track qualifies as a source — FL Studio's own
+/// convention, and the user's own suggestion here — but a track
+/// dedicated purely to feeding a sidechain is conventionally pulled to
+/// zero on its own output fader (so it doesn't also sum into the
+/// audible mix; see `TrackHandle::sidechain_tap`'s own doc comment for
+/// why that still works), so those sort first with a "(likely
+/// candidate)" hint rather than the dropdown just listing every track
+/// in plain track order.
+fn draw_sidechain_routing_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, owner_track_id: Option<u64>, track_picker: &[(u64, String, f32)]) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label("Sidechain source:");
+        let current = slot.sidechain_source();
+        let current_label = current.and_then(|id| track_picker.iter().find(|(tid, _, _)| *tid == id).map(|(_, name, _)| name.clone())).unwrap_or_else(|| "None".to_string());
+        egui::ComboBox::from_id_salt(("sidechain_source", slot.id)).selected_text(current_label).show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "None").clicked() {
+                slot.set_sidechain_source(None);
+            }
+            let mut candidates: Vec<&(u64, String, f32)> = track_picker.iter().filter(|(id, _, _)| Some(*id) != owner_track_id).collect();
+            candidates.sort_by(|a, b| (a.2 > 0.0).cmp(&(b.2 > 0.0)).then_with(|| a.1.cmp(&b.1)));
+            for (id, name, volume) in candidates {
+                let label = if *volume <= 0.0 { format!("{name} (likely candidate)") } else { name.clone() };
+                if ui.selectable_label(current == Some(*id), label).clicked() {
+                    slot.set_sidechain_source(Some(*id));
+                }
+            }
+        });
+    });
+    ui.add_space(6.0);
+    ui.weak("Any track can be a sidechain source. A track with its own\nVolume fader pulled to 0 is usually one dedicated to feeding\nthis — it still renders, it's just not heard on its own.");
 }
 
 /// Draws one effect chain (a track's or Master's — the chain doesn't
@@ -1316,10 +1384,15 @@ impl SlimphonyApp {
         // `draw_instrument_windows`'s own identical wiring; see that
         // function's own doc comment.
         let mut undo_events = Vec::new();
+        // The Routing tab's own source dropdown (`plans/P.Sidechain.md`)
+        // — every track's `(id, name, output-fader volume)`, built once
+        // here rather than per slot.
+        let track_picker: Vec<(u64, String, f32)> = self.tracks.iter().map(|t| (t.id, t.name.clone(), t.track.output_gain())).collect();
         for track in &self.tracks {
             let slots: Vec<Arc<effects::EffectSlot>> = track.track.effects.slots.lock().unwrap().clone();
             for slot in &slots {
-                let (toggled, action) = draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at);
+                let (toggled, action) =
+                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, Some(track.id), &track_picker);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
                 if let Some(events) = slot.with_clap_effect_mut(|e| e.drain_undo_events()) {
@@ -1330,7 +1403,8 @@ impl SlimphonyApp {
         if let Some(audio) = &self.audio {
             let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock().unwrap().clone();
             for slot in &slots {
-                let (toggled, action) = draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at);
+                let (toggled, action) =
+                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, None, &track_picker);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
                 if let Some(events) = slot.with_clap_effect_mut(|e| e.drain_undo_events()) {

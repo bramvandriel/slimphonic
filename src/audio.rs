@@ -242,6 +242,22 @@ pub struct TrackHandle {
     /// `TrackHandle` stays `Send + Sync` the same way every other
     /// per-track buffer here does.
     received_input: Mutex<Vec<f32>>,
+    /// This track's own most recent block, post-effects but *pre-fader*
+    /// — what any other track's sidechain-aware effect slot actually
+    /// reads when it names this track as its `EffectSlot::
+    /// sidechain_source` (`plans/P.Sidechain.md`). Deliberately pre-
+    /// fader/pan (unlike `level_dbfs_bits`, which is post-): a track
+    /// dedicated to feeding a sidechain is conventionally pulled to
+    /// zero on its own output fader so it doesn't also sum into the
+    /// audible mix (FL Studio's own convention, and the user's own
+    /// suggestion here) — tapping the post-fader signal would make
+    /// that convention silence the detector too, defeating the whole
+    /// point. Written unconditionally every block (cheap at this
+    /// buffer size, same "a few tiny allocations/copies are fine here"
+    /// tolerance the routing graph itself already accepts) rather than
+    /// only when something's actually connected, so there's no separate
+    /// invalidation story for a Routing-tab connection made mid-song.
+    sidechain_tap: Mutex<Vec<f32>>,
     /// This track's own post-fader/pan peak level, in dBFS, from the most
     /// recent audio block — see `mix_callback`'s own write site. Read by
     /// the mixer's volume-knob VU meter (`ui/mixer.rs`); `NEG_INFINITY`
@@ -297,6 +313,7 @@ impl TrackHandle {
             routes_to_master: AtomicBool::new(true),
             master_gain_bits: AtomicU32::new(100f32.to_bits()),
             received_input: Mutex::new(Vec::new()),
+            sidechain_tap: Mutex::new(Vec::new()),
             level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
@@ -1755,6 +1772,31 @@ fn mix_callback(
             direct_to_master_gain.push(load_f32(&track.master_gain_bits) / 100.0);
         }
 
+        // A sidechain tap (`EffectSlot::sidechain_source`,
+        // `plans/P.Sidechain.md`) needs the exact same "source rendered
+        // before consumer" ordering guarantee `route_targets` already
+        // gets — but it must *never* join `out_edges`/`out_gains`
+        // themselves: those two are also what the real per-track loop
+        // below sums into `received_input` (the audible mix). A
+        // sidechain source's audio must reach the consumer's *detector*
+        // only, never its actual signal — see `EffectSlot::
+        // sidechain_source`'s own doc comment. So this builds a
+        // separate, ordering-only edge set, merged into `combined_
+        // edges` below purely for the topological sort; `out_edges`
+        // itself stays exactly what it was.
+        let mut sidechain_order_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, track) in tracks.iter().enumerate() {
+            for source_id in track.effects.sidechain_source_track_ids() {
+                if let Some(j) = tracks.iter().position(|t| t.id() == source_id) {
+                    sidechain_order_edges[j].push(i);
+                }
+            }
+        }
+        let mut combined_edges = out_edges.clone();
+        for (i, extra) in sidechain_order_edges.into_iter().enumerate() {
+            combined_edges[i].extend(extra);
+        }
+
         // Kahn's algorithm: a track is only processed once every track
         // that feeds it already has been. Anything left over once the
         // queue empties is part of a routing cycle (or downstream of
@@ -1762,7 +1804,7 @@ fn mix_callback(
         // anyway, so those are just processed last, in whatever order
         // remains, rather than risking a hang over it.
         let mut in_degree = vec![0u32; n];
-        for edges in &out_edges {
+        for edges in &combined_edges {
             for &j in edges {
                 in_degree[j] += 1;
             }
@@ -1776,7 +1818,7 @@ fn mix_callback(
             }
             processed[i] = true;
             order.push(i);
-            for &j in &out_edges[i] {
+            for &j in &combined_edges[i] {
                 in_degree[j] = in_degree[j].saturating_sub(1);
                 if in_degree[j] == 0 && !processed[j] {
                     queue.push_back(j);
@@ -1832,6 +1874,20 @@ fn mix_callback(
                 }
             }
         }
+
+        // Resolves an `EffectSlot::sidechain_source` track id to that
+        // track's own most recent `sidechain_tap` — an owned copy
+        // (never a borrow into another track's `Mutex`) specifically so
+        // `EffectChain::process` doesn't need to hold two tracks' locks
+        // at once. The topological order above guarantees the source
+        // track's tap for *this* block is already written by the time
+        // any later-ordered consumer reaches it (see the tap's own
+        // write site, right after this loop's own `effects.process`
+        // call below) — `try_lock` failing, or the id simply not
+        // resolving to a live track, both just read as "no sidechain
+        // signal" the same way the plugins themselves already treat an
+        // unconnected sidechain port.
+        let sidechain_lookup = |source_id: u64| -> Option<Vec<f32>> { tracks.iter().find(|t| t.id() == source_id).and_then(|t| t.sidechain_tap.try_lock().ok().map(|g| g.clone())) };
 
         for &i in &order {
             let track = &tracks[i];
@@ -1958,7 +2014,19 @@ fn mix_callback(
 
             // Insert effects run on the combined signal — post-gain,
             // pre-mix — before it's forwarded onward.
-            track.effects.process(track_scratch, out_channels, sample_rate, &transport, base_sample);
+            track.effects.process(track_scratch, out_channels, sample_rate, &transport, base_sample, &sidechain_lookup);
+
+            // Publish this block's post-effects, pre-fader signal for
+            // any other track's sidechain-aware effect to read — see
+            // `sidechain_tap`'s own doc comment for why this happens
+            // here specifically (after effects, before the fader/pan
+            // stage just below).
+            if let Ok(mut tap) = track.sidechain_tap.try_lock() {
+                if tap.len() != track_scratch.len() {
+                    tap.resize(track_scratch.len(), 0.0);
+                }
+                tap.copy_from_slice(track_scratch);
+            }
 
             // This track's own fader/pan — applied once, uniformly, to
             // everything on the strip, same as a bus's fader on a real
@@ -2032,7 +2100,16 @@ fn mix_callback(
 
     // Master bus insert effects: run once on the fully summed mix, after
     // every track's own chain, before the final master pan stage.
-    master_effects.process(output, out_channels, sample_rate, &transport, base_sample);
+    // Sidechain not wired up here yet (`plans/P.Sidechain.md`'s own
+    // scope cut): this runs after the `tracks.try_lock()` block above
+    // has already released its guard, and every per-track `sidechain_
+    // tap` lives behind that same lock — reaching one from here would
+    // mean re-locking `tracks` a second time per callback just for
+    // Master's own chain. The Routing tab is gated off for Master's
+    // own effect slots for exactly this reason (`ui/effects_ui.rs`), so
+    // this always resolving to "no signal" is consistent with what the
+    // UI actually offers today, not a silent gap.
+    master_effects.process(output, out_channels, sample_rate, &transport, base_sample, &|_source_id| None);
 
     // Master pan: a final stereo balance applied once, after all per-track
     // mixing, rather than a per-track parameter — same knob shape as every

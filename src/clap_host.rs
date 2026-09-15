@@ -674,6 +674,16 @@ pub struct ClapEffect {
     plugin_ptr: *const ClapPlugin,
     in_bufs: Vec<Vec<f32>>,
     out_bufs: Vec<Vec<f32>>,
+    /// The plugin's own declared second input port (`clap.audio-ports`
+    /// index 1) — empty when it declares none. Same per-channel `Vec<
+    /// Vec<f32>>` shape as `in_bufs` (which stays index-0-only, exactly
+    /// as before), filled from `process_with_sidechain`'s own
+    /// `sidechain: Option<&[f32]>` argument instead of from `buffer` —
+    /// see that method's own doc comment. `plans/P.Sidechain.md`.
+    sidechain_in_bufs: Vec<Vec<f32>>,
+    /// Raw pointers into `sidechain_in_bufs`, same "sized once, just
+    /// overwritten every `process()`" reasoning as `in_ptrs` below.
+    sidechain_in_ptrs: Vec<*mut f32>,
     /// Raw pointers into `in_bufs`/`out_bufs`'s own per-channel buffers —
     /// sized once here at construction (same length as `in_bufs`/
     /// `out_bufs`) and just overwritten in place at the top of every
@@ -798,7 +808,11 @@ impl Effect for ClapEffect {
         ClapEffect::refresh_latency_cache(self)
     }
 
-    fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
+        self.process_with_sidechain(buffer, None, channels, sample_rate);
+    }
+
+    fn process_with_sidechain(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>, channels: usize, _sample_rate: u32) {
         if channels == 0 {
             return;
         }
@@ -823,20 +837,46 @@ impl Effect for ClapEffect {
             }
         }
 
+        // Same per-channel fill as the main port above, just sourced
+        // from `sidechain` (another track's own interleaved output)
+        // instead of `buffer` — silence when nothing's connected but
+        // the plugin still declared the port, matching the plugins'
+        // own "no signal here" fallback for a genuinely absent source.
+        // A channel-count mismatch degrades the same way the main
+        // port's own `n_in < 2` branch already does: mono-downmixed
+        // from whatever `sidechain` actually carries.
+        let n_sc = self.sidechain_in_bufs.len();
+        if n_sc > 0 {
+            let sc_channels = sidechain.map(|s| if frame_count > 0 { s.len() / frame_count.max(1) } else { 0 }).unwrap_or(0);
+            for (slot, buf) in self.sidechain_in_bufs.iter_mut().enumerate() {
+                for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
+                    *buf_sample = match sidechain {
+                        Some(sc) if sc_channels >= 2 => {
+                            let base = frame * sc_channels;
+                            if slot == 0 { sc[base] } else { *sc.get(base + 1).unwrap_or(&sc[base]) }
+                        }
+                        Some(sc) if sc_channels == 1 => sc[frame],
+                        _ => 0.0,
+                    };
+                }
+            }
+        }
+
         for (dst, buf) in self.in_ptrs.iter_mut().zip(self.in_bufs.iter_mut()) {
+            *dst = buf.as_mut_ptr();
+        }
+        for (dst, buf) in self.sidechain_in_ptrs.iter_mut().zip(self.sidechain_in_bufs.iter_mut()) {
             *dst = buf.as_mut_ptr();
         }
         for (dst, buf) in self.out_ptrs.iter_mut().zip(self.out_bufs.iter_mut()) {
             *dst = buf.as_mut_ptr();
         }
 
-        let audio_in = ClapAudioBuffer {
-            data32: self.in_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: self.in_bufs.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let audio_ins = [
+            ClapAudioBuffer { data32: self.in_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: self.in_bufs.len() as u32, latency: 0, constant_mask: 0 },
+            ClapAudioBuffer { data32: self.sidechain_in_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: self.sidechain_in_bufs.len() as u32, latency: 0, constant_mask: 0 },
+        ];
+        let audio_inputs_count: u32 = if n_sc > 0 { 2 } else if n_in > 0 { 1 } else { 0 };
         let mut audio_out = ClapAudioBuffer {
             data32: self.out_ptrs.as_mut_ptr(),
             data64: std::ptr::null_mut(),
@@ -897,14 +937,13 @@ impl Effect for ClapEffect {
             None => std::ptr::null(),
         };
 
-        let has_in = n_in > 0;
         let process = ClapProcess {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,
             transport: transport_ptr,
-            audio_inputs: if has_in { &audio_in } else { std::ptr::null() },
+            audio_inputs: if audio_inputs_count > 0 { audio_ins.as_ptr() } else { std::ptr::null() },
             audio_outputs: &mut audio_out,
-            audio_inputs_count: if has_in { 1 } else { 0 },
+            audio_inputs_count,
             audio_outputs_count: 1,
             in_events: &in_events,
             out_events: &out_events,
@@ -1052,6 +1091,15 @@ impl ClapEffect {
     #[allow(dead_code)]
     pub fn last_process_status(&self) -> i32 {
         self.last_process_status.load(Ordering::Relaxed)
+    }
+
+    /// Whether this plugin declared a usable second (sidechain) input
+    /// port — checked once at construction (`instantiate`), not
+    /// re-queried per call. Gates the Routing tab
+    /// (`ui/effects_ui.rs`) the same way `ClapGui::supported` gates the
+    /// Native tab. `plans/P.Sidechain.md`.
+    pub fn has_sidechain_port(&self) -> bool {
+        !self.sidechain_in_bufs.is_empty()
     }
 
     /// Whether this effect implements `clap.context-menu` at all — `ui/
@@ -1456,18 +1504,27 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
         let plugin_ptr = loaded.plugin_ptr;
         let plugin = &*plugin_ptr;
 
-        // Assume a single main input port and single main output port —
-        // true of essentially every effect plugin — and read their
-        // channel counts. No audio-ports extension means "no audio I/O",
-        // which for an effect plugin would be unusual but not impossible.
+        // Assume a single main *output* port — true of essentially every
+        // effect plugin — but the *input* side now looks for a second
+        // (sidechain) port too: `clap.audio-ports` is already array-
+        // based at the wire-format level (`ClapProcess::audio_inputs` +
+        // count), the gap was only ever this host never asking past
+        // index 0 — see `plans/P.Sidechain.md`. No audio-ports
+        // extension means "no audio I/O", which for an effect plugin
+        // would be unusual but not impossible.
         let mut in_channels = 0usize;
+        let mut sidechain_channels = 0usize;
         let mut out_channels = 0usize;
         let ports_ext = (plugin.get_extension)(plugin_ptr, CLAP_EXT_AUDIO_PORTS.as_ptr() as *const c_char) as *const ClapPluginAudioPorts;
         if !ports_ext.is_null() {
             let ports = &*ports_ext;
             let mut port_info: ClapAudioPortInfo = std::mem::zeroed();
-            if (ports.count)(plugin_ptr, true) > 0 && (ports.get)(plugin_ptr, 0, true, &mut port_info) {
+            let in_port_count = (ports.count)(plugin_ptr, true);
+            if in_port_count > 0 && (ports.get)(plugin_ptr, 0, true, &mut port_info) {
                 in_channels = port_info.channel_count as usize;
+            }
+            if in_port_count >= 2 && (ports.get)(plugin_ptr, 1, true, &mut port_info) {
+                sidechain_channels = port_info.channel_count as usize;
             }
             if (ports.count)(plugin_ptr, false) > 0 && (ports.get)(plugin_ptr, 0, false, &mut port_info) {
                 out_channels = port_info.channel_count as usize;
@@ -1517,6 +1574,8 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             plugin_ptr,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
+            sidechain_in_bufs: vec![vec![0.0f32; max_block]; sidechain_channels],
+            sidechain_in_ptrs: vec![std::ptr::null_mut(); sidechain_channels],
             in_ptrs: vec![std::ptr::null_mut(); in_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
             pending_events: EventList::default(),
@@ -2944,6 +3003,67 @@ mod gate_hosting_tests {
         let clap_effect = effect.as_any_mut().downcast_mut::<ClapEffect>().expect("a hosted CLAP effect must downcast back to ClapEffect");
         let meter = clap_effect.dynamics_meter().expect("Slimphony Gate must implement com.slimphony.dynamics.meter");
         assert!(meter.gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {}", meter.gain_reduction_db);
+    }
+
+    /// End-to-end coverage of `plans/P.Sidechain.md`'s host-side gap:
+    /// the plugin already declared a second (sidechain) input port and
+    /// already contains the detection logic (see this plugin's own
+    /// `lib.rs` `process` — the "external sidechain wanted, and the
+    /// host connected a second port" check), but until `ClapEffect::
+    /// process_with_sidechain` actually wired a real second port
+    /// through, nothing on the host side ever put a signal there.
+    /// Drives the gate with a quiet main signal and a loud sidechain,
+    /// then the reverse, and checks the gate's own open/closed state
+    /// follows the sidechain, not the main buffer it's actually
+    /// processing — proof this is really reading the second port, not
+    /// silently falling back to the main one the way an unconnected
+    /// sidechain correctly does.
+    #[test]
+    fn external_sidechain_drives_gating_off_the_second_port_not_the_main_one() {
+        let Some(info) = find_gate() else {
+            eprintln!("skipping: Slimphony Gate not found by scan_plugins (build plugins/slimphony_gate first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Gate declares a second input port — the host must see it");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Threshold", -30.0);
+        set("Attack", 0.1);
+        set("Release", 10.0);
+        set("Hold", 0.0);
+        set("Hysteresis", 0.0);
+        set("Range", 80.0);
+        set("External Sidechain", 1.0);
+
+        let mut main = vec![0.0f32; 512 * 2];
+        let mut sidechain = vec![0.0f32; 512 * 2];
+
+        // Quiet main, loud sidechain: the detector reads the sidechain,
+        // so the gate should open and pass the quiet main through
+        // close to unattenuated once it settles.
+        let mut quiet_main_out = 0.0f32;
+        for _ in 0..50 {
+            main.fill(0.05);
+            sidechain.fill(0.8);
+            effect.process_with_sidechain(&mut main, Some(&sidechain), 2, sample_rate);
+            quiet_main_out = main[0];
+        }
+        assert!(quiet_main_out.abs() > 0.03, "expected a loud sidechain to open the gate even though main is quiet, got {quiet_main_out}");
+
+        // Loud main, quiet sidechain: the detector still reads the
+        // sidechain, so the gate should close and attenuate the loud
+        // main down toward silence once it settles — if this instead
+        // passed the loud main through, the host would be falling back
+        // to the main signal instead of really routing the sidechain.
+        let mut loud_main_out = 0.0f32;
+        for _ in 0..400 {
+            main.fill(0.8);
+            sidechain.fill(0.001);
+            effect.process_with_sidechain(&mut main, Some(&sidechain), 2, sample_rate);
+            loud_main_out = main[0];
+        }
+        assert!(loud_main_out.abs() < 0.1, "expected a quiet sidechain to close the gate even though main is loud, got {loud_main_out}");
     }
 }
 

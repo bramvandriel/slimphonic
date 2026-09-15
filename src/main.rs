@@ -1167,6 +1167,14 @@ pub(crate) enum WrapperTab {
     /// — the only option for a plugin with no native GUI extension, and
     /// always available as a fallback even for one that has it.
     Generic,
+    /// Sidechain source picker (`plans/P.Sidechain.md`) — **effect**
+    /// wrapper only (`ui/effects_ui.rs::draw_effect_editor_window`),
+    /// never shown on the instrument-editor wrapper
+    /// (`draw_instrument_windows`): an instrument never receives audio
+    /// input in this architecture, only generates it, so there is
+    /// nothing there to route. Gated on the plugin having actually
+    /// declared a usable second input port.
+    Routing,
 }
 
 /// Which loudness measure the Master strip's history chart (`ui/mixer.rs`)
@@ -3131,7 +3139,7 @@ impl SlimphonyApp {
     /// moved/uninstalled fails the same way it would from the Effects
     /// tab (a status message, chain left as-is) rather than aborting
     /// the whole project load.
-    fn load_effect_onto_chain(&mut self, chain: &effects::EffectChain, data: &project::EffectSlotData) {
+    fn load_effect_onto_chain(&mut self, chain: &effects::EffectChain, data: &project::EffectSlotData) -> Option<Arc<effects::EffectSlot>> {
         let plugin = match data {
             project::EffectSlotData::Ladspa { plugin_path, index, display_name, .. } => AnyPluginInfo::Ladspa(Arc::new(ladspa::LadspaPluginInfo {
                 path: PathBuf::from(plugin_path),
@@ -3157,7 +3165,8 @@ impl SlimphonyApp {
         let (params, bypassed) = match data {
             project::EffectSlotData::Ladspa { params, bypassed, .. } | project::EffectSlotData::Clap { params, bypassed, .. } | project::EffectSlotData::Vst3 { params, bypassed, .. } => (params, *bypassed),
         };
-        if let Some(slot) = chain.slots.lock().unwrap().last() {
+        let slot = chain.slots.lock().unwrap().last().cloned();
+        if let Some(slot) = &slot {
             for (name, value) in params {
                 if let Some(control) = slot.controls.iter().find(|c| &c.name == name) {
                     control.value.set(*value);
@@ -3165,6 +3174,7 @@ impl SlimphonyApp {
             }
             slot.bypassed.store(bypassed, std::sync::atomic::Ordering::Relaxed);
         }
+        slot
     }
 
     /// Creates a new track with `kind`'s bundled instrument loaded,
@@ -3594,6 +3604,36 @@ impl SlimphonyApp {
         // guess Master on their behalf.
         for other in &mut self.tracks {
             other.route_targets.retain(|e| e.target != RouteTarget::Track(track.id));
+        }
+        // Any effect slot's own sidechain tap (`plans/P.Sidechain.md`)
+        // pointed at the deleted track also gets cleared — same "leave
+        // it disconnected, don't silently reroute" rule as the route-
+        // targets cleanup just above. Unlike a route, there's no
+        // visible cable in the main window to notice this by, so each
+        // cleared slot also flags itself (`sidechain_source_cleared`)
+        // for the Routing tab's own ⚠ badge and gets a status-bar
+        // message, rather than clearing silently.
+        let mut cleared_sidechain_names: Vec<String> = Vec::new();
+        for other in &self.tracks {
+            for slot in other.track.effects.slots.lock().unwrap().iter() {
+                if slot.sidechain_source() == Some(track.id) {
+                    slot.sidechain_source.store(effects::NO_SIDECHAIN_SOURCE, std::sync::atomic::Ordering::Relaxed);
+                    slot.sidechain_source_cleared.store(true, std::sync::atomic::Ordering::Relaxed);
+                    cleared_sidechain_names.push(slot.display_name.clone());
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.slots.lock().unwrap().iter() {
+                if slot.sidechain_source() == Some(track.id) {
+                    slot.sidechain_source.store(effects::NO_SIDECHAIN_SOURCE, std::sync::atomic::Ordering::Relaxed);
+                    slot.sidechain_source_cleared.store(true, std::sync::atomic::Ordering::Relaxed);
+                    cleared_sidechain_names.push(slot.display_name.clone());
+                }
+            }
+        }
+        for name in cleared_sidechain_names {
+            self.status_message = Some(format!("Sidechain source for '{name}' was disconnected (its track was deleted)."));
         }
         // Any automation track bound to this one's volume/pan/plugin
         // params goes back to "unbound" rather than pointing at a track
@@ -4099,6 +4139,13 @@ impl SlimphonyApp {
         // as `pending_automation_targets`, for a route's own destination
         // track.
         let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
+        // Same "resolve by position once every channel exists"
+        // reasoning as the two above, for an effect slot's own
+        // `sidechain_source` (`plans/P.Sidechain.md`) — the slot itself
+        // (not an owning track index) is what gets resolved onto, since
+        // an effect slot has no stable index of its own the way a
+        // track does.
+        let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, usize)> = Vec::new();
 
         for cd in project_file.channels {
             let idx = self.add_track_with_name(cd.name);
@@ -4143,7 +4190,11 @@ impl SlimphonyApp {
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
                 for effect_data in &cd.effects {
-                    self.load_effect_onto_chain(&handle.effects, effect_data);
+                    if let Some(slot) = self.load_effect_onto_chain(&handle.effects, effect_data) {
+                        if let Some(channel_index) = effect_data.sidechain_source_channel_index() {
+                            pending_sidechain_sources.push((slot, channel_index));
+                        }
+                    }
                 }
             }
         }
@@ -4177,7 +4228,20 @@ impl SlimphonyApp {
         if let Some(audio) = &self.audio {
             let master_effects = audio.master_effects.clone();
             for effect_data in &project_file.master_effects {
+                // Master's own effect chain never offers the Routing tab
+                // (`ui/effects_ui.rs` — see `master_effects.process`'s
+                // own call site in `audio.rs` for why), so a project
+                // that somehow carries a sidechain source here (hand-
+                // edited, or saved by a future build that does support
+                // it) just has nothing to resolve it onto — no pending
+                // entry is pushed.
                 self.load_effect_onto_chain(&master_effects, effect_data);
+            }
+        }
+
+        for (slot, channel_index) in pending_sidechain_sources {
+            if let Some(track) = self.tracks.get(channel_index) {
+                slot.set_sidechain_source(Some(track.id));
             }
         }
 
@@ -4314,9 +4378,10 @@ impl SlimphonyApp {
                 .map(|slot| {
                     let params: Vec<(String, f32)> = slot.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect();
                     let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
+                    let sidechain_source_channel_index = slot.sidechain_source().and_then(|id| self.tracks.iter().position(|t| t.id == id));
                     match &slot.source {
                         effects::EffectSource::Ladspa { path, index } => {
-                            project::EffectSlotData::Ladspa { plugin_path: path.display().to_string(), index: *index, display_name: slot.display_name.clone(), params, bypassed }
+                            project::EffectSlotData::Ladspa { plugin_path: path.display().to_string(), index: *index, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_channel_index }
                         }
                         effects::EffectSource::Clap { path, plugin_id } => project::EffectSlotData::Clap {
                             plugin_path: path.display().to_string(),
@@ -4324,9 +4389,10 @@ impl SlimphonyApp {
                             display_name: slot.display_name.clone(),
                             params,
                             bypassed,
+                            sidechain_source_channel_index,
                         },
                         effects::EffectSource::Vst3 { so_path, class_id } => {
-                            project::EffectSlotData::Vst3 { so_path: so_path.display().to_string(), class_id: *class_id, display_name: slot.display_name.clone(), params, bypassed }
+                            project::EffectSlotData::Vst3 { so_path: so_path.display().to_string(), class_id: *class_id, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_channel_index }
                         }
                     }
                 })

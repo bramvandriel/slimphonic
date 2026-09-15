@@ -10,6 +10,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Sentinel `EffectSlot::sidechain_source` value for "no sidechain
+/// track connected" — a plain `AtomicU64`, not a `Mutex<Option<u64>>`,
+/// because (unlike `wrapper_tab`/`embedded_gui` below) this one *is*
+/// read every block by the audio thread (`audio::mix_callback`, to
+/// build the sidechain dependency edge and resolve the tap), so
+/// CLAUDE.md's own "every value the audio thread reads live is a plain
+/// atomic" rule applies here — real track ids are assigned from a
+/// monotonic counter starting at 0, so `u64::MAX` is safe as "none".
+pub const NO_SIDECHAIN_SOURCE: u64 = u64::MAX;
+
 use crate::atomic_value::AtomicF32;
 
 /// Where a loaded effect slot's plugin actually came from — enough to
@@ -62,6 +72,25 @@ pub const MAX_BLOCK_FRAMES: usize = 8192;
 /// once each per block.
 pub trait Effect: Send {
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32);
+    /// Same as `process`, plus a second, independently-sourced signal —
+    /// another track's own output, resolved by `audio::mix_callback`
+    /// from `EffectSlot::sidechain_source` (`plans/P.Sidechain.md`) —
+    /// for a plugin whose own detector wants to key off something other
+    /// than the buffer it's actually processing (the bundled Gate/
+    /// Compressor's own "External Sidechain" param). `sidechain` is
+    /// `None` whenever no source is connected, the connected track was
+    /// deleted, or this is the very first block before ordering
+    /// settles — a plugin that declares no sidechain input of its own
+    /// just never looks at it. Default: ignore it, call the existing
+    /// single-buffer `process` — only a format capable of a real second
+    /// input (`ClapEffect`, today; a sidechain-aware `Vst3Effect` once
+    /// that lands) overrides this, so LADSPA and any CLAP/VST3 plugin
+    /// with no declared second port keep paying nothing for this
+    /// existing, same reasoning as `set_transport`'s own default.
+    fn process_with_sidechain(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>, channels: usize, sample_rate: u32) {
+        let _ = sidechain;
+        self.process(buffer, channels, sample_rate);
+    }
     /// Called once per audio-callback block, immediately before
     /// `process`, with the engine's own transport state for that block
     /// and the absolute sample position `buffer` starts at. Default is a
@@ -187,6 +216,22 @@ pub struct EffectSlot {
     /// display-side, same as the existing single CPU light's own
     /// `PeakHold`.
     pub cpu_load: AtomicF32,
+    /// Which other track's output this slot reads as its sidechain
+    /// detector input, if any (`plans/P.Sidechain.md`) — a track id, or
+    /// `NO_SIDECHAIN_SOURCE`. Written from the Routing tab
+    /// (`ui/effects_ui.rs`) and cleared when that track is deleted
+    /// (`SlimphonyApp::finish_remove_track`); read every block by
+    /// `audio::mix_callback` to resolve the actual tap and by
+    /// `EffectChain::process` to know which slot even wants one.
+    pub sidechain_source: AtomicU64,
+    /// Flips to `true` the moment `sidechain_source` above gets cleared
+    /// because its connected track was deleted, rather than by the user
+    /// picking a new source themselves — drives the Routing tab's ⚠
+    /// badge (`ui/effects_ui.rs`). Cleared the moment the user opens
+    /// the Routing tab or picks a new source; GUI-thread-only (the
+    /// audio thread never reads this), but a plain `AtomicBool` rather
+    /// than requiring a lock anyway, same as `bypassed`.
+    pub sidechain_source_cleared: AtomicBool,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -207,7 +252,19 @@ impl EffectSlot {
             embedded_gui: Mutex::new(None),
             gui_hidden_since: Mutex::new(None),
             cpu_load: AtomicF32::new(0.0),
+            sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
+            sidechain_source_cleared: AtomicBool::new(false),
         })
+    }
+
+    pub fn sidechain_source(&self) -> Option<u64> {
+        let id = self.sidechain_source.load(Ordering::Relaxed);
+        (id != NO_SIDECHAIN_SOURCE).then_some(id)
+    }
+
+    pub fn set_sidechain_source(&self, id: Option<u64>) {
+        self.sidechain_source.store(id.unwrap_or(NO_SIDECHAIN_SOURCE), Ordering::Relaxed);
+        self.sidechain_source_cleared.store(false, Ordering::Relaxed);
     }
 
     /// Runs `f` against this slot's own processor if (and only if) it's
@@ -366,7 +423,30 @@ impl EffectChain {
             .sum()
     }
 
-    pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32, transport: &crate::instrument::TransportInfo, playhead_samples: u64) {
+    /// Every distinct track id currently configured as some slot's own
+    /// `sidechain_source` in this chain — used by `audio::mix_callback`
+    /// to add a "render before me" dependency edge into the topological
+    /// sort ahead of time, before this chain's own `process` ever runs
+    /// this block. `try_lock`s the same slot list `process` itself
+    /// does; a contended lock just contributes no edges for this block
+    /// rather than blocking the audio thread, same staleness the
+    /// routing graph itself already accepts.
+    pub fn sidechain_source_track_ids(&self) -> Vec<u64> {
+        let Ok(slots) = self.slots.try_lock() else { return Vec::new() };
+        slots.iter().filter_map(|slot| slot.sidechain_source()).collect()
+    }
+
+    /// `sidechain_lookup(source_track_id)` resolves a slot's own
+    /// `sidechain_source` to that track's most recent block of audio —
+    /// an owned copy (not a borrow) specifically so this doesn't need
+    /// to hold any other track's own lock for the duration of this
+    /// call, see `audio::mix_callback`'s own closure for what actually
+    /// backs it. Returns `None` for a slot with no source connected, an
+    /// unresolvable one (deleted track, or the very first block before
+    /// ordering settles), or when the lookup itself declines (Master's
+    /// own effect chain currently has none wired up — see that call
+    /// site's own doc comment).
+    pub fn process(&self, buffer: &mut [f32], channels: usize, sample_rate: u32, transport: &crate::instrument::TransportInfo, playhead_samples: u64, sidechain_lookup: &dyn Fn(u64) -> Option<Vec<f32>>) {
         if let Ok(slots) = self.slots.try_lock() {
             // This block's own real-time budget, shared by every slot's
             // own CPU-load reading below — same "wall-clock used against
@@ -386,8 +466,9 @@ impl EffectChain {
                 }
                 if let Ok(mut processor) = slot.processor.try_lock() {
                     processor.set_transport(transport, playhead_samples);
+                    let sidechain = slot.sidechain_source().and_then(sidechain_lookup);
                     let call_start = std::time::Instant::now();
-                    processor.process(buffer, channels, sample_rate);
+                    processor.process_with_sidechain(buffer, sidechain.as_deref(), channels, sample_rate);
                     if budget_secs > 0.0 {
                         slot.cpu_load.set((call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
                     }
