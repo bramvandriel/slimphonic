@@ -1434,16 +1434,25 @@ impl SlimphonyApp {
         let track_picker: Vec<(u64, String, f32)> = self.tracks.iter().map(|t| (t.id, t.name.clone(), t.track.output_gain())).collect();
         // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
         // every frame, for every track, on the same `Mutex` `EffectChain::
-        // process` itself `try_lock()`s every audio block just to read
-        // this same slot list. A contended frame just skips drawing
-        // that track's own effect-editor windows for one frame (self-
-        // heals the next) rather than blocking the audio thread out of
-        // its own read — same reasoning as `try_with_clap_instrument_
-        // mut` above.
-        for track in &self.tracks {
-            let Ok(slots) = track.track.effects.slots.try_lock() else { continue };
-            let slots: Vec<Arc<effects::EffectSlot>> = slots.clone();
-            for slot in &slots {
+        // process` itself `try_lock()`s every audio block (held for the
+        // whole chain's processing, not just a quick read) just to read
+        // this same slot list. A contended frame reuses `track.cached_
+        // effect_slots` (last successful read) rather than skipping this
+        // track's own editor windows outright — skipping used to mean
+        // not calling `show_viewport_immediate` for a currently-open
+        // editor that one frame, which egui treats as "closed" and fully
+        // tears down/recreates, the exact "wrapper reverts to a blank
+        // shell, then rebuilds" flicker reported live. The audio thread
+        // never writes this list (only the GUI thread adds/removes/
+        // reorders slots), so a few-microseconds-stale cache is
+        // harmless — the GUI simply keeps drawing what it drew last
+        // frame instead of nothing at all.
+        for track in &mut self.tracks {
+            if let Ok(slots) = track.track.effects.slots.try_lock() {
+                track.cached_effect_slots = slots.clone();
+            }
+            let slots = &track.cached_effect_slots;
+            for slot in slots {
                 let (toggled, action) =
                     draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, Some(track.id), &track_picker);
                 space_toggled |= toggled;
@@ -1459,15 +1468,18 @@ impl SlimphonyApp {
         }
         if let Some(audio) = &self.audio {
             if let Ok(slots) = audio.master_effects.slots.try_lock() {
-                let slots: Vec<Arc<effects::EffectSlot>> = slots.clone();
-                for slot in &slots {
-                    let (toggled, action) =
-                        draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, None, &track_picker);
-                    space_toggled |= toggled;
-                    recorder_actions.extend(action);
-                    if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
-                        undo_events.extend(events);
-                    }
+                self.cached_master_effect_slots = slots.clone();
+            }
+        }
+        if self.audio.is_some() {
+            let slots = self.cached_master_effect_slots.clone();
+            for slot in &slots {
+                let (toggled, action) =
+                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, None, &track_picker);
+                space_toggled |= toggled;
+                recorder_actions.extend(action);
+                if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
+                    undo_events.extend(events);
                 }
             }
         }

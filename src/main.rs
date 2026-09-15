@@ -1098,6 +1098,24 @@ struct Track {
     /// editors`, which actually destroys a GUI that's stayed hidden long
     /// enough to reclaim its resources — see that method's own doc.
     gui_hidden_since: Option<f64>,
+    /// The last effect-slot list actually read from `track.effects.slots`
+    /// — reused whenever that `Mutex::try_lock()` (`ui::effects_ui::
+    /// draw_effect_windows`) loses a race against the audio thread's own
+    /// `try_lock()` on the identical mutex (`EffectChain::process`, held
+    /// for the whole chain's processing, not just a quick read). Falling
+    /// back to this cache rather than skipping the frame's own editor-
+    /// window drawing entirely matters concretely: `egui`'s multi-
+    /// viewport support treats a viewport whose `show_viewport_immediate`
+    /// wasn't called *this* frame as closed, so one missed frame was
+    /// enough to tear down and fully recreate a hosted plugin's own
+    /// native-GUI window — the exact "wrapper reverts to a blank shell,
+    /// then the plugin rebuilds its interface" flicker reported live,
+    /// and far more disruptive than the brief staleness of drawing one
+    /// frame's worth of editors from a list that's a few microseconds
+    /// out of date (this list only ever changes on a low-frequency GUI
+    /// action — adding/removing/reordering an effect slot — never from
+    /// the audio thread, which only reads it).
+    cached_effect_slots: Vec<Arc<effects::EffectSlot>>,
     /// Ballistics for the mixer's own VU-meter-style fill behind this
     /// track's volume knob (`ui/mixer.rs`) — persistent per-track so
     /// its hold/decay carries smoothly across frames instead of jumping
@@ -1153,6 +1171,7 @@ impl Track {
             wrapper_tab: None,
             embedded_gui: None,
             gui_hidden_since: None,
+            cached_effect_slots: Vec::new(),
             vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
@@ -1350,6 +1369,12 @@ struct SlimphonyApp {
     /// too. `None` when nothing's been destroyed (yet), or once the
     /// cooldown's comfortably elapsed.
     any_gui_destroyed_at: Option<f64>,
+    /// The last effect-slot list actually read from the Master chain's
+    /// own `audio.master_effects.slots` — the Master-chain counterpart
+    /// to `Track::cached_effect_slots`; see that field's own doc comment
+    /// for why a `try_lock()` failure falls back to this instead of
+    /// skipping Master's own effect editor windows for the frame.
+    cached_master_effect_slots: Vec<Arc<effects::EffectSlot>>,
     /// Every named MIDI clip in the project's shared library — see the
     /// `MidiClipInstance` doc comment for how a track places one on its
     /// lane. Alphabetically listed in the MIDI tab.
@@ -1705,6 +1730,7 @@ impl SlimphonyApp {
             ui_time: 0.0,
             clip_preview: None,
             any_gui_destroyed_at: None,
+            cached_master_effect_slots: Vec::new(),
             midi_library: Vec::new(),
             next_midi_clip_id: 0,
             next_midi_instance_id: 0,
