@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_row, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button, pill_row, styled_pane, KnobFormat, KnobSize};
 use crate::effects;
 
 const ROW_GAP: f32 = 3.0;
@@ -58,6 +58,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         draw_rate_pane(ui, c);
         draw_shape_pane(ui, c, salt);
         draw_output_pane(ui, c, salt);
+        draw_trigger_pane(ui, c, salt);
     })
     .response
     .rect
@@ -169,6 +170,47 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
     });
 }
 
+/// Trigger Mode (Sync/Audio) plus the Audio-mode-only detector knobs
+/// (Sensitivity/Smooth/Retrigger Guard) — shown regardless of which
+/// mode is currently selected, same "always visible, not conditionally
+/// hidden" convention `gate_ui::draw_sidechain_pane`'s own HP/LP knobs
+/// already use for its identically-optional External Sidechain path.
+/// "Audio" mode reads off whichever track the Routing tab
+/// (`ui/effects_ui.rs`, `plans/P.Sidechain.md`) has this slot's own
+/// `sidechain_source` pointed at — nothing plugin-specific to draw for
+/// that part, it's the same generic mechanism every sidechain-capable
+/// effect now gets for free.
+fn draw_trigger_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    styled_pane(ui, 0.0, None, |ui| {
+        ui.vertical(|ui| {
+            ui.strong("Trigger");
+            if let Some(ctrl) = find(c, "Trigger Mode") {
+                let audio_mode = ctrl.value.get() >= 0.5;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if pill_button(ui, "Sync", !audio_mode).clicked() {
+                        ctrl.value.set(0.0);
+                    }
+                    if pill_button(ui, "Audio", audio_mode).on_hover_text("Retrigger from the Routing tab's own sidechain source (or this track's own input, if none is set)").clicked() {
+                        ctrl.value.set(1.0);
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if let Some(ctrl) = find(c, "Sensitivity") {
+                    labeled_knob_control_sized(ui, "Sens.", (salt, "sensitivity"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.2);
+                }
+                if let Some(ctrl) = find(c, "Smooth") {
+                    labeled_knob_control_sized(ui, "Smooth", (salt, "smooth"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " ms" }, 2.2);
+                }
+            });
+            if let Some(ctrl) = find(c, "Retrigger Guard") {
+                labeled_knob_control_sized(ui, "Guard", (salt, "retrigger_guard"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " ms" }, 2.4);
+            }
+        });
+    });
+}
+
 /// This panel's real content size, same "measured, not hand-typed"
 /// technique `gate_ui::measure_panel_size` already uses for its own
 /// wrapper window.
@@ -189,8 +231,20 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 }
 
 fn probe_controls() -> Vec<effects::EffectControl> {
-    [("Rate", 0.0, 5.0, 2.0), ("Depth", -40.0, 0.0, -12.0), ("Attack", 0.0, 30.0, 2.0), ("Hold", 0.0, 50.0, 0.0), ("Release", 1.0, 90.0, 70.0), ("Curve", -1.0, 1.0, 0.3), ("Output Gain", -12.0, 12.0, 0.0)]
-        .into_iter()
+    [
+        ("Rate", 0.0, 5.0, 2.0),
+        ("Depth", -40.0, 0.0, -12.0),
+        ("Attack", 0.0, 30.0, 2.0),
+        ("Hold", 0.0, 50.0, 0.0),
+        ("Release", 1.0, 90.0, 70.0),
+        ("Curve", -1.0, 1.0, 0.3),
+        ("Output Gain", -12.0, 12.0, 0.0),
+        ("Trigger Mode", 0.0, 1.0, 0.0),
+        ("Sensitivity", -40.0, 0.0, -20.0),
+        ("Smooth", 0.1, 50.0, 3.0),
+        ("Retrigger Guard", 0.0, 200.0, 30.0),
+    ]
+    .into_iter()
         .map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default })
         .collect()
 }

@@ -62,6 +62,80 @@ pub fn build_shape_points(attack_frac: f32, hold_frac: f32, release_frac: f32, t
     ]
 }
 
+/// A simple rising-edge transient detector on a smoothed level
+/// follower — what drives "Audio" trigger mode (`plans/
+/// Q.EnvelopeShaper.md`'s own step 6): a real sidechain input (or,
+/// absent one, the main signal itself — see `WumsgeberEngine::
+/// feed_trigger_sample`'s own doc comment) retriggers the envelope
+/// each time its smoothed level crosses above `threshold_linear`
+/// having been below it, with a minimum gap (`retrigger_guard_samples`)
+/// so one transient's own decay ripple can't double-fire.
+///
+/// `smoothing_coeff` is deliberately a *user*-facing knob (`Smooth`,
+/// `plugins/slimphony_wumsgeber`'s own param), not a fixed internal
+/// constant — Cableguys VolumeShaper's own named complaint (`plans/
+/// Q.EnvelopeShaper.md`'s research section) was that its detector felt
+/// slow on fast material with no way to tune it; here a short `Smooth`
+/// reacts almost immediately, a longer one deliberately ignores brief
+/// spikes/noise.
+#[derive(Clone)]
+pub struct TransientTrigger {
+    envelope: f32,
+    smoothing_coeff: f32,
+    threshold_linear: f32,
+    was_above: bool,
+    retrigger_guard_samples: u32,
+    samples_since_trigger: u32,
+}
+
+impl Default for TransientTrigger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TransientTrigger {
+    pub fn new() -> Self {
+        Self { envelope: 0.0, smoothing_coeff: 1.0, threshold_linear: 10f32.powf(-20.0 / 20.0), was_above: false, retrigger_guard_samples: 0, samples_since_trigger: u32::MAX }
+    }
+
+    /// `sensitivity_db`: the level (dBFS) the smoothed envelope must
+    /// cross to trigger. `smooth_ms`: the level follower's own one-pole
+    /// time constant — see this struct's own doc comment on why this is
+    /// exposed as a knob rather than fixed. `retrigger_guard_ms`: the
+    /// minimum gap between two triggers.
+    pub fn set_params(&mut self, sensitivity_db: f32, smooth_ms: f32, retrigger_guard_ms: f32, sample_rate: f32) {
+        self.threshold_linear = 10f32.powf(sensitivity_db / 20.0);
+        let smooth_secs = (smooth_ms / 1000.0).max(0.0001);
+        // Standard one-pole time-constant coefficient: reaches ~63% of
+        // a step change after `smooth_secs`.
+        self.smoothing_coeff = 1.0 - (-1.0 / (smooth_secs * sample_rate.max(1.0))).exp();
+        self.retrigger_guard_samples = ((retrigger_guard_ms / 1000.0) * sample_rate.max(1.0)).max(0.0) as u32;
+    }
+
+    /// Feeds one sample; returns `true` on exactly the sample a new
+    /// trigger fires.
+    pub fn process(&mut self, sample: f32) -> bool {
+        let level = sample.abs();
+        self.envelope += (level - self.envelope) * self.smoothing_coeff;
+        self.samples_since_trigger = self.samples_since_trigger.saturating_add(1);
+        let above = self.envelope > self.threshold_linear;
+        let can_retrigger = self.samples_since_trigger >= self.retrigger_guard_samples;
+        let triggered = above && !self.was_above && can_retrigger;
+        self.was_above = above;
+        if triggered {
+            self.samples_since_trigger = 0;
+        }
+        triggered
+    }
+
+    pub fn reset(&mut self) {
+        self.envelope = 0.0;
+        self.was_above = false;
+        self.samples_since_trigger = u32::MAX;
+    }
+}
+
 /// One instance's own live state: the current shape/rate/depth, plus
 /// the free-running phase clock (see `advance_free_running`'s own doc
 /// comment) — everything the plugin's own `process()` needs each
@@ -84,6 +158,17 @@ pub struct WumsgeberEngine {
     /// `advance_free_running`'s own doc comment for why a stopped
     /// preview still pumps instead of freezing.
     free_song_pos_beats: f64,
+    /// "Audio" trigger mode's own detector (`plans/Q.EnvelopeShaper.md`
+    /// step 6) — unused (but harmless to keep configured/updated) while
+    /// `Sync` mode is active.
+    pub trigger: TransientTrigger,
+    /// Beats elapsed since `trigger` last fired — **not** wrapped via
+    /// `rem_euclid` the way `free_song_pos_beats` is: Audio mode plays
+    /// one envelope cycle per detected transient and then *holds* at
+    /// full recovery (`gain_linear_at_phase` already holds the curve's
+    /// last point past its own end) until the next one, rather than
+    /// auto-looping regardless of new hits the way Sync mode does.
+    audio_triggered_elapsed_beats: f64,
 }
 
 impl Default for WumsgeberEngine {
@@ -94,7 +179,47 @@ impl Default for WumsgeberEngine {
 
 impl WumsgeberEngine {
     pub fn new() -> Self {
-        Self { cycle_beats: cycle_beats_for_rate_index(2), points: build_shape_points(0.02, 0.0, 0.7, 0.3), depth_db: -12.0, output_gain_db: 0.0, free_song_pos_beats: 0.0 }
+        Self {
+            cycle_beats: cycle_beats_for_rate_index(2),
+            points: build_shape_points(0.02, 0.0, 0.7, 0.3),
+            depth_db: -12.0,
+            output_gain_db: 0.0,
+            free_song_pos_beats: 0.0,
+            trigger: TransientTrigger::new(),
+            audio_triggered_elapsed_beats: f64::MAX / 2.0, // starts "long since recovered"
+        }
+    }
+
+    /// Feeds one sample of whatever this instance is currently
+    /// detecting off — the real sidechain input when one's connected,
+    /// or the plugin's own main signal otherwise (a real, connected-
+    /// but-not-yet-routed "Audio" mode should still do *something*
+    /// useful rather than never triggering at all, the same "an
+    /// unconnected sidechain reflects 'no sidechain connected,' not
+    /// silent misbehavior" contract `plugins/slimphony_gate` already
+    /// established). Resets the audio-triggered phase clock to `0.0`
+    /// on exactly the sample a new transient fires.
+    pub fn feed_trigger_sample(&mut self, sample: f32) {
+        if self.trigger.process(sample) {
+            self.audio_triggered_elapsed_beats = 0.0;
+        }
+    }
+
+    /// This engine's own phase (`0.0..=1.0+`, clamped to `1.0` — see
+    /// `audio_triggered_elapsed_beats`'s own doc comment on why this
+    /// doesn't wrap) since the last detected transient.
+    pub fn audio_triggered_phase(&self) -> f32 {
+        let cycle = self.cycle_beats.max(0.001) as f64;
+        (self.audio_triggered_elapsed_beats / cycle).min(1.0) as f32
+    }
+
+    /// Advances the audio-triggered phase clock by one sample's worth
+    /// of beats — call once per sample, *after* `gain_linear_at_phase`
+    /// has already read this sample's own phase (see `feed_trigger_
+    /// sample`/`audio_triggered_phase`'s own doc comments for the
+    /// exact per-sample ordering this is built around).
+    pub fn advance_audio_triggered(&mut self, beats: f64) {
+        self.audio_triggered_elapsed_beats += beats;
     }
 
     pub fn set_shape(&mut self, attack_frac: f32, hold_frac: f32, release_frac: f32, tension: f32) {
@@ -210,5 +335,78 @@ mod tests {
         assert!((engine.free_song_pos_beats() - 1.0).abs() < 1e-6);
         engine.sync_free_running_to(4.0);
         assert_eq!(engine.free_song_pos_beats(), 4.0);
+    }
+
+    #[test]
+    fn transient_trigger_fires_once_per_burst_above_threshold() {
+        let mut trigger = TransientTrigger::new();
+        trigger.set_params(-6.0, 1.0, 10.0, 48_000.0);
+        let mut fired = 0;
+        // A loud burst, well above -6dB, held for long enough for the
+        // 1ms-smoothed envelope to actually cross the threshold.
+        for _ in 0..200 {
+            if trigger.process(0.9) {
+                fired += 1;
+            }
+        }
+        assert_eq!(fired, 1, "expected exactly one trigger for one sustained loud burst, not a chattering re-trigger");
+    }
+
+    #[test]
+    fn transient_trigger_stays_silent_below_threshold() {
+        let mut trigger = TransientTrigger::new();
+        trigger.set_params(-6.0, 1.0, 10.0, 48_000.0);
+        let mut fired = 0;
+        for _ in 0..200 {
+            if trigger.process(0.05) {
+                fired += 1;
+            }
+        }
+        assert_eq!(fired, 0, "expected no trigger for a signal that never crosses the threshold");
+    }
+
+    /// Feeds `sample` repeatedly until `process` fires (or panics after
+    /// a generous cap) — the smoothed envelope takes a handful of
+    /// samples to cross threshold even at a fast `Smooth` setting, so
+    /// tests drive it this way rather than assuming a single call
+    /// always fires.
+    fn feed_until_triggered(trigger: &mut TransientTrigger, sample: f32) {
+        for _ in 0..2000 {
+            if trigger.process(sample) {
+                return;
+            }
+        }
+        panic!("expected a trigger within 2000 samples of a sustained loud input");
+    }
+
+    #[test]
+    fn retrigger_guard_blocks_a_second_hit_too_soon_after_the_first() {
+        let mut trigger = TransientTrigger::new();
+        trigger.set_params(-6.0, 0.5, 20.0, 48_000.0);
+        feed_until_triggered(&mut trigger, 0.9);
+        let mut refired = false;
+        for _ in 0..50 {
+            trigger.process(0.05); // drop back below threshold
+            if trigger.process(0.9) {
+                refired = true;
+            }
+        }
+        assert!(!refired, "expected the retrigger guard to block a second hit within its own window");
+    }
+
+    #[test]
+    fn audio_triggered_phase_resets_on_a_new_transient_and_holds_after_recovery() {
+        let mut engine = WumsgeberEngine::new();
+        engine.cycle_beats = 1.0;
+        engine.trigger.set_params(-6.0, 0.5, 1.0, 48_000.0);
+        for _ in 0..2000 {
+            engine.feed_trigger_sample(0.9);
+            if engine.audio_triggered_phase() == 0.0 {
+                break;
+            }
+        }
+        assert_eq!(engine.audio_triggered_phase(), 0.0, "expected phase 0.0 on the sample a trigger fires");
+        engine.advance_audio_triggered(2.0); // well past a 1.0-beat cycle
+        assert!((engine.audio_triggered_phase() - 1.0).abs() < 1e-6, "expected phase to clamp at 1.0 (held at full recovery), not keep climbing or wrap");
     }
 }

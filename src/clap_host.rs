@@ -3426,8 +3426,8 @@ mod wumsgeber_hosting_tests {
         assert!(!info.is_instrument, "Wumsgeber is an effect, not an instrument");
         let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(controls.len(), 7, "expected 7 parameters, got {}: {:?}", controls.len(), names);
-        for name in ["Rate", "Depth", "Attack", "Hold", "Release", "Curve", "Output Gain"] {
+        assert_eq!(controls.len(), 11, "expected 11 parameters, got {}: {:?}", controls.len(), names);
+        for name in ["Rate", "Depth", "Attack", "Hold", "Release", "Curve", "Output Gain", "Trigger Mode", "Sensitivity", "Smooth", "Retrigger Guard"] {
             assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
         }
     }
@@ -3485,5 +3485,68 @@ mod wumsgeber_hosting_tests {
         // one-shot that only ever ducked once.
         let at_next_cycle = gain_at(&mut effect, 1.0);
         assert!((at_next_cycle - expected_full).abs() < 0.02, "expected the envelope to repeat every cycle, got {at_next_cycle} (expected ~{expected_full})");
+    }
+
+    /// End-to-end coverage of `plans/Q.EnvelopeShaper.md` step 6:
+    /// declares its own second (sidechain) port, and — unlike Sync
+    /// mode above — Audio mode's own gain must follow the *sidechain*
+    /// input, not song position (an arbitrary, non-zero, never-varied
+    /// `song_pos_beats` is set once up front specifically so a bug that
+    /// accidentally kept reading transport-driven phase in Audio mode
+    /// would still show *some* movement and fail this test's own
+    /// "unity until triggered" assertion). Drives through `Effect::
+    /// process_with_sidechain` directly — the exact call `EffectChain::
+    /// process` makes in production once a Routing-tab connection
+    /// resolves a real sidechain tap (`plans/P.Sidechain.md`).
+    #[test]
+    fn audio_trigger_mode_ducks_off_the_sidechain_input_not_song_position() {
+        let Some(info) = find_wumsgeber() else {
+            eprintln!("skipping: Slimphony Wumsgeber not found by scan_plugins (build plugins/slimphony_wumsgeber first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Wumsgeber declares a second input port — the host must see it");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Trigger Mode", 1.0); // Audio
+        set("Rate", 2.0);
+        set("Depth", -12.0);
+        set("Attack", 2.0);
+        set("Hold", 0.0);
+        set("Release", 70.0);
+        set("Curve", 0.0);
+        set("Output Gain", 0.0);
+        set("Sensitivity", -20.0);
+        set("Smooth", 1.0);
+        set("Retrigger Guard", 10.0);
+
+        // Arbitrary, deliberately non-zero and never varied — Audio
+        // mode must ignore this entirely.
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: true, song_pos_beats: 37.5 };
+        effect.set_transport(&transport, 0);
+
+        let frame_count = 64;
+        let quiet_sidechain = vec![0.0f32; frame_count * 2];
+        let loud_sidechain = vec![0.9f32; frame_count * 2];
+
+        // No sidechain transient yet — should still read full recovery
+        // (unity gain), not whatever `song_pos_beats` would imply for
+        // a Sync-mode cycle at `37.5` beats.
+        let mut main = vec![0.6f32; frame_count * 2];
+        effect.process_with_sidechain(&mut main, Some(&quiet_sidechain), 2, sample_rate);
+        assert!((main[0] - 0.6).abs() < 0.02, "expected unity gain before any sidechain transient, got {}", main[0]);
+
+        // Feed a loud sidechain burst until the detector fires and the
+        // duck actually kicks in on the main signal.
+        let mut ducked = false;
+        for _ in 0..200 {
+            main.fill(0.6);
+            effect.process_with_sidechain(&mut main, Some(&loud_sidechain), 2, sample_rate);
+            if main[0] < 0.6 * 0.9 {
+                ducked = true;
+                break;
+            }
+        }
+        assert!(ducked, "expected a loud sidechain burst to eventually trigger and duck the main signal");
     }
 }

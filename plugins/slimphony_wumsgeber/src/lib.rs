@@ -48,7 +48,22 @@ const PARAM_HOLD: u32 = 3;
 const PARAM_RELEASE: u32 = 4;
 const PARAM_CURVE: u32 = 5;
 const PARAM_OUTPUT_GAIN: u32 = 6;
-const PARAM_COUNT: u32 = 7;
+/// 0 = Sync (locked to song position, the only mode v1 shipped with),
+/// 1 = Audio (retriggers off the sidechain input — `plans/
+/// Q.EnvelopeShaper.md` step 6).
+const PARAM_TRIGGER_MODE: u32 = 7;
+/// Audio mode only — the level (dBFS) the detector's own smoothed
+/// envelope must cross to fire a new trigger.
+const PARAM_SENSITIVITY: u32 = 8;
+/// Audio mode only — the detector's own level-follower smoothing time;
+/// see `wumsgeber_core::TransientTrigger`'s own doc comment for why
+/// this is exposed as a knob (Cableguys VolumeShaper's own named
+/// "detector feels slow" complaint).
+const PARAM_SMOOTH: u32 = 9;
+/// Audio mode only — the minimum gap between two triggers, so one
+/// transient's own decay ripple can't double-fire.
+const PARAM_RETRIGGER_GUARD: u32 = 10;
+const PARAM_COUNT: u32 = 11;
 
 /// One entry per parameter, in `PARAM_*` id order — same "single table
 /// every `params_*` function reads from" convention `plugins/
@@ -71,6 +86,10 @@ const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec { name: "Release", min: 1.0, max: 90.0, default: 70.0, stepped: false },
     ParamSpec { name: "Curve", min: -1.0, max: 1.0, default: 0.3, stepped: false },
     ParamSpec { name: "Output Gain", min: -12.0, max: 12.0, default: 0.0, stepped: false },
+    ParamSpec { name: "Trigger Mode", min: 0.0, max: 1.0, default: 0.0, stepped: true },
+    ParamSpec { name: "Sensitivity", min: -40.0, max: 0.0, default: -20.0, stepped: false },
+    ParamSpec { name: "Smooth", min: 0.1, max: 50.0, default: 3.0, stepped: false },
+    ParamSpec { name: "Retrigger Guard", min: 0.0, max: 200.0, default: 30.0, stepped: false },
 ];
 
 const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
@@ -133,6 +152,11 @@ impl PluginInstance {
         self.engine.set_shape(attack_frac, hold_frac, release_frac, tension);
         self.engine.depth_db = self.params[PARAM_DEPTH as usize].get();
         self.engine.output_gain_db = self.params[PARAM_OUTPUT_GAIN as usize].get();
+        self.engine.trigger.set_params(self.params[PARAM_SENSITIVITY as usize].get(), self.params[PARAM_SMOOTH as usize].get(), self.params[PARAM_RETRIGGER_GUARD as usize].get(), self.sample_rate);
+    }
+
+    fn audio_trigger_mode(&self) -> bool {
+        self.params[PARAM_TRIGGER_MODE as usize].get() >= 0.5
     }
 }
 
@@ -169,6 +193,7 @@ unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     let inst = instance_of(plugin);
     inst.engine.sync_free_running_to(0.0);
+    inst.engine.trigger.reset();
     inst.was_playing = false;
 }
 
@@ -236,13 +261,43 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let in_l = std::slice::from_raw_parts(*main_in.data32, frame_count);
         let in_r = if main_in.channel_count >= 2 { std::slice::from_raw_parts(*main_in.data32.add(1), frame_count) } else { in_l };
 
-        for i in 0..frame_count {
-            let song_pos = block_start_beats + i as f64 * beats_per_sample;
-            let phase = inst.engine.phase_at(song_pos);
-            let gain = inst.engine.gain_linear_at_phase(phase);
-            inst.last_gain_reduction_db.set(inst.engine.reduction_db_at_phase(phase));
-            out_l[i] = in_l[i] * gain;
-            out_r[i] = in_r[i] * gain;
+        if inst.audio_trigger_mode() {
+            // The real sidechain input (port index 1) when a host has
+            // one connected — or, absent one, the plugin's own main
+            // signal, so "Audio" mode still does something useful
+            // rather than never triggering at all (same "an
+            // unconnected sidechain reflects 'no sidechain connected,'
+            // not silent misbehavior" contract `plugins/slimphony_gate`
+            // already established). Mono-downmixed either way — the
+            // detector only cares about level, not stereo image.
+            let sidechain: Option<(&[f32], &[f32])> = if proc.audio_inputs_count >= 2 && !(*proc.audio_inputs.add(1)).data32.is_null() {
+                let sc_in = &*proc.audio_inputs.add(1);
+                let sc_l = std::slice::from_raw_parts(*sc_in.data32, frame_count);
+                let sc_r = if sc_in.channel_count >= 2 { std::slice::from_raw_parts(*sc_in.data32.add(1), frame_count) } else { sc_l };
+                Some((sc_l, sc_r))
+            } else {
+                None
+            };
+            let (detector_l, detector_r) = sidechain.unwrap_or((in_l, in_r));
+
+            for i in 0..frame_count {
+                inst.engine.feed_trigger_sample((detector_l[i] + detector_r[i]) * 0.5);
+                let phase = inst.engine.audio_triggered_phase();
+                let gain = inst.engine.gain_linear_at_phase(phase);
+                inst.last_gain_reduction_db.set(inst.engine.reduction_db_at_phase(phase));
+                out_l[i] = in_l[i] * gain;
+                out_r[i] = in_r[i] * gain;
+                inst.engine.advance_audio_triggered(beats_per_sample);
+            }
+        } else {
+            for i in 0..frame_count {
+                let song_pos = block_start_beats + i as f64 * beats_per_sample;
+                let phase = inst.engine.phase_at(song_pos);
+                let gain = inst.engine.gain_linear_at_phase(phase);
+                inst.last_gain_reduction_db.set(inst.engine.reduction_db_at_phase(phase));
+                out_l[i] = in_l[i] * gain;
+                out_r[i] = in_r[i] * gain;
+            }
         }
     }
 
@@ -262,7 +317,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // ============================================================
 
 const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
-const STATE_VERSION: u32 = 1;
+// Bumped from 1: PARAM_COUNT grew from 7 to 11 (Trigger Mode/
+// Sensitivity/Smooth/Retrigger Guard, `plans/Q.EnvelopeShaper.md`
+// step 6) — an old v1 state blob is shorter than this version now
+// expects, so `state_load`'s own `stream_read_exact` would otherwise
+// either fail on a real length mismatch or (worse) succeed by reading
+// into the next unrelated stream data. Bumping means an old save
+// cleanly fails to load (the plugin just keeps its defaults) instead
+// of either.
+const STATE_VERSION: u32 = 2;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
     let ostream = &*stream;
@@ -375,22 +438,59 @@ fn write_c_string(dst: &mut [c_char], s: &str) {
     dst[n] = 0;
 }
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
-    1
+unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    if is_input {
+        2
+    } else {
+        1
+    }
 }
 
 unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
-    if info.is_null() || index != 0 {
+    if info.is_null() {
         return false;
     }
     let info = &mut *info;
-    info.id = 0;
-    write_c_string(&mut info.name, if is_input { "Input" } else { "Output" });
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-    info.channel_count = 2;
-    info.port_type = c"stereo".as_ptr();
-    info.in_place_pair = 0;
-    true
+    if !is_input {
+        if index != 0 {
+            return false;
+        }
+        info.id = 0;
+        write_c_string(&mut info.name, "Output");
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.channel_count = 2;
+        info.port_type = c"stereo".as_ptr();
+        info.in_place_pair = 0;
+        return true;
+    }
+    match index {
+        0 => {
+            info.id = 0;
+            write_c_string(&mut info.name, "Input");
+            info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+            info.channel_count = 2;
+            info.port_type = c"stereo".as_ptr();
+            info.in_place_pair = 0;
+            true
+        }
+        // The Audio-trigger mode's own detector input (`plans/
+        // Q.EnvelopeShaper.md` step 6) — declared regardless of which
+        // Trigger Mode is currently selected, same "declared, handled
+        // honestly if unconnected" convention `plugins/slimphony_gate`/
+        // `_compressor` already use for their own sidechain port, and
+        // what gates `ui/effects_ui.rs`'s Routing tab on
+        // (`ClapEffect::has_sidechain_port`).
+        1 => {
+            info.id = 1;
+            write_c_string(&mut info.name, "Sidechain");
+            info.flags = 0; // not the main port — optional
+            info.channel_count = 2;
+            info.port_type = c"stereo".as_ptr();
+            info.in_place_pair = u32::MAX;
+            true
+        }
+        _ => false,
+    }
 }
 
 static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
@@ -433,9 +533,11 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
 unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
     let text = match param_id {
         PARAM_RATE => RATE_LABELS.get(value.round().clamp(0.0, 5.0) as usize).map(|s| s.to_string()).unwrap_or_default(),
-        PARAM_DEPTH | PARAM_OUTPUT_GAIN => format!("{value:.1} dB"),
+        PARAM_DEPTH | PARAM_OUTPUT_GAIN | PARAM_SENSITIVITY => format!("{value:.1} dB"),
         PARAM_ATTACK | PARAM_HOLD | PARAM_RELEASE => format!("{value:.0}%"),
         PARAM_CURVE => format!("{value:.2}"),
+        PARAM_TRIGGER_MODE => if value >= 0.5 { "Audio".to_string() } else { "Sync".to_string() },
+        PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
         _ => return false,
     };
     let dst = std::slice::from_raw_parts_mut(out_buf, out_size as usize);
