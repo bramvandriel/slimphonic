@@ -33,7 +33,7 @@
 //!   way every future plugin needs to, once, here, rather than three
 //!   times over in `plugins/slimphony_gate`/`_compressor`/`_limiter`.
 
-use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
+use biquad::{flush_denormal, Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use delay_line::DelayLine;
 
 /// Which side of the curve a [`GainComputer`] shapes — see that
@@ -260,8 +260,19 @@ impl LevelDetector {
         match self.mode {
             DetectorMode::Peak => sample.abs(),
             DetectorMode::Rms { .. } => {
+                // Linear-domain (not dB) recursive smoothing, same
+                // shape as a biquad filter's own IIR state — and so,
+                // same denormal-CPU-spike risk once a sustained-quiet
+                // or silent input decays `rms_state` toward zero (a
+                // note release, a gated section, the transport left
+                // running on silence). `flush_denormal` — reused
+                // directly from `biquad` (already a real dependency
+                // here, for `SidechainFilter`) — is the same fix
+                // already applied to `Biquad::process`'s own `z1`/
+                // `z2`; see `plans/U.ThreadingAudioFindings.md`
+                // finding 2.
                 let sq = sample * sample;
-                self.rms_state = sq + self.rms_coeff * (self.rms_state - sq);
+                self.rms_state = flush_denormal(sq + self.rms_coeff * (self.rms_state - sq));
                 self.rms_state.max(0.0).sqrt()
             }
         }
@@ -814,6 +825,28 @@ mod tests {
             level = d.process(s);
         }
         assert!((level - 0.3536).abs() < 0.02, "expected RMS detector to settle near 0.3536, got {level}");
+    }
+
+    #[test]
+    fn rms_detector_state_settles_to_exact_zero_on_silence() {
+        // Same regression shape as `biquad`'s own `denormal_filter_
+        // state_settles_to_exact_zero_on_silence` — a single loud
+        // sample, then silence, should decay `rms_state` to exact
+        // `0.0` rather than leaving it as a lingering denormal (see
+        // `plans/U.ThreadingAudioFindings.md` finding 2). A short
+        // (1ms) window rather than a real plugin's own typical 10ms+:
+        // its coefficient decays close enough to 1.0 per-sample that
+        // reaching the denormal floor (1e-15) from a real plugin's
+        // window would take several *million* silent samples —
+        // correct, but far too slow to actually exercise in a unit
+        // test. 1ms's own coefficient (~0.979/sample) reaches it in
+        // ~1700 samples; 10,000 leaves ample headroom.
+        let mut d = LevelDetector::new(DetectorMode::Rms { window_ms: 1.0 }, 48_000.0);
+        d.process(1.0);
+        for _ in 0..10_000 {
+            d.process(0.0);
+        }
+        assert_eq!(d.rms_state, 0.0, "RMS detector state should have been flushed to exact zero once it decayed below the denormal floor, not left as a denormal");
     }
 
     // --- link_levels ----------------------------------------------------

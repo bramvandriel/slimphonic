@@ -1458,6 +1458,7 @@ fn build_stream(
 
     let mut track_scratch: Vec<f32> = Vec::new();
     let mut sidechain_scratch: Vec<f32> = Vec::new();
+    let mut routing_scratch = RoutingScratch::new();
     // One weighting-filter instance per output channel, not one shared
     // across the whole interleaved stream — an IIR filter has memory, so
     // running it straight over interleaved L/R/L/R samples would corrupt
@@ -1541,6 +1542,7 @@ fn build_stream(
                         &master_effects,
                         &mut track_scratch,
                         &mut sidechain_scratch,
+                        &mut routing_scratch,
                         &mut master_a_weighting,
                         &mut master_k_weighting,
                         &mut oversamplers,
@@ -1589,10 +1591,33 @@ fn build_stream(
 /// itself already gets accumulated in the real mixing loop), then
 /// subtracting every track's own effective latency from the global
 /// maximum.
+///
+/// `#[cfg(test)]`-only: `mix_callback`'s own real, per-block caller
+/// uses `compute_latency_compensation_into` directly (allocation-free
+/// — see its own doc comment), so this allocating wrapper only still
+/// exists for `latency_compensation_tests`' own simple `Vec`-in/
+/// `Vec`-out calls.
+#[cfg(test)]
 fn compute_latency_compensation(own_latency: &[u32], order: &[usize], out_edges: &[Vec<usize>]) -> Vec<u32> {
     let n = own_latency.len();
     let mut incoming_max_latency = vec![0u32; n];
     let mut effective_latency = vec![0u32; n];
+    let mut compensation = vec![0u32; n];
+    compute_latency_compensation_into(own_latency, order, out_edges, &mut incoming_max_latency, &mut effective_latency, &mut compensation);
+    compensation
+}
+
+/// Same computation as `compute_latency_compensation` above (kept as a
+/// thin, allocating wrapper around this specifically so its own direct
+/// unit tests below stay simple plain-`Vec`-in, plain-`Vec`-out calls),
+/// writing into caller-owned `incoming_max_latency`/`effective_latency`/
+/// `compensation` (each already sized to `own_latency.len()` — see
+/// `RoutingScratch::ensure_len`) instead of allocating three fresh
+/// `Vec`s every call — `mix_callback`'s own real, per-block caller.
+/// `incoming_max_latency`/`effective_latency` must already be
+/// zero-filled by the caller (`ensure_len` does this); `compensation`
+/// doesn't need pre-filling since every index is written here.
+fn compute_latency_compensation_into(own_latency: &[u32], order: &[usize], out_edges: &[Vec<usize>], incoming_max_latency: &mut [u32], effective_latency: &mut [u32], compensation: &mut [u32]) {
     for &i in order {
         effective_latency[i] = own_latency[i] + incoming_max_latency[i];
         for &j in &out_edges[i] {
@@ -1600,7 +1625,9 @@ fn compute_latency_compensation(own_latency: &[u32], order: &[usize], out_edges:
         }
     }
     let global_max_latency = effective_latency.iter().copied().max().unwrap_or(0);
-    effective_latency.iter().map(|&e| global_max_latency - e).collect()
+    for (c, &e) in compensation.iter_mut().zip(effective_latency.iter()) {
+        *c = global_max_latency - e;
+    }
 }
 
 #[cfg(test)]
@@ -1644,6 +1671,133 @@ mod latency_compensation_tests {
     }
 }
 
+/// Reused, per-block-allocation-free scratch for `mix_callback`'s own
+/// automation-write accumulator and its routing-graph + latency-
+/// compensation pre-pass — every `Vec` here is sized by track count
+/// (which only changes when a track is added/removed, not every
+/// block) and cleared-in-place (`.clear()`/`.truncate()`/`.resize()`,
+/// never a fresh `Vec::new()`) rather than reallocated fresh each
+/// callback. Same "own it once outside the callback, reuse every
+/// block" pattern `track_scratch`/`sidechain_scratch` already
+/// establish elsewhere in this file — this used to be a dozen-odd
+/// `Vec::new()`/`Vec::with_capacity()`/`.clone()`/`.collect()` calls
+/// inline in `mix_callback` every single block, on the reasoning that
+/// they were each individually small; per `plans/
+/// U.ThreadingAudioFindings.md` finding 1, size doesn't bound the
+/// actual hazard (a contended allocator lock can stall the audio
+/// thread regardless of how small this particular request is), so
+/// this follows the same fix already applied to `sidechain_scratch`
+/// for exactly that reason.
+struct RoutingScratch {
+    /// This block's per-parameter automation sum, before it's applied
+    /// — see the track-bound-automation section of `mix_callback`.
+    automation_writes: Vec<(crate::parameters::ParameterId, f32)>,
+    /// `out_edges[i]`/`out_gains[i]`: which tracks `i` itself routes
+    /// into, and at what gain.
+    out_edges: Vec<Vec<usize>>,
+    out_gains: Vec<Vec<f32>>,
+    direct_to_master: Vec<bool>,
+    direct_to_master_gain: Vec<f32>,
+    /// Ordering-only edges from a sidechain source to its consumer —
+    /// see `mix_callback`'s own doc comment on why these must never
+    /// join `out_edges`/`out_gains` themselves.
+    sidechain_order_edges: Vec<Vec<usize>>,
+    /// `out_edges` merged with `sidechain_order_edges`, purely for the
+    /// topological sort below — copied field-by-field from `out_edges`
+    /// each block (`Vec::clear`+`extend_from_slice` into already-
+    /// allocated inner `Vec`s), never `out_edges.clone()`.
+    combined_edges: Vec<Vec<usize>>,
+    in_degree: Vec<u32>,
+    queue: std::collections::VecDeque<usize>,
+    processed: Vec<bool>,
+    order: Vec<usize>,
+    own_latency: Vec<u32>,
+    /// `compute_latency_compensation_into`'s own working buffers — see
+    /// that function's doc comment.
+    incoming_max_latency: Vec<u32>,
+    effective_latency: Vec<u32>,
+    compensation: Vec<u32>,
+}
+
+impl RoutingScratch {
+    fn new() -> Self {
+        Self {
+            automation_writes: Vec::new(),
+            out_edges: Vec::new(),
+            out_gains: Vec::new(),
+            direct_to_master: Vec::new(),
+            direct_to_master_gain: Vec::new(),
+            sidechain_order_edges: Vec::new(),
+            combined_edges: Vec::new(),
+            in_degree: Vec::new(),
+            queue: std::collections::VecDeque::new(),
+            processed: Vec::new(),
+            order: Vec::new(),
+            own_latency: Vec::new(),
+            incoming_max_latency: Vec::new(),
+            effective_latency: Vec::new(),
+            compensation: Vec::new(),
+        }
+    }
+
+    /// Grows/shrinks every field to exactly `n` tracks — a no-op past
+    /// the first call for as long as the track count stays the same,
+    /// which is every block except the rare one where a track was
+    /// just added or removed. `resize_with`/`truncate` on the `Vec<
+    /// Vec<_>>` fields preserve whichever inner `Vec`s survive (so
+    /// their own already-grown capacity isn't lost just because the
+    /// track count briefly changed); `.clear()`ing every surviving
+    /// inner `Vec` here (rather than at each per-block use site) keeps
+    /// every call site below a plain `push`/`extend`.
+    ///
+    /// `direct_to_master`/`direct_to_master_gain`/`own_latency` are
+    /// fully overwritten by index for every `0..n` in the per-track
+    /// loops below, so `resize` alone (no fill) is enough for those —
+    /// but `in_degree`/`processed`/`incoming_max_latency`/
+    /// `effective_latency` are *accumulated into* (`+=`/`.max(...)`)
+    /// or read before every index is necessarily written this block,
+    /// so those four need an explicit zero/false fill every call, not
+    /// just on the rare size change `resize` alone would catch.
+    fn ensure_len(&mut self, n: usize) {
+        resize_vov(&mut self.out_edges, n);
+        resize_vov(&mut self.out_gains, n);
+        resize_vov(&mut self.sidechain_order_edges, n);
+        resize_vov(&mut self.combined_edges, n);
+        self.direct_to_master.resize(n, false);
+        self.direct_to_master_gain.resize(n, 0.0);
+        self.own_latency.resize(n, 0);
+        self.in_degree.resize(n, 0);
+        self.in_degree.fill(0);
+        self.processed.resize(n, false);
+        self.processed.fill(false);
+        self.incoming_max_latency.resize(n, 0);
+        self.incoming_max_latency.fill(0);
+        self.effective_latency.resize(n, 0);
+        self.effective_latency.fill(0);
+        self.compensation.resize(n, 0);
+        self.order.clear();
+        self.queue.clear();
+        self.automation_writes.clear();
+    }
+}
+
+/// Grows/shrinks a `Vec` of `Vec`s to exactly `n` outer entries,
+/// clearing (not dropping/reallocating) every surviving inner `Vec` —
+/// the one helper `RoutingScratch::ensure_len` uses for each of its
+/// `Vec<Vec<_>>` fields, generic over the inner element type since
+/// `out_edges`/`sidechain_order_edges`/`combined_edges` (`usize`) and
+/// `out_gains` (`f32`) are otherwise identical shapes.
+fn resize_vov<T>(v: &mut Vec<Vec<T>>, n: usize) {
+    if v.len() < n {
+        v.resize_with(n, Vec::new);
+    } else {
+        v.truncate(n);
+    }
+    for inner in v.iter_mut() {
+        inner.clear();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mix_callback(
     output: &mut [f32],
@@ -1671,6 +1825,9 @@ fn mix_callback(
     // the `sidechain_lookup` closure's own doc comment below for why
     // this exists.
     sidechain_scratch: &mut Vec<f32>,
+    // Reused scratch for this callback's own routing-graph/latency-
+    // compensation pre-pass — see `RoutingScratch`'s own doc comment.
+    routing_scratch: &mut RoutingScratch,
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
@@ -1779,7 +1936,8 @@ fn mix_callback(
         // automation list mid-block just waits for the next one.
         if let Ok(automation_tracks) = automation_tracks.try_lock() {
             if is_playing {
-                let mut writes: Vec<(crate::parameters::ParameterId, f32)> = Vec::new();
+                let writes = &mut routing_scratch.automation_writes;
+                writes.clear();
                 for auto_track in automation_tracks.iter() {
                     let Some(target) = auto_track.target else { continue };
                     let Some(value_percent) = crate::automation::evaluate_track(auto_track, song_pos_beats as f32) else { continue };
@@ -1788,7 +1946,7 @@ fn mix_callback(
                         None => writes.push((target, value_percent)),
                     }
                 }
-                for (target, value_percent) in writes {
+                for &(target, value_percent) in routing_scratch.automation_writes.iter() {
                     let value_percent = value_percent.clamp(0.0, 100.0);
                     match target {
                         crate::parameters::ParameterId::TrackVolume(track_id) => {
@@ -1865,35 +2023,45 @@ fn mix_callback(
         }
 
         let n = tracks.len();
+        routing_scratch.ensure_len(n);
+        let RoutingScratch {
+            out_edges,
+            out_gains,
+            direct_to_master,
+            direct_to_master_gain,
+            sidechain_order_edges,
+            combined_edges,
+            in_degree,
+            queue,
+            processed,
+            order,
+            own_latency,
+            incoming_max_latency,
+            effective_latency,
+            compensation,
+            ..
+        } = routing_scratch;
 
         // Every track can now route to every other (1-to-N fan-out, any
         // channel to any channel — including for sidechaining), so this
         // is a real dependency graph: a track has to be fully rendered
         // (its own instrument, PLUS anything routed into it) before it
         // can hand its signal to whatever it feeds in turn. Snapshot the
-        // graph once per callback as plain indices into `tracks` (small
-        // and short-lived; a few tiny Vec allocations here are fine at
-        // hobby-project channel counts, unlike anything in the per-frame
-        // sample loop below).
-        let mut out_edges: Vec<Vec<usize>> = Vec::with_capacity(n);
-        let mut out_gains: Vec<Vec<f32>> = Vec::with_capacity(n);
-        let mut direct_to_master: Vec<bool> = Vec::with_capacity(n);
-        let mut direct_to_master_gain: Vec<f32> = Vec::with_capacity(n);
-        for track in tracks.iter() {
-            let mut edges = Vec::new();
-            let mut gains = Vec::new();
+        // graph once per callback as plain indices into `tracks`, into
+        // `routing_scratch`'s own reused buffers (`RoutingScratch`'s own
+        // doc comment) rather than allocating fresh ones every block —
+        // `ensure_len` above already sized/cleared everything to `n`.
+        for (i, track) in tracks.iter().enumerate() {
             if let Ok(targets) = track.route_targets.try_lock() {
                 for (target, gain) in targets.iter() {
                     if let Some(j) = tracks.iter().position(|c| Arc::ptr_eq(c, target)) {
-                        edges.push(j);
-                        gains.push(*gain / 100.0);
+                        out_edges[i].push(j);
+                        out_gains[i].push(*gain / 100.0);
                     }
                 }
             }
-            out_edges.push(edges);
-            out_gains.push(gains);
-            direct_to_master.push(track.routes_to_master.load(Ordering::Relaxed));
-            direct_to_master_gain.push(load_f32(&track.master_gain_bits) / 100.0);
+            direct_to_master[i] = track.routes_to_master.load(Ordering::Relaxed);
+            direct_to_master_gain[i] = load_f32(&track.master_gain_bits) / 100.0;
         }
 
         // A sidechain tap (`EffectSlot::sidechain_source`,
@@ -1908,7 +2076,6 @@ fn mix_callback(
         // separate, ordering-only edge set, merged into `combined_
         // edges` below purely for the topological sort; `out_edges`
         // itself stays exactly what it was.
-        let mut sidechain_order_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (i, track) in tracks.iter().enumerate() {
             for source_id in track.effects.sidechain_source_track_ids() {
                 if let Some(j) = tracks.iter().position(|t| t.id() == source_id) {
@@ -1916,9 +2083,9 @@ fn mix_callback(
                 }
             }
         }
-        let mut combined_edges = out_edges.clone();
-        for (i, extra) in sidechain_order_edges.into_iter().enumerate() {
-            combined_edges[i].extend(extra);
+        for i in 0..n {
+            combined_edges[i].extend_from_slice(&out_edges[i]);
+            combined_edges[i].extend_from_slice(&sidechain_order_edges[i]);
         }
 
         // Kahn's algorithm: a track is only processed once every track
@@ -1927,15 +2094,12 @@ fn mix_callback(
         // one) — correct audio for a cyclic graph isn't well-defined
         // anyway, so those are just processed last, in whatever order
         // remains, rather than risking a hang over it.
-        let mut in_degree = vec![0u32; n];
-        for edges in &combined_edges {
+        for edges in combined_edges.iter() {
             for &j in edges {
                 in_degree[j] += 1;
             }
         }
-        let mut queue: std::collections::VecDeque<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
-        let mut processed = vec![false; n];
-        let mut order = Vec::with_capacity(n);
+        queue.extend((0..n).filter(|&i| in_degree[i] == 0));
         while let Some(i) = queue.pop_front() {
             if processed[i] {
                 continue;
@@ -1979,12 +2143,11 @@ fn mix_callback(
         // output, once, right before it's distributed anywhere — so
         // every path into master ends up carrying the exact same total
         // latency, master itself included.
-        let mut own_latency = vec![0u32; n];
         for (i, track) in tracks.iter().enumerate() {
             let instrument_latency = track.instrument.try_lock().ok().and_then(|g| g.as_ref().map(|inst| inst.latency_samples())).unwrap_or(0);
             own_latency[i] = instrument_latency + track.effects.total_latency_samples();
         }
-        let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
+        compute_latency_compensation_into(own_latency, order, out_edges, incoming_max_latency, effective_latency, compensation);
 
         // Pass zero: clear every track's incoming-routing accumulator
         // before anything sums into it this callback — several tracks
@@ -2027,7 +2190,7 @@ fn mix_callback(
             true
         };
 
-        for &i in &order {
+        for &i in order.iter() {
             let track = &tracks[i];
             if track.muted.load(Ordering::Relaxed) {
                 continue;
@@ -2682,6 +2845,13 @@ mod bus_routing_tests {
         pending_seek: Mutex<Option<u64>>,
         loop_wrapped: AtomicBool,
         preview: PreviewPlayer,
+        /// Persisted across `render_block` calls, same as the real
+        /// `build_stream`'s own local — see `RoutingScratch`'s own doc
+        /// comment. Needed (not just a fresh one per call) for
+        /// `alloc_tracking_tests` below to actually exercise the reuse
+        /// this scratch exists for; every other test using this harness
+        /// benefits from the more faithful modeling too.
+        routing_scratch: Mutex<RoutingScratch>,
     }
 
     impl MixHarness {
@@ -2712,6 +2882,7 @@ mod bus_routing_tests {
                 pending_seek: Mutex::new(None),
                 loop_wrapped: AtomicBool::new(false),
                 preview: PreviewPlayer::new(),
+                routing_scratch: Mutex::new(RoutingScratch::new()),
             }
         }
 
@@ -2720,6 +2891,7 @@ mod bus_routing_tests {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
+            let mut routing_scratch = self.routing_scratch.lock().unwrap();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
@@ -2751,6 +2923,7 @@ mod bus_routing_tests {
                 &self.master_effects,
                 &mut track_scratch,
                 &mut sidechain_scratch,
+                &mut routing_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
@@ -2776,6 +2949,7 @@ mod bus_routing_tests {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
+            let mut routing_scratch = self.routing_scratch.lock().unwrap();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
@@ -2800,6 +2974,7 @@ mod bus_routing_tests {
                 &self.master_effects,
                 &mut track_scratch,
                 &mut sidechain_scratch,
+                &mut routing_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
@@ -3152,6 +3327,105 @@ mod bus_routing_tests {
         harness.render_block();
         let resumed_gain = track.output_gain();
         assert!((resumed_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01, "expected automation to resume driving the volume once the drag ended, got {resumed_gain}");
+    }
+
+    /// `RoutingScratch` exists specifically so `mix_callback`'s own
+    /// routing-graph/latency-compensation pre-pass never allocates on
+    /// the audio thread — see its own doc comment and `plans/
+    /// U.ThreadingAudioFindings.md` finding 1. Proven here the same way
+    /// `effects::sidechain_tests` already proves its own sidechain
+    /// lookup path doesn't allocate: a real, `#[cfg(test)]`-only
+    /// counting allocator (`crate::alloc_tracking`), not just an
+    /// assertion by inspection.
+    ///
+    /// Calls `mix_callback` directly with every one of its own scratch
+    /// buffers built *once*, outside the measured calls — deliberately
+    /// not going through `MixHarness::render_block`, which (correctly,
+    /// for its own purpose of testing mix *behavior*, not allocation)
+    /// rebuilds `a_weighting`/`k_weighting`/`oversamplers` fresh every
+    /// call; this test needs the real `build_stream`'s own "build once,
+    /// reuse every block" shape faithfully, for every buffer, to be a
+    /// meaningful proof of zero-allocation, not just `routing_scratch`
+    /// in isolation.
+    ///
+    /// Two routed tracks (source -> bus, both also direct-to-master) so
+    /// `out_edges`/`out_gains`/the topological sort all have real,
+    /// non-empty data to move on every block, not just the degenerate
+    /// zero-track case. The first call is a deliberate warm-up: every
+    /// scratch buffer starts empty and grows to fit on first real use
+    /// — only the *second* call onward is the steady state this test
+    /// is actually about.
+    #[test]
+    fn mix_callback_does_not_allocate_once_warmed_up() {
+        let source = TrackHandle::new(0);
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_input_gain(100.0);
+        source.set_output_gain(100.0);
+        source.set_pan(50.0);
+        source.set_routes_to_master(true);
+
+        let bus = TrackHandle::new(0);
+        bus.set_input_gain(100.0);
+        bus.set_output_gain(100.0);
+        bus.set_pan(50.0);
+        bus.set_routes_to_master(true);
+
+        source.set_route_targets(vec![(bus.clone(), 100.0)]);
+
+        let harness = MixHarness::new(vec![source, bus]);
+        harness.playing.store(true, Ordering::Relaxed);
+
+        let mut output = vec![0.0f32; 256 * 2];
+        let mut track_scratch = Vec::new();
+        let mut sidechain_scratch = Vec::new();
+        let mut routing_scratch = RoutingScratch::new();
+        let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
+        let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
+        let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
+        let mut master_dither: Vec<dither::TpdfDither> = Vec::new();
+
+        let mut run_one_block = || {
+            mix_callback(
+                &mut output,
+                2,
+                48000,
+                &harness.playing,
+                &harness.playhead_samples,
+                &harness.tempo_bpm_bits,
+                &harness.time_sig_num,
+                &harness.time_sig_den,
+                &harness.loop_length_beats_bits,
+                &harness.oversampling_factor_bits,
+                &harness.master_volume_bits,
+                &harness.master_pan_bits,
+                &harness.master_level_dbfs_bits,
+                &harness.master_level_lufs_bits,
+                &harness.master_level_dba_bits,
+                &harness.tracks,
+                &harness.master_effects,
+                &mut track_scratch,
+                &mut sidechain_scratch,
+                &mut routing_scratch,
+                &mut a_weighting,
+                &mut k_weighting,
+                &mut oversamplers,
+                &mut master_dither,
+                &harness.cpu_load_bits,
+                &mut harness.last_base_sample.lock().unwrap(),
+                &harness.automation_tracks,
+                &harness.midi_automation,
+                &harness.pending_seek,
+                &harness.loop_wrapped,
+                &harness.preview,
+            );
+        };
+
+        run_one_block(); // warm-up: lets every scratch buffer grow once
+
+        let before = crate::alloc_tracking::thread_alloc_count();
+        run_one_block();
+        let after = crate::alloc_tracking::thread_alloc_count();
+        assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
     }
 }
 

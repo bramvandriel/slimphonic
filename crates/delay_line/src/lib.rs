@@ -9,6 +9,33 @@
 //! "small, focused, no-`std`-surprises DSP crate" shape `crates/biquad`/
 //! `crates/mix_law` already established.
 
+/// Below this magnitude, a value written into a [`DelayLine`] is
+/// flushed to exact `0.0` rather than left to decay through it — same
+/// technique, same floor, as `crates/biquad`'s own `DENORMAL_FLOOR`/
+/// `flush_denormal` (see that crate's doc comment for the underlying
+/// hardware reason: denormal/subnormal `f32` values are handled 10-
+/// 100x slower than normal ones on x86, and a feedback delay line
+/// ringing out toward silence — a reverb tank's own decay tail, a
+/// delay effect's own feedback repeats fading out — passes straight
+/// through that range on the way to `0.0`, same as a biquad filter's
+/// own state does). Applied in `write`, not `read`: every value a
+/// `DelayLine` ever holds arrived via `write`, so flushing there
+/// covers a plain (non-feedback) delay line too — a genuinely
+/// negligible extra cost for one that never actually needs it (no
+/// decay to ring through), for the guarantee that every consumer,
+/// present and future, is protected without needing to remember to
+/// flush its own feedback state itself.
+const DENORMAL_FLOOR: f32 = 1e-15;
+
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < DENORMAL_FLOOR {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// A circular audio buffer read back with linear-interpolated
 /// fractional delay — the one primitive a delay line or a feedback-loop
 /// tap is built from, whether that's a single stereo Delay effect's own
@@ -59,7 +86,7 @@ impl DelayLine {
     }
 
     pub fn write(&mut self, sample: f32) {
-        self.buffer[self.write_pos] = sample;
+        self.buffer[self.write_pos] = flush_denormal(sample);
         self.write_pos = (self.write_pos + 1) % self.buffer.len();
     }
 
@@ -160,6 +187,36 @@ mod tests {
                 assert!(v.is_finite(), "read({delay}) at write {i} produced a non-finite value");
             }
         }
+    }
+
+    #[test]
+    fn write_flushes_a_below_floor_value_to_exact_zero() {
+        // A single sample simulating a feedback loop's own value once
+        // it's decayed well below the denormal floor — real usage
+        // (`plugins/slimphony_reverb`'s `Tank`, `plugins/
+        // slimphony_delay`'s own feedback line: `buffer[i] = input +
+        // delayed * feedback`) never writes a *literal* denormal from
+        // outside, but repeated `* feedback` on a ringing-out signal
+        // reaches exactly this kind of magnitude on its way to zero.
+        let mut line = DelayLine::new(4);
+        line.write(1e-20);
+        assert_eq!(line.read(1.0), 0.0, "a value below the denormal floor should have been flushed to exact zero, not stored as a denormal");
+    }
+
+    #[test]
+    fn a_decaying_feedback_loop_through_the_line_settles_to_exact_zero() {
+        // Simulates the actual shape a reverb tank/delay feedback line
+        // uses this primitive for: read the delayed sample, scale it
+        // down (feedback < 1), write it back — repeated until the
+        // signal has decayed well past where a denormal would
+        // otherwise linger.
+        let mut line = DelayLine::new(4);
+        line.write(1.0);
+        for _ in 0..500 {
+            let fed_back = line.read(1.0) * 0.5;
+            line.write(fed_back);
+        }
+        assert_eq!(line.read(1.0), 0.0, "a feedback loop built on DelayLine should settle to exact zero, not linger as a denormal");
     }
 
     #[test]

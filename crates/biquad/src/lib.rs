@@ -263,11 +263,16 @@ fn db_to_cookbook_a(gain_db: f32) -> f32 {
 
 /// Below this magnitude, IIR filter state is flushed to exact `0.0`
 /// rather than left to decay through it — see [`Biquad::process`]'s own
-/// doc comment for why.
-const DENORMAL_FLOOR: f32 = 1e-15;
+/// doc comment for why. `pub`, along with [`flush_denormal`] itself, so
+/// `dynamics_core` (which already depends on this crate, for its own
+/// `SidechainFilter`) can reuse the exact same technique for its own
+/// `LevelDetector`'s linear-domain RMS state rather than a third
+/// hand-rolled copy — see that crate's own doc comment on
+/// `LevelDetector::process`.
+pub const DENORMAL_FLOOR: f32 = 1e-15;
 
 #[inline]
-fn flush_denormal(x: f32) -> f32 {
+pub fn flush_denormal(x: f32) -> f32 {
     if x.abs() < DENORMAL_FLOOR {
         0.0
     } else {
