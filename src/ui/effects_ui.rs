@@ -1170,7 +1170,20 @@ fn draw_effect_chain_ui(
         ui.horizontal(|ui| {
             let mut remove_idx: Option<usize> = None;
             {
-                let slots = chain.slots.lock().unwrap();
+                // Cloning the `Vec<Arc<EffectSlot>>` (cheap — bumping a
+                // handful of refcounts) and dropping the guard
+                // immediately, rather than holding `chain.slots`'s own
+                // lock for this whole drawing pass, matters for real:
+                // `EffectChain::process` only ever `try_lock()`s this
+                // same Mutex on the audio thread and silently skips the
+                // *entire* block (no processing at all, not even
+                // advancing a delay/reverb's own internal state) if it's
+                // contended — so a blocking hold here, on every single
+                // GUI frame this panel is visible (which mouse movement
+                // alone repaints constantly), was directly capable of
+                // dropping audio blocks and producing exactly the
+                // crackle/jitter reported during effect GUI interaction.
+                let slots: Vec<Arc<effects::EffectSlot>> = chain.slots.lock().unwrap().clone();
                 for (i, slot) in slots.iter().enumerate() {
                     let bypassed = slot.bypassed.load(Ordering::Relaxed);
                     let slot_response = egui::Frame::group(ui.style())
@@ -1254,7 +1267,14 @@ fn draw_effect_chain_ui(
                 slots.remove(idx);
             }
     
-            let can_add = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
+            // `try_lock`, not a blocking `.lock()` — same reasoning as
+            // the slot-drawing clone above: never contend with the audio
+            // thread's own `try_lock()` in `EffectChain::process` on a
+            // GUI frame. Defaults to "can't add" (`MAX_CHAIN_LEN`, never
+            // `< MAX_CHAIN_LEN`) on contention — self-corrects next
+            // frame, and momentarily hiding the "+" zone for one frame
+            // is harmless next to risking a dropped audio block.
+            let can_add = chain.slots.try_lock().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
             if can_add {
                 // Same `Frame::group` (fill, stroke, padding) as a real slot
                 // box just above — a bare `allocate_exact_size` rect here
@@ -1289,7 +1309,9 @@ fn draw_effect_chain_ui(
         });
     });
 
-    let can_add_drop = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
+    // `try_lock`, not a blocking `.lock()` — same reasoning as `can_add`
+    // above.
+    let can_add_drop = chain.slots.try_lock().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
     if can_add_drop {
         if let Some(dragged) = dragging_effect {
             if let Some(pos) = pointer_pos {

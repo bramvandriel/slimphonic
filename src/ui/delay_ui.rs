@@ -67,7 +67,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::effects;
-use super::widgets::{knob_ui, labeled_knob_control_sized, pill_button, pill_row, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{knob_ui, labeled_knob_control_sized, pill_button_sized, pill_row, styled_pane, KnobFormat, KnobSize};
 
 /// Mirrors, but deliberately doesn't import, `plugins/slimphony_delay/
 /// src/lib.rs`'s own `DIVISIONS` table — a cdylib isn't meant to be
@@ -285,20 +285,25 @@ fn time_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, time_co
 
 /// Ping-Pong sits right under the "Feedback" title, in the same row-slot
 /// the Time pane's own Free/Sync pill occupies right under "Time" — a
-/// single unlabeled toggle rather than a captioned `pill_row`, per the
-/// user's own "make Ping-Pong a toggle (without a label) and place it
-/// above the L/R Feedback knobs so it aligns with the free/sync
-/// selector" call. A blank-faced `pill_button` (not a 2-option row:
-/// Ping-Pong is inherently one on/off switch, not a choice between two
-/// named things) filled/highlighted when on; the name still reaches the
-/// user via a hover tooltip rather than a permanent caption line.
+/// single toggle rather than a captioned `pill_row` (Ping-Pong is
+/// inherently one on/off switch, not a choice between two named
+/// things), filled/highlighted when on. Used to go label-less (blank
+/// face, name only reachable via hover) because "Ping-Pong" doesn't fit
+/// the shared `PILL_WIDTH` every other pill uses — reported directly as
+/// looking broken, not deliberately blank — so this one now uses
+/// `pill_button_sized` at its own wider `PING_PONG_PILL_WIDTH` instead,
+/// same font size as every other pill (including Time's own Free/Sync)
+/// since both go through the same `pill_button`/`pill_button_sized`
+/// painting code.
+const PING_PONG_PILL_WIDTH: f32 = 64.0;
+
 fn draw_feedback_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
             ui.strong("Feedback");
             if let Some(ctrl) = find(c, "Ping-Pong") {
                 let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "", on).on_hover_text("Ping-Pong").clicked() {
+                if pill_button_sized(ui, "Ping-Pong", on, PING_PONG_PILL_WIDTH).clicked() {
                     ctrl.value.set(if on { 0.0 } else { 1.0 });
                 }
             }

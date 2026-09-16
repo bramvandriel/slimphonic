@@ -843,7 +843,15 @@ pub(crate) fn push_to_floor(ui: &mut egui::Ui, content_height: f32, add_contents
 /// plain text. Every call site passes the same width (`PILL_WIDTH`) so
 /// a row lines up as equal-width segments.
 pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(PILL_WIDTH, PILL_HEIGHT), egui::Sense::click());
+    pill_button_sized(ui, text, selected, PILL_WIDTH)
+}
+
+/// Same as [`pill_button`], with an explicit width instead of the
+/// shared `PILL_WIDTH` — for the rare pill whose own label is too long
+/// to fit `PILL_WIDTH` (the Delay's own "Ping-Pong" toggle, which used
+/// to go label-less specifically because it didn't fit).
+pub(crate) fn pill_button_sized(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
     let visuals = ui.visuals().clone();
     let bg = if selected {
         visuals.selection.bg_fill
