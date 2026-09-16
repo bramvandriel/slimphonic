@@ -33,7 +33,7 @@ mkdir -p "$CLAP_DIR"
 # shipped .clap name (see each plugin's own top-of-file "Rebuild after
 # editing" doc comment for the authoritative mapping). so_name empty
 # means "no self-contained rebuild here, just (re)link the already-
-# committed .clap as-is" — currently only slimphony_triwave, the one
+# committed .clap as-is" — currently only slimphony_triadic_synth, the one
 # C-authored (not Cargo) bundled plugin, whose own rebuild needs a
 # system-installed CLAP SDK header (`clap/clap.h`) this repo doesn't
 # vendor, so guessing an -I path here could silently build against the
@@ -49,7 +49,7 @@ PLUGINS=(
   "slimphony_reverb:libslimphony_reverb.so:reverb.clap"
   "slimphony_sampler:libslimphony_sampler.so:sampler.clap"
   "slimphony_saturation:libslimphony_saturation.so:saturation.clap"
-  "slimphony_triwave::triwave.clap"
+  "slimphony_triadic_synth::triadic_synth.clap"
   "slimphony_wummsgeber:libslimphony_wummsgeber.so:wummsgeber.clap"
 )
 

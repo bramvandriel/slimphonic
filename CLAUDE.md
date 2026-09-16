@@ -38,7 +38,7 @@ instead of SDK crates) exist specifically to keep that true.
   dependency tree minimal, which is a stated project goal, not just
   incidental:
   - **CLAP** (`clap_host.rs`) — the primary format; every bundled
-    instrument (Sampler, TriWave) is itself an ordinary CLAP plugin, not
+    instrument (Sampler, TriadicSynth) is itself an ordinary CLAP plugin, not
     special-cased Rust DSP. Implements notes, per-parameter automation,
     raw MIDI CC/pitch-bend passthrough, `clap.gui` (embedded via
     `embedded_gui.rs`'s own X11 companion-window technique — see that

@@ -370,7 +370,7 @@ impl AnyPluginInfo {
         }
     }
     /// Whether this is a generator (droppable onto a track row, like the
-    /// bundled Sampler/TriWave) rather than an effect (droppable
+    /// bundled Sampler/TriadicSynth) rather than an effect (droppable
     /// only onto a track's or Master's effect chain). LADSPA has no
     /// concept of an instrument at all — every LADSPA plugin is an effect.
     /// For VST3, `vst3_host::scan_plugins` already determined this at
@@ -497,15 +497,19 @@ enum RecorderPanelAction {
 /// build would need these resolved relative to the installed app instead.
 const BUNDLED_SAMPLER_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler/sampler.clap");
 const BUNDLED_SAMPLER_ID: &str = "com.slimphony.sampler";
-const BUNDLED_TRIWAVE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave/triwave.clap");
-const BUNDLED_TRIWAVE_ID: &str = "com.slimphony.triwave_synth";
+const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triadic_synth/triadic_synth.clap");
+// Deliberately unchanged from the old "TriWave" id — see this
+// plugin's own `.id` field in `plugins/slimphony_triadic_synth/
+// triadic_synth_clap.c` for why a display-name rename doesn't also
+// move the stable id.
+const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphony.triwave_synth";
 /// The Parametric EQ (`plugins/slimphony_parametric_eq`) — unlike
-/// Sampler/TriWave this isn't a "Basic" quick-add instrument (it's an
+/// Sampler/TriadicSynth this isn't a "Basic" quick-add instrument (it's an
 /// effect, discovered generically from `clap_host::default_search_
 /// paths` the same way a third-party effect is), so there's no
 /// matching `_PATH` constant to go with it — this id exists purely for
 /// `ui/effects_ui.rs`'s dedicated-panel dispatch, matching
-/// `BUNDLED_TRIWAVE_ID`'s own role on the instrument side. Must match
+/// `BUNDLED_TRIADIC_SYNTH_ID`'s own role on the instrument side. Must match
 /// `PLUGIN_ID` in `plugins/slimphony_parametric_eq/src/lib.rs` exactly.
 const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphony.parametric-eq";
 /// The Recorder (`plugins/slimphony_recorder`) — same "effect,
@@ -526,12 +530,12 @@ const BUNDLED_DELAY_ID: &str = "com.slimphony.delay";
 /// search_paths`'s own now-removed special case for it) — a real CLAP
 /// plugin discovered the same way as every other bundled effect now.
 const BUNDLED_REVERB_ID: &str = "com.slimphony.reverb";
-/// The Drum Kit (`plugins/slimphony_drumkit`) — like TriWave/Sampler,
+/// The Drum Kit (`plugins/slimphony_drumkit`) — like TriadicSynth/Sampler,
 /// reached through the generic discovered-plugin path (`clap_host::
 /// default_search_paths` already includes `plugins/slimphony_drumkit`),
 /// not a "Basic" quick-add constructed directly; this id exists purely
 /// for `ui/effects_ui.rs`'s dedicated-panel dispatch, matching `BUNDLED_
-/// TRIWAVE_ID`'s own role. Must match `PLUGIN_ID` in `plugins/
+/// TRIADIC_SYNTH_ID`'s own role. Must match `PLUGIN_ID` in `plugins/
 /// slimphony_drumkit/src/lib.rs` exactly.
 const BUNDLED_DRUMKIT_ID: &str = "com.slimphony.drumkit";
 /// The Gate/Expander (`plugins/slimphony_gate`) — same "effect,
@@ -559,8 +563,8 @@ const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphony.wummsgeber";
 const BUNDLED_SATURATION_ID: &str = "com.slimphony.saturation";
 
 /// The "Basic" entries quick-added from the Instruments tab. `Sampler`
-/// and `TriWave` are real bundled CLAP plugins (see
-/// `plugins/slimphony_sampler` and `plugins/slimphony_triwave`), not
+/// and `TriadicSynth` are real bundled CLAP plugins (see
+/// `plugins/slimphony_sampler` and `plugins/slimphony_triadic_synth`), not
 /// special-cased Rust modules — once loaded, a track's slot doesn't
 /// remember which of these it came from, it's just `InstrumentSlot::Clap`
 /// like any other loaded plugin. `Bus` is different: it never loads a
@@ -577,7 +581,7 @@ enum InstrumentKind {
     // constructing this variant directly — kept for `bundled_path_and_id`
     // /`label`'s own match arms and exercised directly by tests.
     #[allow(dead_code)]
-    TriWave,
+    TriadicSynth,
     Bus,
     /// A `TrackKind::Sample` track — see that enum's own doc comment.
     /// Same "no bundled plugin, special-cased by every caller before
@@ -589,7 +593,7 @@ impl InstrumentKind {
     fn bundled_path_and_id(self) -> (&'static str, &'static str) {
         match self {
             InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
-            InstrumentKind::TriWave => (BUNDLED_TRIWAVE_PATH, BUNDLED_TRIWAVE_ID),
+            InstrumentKind::TriadicSynth => (BUNDLED_TRIADIC_SYNTH_PATH, BUNDLED_TRIADIC_SYNTH_ID),
             InstrumentKind::Bus => unreachable!("Bus has no bundled plugin -- callers must special-case it before calling this"),
             InstrumentKind::Sample => unreachable!("Sample has no bundled plugin -- callers must special-case it before calling this"),
         }
@@ -597,7 +601,7 @@ impl InstrumentKind {
     fn label(self) -> &'static str {
         match self {
             InstrumentKind::Sampler => "Sampler",
-            InstrumentKind::TriWave => "TriWave",
+            InstrumentKind::TriadicSynth => "Triadic Synth",
             InstrumentKind::Bus => "Bus (no instrument)",
             InstrumentKind::Sample => "Sample track",
         }
@@ -605,7 +609,7 @@ impl InstrumentKind {
     /// A track actually named after this kind uses this instead of the
     /// picker's more descriptive `label()` — "Bus (no instrument)"/"Sample
     /// track" read fine as menu entries but are poor, truncation-prone
-    /// track names next to Sampler/TriWave's own short ones.
+    /// track names next to Sampler/TriadicSynth's own short ones.
     fn track_name(self) -> &'static str {
         match self {
             InstrumentKind::Bus => "Bus",
@@ -620,7 +624,7 @@ impl InstrumentKind {
 /// `clap_host::ClapInstrument`, same lock-free pattern every other module
 /// in this app uses), and — only meaningful for a plugin with a
 /// `clap.state`-backed sample, like the bundled Sampler — where that
-/// sample lives on disk. Every *bundled* instrument (Sampler, TriWave)
+/// sample lives on disk. Every *bundled* instrument (Sampler, TriadicSynth)
 /// is hosted exactly this way, as an ordinary CLAP plugin with no
 /// special-cased GUI or DSP; `Vst3InstrumentHandle`, below, is the one
 /// other real instrument-hosting path this app has, for a discovered

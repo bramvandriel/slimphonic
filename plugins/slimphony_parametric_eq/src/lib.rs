@@ -1,8 +1,8 @@
 //! Slimphony's own 7-band parametric EQ — a real CLAP plugin (see
 //! `plans/F.ParametricEq.md` phase 2), hosted the same way the bundled
-//! Sampler/TriWave/any third-party plugin is. Authored in Rust rather
+//! Sampler/TriadicSynth/any third-party plugin is. Authored in Rust rather
 //! than C (unlike `plugins/slimphony_sampler`/`plugins/slimphony_
-//! triwave`) specifically so it can depend directly on the already-
+//! triadic_synth`) specifically so it can depend directly on the already-
 //! written, already-tested `biquad` crate instead of re-deriving the
 //! same RBJ cookbook math a second time by hand in C — everything
 //! *else* about how this project builds/ships a bundled plugin still
@@ -120,7 +120,7 @@ enum BandType {
 /// Fixed order `BandType`'s integer encoding walks — never reorder
 /// this once shipped, since a saved project's stored integer depends
 /// on it (same "the enum's numeric encoding is part of the save
-/// format, don't reorder it" rule `plugins/slimphony_triwave`'s own
+/// format, don't reorder it" rule `plugins/slimphony_triadic_synth`'s own
 /// `Waveform` follows).
 const FILTER_KIND_ORDER: [FilterKind; 7] =
     [FilterKind::LowPass, FilterKind::HighPass, FilterKind::BandPass, FilterKind::Notch, FilterKind::Peaking, FilterKind::LowShelf, FilterKind::HighShelf];

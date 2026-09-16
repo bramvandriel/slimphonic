@@ -1,6 +1,6 @@
 //! The bundled Sampler's own dedicated editor panel (`plans/
 //! G.BetterSampler.md` phase 5) — reached via `effects_ui::draw_
-//! instrument_panel`'s plugin-id dispatch, the same pattern `triwave_ui`
+//! instrument_panel`'s plugin-id dispatch, the same pattern `triadic_synth_ui`
 //! and `parametric_eq_ui` use. Top to bottom: the "Envelope" toggle plus
 //! (if on) the shared AHDSR knob cluster, then the waveform view (a dim
 //! background trace of the untouched original file, the edit-applied
@@ -121,10 +121,10 @@ const ADSR_ROW_HEIGHT: f32 = 56.0;
 /// AHDSR/Gain row reserves per knob column — full-word labels
 /// ("Sustain", "Release", "Gain") need more room than the knob itself.
 /// Passed explicitly to `draw_adsr_knob_cluster`/`labeled_knob_control_
-/// sized` rather than baked into their own defaults, since TriWave's
+/// sized` rather than baked into their own defaults, since TriadicSynth's
 /// identical cluster (short labels: "Sus"/"Rel") already fits at the
 /// plain `1.0` those default to, and widening it anyway once grew
-/// TriWave's own headless-measured wrapper window out from under it —
+/// TriadicSynth's own headless-measured wrapper window out from under it —
 /// see `labeled_knob_control_sized`'s own doc comment.
 const SAMPLER_KNOB_WIDTH_FACTOR: f32 = 1.8;
 /// Reserved width for `draw_adsr_knob_cluster`'s own 5-slot layout when

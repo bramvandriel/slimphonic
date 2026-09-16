@@ -29,7 +29,7 @@
 //! with the real draw pass's own widget ids regardless). The window's
 //! own real-layout sizing still applies `2.0 * effects_ui::CENTRAL_
 //! PANEL_MARGIN` on top of the measured result (that style guide's
-//! section 5, item 5 — a mistake made once already for both TriWave's
+//! section 5, item 5 — a mistake made once already for both TriadicSynth's
 //! and Delay's own windows, applied correctly here from the start).
 //!
 //! The decay-vs-frequency graph's own formula (`decay_time_at_freq`)

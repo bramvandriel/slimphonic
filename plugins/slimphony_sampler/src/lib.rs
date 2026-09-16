@@ -15,7 +15,7 @@
 //! or, if none has ever been loaded, this plugin synthesizes a short
 //! default sine tone so it's never silent out of the box (the same
 //! "ships with a sensible default sound" expectation `plugins/
-//! slimphony_triwave` meets by just being a waveform generator with
+//! slimphony_triadic_synth` meets by just being a waveform generator with
 //! nothing to load in the first place).
 //!
 //! Hand-rolled `#[repr(C)]` CLAP structs (no `clap-sys`/SDK crate) —
@@ -92,7 +92,7 @@ const PARAM_POLYPHONY: u32 = 5;
 // same AHDSR+tension shape `resampling::AdsrEnvelope` now implements,
 // ported from `plugins/common/adsr.h`) so Slimphony's existing generic
 // instrument-editor GUI picks this plugin up as an ADSR knob cluster
-// for free, the same as it already does for the bundled TriWave.
+// for free, the same as it already does for the bundled TriadicSynth.
 const PARAM_ATTACK: u32 = 6;
 const PARAM_ATTACK_TENSION: u32 = 7;
 const PARAM_HOLD: u32 = 8;

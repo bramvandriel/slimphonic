@@ -1,5 +1,5 @@
 /* Shared non-linear ADSR envelope — the exact DSP every bundled CLAP
- * instrument plugin uses (Sampler, TriWave), previously copy-pasted
+ * instrument plugin uses (Sampler, TriadicSynth), previously copy-pasted
  * identically into each plugin's own .c file. Pulled out into one header
  * so the two copies can't quietly drift apart, matching
  * `instrument.rs::envelope_curve`/`Envelope::advance` on the Rust side of

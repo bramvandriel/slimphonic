@@ -129,7 +129,7 @@ impl SlimphonyApp {
                     // subsequent X11 calls on that now-dead window then
                     // draw a `BadWindow` protocol error, which crashed
                     // the whole process outright (Vital swapped for
-                    // TriWave/Sampler, `winit`'s own next window-title
+                    // TriadicSynth/Sampler, `winit`'s own next window-title
                     // update the one to actually trip over it). Calling
                     // `gui_destroy` explicitly here — before touching
                     // `embedded_gui` at all — lets the *plugin* unparent/
@@ -912,7 +912,7 @@ mod app_instrument_flow_tests {
     /// correctly at the DSP level all along, and the reason it's easy to
     /// wrongly conclude otherwise (by ear, or with a naive per-channel-
     /// energy measurement) is worth pinning down so it isn't
-    /// "re-discovered" as a bug later. TriWave's unison voices always
+    /// "re-discovered" as a bug later. TriadicSynth's unison voices always
     /// come in symmetric L/R pairs (equal detune magnitude, mirrored
     /// pan), so *aggregate* L energy equals aggregate R energy
     /// regardless of Width — that's an inherent property of the
@@ -923,13 +923,13 @@ mod app_instrument_flow_tests {
     /// (Width also has no audible effect at all while Unison Voices is
     /// at its default of 1 — a single voice always plays at the
     /// oscillator's own Pan, by design, per `osc_unison_width`'s own doc
-    /// comment in `triwave_clap.c` — this test raises Voices to 4 first
+    /// comment in `triadic_synth_clap.c` — this test raises Voices to 4 first
     /// so Width has something to actually spread.)
     #[test]
-    pub(crate) fn triwave_unison_width_spreads_voices_across_the_stereo_field() {
+    pub(crate) fn triadic_synth_unison_width_spreads_voices_across_the_stereo_field() {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::TriWave);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else { panic!("expected Clap slot") };
         let set = |name: &str, v: f32| handle.controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Osc 1 Unison Voices", 4.0);
@@ -997,8 +997,8 @@ mod app_instrument_flow_tests {
         eprintln!("energy through the real app plumbing: {energy}");
         assert!(energy > 0.01, "expected audible output through add_track's own code path, got energy {energy}");
 
-        let idx2 = app.add_track(InstrumentKind::TriWave);
-        assert!(matches!(app.tracks[idx2].slot, InstrumentSlot::Clap(_)), "expected the TriWave to load into a Clap slot too");
+        let idx2 = app.add_track(InstrumentKind::TriadicSynth);
+        assert!(matches!(app.tracks[idx2].slot, InstrumentSlot::Clap(_)), "expected the TriadicSynth to load into a Clap slot too");
     }
 
     /// The user's own explicit call: loading a real instrument onto a
@@ -1009,11 +1009,11 @@ mod app_instrument_flow_tests {
     /// it separately.
     #[test]
     pub(crate) fn loading_a_real_instrument_opens_its_editor() {
-        // TriWave, not Sampler — see `sampler_never_auto_opens_its_
+        // TriadicSynth, not Sampler — see `sampler_never_auto_opens_its_
         // editor` below for why Sampler is its own exception.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::TriWave);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
         assert!(app.tracks[idx].show_editor, "expected add_track to open the new instrument's editor");
     }
 
@@ -1026,10 +1026,10 @@ mod app_instrument_flow_tests {
     pub(crate) fn loading_a_second_instrument_closes_the_first_editor() {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx_a = app.add_track(InstrumentKind::TriWave);
+        let idx_a = app.add_track(InstrumentKind::TriadicSynth);
         assert!(app.tracks[idx_a].show_editor);
 
-        let idx_b = app.add_track(InstrumentKind::TriWave);
+        let idx_b = app.add_track(InstrumentKind::TriadicSynth);
         assert!(app.tracks[idx_b].show_editor, "the new instrument's editor should be open");
         assert!(!app.tracks[idx_a].show_editor, "the previous one's editor should have been closed");
     }
@@ -1323,7 +1323,7 @@ mod track_kind_tests {
         };
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::TriWave);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
         let slots = handle.effects.slots.lock().unwrap();
@@ -1359,10 +1359,10 @@ mod track_kind_tests {
     pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplicated() {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx.clone(), None, None);
-        let idx_a = app.add_track(InstrumentKind::TriWave);
-        let idx_b = app.add_track(InstrumentKind::TriWave);
-        assert_eq!(app.tracks[idx_a].name, "TriWave");
-        assert_eq!(app.tracks[idx_b].name, "TriWave 1");
+        let idx_a = app.add_track(InstrumentKind::TriadicSynth);
+        let idx_b = app.add_track(InstrumentKind::TriadicSynth);
+        assert_eq!(app.tracks[idx_a].name, "Triadic Synth");
+        assert_eq!(app.tracks[idx_b].name, "Triadic Synth 1");
 
         // Frame 1: start renaming track A — the same state a shift-
         // click/right-click Rename/long-press gesture leaves behind.
@@ -1370,7 +1370,7 @@ mod track_kind_tests {
         // `rename_needs_focus` is set) only takes effect for the *next*
         // frame's own interaction, not this one.
         app.renaming_track = Some(idx_a);
-        app.rename_buffer = "TriWave".to_string();
+        app.rename_buffer = "Triadic Synth".to_string();
         app.rename_needs_focus = true;
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
@@ -1381,7 +1381,7 @@ mod track_kind_tests {
         // end state real typing would leave — then feed a real Enter
         // keypress so the `TextEdit` itself surrenders focus and
         // `response.lost_focus() && enter` actually fires.
-        app.rename_buffer = "TriWave 1".to_string();
+        app.rename_buffer = "Triadic Synth 1".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
         let _ = ctx.run(raw, |ctx| {
@@ -1389,8 +1389,8 @@ mod track_kind_tests {
         });
 
         assert_eq!(app.tracks.len(), 2, "renaming a track must never change the track count");
-        assert_eq!(app.tracks[idx_b].name, "TriWave 1", "the other track's own name must stay untouched");
-        assert_ne!(app.tracks[idx_a].name, "TriWave 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+        assert_eq!(app.tracks[idx_b].name, "Triadic Synth 1", "the other track's own name must stay untouched");
+        assert_ne!(app.tracks[idx_a].name, "Triadic Synth 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
         assert!(app.renaming_track.is_none(), "committing the rename should exit rename mode");
     }
 
@@ -1497,7 +1497,7 @@ mod instrument_editor_lifecycle_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
-        let idx_b = app.add_track(InstrumentKind::TriWave);
+        let idx_b = app.add_track(InstrumentKind::TriadicSynth);
         app.tracks[idx_a].gui_hidden_since = Some(100.0);
         app.tracks[idx_b].gui_hidden_since = Some(100.0);
 

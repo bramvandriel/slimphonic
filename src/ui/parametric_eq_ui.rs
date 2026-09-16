@@ -1,6 +1,6 @@
 //! The Parametric EQ's own dedicated editor panel (`plans/F.ParametricEq.md`
 //! phase 3) — reached via `effects_ui::draw_effect_editor_window`'s
-//! plugin-id dispatch, the same pattern `triwave_ui` uses on the
+//! plugin-id dispatch, the same pattern `triadic_synth_ui` uses on the
 //! instrument side. A frequency-response graph with one draggable token
 //! per band, a numeric readout for whichever band is selected, and the
 //! two global gain knobs.
@@ -14,7 +14,7 @@
 //! `effects::EffectControl` atomics `draw_effect_editor_window`'s
 //! generic slider fallback already does, so it's really just a richer
 //! view over the same live state, no different in kind from
-//! `triwave_ui`'s own dedicated instrument panel.
+//! `triadic_synth_ui`'s own dedicated instrument panel.
 //!
 //! Every band's own (type, freq, gain, Q, slope) lives at a fixed
 //! `slot.controls` index (`band * 5 + <0..5>`) — this mirrors, but

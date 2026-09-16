@@ -12,9 +12,9 @@
 //! `params`, the same role LADSPA plays in this DAW's effect chain) and
 //! `ClapInstrument` (no audio input, one note-input port, `params`, and
 //! optionally `clap.state` for loading a sample — this is how the built-in
-//! Sampler and TriWave are implemented today, as real bundled CLAP
+//! Sampler and TriadicSynth are implemented today, as real bundled CLAP
 //! plugins rather than special-cased Rust modules; see
-//! `plugins/slimphony_sampler`/`plugins/slimphony_triwave`).
+//! `plugins/slimphony_sampler`/`plugins/slimphony_triadic_synth`).
 //! `ClapInstrument` implements the same `instrument::Instrument` trait any
 //! instrument slot expects, so the rest of the DAW never needs to know a
 //! channel's instrument is plugin-hosted.
@@ -500,12 +500,12 @@ fn default_search_paths() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr/lib/clap"),
         PathBuf::from("/usr/local/lib/clap"),
-        // The bundled Sampler/TriWave/Parametric EQ live here, not in a
+        // The bundled Sampler/TriadicSynth/Parametric EQ live here, not in a
         // system CLAP dir — scanning it too means they (and any other
         // plugin dropped alongside them) show up in the generic Plugins
         // browser, not just via their special-cased "Basic" entries.
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triwave")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triadic_synth")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_parametric_eq")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_recorder")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_delay")),
@@ -534,7 +534,7 @@ pub struct ClapPluginInfo {
     /// Whether the descriptor's `features` list includes
     /// `CLAP_PLUGIN_FEATURE_INSTRUMENT` ("instrument") — an instrument
     /// plugin is droppable onto a channel row like the bundled Sampler/
-    /// TriWave, never onto an effect chain (it has no audio
+    /// TriadicSynth, never onto an effect chain (it has no audio
     /// input); anything else is treated as an effect, droppable only onto
     /// a channel's or Master's effect chain.
     pub is_instrument: bool,
@@ -2653,7 +2653,7 @@ impl ClapInstrument {
     /// this must only ever be called from the GUI/main thread (it is:
     /// from the WAV-drop handler and project-open code), never from the
     /// audio callback. Returns `false` if the plugin has no `clap.state`
-    /// extension (the TriWave doesn't) or declined to load it.
+    /// extension (the TriadicSynth doesn't) or declined to load it.
     pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
         let Some(state_ext) = self.state_ext else { return false };
         let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);
@@ -2672,7 +2672,7 @@ impl ClapInstrument {
     /// Queries the bundled Sampler's own custom playhead extension
     /// (`com.slimphony.sampler.playhead`) for its currently active
     /// voice's position, `0.0..=1.0` — `None` if the loaded plugin
-    /// doesn't implement it (TriWave, any third-party plugin) or no
+    /// doesn't implement it (TriadicSynth, any third-party plugin) or no
     /// voice is currently active/audible. `[main-thread]`; called once
     /// per frame from `ui/sampler_ui.rs` to animate its waveform's
     /// playhead marker, same cost class as `gui_supported`'s own
@@ -2952,7 +2952,7 @@ mod parametric_eq_hosting_tests {
     /// takes in the running app, not a hand-rolled substitute. Skips
     /// itself (rather than failing) if the plugin hasn't been built yet
     /// (`plugins/slimphony_parametric_eq/parametric_eq.clap` is a
-    /// committed prebuilt binary, same as the Sampler/TriWave, but a
+    /// committed prebuilt binary, same as the Sampler/TriadicSynth, but a
     /// clean checkout before the first `cargo build --release` there
     /// wouldn't have it).
     fn find_parametric_eq() -> Option<ClapPluginInfo> {

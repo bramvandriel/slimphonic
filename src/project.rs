@@ -311,7 +311,7 @@ pub enum AutomationTargetData {
 }
 
 /// A channel's loaded instrument — every instrument, bundled (Sampler,
-/// TriWave) or third-party, is a CLAP plugin, so one variant
+/// TriadicSynth) or third-party, is a CLAP plugin, so one variant
 /// covers all of them: enough to reload the exact same plugin and put its
 /// params back where they were. `plugin_path` is stored as an absolute
 /// path rather than relative-to-project, since a plugin (unlike a sample)

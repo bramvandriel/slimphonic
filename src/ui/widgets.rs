@@ -61,7 +61,7 @@ impl KnobSize {
 ///   semitones, cents, Hz — so it's shown (and typed back) completely
 ///   unscaled, just rounded to `decimals` places with `suffix` appended
 ///   (e.g. `Raw { decimals: 0, suffix: " st" }` for Coarse Tune). Added
-///   for TriWave's own panel (`triwave_ui`), whose Coarse/Fine/Cutoff/
+///   for TriadicSynth's own panel (`triadic_synth_ui`), whose Coarse/Fine/Cutoff/
 ///   LFO Rate knobs would read as meaningless percentages otherwise.
 #[derive(Clone, Copy)]
 pub(crate) enum KnobFormat {
@@ -606,8 +606,8 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
 pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
 
 /// Which words `draw_adsr_knob_cluster` labels its 5 knob-slots with —
-/// `Full` everywhere it's always lived, `Short` added for TriWave's own
-/// panel (`triwave_ui`), whose 3 separate envelope-shaped clusters (amp
+/// `Full` everywhere it's always lived, `Short` added for TriadicSynth's own
+/// panel (`triadic_synth_ui`), whose 3 separate envelope-shaped clusters (amp
 /// and filter, each already 5 knob-slots wide) don't have room for the
 /// full words without crowding a layout this dense.
 #[derive(Clone, Copy)]
@@ -633,7 +633,7 @@ impl AdsrLabels {
 /// `ui.columns`' old equal-width-of-the-whole-container behavior, which
 /// stretched 5 knob-sized slots across however wide the panel happened
 /// to be — fine for a full-width generic instrument panel, way too wide
-/// once TriWave's own dense layout put two of these clusters in
+/// once TriadicSynth's own dense layout put two of these clusters in
 /// content-sized panes. Attack, Decay, and Release each carry a smaller
 /// "tension" knob nested right on top of them (shaping that stage's
 /// curve), rather than the tension pair sitting off to the side the way
@@ -700,7 +700,7 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
 
 /// `salt` is anything `egui::Id::new` accepts — most call sites pass a
 /// `(usize, &str)` pair (a pointer-derived salt plus a short tag), but
-/// `triwave_ui` needs a third element (which oscillator) to keep 3
+/// `triadic_synth_ui` needs a third element (which oscillator) to keep 3
 /// near-identical strips' knobs from colliding, hence the generic bound
 /// instead of a fixed tuple shape.
 ///
@@ -713,11 +713,11 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
 /// Input/Output Gain knobs, `parametric_eq_ui::BAND_KNOB_WIDTH_FACTOR`/
 /// `GLOBAL_KNOB_WIDTH_FACTOR`, for the same reason). This must NOT
 /// default to some generously-wide value for every caller, though:
-/// TriWave's own identical cluster uses short labels ("Sus"/"Rel") that
+/// TriadicSynth's own identical cluster uses short labels ("Sus"/"Rel") that
 /// already fit at `1.0`, and widening it anyway — an earlier version of
-/// this function did, via a single shared constant — grew TriWave's own
+/// this function did, via a single shared constant — grew TriadicSynth's own
 /// headless-measured wrapper window out from under it
-/// (`triwave_ui::measure_panel_size` sizes the window to this exact
+/// (`triadic_synth_ui::measure_panel_size` sizes the window to this exact
 /// layout pass), which is not something an unrelated caller's own
 /// label-width need should ever be able to do to a different panel's
 /// window. Pass `1.0` explicitly for a label that's genuinely no wider
@@ -730,7 +730,7 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
     // already bounded. egui's placer then "pretends" the column used
     // that whole frame (see `Placer::advance_after_rects`'s own doc
     // comment), which is what silently inflated an unbounded-width
-    // pane (TriWave's own Osc cards) out to the full window. Reserving
+    // pane (TriadicSynth's own Osc cards) out to the full window. Reserving
     // an explicit column first bounds that frame instead of leaving it
     // unbounded — `width_factor` wider than the knob's own diameter
     // (not exactly the knob's width) when a caller's label (e.g.
@@ -747,7 +747,7 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
 }
 
 // ============================================================
-// Gradient pane + pill button — `triwave_ui`'s own look, extracted here
+// Gradient pane + pill button — `triadic_synth_ui`'s own look, extracted here
 // once a second panel (`delay_ui`) wanted the exact same one rather
 // than reinventing it. Any dedicated CLAP plugin editor panel that
 // wants this "boxes with a barely-visible top-left-lit gradient, plus
@@ -757,7 +757,7 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
 
 pub(crate) const PANE_MARGIN: f32 = 4.0;
 /// Set once, globally, on every pane's own content `Ui` (see
-/// [`styled_pane`]) rather than hand-tuned per row/column — `triwave_ui`'s
+/// [`styled_pane`]) rather than hand-tuned per row/column — `triadic_synth_ui`'s
 /// own "everything must have tight, even spacing" convention.
 pub(crate) const KNOB_SPACING: f32 = 4.0;
 /// Every pill-style button (`pill_button`/`pill_row`) is exactly this
@@ -767,7 +767,7 @@ pub(crate) const PILL_WIDTH: f32 = 26.0;
 pub(crate) const PILL_HEIGHT: f32 = 16.0;
 pub(crate) const PILL_SPACING: f32 = 2.0;
 
-/// The shared look for every box in a `triwave_ui`-style panel: a
+/// The shared look for every box in a `triadic_synth_ui`-style panel: a
 /// light-grey fill with a barely-visible top-left-lit gradient (a
 /// hand-built 2-triangle mesh — egui's own `Frame` only offers a flat
 /// fill, no gradient), in place of the plain `Frame::group` these
@@ -826,7 +826,7 @@ pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Op
 /// its own height in this egui version — a fixed ~10px more than
 /// whatever space it was actually given, confirmed with a headless
 /// probe (a 20px budget came back as 30px; a 48px budget came back as
-/// 58px), which is exactly what made `triwave_ui`'s own Mod/Envelope
+/// 58px), which is exactly what made `triadic_synth_ui`'s own Mod/Envelope
 /// panes grow taller than the Osc card they were meant to match.
 /// `add_space` sidesteps that mechanism entirely: it only ever reports
 /// the space actually used, content overflow included, never
@@ -1696,7 +1696,7 @@ mod width_ballooning_regression_probe {
     /// (`Placer::advance_after_rects`'s own doc comment) — so this
     /// cluster silently reported however wide its ambient container
     /// happened to be, instead of its own ~150px content width. That's
-    /// harmless inside an already-fixed-width pane, but TriWave's own
+    /// harmless inside an already-fixed-width pane, but TriadicSynth's own
     /// Osc cards size themselves to content (no fixed width), and this
     /// cluster's own up-front width-measurement probe used the same
     /// unbounded shape — so the bug stretched both the Osc cards and
@@ -1713,7 +1713,7 @@ mod width_ballooning_regression_probe {
             // A deliberately huge central panel — the same shape of
             // "unbounded available width" that an Osc card (and the
             // envelope-width measurement probe) hand down to this
-            // cluster in `triwave_ui`.
+            // cluster in `triadic_synth_ui`.
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 width = ui

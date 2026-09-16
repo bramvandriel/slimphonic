@@ -1,16 +1,17 @@
-/* TriWave — Slimphony's built-in 3-oscillator synth, reborn as a real
- * CLAP instrument plugin. Originally the same DSP that used to live
- * hardcoded in src/synth.rs (naive/non-band-limited Saw/Sine/Pyramid/
- * Block oscillators, shared non-linear ADSR), ported faithfully to C —
- * see plans/A.AdditiveSynthUpgradePlan.md for the ongoing overhaul this
- * file is partway through.
+/* Triadic Synth (formerly "TriWave") — Slimphony's built-in
+ * 3-oscillator synth, reborn as a real CLAP instrument plugin.
+ * Originally the same DSP that used to live hardcoded in src/synth.rs
+ * (naive/non-band-limited Saw/Sine/Pyramid/Block oscillators, shared
+ * non-linear ADSR), ported faithfully to C — see plans/
+ * A.AdditiveSynthUpgradePlan.md for the ongoing overhaul this file is
+ * partway through.
  *
  * Its ADSR envelope (`Envelope`/`AdsrValues`/`env_advance`) lives in
  * `../common/adsr.h`, shared with `slimphony_sampler` — see that
  * header's own comment.
  *
  * Rebuild after editing:
- *   gcc -shared -fPIC -O2 -lm -I/path/to/clap/include -o triwave.clap triwave_clap.c
+ *   gcc -shared -fPIC -O2 -lm -I/path/to/clap/include -o triadic_synth.clap triadic_synth_clap.c
  * (`../common/adsr.h` is picked up automatically via its relative
  * `#include`, no extra `-I` needed).
  */
@@ -1065,7 +1066,7 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
 
     /* -6dB output trim: summing several unison voices (or several
      * oscillators/octaves at once) clips the master bus far too easily
-     * at TriWave's own raw level — the user's own explicit call for
+     * at this plugin's own raw level — the user's own explicit call for
      * more headroom, applied once here at the very end of this block's
      * generation rather than as a per-voice scale, so it's exactly
      * equivalent to trimming the finished mix. */
@@ -1080,8 +1081,14 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
 
 static const clap_plugin_descriptor_t descriptor = {
     .clap_version = CLAP_VERSION_INIT,
+    /* Deliberately unchanged from the old "TriWave" name (see this
+     * file's own top-of-file doc comment) — a plugin's own id is
+     * an internal, stable identifier a saved project's routing can
+     * reference, not something that should move just because the
+     * display name did; changing it would make this plugin silently
+     * "go missing" in any project that already placed one. */
     .id = "com.slimphony.triwave_synth",
-    .name = "TriWave",
+    .name = "Slimphony Triadic Synth",
     .vendor = "Slimphony",
     .url = "",
     .manual_url = "",

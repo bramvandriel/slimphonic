@@ -2185,7 +2185,7 @@ impl SlimphonyApp {
                         self.loaded_clip = Some(ClipRef::Automation(clip_id));
                     }
                     // An instrument plugin drops onto a track row just
-                    // like the bundled Sampler/TriWave. An effect
+                    // like the bundled Sampler/TriadicSynth. An effect
                     // (LADSPA, or a non-instrument CLAP plugin) has no
                     // audio input so it can't become a track's
                     // instrument — dropped here instead of on the bottom
@@ -2258,7 +2258,7 @@ impl SlimphonyApp {
                     Some(DragPayload::MidiFromLibrary(_)) => {}
                     Some(DragPayload::AutomationFromLibrary(_)) => {}
                     // An instrument plugin creates a brand-new track,
-                    // same as dragging Sampler/TriWave here; an
+                    // same as dragging Sampler/TriadicSynth here; an
                     // effect plugin still has nowhere to go on this slot.
                     Some(DragPayload::Plugin(AnyPluginInfo::Clap(info))) if info.is_instrument => {
                         self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);

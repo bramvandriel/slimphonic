@@ -404,8 +404,8 @@ mod automation_persistence_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
 
-        // --- Instrument track 1: TriWave, MIDI clip + clip-bound automation ---
-        let synth_idx = app.add_track(InstrumentKind::TriWave);
+        // --- Instrument track 1: TriadicSynth, MIDI clip + clip-bound automation ---
+        let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
         let midi_id = app.create_midi_clip(Some(synth_idx));
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
@@ -454,7 +454,7 @@ mod automation_persistence_tests {
         app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::TrackVolume(sampler_id));
         app.add_automation_clip_at(auto_idx, 4.0);
 
-        // --- Effect chain: bundled Parametric EQ on the TriWave track ---
+        // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
         let eq_info = clap_host::scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ");
         let synth_handle = app.tracks[synth_idx].track.clone();
         let eq_available = eq_info.is_some();
@@ -493,7 +493,7 @@ mod automation_persistence_tests {
         reloaded.open_project(dir.clone()).expect("reload should succeed");
 
         assert_eq!(reloaded.tracks.len(), 5 + usize::from(vst3_instrument_available), "every track should survive reload");
-        let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("TriWave track should survive reload");
+        let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("Triadic Synth track should survive reload");
         let r_sampler =
             reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
         let r_bus = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Bus).expect("Bus track should survive reload");
@@ -519,7 +519,7 @@ mod automation_persistence_tests {
             panic!("expected the reloaded Sampler track to still be a Clap slot");
         }
 
-        // Routing: the TriWave track should still point at the Bus, not
+        // Routing: the TriadicSynth track should still point at the Bus, not
         // silently revert to Master, with its own custom gain intact.
         assert_eq!(
             r_synth.route_targets,
@@ -539,7 +539,7 @@ mod automation_persistence_tests {
         // Effect chains.
         if eq_available {
             let r_synth_slots = r_synth.track.effects.slots.lock().unwrap();
-            assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriWave track should survive reload");
+            assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriadicSynth track should survive reload");
             let slot = r_synth_slots.first().expect("checked len == 1 above");
             let gain = slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param should exist after reload");
             assert!((gain.value.get() - 3.0).abs() < 1e-4, "the custom Input Gain value should survive reload, got {}", gain.value.get());

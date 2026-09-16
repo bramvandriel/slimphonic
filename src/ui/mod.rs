@@ -16,7 +16,7 @@ pub(crate) mod tracks;
 mod effects_ui;
 mod widgets;
 mod timeline;
-mod triwave_ui;
+mod triadic_synth_ui;
 mod automation_ui;
 mod parametric_eq_ui;
 pub(crate) mod sampler_ui;

@@ -1,6 +1,6 @@
 //! The bundled Drum Kit's own dedicated editor panel (`plans/
 //! N.DrumKit.md`) — reached via `effects_ui::draw_instrument_panel`'s
-//! plugin-id dispatch, same pattern `triwave_ui`/`sampler_ui` use.
+//! plugin-id dispatch, same pattern `triadic_synth_ui`/`sampler_ui` use.
 //!
 //! A 4x4 pad grid (`plugins/slimphony_drumkit`'s own MIDI notes
 //! 36..=51, pad 1 = note 36), each colored by its own choke group via
@@ -25,7 +25,7 @@
 //! in the gradient options pane to the right of the grid
 //! (`draw_pad_options_pane`, `ui/widgets.rs::styled_pane` — the same
 //! "boxes with a barely-visible top-left-lit gradient" language
-//! `triwave_ui`/`delay_ui` already use, per `plans/J.
+//! `triadic_synth_ui`/`delay_ui` already use, per `plans/J.
 //! StyleGuideAndTips.md`), not a right-click popup — the 4x4 grid's own
 //! look (size, dark per-group coloring) stays untouched by this.
 //!
@@ -403,7 +403,7 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
 const OPTIONS_PANE_WIDTH: f32 = 230.0;
 
 /// The gradient options pane to the right of the pad grid (`ui/
-/// widgets.rs::styled_pane`, the same look `triwave_ui`/`delay_ui`
+/// widgets.rs::styled_pane`, the same look `triadic_synth_ui`/`delay_ui`
 /// already use) — everything about whichever pad is currently
 /// selected: its sample path, Volume/Pan/Tune, Choke Group, and
 /// note-off behavior. Replaces what used to be a per-pad right-click

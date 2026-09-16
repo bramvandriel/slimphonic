@@ -12,7 +12,7 @@
 //! file's own job is just laying its particular 12 params and those
 //! three widgets out.
 //!
-//! Visual language reused wholesale from `triwave_ui`/`delay_ui`, not
+//! Visual language reused wholesale from `triadic_synth_ui`/`delay_ui`, not
 //! reinvented: `widgets::styled_pane`'s gradient box, `widgets::
 //! pill_row`/`pill_button` for every stepped on/off control, and
 //! `widgets::labeled_knob_control_sized` for every continuous one.

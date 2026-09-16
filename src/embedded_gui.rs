@@ -111,7 +111,7 @@ mod linux {
             // `ctx.wants_keyboard_input()` on the *wrapper* viewport (see
             // `ui/effects_ui.rs`'s own Space handling) can ever see it.
             // Reported directly: "In all instances where an instrument
-            // is open (TriWave, Vital, etc.), make sure that pressing
+            // is open (TriadicSynth, Vital, etc.), make sure that pressing
             // spacebar is always passed through to the main window ...
             // starting and stopping the song" — a plugin's own GUI
             // toolkit is free to bind Space to whatever it wants

@@ -20,7 +20,7 @@
 //!   one `resampling::VoicePool`) would need a second layer selected by
 //!   incoming velocity to support it, not built this pass.
 //! - **No native GUI (`clap.gui`).** Reachable only through the host's
-//!   own dedicated panel, same as Sampler/TriWave.
+//!   own dedicated panel, same as Sampler/TriadicSynth.
 //!
 //! **Note-off behavior is per-pad and user-configurable** (the host
 //! panel's own options pane for a selected pad, `ui/drumkit_ui.rs`),

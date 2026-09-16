@@ -514,14 +514,14 @@ fn draw_native_gui_or_fallback(
     }
 }
 
-/// Picks between TriWave's own dedicated panel (`triwave_ui::draw_
-/// triwave_panel` — its ~50-param control set stopped fitting the
+/// Picks between TriadicSynth's own dedicated panel (`triadic_synth_ui::draw_
+/// triadic_synth_panel` — its ~50-param control set stopped fitting the
 /// generic name-matching panel's assumptions, see that module's own doc
 /// comment), the bundled Sampler's own dedicated panel (`sampler_ui::
 /// draw_sampler_panel` — a waveform view with loop markers, `plans/
 /// G.BetterSampler.md` phase 5), and the generic one every other CLAP
 /// instrument still uses, by exact plugin id — not name, so a
-/// third-party plugin happening to also call itself "TriWave"/"Sampler"
+/// third-party plugin happening to also call itself "Triadic Synth"/"Sampler"
 /// can't accidentally trigger either dedicated panel.
 fn draw_instrument_panel(
     ui: &mut egui::Ui,
@@ -532,8 +532,8 @@ fn draw_instrument_panel(
     tempo_bpm: f32,
     beats_per_bar: u32,
 ) {
-    if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
-        super::triwave_ui::draw_triwave_panel(ui, handle, track, test_note_held);
+    if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
+        super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
     } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
         super::sampler_ui::draw_sampler_panel(ui, handle, track, sampler_waveform_cache, tempo_bpm, beats_per_bar);
     } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
@@ -545,7 +545,7 @@ fn draw_instrument_panel(
 
 /// The VST3 instrument panel — no dedicated per-plugin layout (no ADSR/
 /// oscillator-cluster special-casing the way the CLAP generic panel
-/// applies to the *bundled* TriWave/Sampler's own param names; a
+/// applies to the *bundled* TriadicSynth/Sampler's own param names; a
 /// third-party VST3 instrument's params are shown as plain sliders
 /// only), and no native-GUI fallback plumbing (`vst3_host.rs` doesn't
 /// implement `IPlugView` embedding yet — see that module's own doc
@@ -580,7 +580,7 @@ fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHand
 
 /// The generic instrument-editor panel: works identically for the
 /// bundled Sampler and any other CLAP instrument plugin (besides
-/// TriWave, which gets its own dedicated panel — see `draw_instrument_
+/// TriadicSynth, which gets its own dedicated panel — see `draw_instrument_
 /// panel`) — no special-cased per-instrument GUI code for any of these.
 /// A press-and-hold Test Note button (works for any instrument via
 /// plain note-on/off), the loaded sample's file name if the plugin has
@@ -606,7 +606,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
 
     let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES.iter().map(|want| handle.controls.iter().position(|c| c.name == *want)).collect();
     // Same opt-in-by-name-match idea as the ADSR cluster: the bundled
-    // TriWave's "Osc N Waveform"/"Osc N Level" pairs (N = 1, 2, 3)
+    // TriadicSynth's "Osc N Waveform"/"Osc N Level" pairs (N = 1, 2, 3)
     // get the waveform-icon-picker-plus-level-knob layout; any other
     // plugin's params just fall through to plain sliders below.
     let osc_indices: Vec<(usize, usize)> = (1..=3u32)
@@ -647,7 +647,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     });
 }
 
-/// The six waveform shapes the bundled TriWave's oscillators support,
+/// The six waveform shapes the bundled TriadicSynth's oscillators support,
 /// matching `Waveform`'s own numbering in the C plugin exactly (0 = Saw,
 /// 1 = Sine, 2 = Pyramid, 3 = Block, 4 = Saw+Block hybrid, 5 = Noise).
 pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [("Saw", 0), ("Sine", 1), ("Pyramid", 2), ("Block", 3), ("SawBlk", 4), ("Noise", 5)];
@@ -726,7 +726,7 @@ pub(crate) fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bo
 
 /// One oscillator's controls: its waveform-icon picker plus a Level knob
 /// underneath, the same pairing (and the same icon shapes) the old
-/// hand-rolled TriWave panel used before it became a generic CLAP
+/// hand-rolled TriadicSynth panel used before it became a generic CLAP
 /// plugin.
 fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_control: &effects::EffectControl, level_control: &effects::EffectControl) {
     ui.vertical(|ui| {
@@ -826,11 +826,11 @@ fn draw_effect_editor_window(
         [480.0, 520.0 + WRAPPER_BAR_HEIGHT]
     } else if is_delay {
         // Sized from the panel's own real, measured layout, same as
-        // `triwave_ui::measure_panel_size` does for TriWave's own
+        // `triadic_synth_ui::measure_panel_size` does for TriadicSynth's own
         // window — a hand-typed guess here had drifted wide of the
         // panel's real (now narrower) footprint, per the user's own
         // "the window... is way too big; re-use logic to match the
-        // TriWave window" call.
+        // TriadicSynth window" call.
         //
         // `measure_panel_size`'s own probe wraps that draw call in an
         // `egui::CentralPanel::default()`, same as the real window
@@ -841,7 +841,7 @@ fn draw_effect_editor_window(
         // shrinking the actual content area by `2 * CENTRAL_PANEL_
         // MARGIN` per axis versus what was measured — the exact "~12px
         // too small and too low on opening" the user hit, the same bug
-        // TriWave's own window hit first (see that branch's own history
+        // TriadicSynth's own window hit first (see that branch's own history
         // for the original diagnosis). Same `2.0 * CENTRAL_PANEL_
         // MARGIN` add-back `wrapper_size_for_native` already does for a
         // native GUI's own reported size, for the identical reason.
@@ -1652,7 +1652,7 @@ impl SlimphonyApp {
             // sit side by side without the third one's icons clipping;
             // tall enough for the generic panel's usual content plus the
             // wrapper bar reserved above it. The fallback for every case
-            // below that isn't TriWave's own measured size.
+            // below that isn't TriadicSynth's own measured size.
             let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
             let native_size_hint = if gui_supported { track.track.with_clap_gui_mut(|gui| gui.gui_create()).flatten() } else { None };
             let default_size = if let Some(native_size) = native_size_hint {
@@ -1666,8 +1666,8 @@ impl SlimphonyApp {
                 // it once it can, same as it always has.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
             } else if let InstrumentSlot::Clap(handle) = &track.slot {
-                if handle.plugin_id == crate::BUNDLED_TRIWAVE_ID {
-                    // TriWave's own dedicated panel (`triwave_ui`) —
+                if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
+                    // TriadicSynth's own dedicated panel (`triadic_synth_ui`) —
                     // sized from `measure_panel_size`'s own real layout
                     // pass (a headless `egui::Context` run through the
                     // exact same drawing code the real panel uses), not
@@ -1692,7 +1692,7 @@ impl SlimphonyApp {
                     // height. Same `2.0 * CENTRAL_PANEL_MARGIN` add-back
                     // `wrapper_size_for_native` already does for a native
                     // GUI's own reported size, for the identical reason.
-                    let content = super::triwave_ui::measure_panel_size(handle, &track.track);
+                    let content = super::triadic_synth_ui::measure_panel_size(handle, &track.track);
                     [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
                 } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
                     // The Sampler's own dedicated panel (`sampler_ui`) —
@@ -1773,13 +1773,13 @@ impl SlimphonyApp {
                 // sidechain-source picker, etc. — placeholder for now)
                 // plus the same Native/Generic tab strip every instrument
                 // gets, not just ones with a real embeddable native GUI
-                // (`gui_supported`): TriWave and the bundled Sampler have
+                // (`gui_supported`): TriadicSynth and the bundled Sampler have
                 // no `clap.gui` extension to embed, so there's simply no
                 // Native option to offer them, but they still wrap in
                 // this exact bar with "Generic" shown as the one
                 // (permanently active) tab — rather than the misleading
                 // "coming soon" placeholder this used to show even
-                // though real content (TriWave's own dedicated panel, or
+                // though real content (TriadicSynth's own dedicated panel, or
                 // the generic knob/slider one) was already rendering
                 // right below it the whole time.
                 egui::TopBottomPanel::top("instrument_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {

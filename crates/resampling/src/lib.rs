@@ -243,7 +243,7 @@ pub fn sinc_interpolate<S: PlaybackSource + ?Sized>(source: &S, pos: f64, cutoff
 /// note-off doesn't click (`plans/G.BetterSampler.md` section 2: "a
 /// sampler with no envelope at all clicks on every note-off"), but
 /// ported directly from `plugins/common/adsr.h` (shared by every other
-/// bundled CLAP instrument, TriWave included) rather than a fresh,
+/// bundled CLAP instrument, TriadicSynth included) rather than a fresh,
 /// simpler design: this exact curve shape is what Slimphony's own
 /// generic instrument-editor GUI already assumes
 /// (`ADSR_PARAM_NAMES`/`draw_adsr_knob_cluster` in `src/ui/widgets.rs`),
@@ -847,7 +847,7 @@ mod tests {
     }
 
     /// The full-curve counterpart to the extremes check above — every
-    /// bundled instrument's envelope (Sampler here in Rust, TriWave in
+    /// bundled instrument's envelope (Sampler here in Rust, TriadicSynth in
     /// C via `plugins/common/adsr.h`) needs to sound and plot
     /// identically, not just agree at two sample points. `adsr_h_
     /// envelope_curve` below is `adsr.h`'s own `envelope_curve` C

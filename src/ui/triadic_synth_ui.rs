@@ -1,4 +1,4 @@
-//! TriWave's own dedicated instrument-editor panel — reached via
+//! TriadicSynth's own dedicated instrument-editor panel — reached via
 //! `effects_ui::draw_instrument_panel`'s plugin-id dispatch. Its ~50
 //! params (3 oscillators × 10, 2 cross-mod slots × 2, a filter × 5, a
 //! filter envelope × 8, an LFO × 4, plus the original amp envelope's 8)
@@ -10,7 +10,7 @@
 //! panel unchanged.
 //!
 //! Layout follows the user's own sketch
-//! (`plans/sketches/TriWave-layout-sketch.png`), refined through several
+//! (`plans/sketches/TriadicSynth-layout-sketch.png`), refined through several
 //! rounds of their own follow-up feedback rather than the flatter stack
 //! this module started with: 3 rows, one per oscillator, each row =
 //! [osc card] + [a second box specific to that row] + [a third box
@@ -88,7 +88,7 @@ const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
 /// Two salts well outside the `Arc::as_ptr` address space's low bits
 /// that any real salt/osc-number combination could produce, used only
 /// to keep the invisible measurement passes' widget ids (see
-/// `draw_triwave_panel`) from colliding with the real, visible draws of
+/// `draw_triadic_synth_panel`) from colliding with the real, visible draws of
 /// the exact same content they're measuring — egui's duplicate-id
 /// detection doesn't care that one side never paints anything.
 const HEIGHT_PROBE_SALT: usize = 0x9E37_79B9;
@@ -116,7 +116,7 @@ fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Optio
 /// draws with, instead of a hand-typed guess that drifted from the real
 /// thing (not wide enough, too tall — the window sat loose around the
 /// panes it was supposed to fit tightly).
-pub(crate) fn draw_triwave_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, _track: &Arc<crate::audio::TrackHandle>, _test_note_held: &mut bool) -> egui::Vec2 {
+pub(crate) fn draw_triadic_synth_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, _track: &Arc<crate::audio::TrackHandle>, _test_note_held: &mut bool) -> egui::Vec2 {
     let c = &handle.controls;
     let salt = Arc::as_ptr(handle) as usize;
 
@@ -190,7 +190,7 @@ const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 /// `egui::Context` — the same technique this module's own tests already
 /// use — and cached: the panel's layout only depends on which named
 /// controls exist, not their values, so this is the same regardless of
-/// which real TriWave instance asks for it, and never needs
+/// which real TriadicSynth instance asks for it, and never needs
 /// recomputing.
 pub(crate) fn measure_panel_size(handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
@@ -200,7 +200,7 @@ pub(crate) fn measure_panel_size(handle: &Arc<ClapInstrumentHandle>, track: &Arc
         let mut test_note_held = false;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_triwave_panel(ui, handle, track, &mut test_note_held);
+                size = draw_triadic_synth_panel(ui, handle, track, &mut test_note_held);
             });
         });
         size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
@@ -346,7 +346,7 @@ fn draw_unison_box(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
 }
 
 /// Osc 3's Unison contents, split out from `draw_unison_box` so
-/// `draw_triwave_panel`'s up-front height probe (see its own doc
+/// `draw_triadic_synth_panel`'s up-front height probe (see its own doc
 /// comment) can measure this exact content — the panel's tallest
 /// pane, and so the one every other pane's height gets matched to —
 /// without duplicating it out of sync with what actually gets drawn.
@@ -381,7 +381,7 @@ fn draw_filter_envelope_box(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle
 
 /// One AHDSR envelope cluster's contents (title + its 5-knob strip),
 /// split out so both the real Amp/Filter Envelope boxes and
-/// `draw_triwave_panel`'s up-front width probe (see its own doc
+/// `draw_triadic_synth_panel`'s up-front width probe (see its own doc
 /// comment) draw the exact same thing rather than two copies that
 /// could quietly drift apart.
 fn envelope_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, title: &str, names: &[&str; 8], salt: usize) {

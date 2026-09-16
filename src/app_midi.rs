@@ -542,7 +542,7 @@ mod midi_instance_placement_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
-        let idx_b = app.add_track(InstrumentKind::TriWave);
+        let idx_b = app.add_track(InstrumentKind::TriadicSynth);
         let midi_id = app.create_midi_clip(Some(idx_a));
         app.create_midi_instance(idx_a, midi_id, 0.0);
         app.create_midi_instance(idx_b, midi_id, 0.0);

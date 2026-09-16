@@ -7,7 +7,7 @@ publish = false
 
 [lib]
 # A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
-# `clap_entry` in — same shape as `plugins/slimphony_triwave` (still C)
+# `clap_entry` in — same shape as `plugins/slimphony_triadic_synth` (still C)
 # and `plugins/slimphony_parametric_eq` (Rust). This plugin used to be a
 # plain C `sampler_clap.c` (see git history) — rewritten in Rust per
 # `plans/G.BetterSampler.md`'s "Implementation vehicle" section,

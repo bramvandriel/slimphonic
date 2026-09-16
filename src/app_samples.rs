@@ -322,7 +322,7 @@ impl SlimphonyApp {
     /// currently loaded there via `clap.state` if it accepts one (the
     /// bundled Sampler does) — or, if the track is empty, loads a fresh
     /// bundled Sampler first and feeds it into that. A track that
-    /// already has some *other* instrument loaded (TriWave, a
+    /// already has some *other* instrument loaded (TriadicSynth, a
     /// third-party synth, ...) is left alone: this used to silently swap
     /// such an instrument out for a Sampler whenever it didn't accept a
     /// sample, which is exactly backwards — dropping a WAV on a synth

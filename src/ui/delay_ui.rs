@@ -1,6 +1,6 @@
 //! Slimphony Delay's own dedicated editor panel — reached via
 //! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, the
-//! same pattern `triwave_ui`/`parametric_eq_ui` already use for their
+//! same pattern `triadic_synth_ui`/`parametric_eq_ui` already use for their
 //! own bundled plugins. All 15 params live at a fixed name (`plugins/
 //! slimphony_delay/src/lib.rs`'s own `PARAM_*` constants set each
 //! one's `clap.params` name), looked up by name here rather than a
@@ -16,17 +16,17 @@
 //! left to right then top to bottom, so the panel itself reads in the
 //! same order a signal conceptually flows through the plugin.
 //!
-//! Visual language reused wholesale from `triwave_ui`, not reinvented:
+//! Visual language reused wholesale from `triadic_synth_ui`, not reinvented:
 //! `widgets::styled_pane`'s gradient box, `widgets::pill_row` for every
 //! stepped on/off control (Sync, Ping-Pong), and `widgets::labeled_
 //! knob_control_sized`/`KnobSize` for every continuous one.
 //!
 //! Deliberately *not* `widgets::right_aligned_knob` — every pane here
 //! uses `styled_pane`'s content-sized mode (`fixed_width: None`, since
-//! unlike TriWave's Mod/Unison column there's no shared width worth
+//! unlike TriadicSynth's Mod/Unison column there's no shared width worth
 //! forcing across panes of very different content). `right_aligned_
 //! knob`'s own `Layout::right_to_left` has no width bound of its own —
-//! it only stays contained inside `triwave_ui`'s Mod/Unison panes
+//! it only stays contained inside `triadic_synth_ui`'s Mod/Unison panes
 //! because *those* panes pass `styled_pane` an explicit `fixed_width`
 //! (`MOD_COLUMN_WIDTH`). Pairing it with `fixed_width: None` here (an
 //! earlier version of this file did) let every pane balloon out to
@@ -37,7 +37,7 @@
 //! size child `Ui` up front (`size.px() * width_factor` wide), so a
 //! content-sized `styled_pane` correctly measures the *sum* of several
 //! self-bounded knob columns instead of one unbounded guess — the same
-//! reason TriWave's own Osc cards (also `fixed_width: None`) are safe
+//! reason TriadicSynth's own Osc cards (also `fixed_width: None`) are safe
 //! with it. See `widgets::labeled_knob_control_sized`'s own doc comment
 //! for the underlying egui mechanism.
 //!
@@ -58,7 +58,7 @@
 //!
 //! The window itself sizes off this panel's own real, measured layout
 //! (`measure_panel_size`, headless-probed and cached), the same
-//! technique `triwave_ui::measure_panel_size` uses for TriWave's own
+//! technique `triadic_synth_ui::measure_panel_size` uses for TriadicSynth's own
 //! wrapper window, rather than a hand-typed guess — the guess this file
 //! used before drifted wide of the panel's real (now narrower) content.
 
@@ -138,9 +138,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 
 /// Split out from `draw_panel` so `measure_panel_size` can lay this out
 /// against a synthetic, real-`EffectSlot`-free control set (`probe_
-/// controls`) the same way `triwave_ui::measure_panel_size` reuses
-/// `draw_triwave_panel`. Returns the panel's own real, measured size —
-/// see `draw_triwave_panel`'s own doc comment for why that (not `ui`'s
+/// controls`) the same way `triadic_synth_ui::measure_panel_size` reuses
+/// `draw_triadic_synth_panel`. Returns the panel's own real, measured size —
+/// see `draw_triadic_synth_panel`'s own doc comment for why that (not `ui`'s
 /// available space) is the right thing to return.
 fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Vec2 {
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
@@ -153,7 +153,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // measured once each via an invisible probe pass (real layout, zero
     // paint), so Row 2 can be forced into exact column alignment with
     // Row 1 instead of sizing to its own unrelated content. Same
-    // technique `triwave_ui::draw_triwave_panel` already uses for its
+    // technique `triadic_synth_ui::draw_triadic_synth_panel` already uses for its
     // own row-height matching; see this module's own doc comment for
     // why every probe here salts with `PROBE_SALT`.
     let time_width = {
@@ -391,7 +391,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
 /// lib.rs`) reports — enough for every pane function to find what it's
 /// looking for. Used both as `measure_panel_size`'s own stand-in for a
 /// real `EffectSlot` (this panel's layout only depends on which named
-/// params exist, not their values, same reasoning `triwave_ui::measure_
+/// params exist, not their values, same reasoning `triadic_synth_ui::measure_
 /// panel_size`'s own doc comment gives) and as the test module's own
 /// fixture.
 fn probe_controls() -> Vec<effects::EffectControl> {
@@ -418,7 +418,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
 }
 
 /// A small pad added to the measured result — same rationale as
-/// `triwave_ui::MEASURED_SIZE_SAFETY_MARGIN`'s own doc comment: egui's
+/// `triadic_synth_ui::MEASURED_SIZE_SAFETY_MARGIN`'s own doc comment: egui's
 /// layout has a little float-rounding slack frame to frame, and without
 /// this a window sized to the *exact* measured content could come up a
 /// fraction of a pixel short later and trigger `ScrollArea::both()`'s
@@ -429,8 +429,8 @@ const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 /// default size (`effects_ui.rs`'s `is_delay` branch) is derived from
 /// this instead of a hand-typed pixel guess, which drifted wide of the
 /// panel's real (now narrower) footprint, per the user's own "the
-/// window... is way too big; re-use logic to match the TriWave window"
-/// call. Same technique as `triwave_ui::measure_panel_size`: laid out
+/// window... is way too big; re-use logic to match the TriadicSynth window"
+/// call. Same technique as `triadic_synth_ui::measure_panel_size`: laid out
 /// once inside a throwaway headless `egui::Context` against `probe_
 /// controls` and cached, since the layout is the same regardless of
 /// which real `EffectSlot` asks for it.
@@ -464,7 +464,7 @@ mod width_ballooning_regression_probe {
     /// knob, `Layout::right_to_left`) inside a content-sized
     /// (`fixed_width: None`) `styled_pane`. `right_to_left` has no
     /// width bound of its own and needs the *pane* to provide one
-    /// (`triwave_ui`'s own Mod/Unison panes do, via `Some(MOD_COLUMN_
+    /// (`triadic_synth_ui`'s own Mod/Unison panes do, via `Some(MOD_COLUMN_
     /// WIDTH)`) — pairing it with a content-sized pane instead let
     /// every pane balloon out to fill its row, and since `right_to_
     /// left` anchors against that unbounded frame's own right edge,

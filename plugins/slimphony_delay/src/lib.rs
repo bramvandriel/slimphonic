@@ -1,6 +1,6 @@
 //! Slimphony's own stereo delay — a real CLAP plugin, hosted the same
-//! way the bundled Sampler/TriWave/Parametric EQ are. Authored in Rust
-//! (like the Parametric EQ, unlike the C-authored TriWave/old Sampler)
+//! way the bundled Sampler/TriadicSynth/Parametric EQ are. Authored in Rust
+//! (like the Parametric EQ, unlike the C-authored TriadicSynth/old Sampler)
 //! specifically so it can depend directly on `crates/biquad`'s already-
 //! written, already-tested `Biquad`/`OnePoleSmoother` instead of
 //! re-deriving that same math by hand in C a second time — everything
@@ -66,7 +66,7 @@ use std::ffi::{c_char, c_void, CStr};
 /// down to 1/16, the same division set every tempo-synced delay offers
 /// (FabFilter/Valhalla/Ableton all converge on this exact shape).
 /// Fixed order: a saved project's stored index depends on it, so never
-/// reorder this once shipped — same rule `plugins/slimphony_triwave`'s
+/// reorder this once shipped — same rule `plugins/slimphony_triadic_synth`'s
 /// own `Waveform` encoding follows.
 const DIVISIONS: &[(&str, f32)] = &[
     ("1/1", 4.0),
