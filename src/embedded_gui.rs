@@ -148,6 +148,54 @@ mod linux {
             self.win_id as u64
         }
 
+        /// Whether this companion window (or, more usually, one of the
+        /// plugin's own reparented descendants inside it — X11 input
+        /// focus normally lands on whichever window actually asked for
+        /// it, not the top of the subtree) currently has real X11
+        /// keyboard input focus.
+        ///
+        /// Reported directly: clicking *inside* a plugin's own embedded
+        /// GUI for the first time made the whole wrapper flicker/go
+        /// black. Root cause: `sync_rect`'s own `set_input_focus` (or
+        /// the plugin's own toolkit, once its content has focus) moves
+        /// real X11 focus onto this window's own subtree — a
+        /// *different* top-level X11 window from both the main app
+        /// window and this wrapper's own viewport — so `ui/effects_
+        /// ui.rs`'s own `own_app_focused` check had no way to tell
+        /// "the user is actively using the plugin's own GUI right now"
+        /// apart from "the user switched to a completely different
+        /// app," and unmapped this window in both cases. This is the
+        /// missing signal that distinguishes them.
+        ///
+        /// Walks up the ancestor chain from whichever window the X
+        /// server reports as focused, bounded to a shallow depth (a
+        /// corrupted/cyclic tree should never hang this, just report
+        /// "not ours" instead) — cheap enough to call every frame this
+        /// panel is shown (a couple of round trips on the same
+        /// dedicated connection this whole type already owns), same
+        /// spirit as `sync_rect`'s own "a few X11 calls per frame is
+        /// fine, thousands would not be" reasoning.
+        pub fn has_input_focus(&self) -> bool {
+            let Ok(focus_cookie) = self.conn.get_input_focus() else { return false };
+            let Ok(reply) = focus_cookie.reply() else { return false };
+            let mut window = reply.focus;
+            for _ in 0..16 {
+                if window == 0 {
+                    return false;
+                }
+                if window == self.win_id {
+                    return true;
+                }
+                let Ok(tree_cookie) = self.conn.query_tree(window) else { return false };
+                let Ok(tree) = tree_cookie.reply() else { return false };
+                if tree.parent == 0 || tree.parent == tree.root {
+                    return false;
+                }
+                window = tree.parent;
+            }
+            false
+        }
+
         /// Moves/resizes/raises the companion window to `(x, y, width,
         /// height)` — screen-absolute, physical pixels — and makes sure
         /// it's mapped. Cheap to call every frame: a no-op once the rect
@@ -310,6 +358,9 @@ impl EmbeddedPluginGui {
     }
     pub fn window_id(&self) -> u64 {
         0
+    }
+    pub fn has_input_focus(&self) -> bool {
+        false
     }
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}

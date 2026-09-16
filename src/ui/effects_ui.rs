@@ -401,7 +401,16 @@ fn draw_native_gui_or_fallback(
             *last_wrapper_pos = Some(pos);
         }
 
-        let own_app_focused = main_window_focused || ctx.input(|i| i.focused) || window_is_moving;
+        // `win.has_input_focus()` — the missing signal: X11 focus can
+        // be on the companion window's own subtree (the user actively
+        // clicking/typing inside the plugin's own GUI) without either
+        // the main app window or this wrapper's own viewport reading
+        // as focused, since that's a genuinely different top-level X11
+        // window. Without this, the very first click inside a plugin's
+        // embedded content read as "switched to a different app
+        // entirely" and unmapped it — see that method's own doc
+        // comment for the full mechanism.
+        let own_app_focused = main_window_focused || ctx.input(|i| i.focused) || window_is_moving || win.has_input_focus();
         if !own_app_focused {
             // The companion window is X11 `override_redirect` (see
             // `embedded_gui.rs`'s own doc comment for why) — which
