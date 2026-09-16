@@ -197,16 +197,36 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
 }
 
 /// Every VST3 class exported by one specific bundle `.so`. See `scan_
-/// plugins`'s own doc comment for the load-scan-unload reasoning.
+/// plugins`'s own doc comment for the load-scan reasoning.
+///
+/// Deliberately never calls `ModuleExit`/closes the library afterward
+/// any more — same "never `dlclose` a real plugin on Linux" policy
+/// `LeakedLibrary`'s own doc comment establishes for the instantiation
+/// path below (a proprietary GPU driver a plugin's GUI toolkit pulled
+/// in mid-process is well known not to tolerate being torn down before
+/// real process exit). This scan path used to do its own separate,
+/// un-leaked load-then-close, and hit the exact same crash class as
+/// `clap_host::plugins_in_file` did before its own identical fix —
+/// confirmed via `coredumpctl` as an intermittent test-suite segfault,
+/// always inside a third-party plugin's own code, only ever under the
+/// default multi-threaded test runner where this scan races other
+/// concurrent work.
 pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     let mut found = Vec::new();
     unsafe {
         let Ok(lib) = libloading::os::unix::Library::new(so_path) else { return found };
         let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else { return found };
-        let Ok(module_exit) = lib.get::<ModuleExitFn>(b"ModuleExit\0") else { return found };
+        // Still required to exist (a well-formed VST3 module always
+        // exports it) even though it's never actually called below.
+        if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
+            return found;
+        }
         let Ok(get_factory) = lib.get::<GetPluginFactoryFn>(b"GetPluginFactory\0") else { return found };
         let raw = lib.into_raw();
         if !(module_entry)(raw) {
+            // Init itself failed — nothing was really activated inside
+            // the module, so it's safe (and courteous) to actually
+            // close this one rather than leak it.
             let _ = libloading::os::unix::Library::from_raw(raw);
             return found;
         }
@@ -234,8 +254,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
                 }
             }
         }
-        (module_exit)();
-        drop(libloading::os::unix::Library::from_raw(raw));
+        std::mem::forget(libloading::os::unix::Library::from_raw(raw));
     }
     found
 }

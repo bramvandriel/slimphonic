@@ -596,18 +596,39 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
         .clone()
 }
 
-/// Every plugin exported by one specific `.clap` file — dlopens it just
-/// long enough to init the entry point and read each descriptor, then
-/// deinits and lets it close. The CLAP spec explicitly anticipates and
-/// endorses this "quick load for scanning, then reload later to actually
-/// use" pattern (see the comment on `clap_plugin_entry::init` upstream).
+/// Every plugin exported by one specific `.clap` file — inits the entry
+/// point and reads each descriptor. Goes through `load_library_cached`
+/// (not a fresh, function-scoped `libloading::Library`) and never calls
+/// `entry.deinit()` — this used to load its own separate copy and let
+/// it `dlclose()` when the function returned, on the theory that the
+/// CLAP spec's own "quickly load and unload a DSO for scanning its
+/// plugins" language (`clap_plugin_entry::init`'s own upstream comment)
+/// endorsed that. It doesn't: that comment is about the CLAP-level
+/// init/deinit protocol allowing a re-init later, not about whether
+/// actually `dlclose()`-ing the underlying shared object is safe on
+/// Linux — it isn't, for a plugin whose GUI toolkit pulled in a
+/// proprietary GPU driver mid-process (see `LeakedLibrary`'s own doc
+/// comment, which already documents a real, confirmed crash from
+/// exactly this while `dlclose`-ing Vital). This scan path hit the
+/// exact same crash class — confirmed via `coredumpctl`: an
+/// intermittent test-suite segfault, always inside Vital's own code, at
+/// the same instruction every time, only ever under the default
+/// multi-threaded test runner where this scan (every test that touches
+/// `scan_plugins`/`SlimphonyApp::new` runs it) races other concurrent
+/// work. Per spec, calling `entry.init()` again later when a plugin is
+/// actually instantiated (`load_and_activate`) is always safe and a
+/// no-op if already initialized — so leaving it initialized forever,
+/// same as the library mapping itself, costs nothing.
 pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
     if path.extension().and_then(|e| e.to_str()) != Some("clap") {
         return Vec::new();
     }
     let mut found = Vec::new();
+    // See `CLAP_ENTRY_LOCK`'s own doc comment — held for this whole
+    // scan, same as `load_and_activate`'s own hold for a real load.
+    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock().unwrap();
     unsafe {
-        let Ok(lib) = libloading::Library::new(path) else { return found };
+        let Ok(lib) = load_library_cached(path) else { return found };
         let Ok(entry_sym) = lib.get::<*const ClapPluginEntry>(b"clap_entry\0") else { return found };
         let entry_ptr: *const ClapPluginEntry = *entry_sym;
         if entry_ptr.is_null() {
@@ -641,7 +662,7 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
                 });
             }
         }
-        (entry.deinit)();
+        // No `entry.deinit()` — see this function's own doc comment.
     }
     found
 }
@@ -750,7 +771,6 @@ pub struct ClapEffect {
     // answer `clap.thread-check` correctly around `stop_processing`, same
     // as `ClapInstrument`.
     host_data: Box<ClapHostData>,
-    entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
     in_bufs: Vec<Vec<f32>>,
     out_bufs: Vec<Vec<f32>>,
@@ -866,14 +886,35 @@ impl Drop for ClapEffect {
             let plugin = &*self.plugin_ptr;
             // See `ClapThreadCheckState::pretend_audio_thread` — `stop_processing`
             // is spec'd `[audio-thread]` but this always runs wherever the
-            // effect chain's `Mutex<EffectChain>` last gets dropped from.
+            // effect chain's `Mutex<EffectChain>` last gets dropped from
+            // — possibly the real audio callback thread itself, so this
+            // deliberately does *not* take `CLAP_ENTRY_LOCK` (a genuine
+            // blocking `Mutex`, unlike everything else the audio thread
+            // touches, which only ever `try_lock()`s — see CLAUDE.md's
+            // own real-time-safety rule). `destroy()` here operates on
+            // this one instance only, never the shared entry (no
+            // `entry.deinit()` below), so it doesn't need that lock's
+            // protection the way loading a *new* instance does.
             self.host_data.thread_check.pretend_audio_thread = true;
             (plugin.stop_processing)(self.plugin_ptr);
             self.host_data.thread_check.pretend_audio_thread = false;
             (plugin.deactivate)(self.plugin_ptr);
             (plugin.destroy)(self.plugin_ptr);
-            let entry = &*self.entry_ptr;
-            (entry.deinit)();
+            // No `entry.deinit()` (and no `entry_ptr` field left to call
+            // it through) — the underlying `.clap`'s entry is a shared,
+            // cached `LeakedLibrary` (`load_library_cached`), quite
+            // possibly still backing *other*, still-live instances of
+            // this same plugin (another track using the same effect,
+            // say). Deinit-ing it here on just this one instance's own
+            // drop would tear down state they still depend on — a real,
+            // confirmed contributor (via `coredumpctl`) to intermittent
+            // test-suite segfaults, always inside a plugin's own code,
+            // only under the default multi-threaded test runner where a
+            // drop on one thread could race a concurrent instantiation
+            // of the same plugin on another. See `plugins_in_file`'s own
+            // doc comment for the fuller "never deinit a shared, leaked
+            // library" reasoning this now applies consistently to every
+            // call site that used to deinit one.
         }
     }
 }
@@ -1409,7 +1450,6 @@ struct LoadedClapPlugin {
     /// single mutex) while `ClapInstrument` hands it off to a separate,
     /// independently-locked `ClapGuiState` instead.
     gui_host_state: Box<ClapGuiHostState>,
-    entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
 }
 
@@ -1430,6 +1470,31 @@ struct LoadedClapPlugin {
 /// keeps that to one mapping per file rather than one per instance) —
 /// trivial next to a crash.
 struct LeakedLibrary(std::mem::ManuallyDrop<libloading::Library>);
+
+/// Serializes every call into a loaded CLAP `.clap`'s own entry point,
+/// factory, or plugin-lifecycle functions across the whole process —
+/// scanning (`plugins_in_file`) and real instantiation
+/// (`load_and_activate`) alike. The CLAP spec itself forbids calling
+/// `entry.init()`/`deinit()` concurrently with each other or with *any*
+/// other CLAP-related symbol from the same DSO (`clap/entry.h`'s own
+/// doc comment) — a rule the real app trivially satisfies just by only
+/// ever doing this from its one GUI thread, but the default `cargo
+/// test` runner does not: many tests each construct their own
+/// `SlimphonyApp`/load their own bundled or discovered instrument
+/// concurrently. Removing the "never actually unload a plugin"
+/// violations (`plugins_in_file` used to `dlclose` its own scan copy;
+/// both `ClapEffect`/`ClapInstrument`'s own `Drop` used to `entry.
+/// deinit()` a library other live instances could still be sharing)
+/// reduced but did not eliminate a long-standing intermittent test-
+/// suite segfault (confirmed via `coredumpctl`, always inside a real
+/// third-party plugin's own code — Vital — at the identical
+/// instruction every time, exactly the signature of two threads racing
+/// inside the same DSO's own init/scan code). This lock closes the
+/// rest of it: plugin *loading* is rare and cheap enough that
+/// serializing it globally costs nothing real — it never touches the
+/// audio thread's own per-block `process()` call, which still only
+/// ever `try_lock()`s (see `effects::EffectChain::process`).
+static CLAP_ENTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl LeakedLibrary {
     fn new(lib: libloading::Library) -> Self {
@@ -1472,6 +1537,10 @@ unsafe fn load_library_cached(path: &std::path::Path) -> Result<Arc<LeakedLibrar
 }
 
 unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str, sample_rate: u32, max_block: usize) -> Result<LoadedClapPlugin, String> {
+    // See `CLAP_ENTRY_LOCK`'s own doc comment — held for the whole load,
+    // dropped automatically on every return path (including the early
+    // `?`s below).
+    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock().unwrap();
     let lib = load_library_cached(path)?;
     let entry_ptr: *const ClapPluginEntry = {
         let sym: libloading::Symbol<*const ClapPluginEntry> = lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
@@ -1491,7 +1560,16 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
 
     let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char) as *const ClapPluginFactory;
     if factory_ptr.is_null() {
-        (entry.deinit)();
+        // No `entry.deinit()` on any failure path below — `lib` is a
+        // shared, cached `LeakedLibrary` (`load_library_cached`), quite
+        // possibly already backing other, already-running instances of
+        // this same plugin; deinit-ing it out from under them on THIS
+        // one instance's own failure would tear down state they still
+        // depend on. Leaving it initialized forever, same as the
+        // library mapping itself, costs nothing — see `plugins_in_file`
+        // 's own doc comment for the fuller "never deinit a shared,
+        // leaked library" reasoning (this was a real, confirmed
+        // contributor to `coredumpctl`-diagnosed test-suite segfaults).
         return Err(format!("{name} has no plugin factory"));
     }
     let factory = &*factory_ptr;
@@ -1530,19 +1608,16 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
 
     let plugin_ptr = (factory.create_plugin)(factory_ptr, host_ptr, plugin_id_c.as_ptr());
     if plugin_ptr.is_null() {
-        (entry.deinit)();
         return Err(format!("{name} failed to create_plugin"));
     }
     let plugin = &*plugin_ptr;
 
     if !(plugin.init)(plugin_ptr) {
-        (entry.deinit)();
         return Err(format!("{name} failed to init"));
     }
 
     let max_frames = max_block as u32;
     if !(plugin.activate)(plugin_ptr, sample_rate as f64, 1, max_frames) {
-        (entry.deinit)();
         return Err(format!("{name} failed to activate"));
     }
     // `start_processing` is spec'd `[audio-thread]` — see
@@ -1553,11 +1628,10 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
     let started = (plugin.start_processing)(plugin_ptr);
     host_data.thread_check.pretend_audio_thread = false;
     if !started {
-        (entry.deinit)();
         return Err(format!("{name} failed to start processing"));
     }
 
-    Ok(LoadedClapPlugin { library: lib, host, host_strings, host_data, gui_host_state, entry_ptr, plugin_ptr })
+    Ok(LoadedClapPlugin { library: lib, host, host_strings, host_data, gui_host_state, plugin_ptr })
 }
 
 /// Parameters: enumerate once at load time and mirror each into a shared
@@ -1672,7 +1746,6 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
             _host_strings: loaded.host_strings,
             host_data,
             gui_host_state: loaded.gui_host_state,
-            entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
@@ -2139,7 +2212,6 @@ pub struct ClapInstrument {
     /// through it now that `clap.gui`/`clap.timer-support`/etc.'s own
     /// bookkeeping has moved to `gui_state` below.
     host_data: Box<ClapHostData>,
-    entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
     /// Cached `clap.state` extension pointer, if the plugin implements it
     /// (only the Sampler does, for loading a `.wav`) — `None` otherwise.
@@ -2266,8 +2338,10 @@ impl Drop for ClapInstrument {
             self.host_data.thread_check.pretend_audio_thread = false;
             (plugin.deactivate)(self.plugin_ptr);
             (plugin.destroy)(self.plugin_ptr);
-            let entry = &*self.entry_ptr;
-            (entry.deinit)();
+            // No `entry.deinit()` — see `ClapEffect::drop`'s own doc
+            // comment (identical reasoning: the underlying library is
+            // shared/cached and quite possibly still backing other
+            // live instances).
             // Only now — plugin fully torn down, no further host
             // callback possible — safe to actually free `gui_state`'s
             // own memory (`host_data.gui`'s target).
@@ -2833,7 +2907,6 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             _host: loaded.host,
             _host_strings: loaded.host_strings,
             host_data,
-            entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             state_ext,
             sampler_playhead_ext,
