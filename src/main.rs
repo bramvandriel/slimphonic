@@ -1824,17 +1824,19 @@ impl eframe::App for SlimphonyApp {
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
-        // Clicking back on the main window hides any open instrument
-        // editors — detected as a focus *transition* so it doesn't fire on
-        // the very frame we just opened one (the main window still counts
-        // as focused until the new OS window steals it, typically next
-        // frame).
+        // Clicking back on the main window hides any open piano rolls —
+        // detected as a focus *transition* so it doesn't fire on the very
+        // frame we just opened one (the main window still counts as
+        // focused until the new OS window steals it, typically next
+        // frame). Instrument editors are deliberately NOT included here
+        // any more: per the user's own spec, one may stay open at all
+        // times (so a sample can be dragged into it) across an ordinary
+        // click back to the main window — only opening a *different*
+        // instrument's editor (`open_editor_exclusively`) or an edit
+        // screen (`hide_all_instrument_editors`, called from the piano
+        // roll/automation-editor open sites) hides it.
         let main_focused_now = ctx.input(|i| i.focused);
         if main_focused_now && !self.main_window_was_focused {
-            let now = self.ui_time;
-            for track in &mut self.tracks {
-                track.hide_editor(now);
-            }
             let open_ids: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| c.id).collect();
             for id in open_ids {
                 self.close_piano_roll(id);

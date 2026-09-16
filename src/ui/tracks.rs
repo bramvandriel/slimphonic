@@ -812,6 +812,7 @@ impl SlimphonyApp {
             self.ensure_default_midi_clip_automation(midi_id, target);
         }
         for id in open_midi_automation_editor_for {
+            self.hide_all_instrument_editors();
             if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
                 clip.show_editor = true;
             }
@@ -2419,6 +2420,7 @@ impl SlimphonyApp {
                 // something else — unload whatever clip was in the
                 // cursor. See `loaded_clip`.
                 self.loaded_clip = None;
+                self.hide_all_instrument_editors();
                 // Only one piano roll open at a time, same as the
                 // instrument editors — close every other clip's (which,
                 // if it was a freshly-created, never-touched empty clip,
@@ -2461,6 +2463,7 @@ impl SlimphonyApp {
                 // comment) — so every *other* open editor is just left
                 // exactly as it was.
                 self.loaded_clip = None;
+                self.hide_all_instrument_editors();
                 if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
                     c.show_editor = true;
                     c.needs_scroll_reset = true;

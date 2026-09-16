@@ -24,6 +24,7 @@ impl SlimphonyApp {
     /// `add_automation_clip_at` (the "click empty lane space" flow) and
     /// project-load both build on, mirroring `create_midi_clip`.
     pub(crate) fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
+        self.hide_all_instrument_editors();
         let id = self.next_automation_clip_id;
         self.next_automation_clip_id += 1;
         let mut clip = automation::AutomationLibraryClip::new(id, format!("Automation {}", id + 1), length_beats);

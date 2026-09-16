@@ -1551,6 +1551,7 @@ impl SlimphonyApp {
                         }
 
                         if let Some(id) = open_automation_id {
+                            self.hide_all_instrument_editors();
                             if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
                                 clip.show_editor = true;
                             }

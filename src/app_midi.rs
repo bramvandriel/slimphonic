@@ -178,6 +178,7 @@ impl SlimphonyApp {
     /// `close_piano_roll`.
     pub(crate) fn create_midi_clip(&mut self, source_track: Option<usize>) -> u64 {
         self.push_app_undo();
+        self.hide_all_instrument_editors();
         let name = default_midi_clip_name(&self.tracks, &self.midi_library, source_track);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
@@ -201,6 +202,7 @@ impl SlimphonyApp {
     pub(crate) fn import_midi_file(&mut self, path: &Path) -> Result<u64, String> {
         let (notes, _tempo) = midi_file::read_smf(path).map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
         self.push_app_undo();
+        self.hide_all_instrument_editors();
         let desired = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "MIDI".to_string());
         let name = make_unique_name(&desired, |n| self.midi_library.iter().any(|c| c.name == n)).unwrap_or(desired);
         let id = self.next_midi_clip_id;
@@ -222,6 +224,7 @@ impl SlimphonyApp {
     /// roll = false`), which also discards a still-empty, never-touched
     /// freshly-created clip rather than leaving it stray in the library.
     pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64) {
+        self.hide_all_instrument_editors();
         let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != id).map(|c| c.id).collect();
         for close_id in to_close {
             self.close_piano_roll(close_id);

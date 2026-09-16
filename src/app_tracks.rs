@@ -249,6 +249,24 @@ impl SlimphonyApp {
         self.loaded_clip = None;
     }
 
+    /// Hides every currently-open instrument editor (soft-close via
+    /// `Track::hide_editor`, not destroy) without opening a replacement.
+    /// Per the user's own spec, an instrument editor must stay open
+    /// across an ordinary click back to the main window — it should only
+    /// ever get hidden by opening a *different* instrument's editor
+    /// (`open_editor_exclusively`, above) or by leaving the Tracks pane
+    /// for an edit screen (the piano roll or an automation clip editor),
+    /// which is what this is for: called from every place that opens one
+    /// of those two screens.
+    pub(crate) fn hide_all_instrument_editors(&mut self) {
+        let now = self.ui_time;
+        for track in &mut self.tracks {
+            if track.show_editor {
+                track.hide_editor(now);
+            }
+        }
+    }
+
     /// Loads `plugin` for real and appends it to `chain` (a track's or
     /// Master's effect chain — the chain itself doesn't care which),
     /// up to `effects::MAX_CHAIN_LEN` slots. A plugin that fails to
@@ -1075,6 +1093,23 @@ mod app_instrument_flow_tests {
         app.open_editor_exclusively(idx);
         assert!(app.tracks[idx].show_editor);
         assert_eq!(app.loaded_clip, None);
+    }
+
+    /// Per the user's own spec: an instrument editor should stay open
+    /// across an ordinary click back to the main window (that logic now
+    /// lives entirely in `main.rs`'s `update`), but leaving the Tracks
+    /// pane for an edit screen — the piano roll — must still hide it.
+    /// `create_midi_clip` is one of the several sites that open a piano
+    /// roll; they all funnel through `hide_all_instrument_editors`.
+    #[test]
+    pub(crate) fn opening_a_piano_roll_hides_an_open_instrument_editor() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        assert!(app.tracks[idx].show_editor, "add_track should have opened it");
+
+        app.create_midi_clip(None);
+        assert!(!app.tracks[idx].show_editor, "opening the piano roll should hide the instrument editor");
     }
 
     #[test]
