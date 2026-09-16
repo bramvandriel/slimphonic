@@ -391,6 +391,54 @@ fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, drag
     response
 }
 
+/// Draws one plugin-list section (a weak header label, then a
+/// scrollable list of rows filtered/ranked by the live search box) —
+/// shared by the "Native"/"Discovered" sections on both the
+/// Instruments and Effects tabs, which were otherwise near-identical
+/// copies of the same loop. Every row drawn is appended to `order`,
+/// in the same top-to-bottom sequence the user sees, so Up/Down
+/// keyboard nav flows correctly across however many of these sections
+/// sit stacked above "Browse for more."
+#[allow(clippy::too_many_arguments)]
+fn draw_plugin_list_section(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    header: &str,
+    plugins: &[AnyPluginInfo],
+    filter: &str,
+    draw_empty: impl FnOnce(&mut egui::Ui),
+    selected: Option<&AnyPluginInfo>,
+    dragging: &mut Option<DragPayload>,
+    order: &mut Vec<NavItem<AnyPluginInfo>>,
+    select: &mut Option<AnyPluginInfo>,
+    activate: &mut Option<AnyPluginInfo>,
+) {
+    let filtered: Vec<AnyPluginInfo> = filter_and_rank(plugins, filter, |p| p.name()).into_iter().cloned().collect();
+    if filtered.is_empty() {
+        // `draw_empty` decides for itself whether to draw anything at
+        // all, header included — an empty "Native" heading sitting
+        // above a populated "Discovered" (e.g. on a dev checkout with
+        // no bundled plugins built yet) would read as a bug, not as
+        // "this section legitimately has zero entries right now," so
+        // that section's own closure draws nothing.
+        draw_empty(ui);
+        return;
+    }
+    ui.label(egui::RichText::new(header).weak());
+    egui::ScrollArea::vertical().id_salt(id_salt).show(ui, |ui| {
+        for plugin in filtered {
+            order.push(NavItem::Item(plugin.clone()));
+            let is_selected = selected == Some(&plugin);
+            let response = plugin_row_ui(ui, &plugin, is_selected, dragging);
+            if response.double_clicked() {
+                *activate = Some(plugin);
+            } else if response.clicked() {
+                *select = Some(plugin);
+            }
+        }
+    });
+}
+
 impl SlimphonyApp {
     /// Which configured sample library `path` (a folder or file
     /// currently shown in the Samples tab's tree) lives under — the
@@ -936,25 +984,50 @@ impl SlimphonyApp {
                         let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
-                        ui.label(egui::RichText::new("Discovered").weak());
-                        let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().collect();
-                        let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
-                        if discovered.is_empty() {
-                            ui.weak(if self.browser_filter.is_empty() { "No instrument plugins found." } else { "No matches." });
-                        } else {
-                            egui::ScrollArea::vertical().id_salt("insts_discovered_scroll").show(ui, |ui| {
-                                for plugin in discovered {
-                                    order.push(NavItem::Item(plugin.clone()));
-                                    let is_selected = self.browser_selected_instrument.as_ref() == Some(&plugin);
-                                    let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
-                                    if response.double_clicked() {
-                                        activate = Some(plugin);
-                                    } else if response.clicked() {
-                                        select = Some(plugin);
-                                    }
-                                }
-                            });
-                        }
+                        // "Native" — every bundled Slimphony* plugin,
+                        // instrument or effect, ahead of everything else
+                        // discovered — split out of the plain alphabetical
+                        // "Discovered" list (where "Slimphony Delay" used
+                        // to sort in wherever "S" happened to land amongst
+                        // third-party plugins) since our own bundled
+                        // plugins are the ones a user reaches for first.
+                        // `AnyPluginInfo::name()` is the *raw* descriptor
+                        // name (`plugin_row_ui` doesn't strip the prefix
+                        // for this list, unlike an already-placed track's
+                        // own name), so every bundled plugin's own
+                        // `"Slimphony <Name>"` convention is exactly the
+                        // filter this needs, no extra bookkeeping.
+                        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
+                            self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slimphony "));
+                        draw_plugin_list_section(
+                            ui,
+                            "insts_native_scroll",
+                            "Native",
+                            &native,
+                            &self.browser_filter,
+                            |_ui| {},
+                            self.browser_selected_instrument.as_ref(),
+                            &mut self.dragging,
+                            &mut order,
+                            &mut select,
+                            &mut activate,
+                        );
+                        draw_plugin_list_section(
+                            ui,
+                            "insts_discovered_scroll",
+                            "Discovered",
+                            &discovered,
+                            &self.browser_filter,
+                            |ui| {
+                                ui.label(egui::RichText::new("Discovered").weak());
+                                ui.weak(if self.browser_filter.is_empty() { "No instrument plugins found." } else { "No matches." });
+                            },
+                            self.browser_selected_instrument.as_ref(),
+                            &mut self.dragging,
+                            &mut order,
+                            &mut select,
+                            &mut activate,
+                        );
 
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
@@ -1039,30 +1112,45 @@ impl SlimphonyApp {
                         let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
-                        ui.label(egui::RichText::new("Discovered").weak());
-                        let discovered: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().collect();
-                        let discovered: Vec<AnyPluginInfo> = filter_and_rank(&discovered, &self.browser_filter, |p| p.name()).into_iter().cloned().collect();
-                        if discovered.is_empty() {
-                            if self.browser_filter.is_empty() {
-                                ui.weak("No effect plugins found.");
-                                ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
-                            } else {
-                                ui.weak("No matches.");
-                            }
-                        } else {
-                            egui::ScrollArea::vertical().id_salt("effects_discovered_scroll").show(ui, |ui| {
-                                for plugin in discovered {
-                                    order.push(NavItem::Item(plugin.clone()));
-                                    let is_selected = self.browser_selected_effect.as_ref() == Some(&plugin);
-                                    let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
-                                    if response.double_clicked() {
-                                        activate = Some(plugin);
-                                    } else if response.clicked() {
-                                        select = Some(plugin);
-                                    }
+                        // "Native"/"Discovered" split — same reasoning as
+                        // the Instruments tab's own identical section
+                        // above.
+                        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
+                            self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slimphony "));
+                        draw_plugin_list_section(
+                            ui,
+                            "effects_native_scroll",
+                            "Native",
+                            &native,
+                            &self.browser_filter,
+                            |_ui| {},
+                            self.browser_selected_effect.as_ref(),
+                            &mut self.dragging,
+                            &mut order,
+                            &mut select,
+                            &mut activate,
+                        );
+                        draw_plugin_list_section(
+                            ui,
+                            "effects_discovered_scroll",
+                            "Discovered",
+                            &discovered,
+                            &self.browser_filter,
+                            |ui| {
+                                ui.label(egui::RichText::new("Discovered").weak());
+                                if self.browser_filter.is_empty() {
+                                    ui.weak("No effect plugins found.");
+                                    ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                                } else {
+                                    ui.weak("No matches.");
                                 }
-                            });
-                        }
+                            },
+                            self.browser_selected_effect.as_ref(),
+                            &mut self.dragging,
+                            &mut order,
+                            &mut select,
+                            &mut activate,
+                        );
 
                         ui.separator();
                         ui.label(egui::RichText::new("Browse for more").weak());
