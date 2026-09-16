@@ -149,11 +149,14 @@ const ROPE_CONNECT_WOBBLE_OFFSET: f32 = 30.0;
 
 /// The in-progress cable's own 2D chase spring (`SlimphonyApp::
 /// drag_cable_visual_pos`/`_velocity`) while a new connection is being
-/// dragged out — softer/more damped than `ROPE_SPRING_*` (little to no
-/// overshoot wanted here, just a visible lag/catch-up), so it reads as
-/// "stretching to keep up with the cursor" rather than "plucked".
-const DRAG_CABLE_STIFFNESS: f32 = 90.0;
-const DRAG_CABLE_DAMPING: f32 = 14.0;
+/// dragged out — critically damped (`damping = 2 * sqrt(stiffness)`, no
+/// overshoot/wobble) so it reads as "stretching to keep up with the
+/// cursor" rather than "plucked". Reported directly as lagging behind
+/// the cursor noticeably at normal drag speed — raised sharply (was
+/// 90.0/14.0, itself under-damped for that stiffness) so the catch-up
+/// is barely perceptible instead of a visible trailing distance.
+const DRAG_CABLE_STIFFNESS: f32 = 900.0;
+const DRAG_CABLE_DAMPING: f32 = 60.0;
 
 /// The four control points of a routing "cable"'s sagging curve between
 /// two endpoints — shared by `draw_rope` (rendering) and
