@@ -5883,6 +5883,79 @@ mod track_kind_tests {
         assert_ne!(app.tracks[idx_a].name, "TriWave 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
         assert!(app.renaming_track.is_none(), "committing the rename should exit rename mode");
     }
+
+    /// Same regression guard as `renaming_a_track_to_a_colliding_name_is_
+    /// uniquified_not_left_duplicated`, for a Bus track — reported
+    /// directly: the earlier fix was thought to only cover Instrument
+    /// tracks, with Bus/Automation suspected of still spawning an extra
+    /// track on rename. `rename_commit`'s own handling in `ui/tracks.rs`
+    /// is index-based and kind-agnostic (every `TrackKind` funnels
+    /// through the identical deferred `rename_commit`/`unique_name_
+    /// excluding` path — confirmed by reading it, not assumed), so this
+    /// exercises that claim directly rather than just trusting the code
+    /// reading.
+    #[test]
+    fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplicated() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let idx_a = app.add_track(InstrumentKind::Bus);
+        let idx_b = app.add_track(InstrumentKind::Bus);
+        assert_eq!(app.tracks[idx_a].name, "Bus");
+        assert_eq!(app.tracks[idx_b].name, "Bus 1");
+        let total_before = app.tracks.len();
+
+        app.renaming_track = Some(idx_a);
+        app.rename_buffer = "Bus".to_string();
+        app.rename_needs_focus = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        app.rename_buffer = "Bus 1".to_string();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        let _ = ctx.run(raw, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        assert_eq!(app.tracks.len(), total_before, "renaming a Bus track must never change the track count");
+        assert!(app.tracks.iter().all(|t| t.kind != TrackKind::Instrument), "renaming a Bus track must never create a new Instrument track");
+        assert_eq!(app.tracks[idx_b].name, "Bus 1", "the other track's own name must stay untouched");
+        assert_ne!(app.tracks[idx_a].name, "Bus 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+        assert!(app.renaming_track.is_none(), "committing the rename should exit rename mode");
+    }
+
+    /// Same as the Bus test above, for an Automation track.
+    #[test]
+    fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not_duplicated() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let idx_a = app.add_automation_track();
+        let idx_b = app.add_automation_track();
+        assert_eq!(app.tracks[idx_a].name, "Automation");
+        assert_eq!(app.tracks[idx_b].name, "Automation 1");
+        let total_before = app.tracks.len();
+
+        app.renaming_track = Some(idx_a);
+        app.rename_buffer = "Automation".to_string();
+        app.rename_needs_focus = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        app.rename_buffer = "Automation 1".to_string();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        let _ = ctx.run(raw, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        assert_eq!(app.tracks.len(), total_before, "renaming an Automation track must never change the track count");
+        assert!(app.tracks.iter().all(|t| t.kind != TrackKind::Instrument), "renaming an Automation track must never create a new Instrument track");
+        assert_eq!(app.tracks[idx_b].name, "Automation 1", "the other track's own name must stay untouched");
+        assert_ne!(app.tracks[idx_a].name, "Automation 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+        assert!(app.renaming_track.is_none(), "committing the rename should exit rename mode");
+    }
 }
 
 #[cfg(test)]
