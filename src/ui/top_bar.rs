@@ -47,34 +47,7 @@ impl SlimphonyApp {
         let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 10.0, bottom: 8.0 });
         egui::TopBottomPanel::top("top_bar").frame(top_bar_frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("New").on_hover_text("Start a new project in an empty folder").clicked() {
-                    self.folder_picker = Some(FolderPicker {
-                        mode: PickerMode::New,
-                        current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-                        new_folder_name: String::new(),
-                    });
-                }
-                if ui.button("Open").on_hover_text("Open a project folder").clicked() {
-                    self.folder_picker = Some(FolderPicker {
-                        mode: PickerMode::Open,
-                        current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-                        new_folder_name: String::new(),
-                    });
-                }
-                if ui.button("Save").on_hover_text("Save the project").clicked() {
-                    if self.project_dir.is_some() {
-                        self.status_message = match self.save_project() {
-                            Ok(()) => Some("Project saved.".to_string()),
-                            Err(e) => Some(format!("Save failed: {e}")),
-                        };
-                    } else {
-                        self.folder_picker = Some(FolderPicker {
-                            mode: PickerMode::New,
-                            current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-                            new_folder_name: String::new(),
-                        });
-                    }
-                }
+                self.draw_file_menu(ui);
 
                 ui.separator();
 
@@ -240,6 +213,68 @@ impl SlimphonyApp {
                     }
                 }
             });
+        });
+    }
+
+    /// The top bar's leftmost "File" dropdown — New/Open/Save/Export
+    /// (a placeholder for now — no bounce/render-to-file exists yet to
+    /// hook it up to), a separator, then the "Recent" list
+    /// (`settings::load_recent_projects`, already sorted newest-saved-
+    /// first). New/Open still hand off to `FolderPicker` — see that
+    /// struct's own doc comment for why this app has no native file-
+    /// dialog dependency to reach for here instead.
+    fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("File", |ui| {
+            if ui.button("New…").clicked() {
+                self.folder_picker = Some(FolderPicker { mode: PickerMode::New, current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), new_folder_name: String::new() });
+                ui.close_menu();
+            }
+            if ui.button("Open…").clicked() {
+                self.folder_picker = Some(FolderPicker { mode: PickerMode::Open, current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), new_folder_name: String::new() });
+                ui.close_menu();
+            }
+            if ui.button("Save").clicked() {
+                if self.project_dir.is_some() {
+                    self.status_message = match self.save_project() {
+                        Ok(()) => Some("Project saved.".to_string()),
+                        Err(e) => Some(format!("Save failed: {e}")),
+                    };
+                } else {
+                    self.folder_picker = Some(FolderPicker { mode: PickerMode::New, current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), new_folder_name: String::new() });
+                }
+                ui.close_menu();
+            }
+            if ui.button("Export…").clicked() {
+                self.status_message = Some("Export isn't implemented yet.".to_string());
+                ui.close_menu();
+            }
+
+            ui.separator();
+
+            let recent = crate::settings::load_recent_projects();
+            if recent.is_empty() {
+                ui.weak("No recent projects");
+            } else {
+                for entry in recent {
+                    if ui.button(&entry.name).on_hover_text(entry.path.display().to_string()).clicked() {
+                        ui.close_menu();
+                        // Stat fresh rather than trusting `entry.last_saved`
+                        // (already known to be `Some` for anything that
+                        // made it into this branch's list — see
+                        // `load_recent_projects`) — the file could just as
+                        // easily have been renamed/deleted in the moments
+                        // between opening this menu and clicking an entry.
+                        if entry.path.join("project.json").is_file() {
+                            self.status_message = match self.open_project(entry.path.clone()) {
+                                Ok(()) => Some("Project ready.".to_string()),
+                                Err(e) => Some(e),
+                            };
+                        } else {
+                            self.status_message = Some(format!("Can't open \"{}\" — its folder or project.json is missing (renamed or deleted since it was last opened).", entry.name));
+                        }
+                    }
+                }
+            }
         });
     }
 

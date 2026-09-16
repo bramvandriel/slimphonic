@@ -269,6 +269,7 @@ impl SlimphonyApp {
         }
 
         self.recompute_daw_mutes();
+        let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
         self.mark_saved();
         Ok(())
@@ -497,6 +498,7 @@ impl SlimphonyApp {
 
         project::write(&dir, &project_file)?;
         self.mark_saved();
+        let _ = crate::settings::remember_recent_project(&dir);
         Ok(())
     }
 
