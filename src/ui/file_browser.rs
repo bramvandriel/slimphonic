@@ -948,6 +948,14 @@ impl SlimphonyApp {
                                     }
                                 } else if enter_pressed {
                                     self.add_instrument_track_with_sample(&path);
+                                    // Otherwise this same Enter press stays
+                                    // "pending" — the next Enter anywhere
+                                    // in the app (this list's own key
+                                    // check isn't scoped to whether the
+                                    // Browser actually has focus) would
+                                    // silently re-add it — reported
+                                    // directly.
+                                    self.browser_selected_sample = None;
                                 } else if self.browser_selected_sample != had_selection {
                                     self.preview_sample(&path);
                                 }
@@ -1104,6 +1112,16 @@ impl SlimphonyApp {
                             }
                             _ => {}
                         }
+                        if activate.is_some() {
+                            // Otherwise this same Enter press stays
+                            // "pending" — the next Enter anywhere in the
+                            // app (this list's own key check isn't scoped
+                            // to whether the Browser actually has focus)
+                            // would silently re-add it — reported
+                            // directly.
+                            self.browser_selected_instrument = None;
+                            self.browser_selected_instrument_dir = None;
+                        }
                     }
 
                     LeftTab::Effects => {
@@ -1212,6 +1230,14 @@ impl SlimphonyApp {
                         }
                         if let Some(plugin) = activate {
                             self.add_effect_to_current_chain(&plugin);
+                            // Otherwise this same Enter press stays
+                            // "pending" — the next Enter anywhere in the
+                            // app (this list's own key check isn't scoped
+                            // to whether the Browser actually has focus)
+                            // would silently re-add it — reported
+                            // directly.
+                            self.browser_selected_effect = None;
+                            self.browser_selected_effect_dir = None;
                         }
                     }
 
@@ -1497,6 +1523,13 @@ impl SlimphonyApp {
                                 self.browser_selected_automation_clip = None;
                                 if enter_pressed {
                                     self.open_midi_clip_piano_roll(id);
+                                    // Otherwise this same Enter press stays
+                                    // "pending" — the next Enter anywhere
+                                    // in the app (this list's own key
+                                    // check isn't scoped to whether the
+                                    // Browser actually has focus) would
+                                    // silently reopen it again.
+                                    self.browser_selected_midi_clip = None;
                                 }
                             }
                             Some(ClipsNavItem::Dir(dir)) => {
@@ -1521,6 +1554,11 @@ impl SlimphonyApp {
                                     if let Err(e) = self.import_midi_file(&file) {
                                         self.status_message = Some(e);
                                     }
+                                    // Otherwise this same Enter press stays
+                                    // "pending" — the next Enter anywhere
+                                    // in the app would silently re-import
+                                    // this same file again.
+                                    self.browser_selected_midi_browse = None;
                                 }
                             }
                             Some(ClipsNavItem::Automation(id)) => {
@@ -1529,6 +1567,11 @@ impl SlimphonyApp {
                                 self.browser_selected_midi_browse = None;
                                 if enter_pressed {
                                     open_automation_id = Some(id);
+                                    // Otherwise this same Enter press stays
+                                    // "pending" — the next Enter anywhere
+                                    // in the app would silently reopen it
+                                    // again.
+                                    self.browser_selected_automation_clip = None;
                                 }
                             }
                             None => {}
