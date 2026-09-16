@@ -790,6 +790,14 @@ pub fn draw_panel(
     playhead_beat: Option<f32>,
     automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
+    // The *same* persistent Snap toggle the main Tracks-pane timeline's
+    // own top bar has (`SlimphonyApp::snap_enabled`) — reported
+    // directly: the piano roll had no equivalent of it at all, only
+    // the per-drag Alt bypass. Threaded in by mutable reference (like
+    // `clip` itself) so this panel's own toolbar toggle button can
+    // flip the same shared state the main timeline reads, rather than
+    // keeping a second, independent piano-roll-only copy of it.
+    snap_enabled: &mut bool,
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),
@@ -887,6 +895,7 @@ pub fn draw_panel(
         ui.separator();
         ui.label("Grid");
         grid_division_combo(ui, "piano_roll_grid", None, grid_division);
+        ui.toggle_value(snap_enabled, "Snap").on_hover_text("Snap note edits to the grid (same toggle as the main timeline's own Snap button) — Alt bypasses it for the duration of a single drag either way");
         ui.add_enabled_ui(!undo_stack.is_empty(), |ui| {
             if ui.button("↶").on_hover_text("Undo (Ctrl+Z)").clicked() {
                 if let Some(prev) = undo_stack.pop() {
@@ -1523,18 +1532,19 @@ pub fn draw_panel(
                 if let (Some(press), Some(cur)) = (ui.input(|i| i.pointer.press_origin()), ui.input(|i| i.pointer.interact_pos())) {
                     let delta = cur - press;
                     // Alt disables grid snapping for the duration of the
-                    // drag — read fresh every frame so pressing/releasing
-                    // it mid-drag toggles snapping live (see the matching
-                    // comment in `ui/tracks.rs`'s own drag handling, which
-                    // also covers why this app doesn't try to suppress the
-                    // Linux window manager's own Alt+LMB-drag-the-window
-                    // gesture).
-                    let alt_held = ui.input(|i| i.modifiers.alt);
-                    let snap_or_raw = |beat: f32| if alt_held { beat } else { snap(beat, *grid_division) };
+                    // drag regardless of the persistent Snap toggle's own
+                    // state — read fresh every frame so pressing/
+                    // releasing it mid-drag toggles snapping live (see
+                    // the matching comment in `ui/tracks.rs`'s own drag
+                    // handling, which also covers why this app doesn't
+                    // try to suppress the Linux window manager's own
+                    // Alt+LMB-drag-the-window gesture).
+                    let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
+                    let snap_or_raw = |beat: f32| if effective_snap { snap(beat, *grid_division) } else { beat };
                     match state {
                         DragState::Resize { notes: resize_notes, anchor_id, edge } => {
                             let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                            let resolved = resize_selection_result(&resize_notes, anchor_id, edge, delta_beats, *grid_division, !alt_held);
+                            let resolved = resize_selection_result(&resize_notes, anchor_id, edge, delta_beats, *grid_division, effective_snap);
                             for (id, new_start, new_length) in resolved {
                                 if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
                                     n.start_beat = new_start;

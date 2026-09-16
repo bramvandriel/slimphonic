@@ -658,6 +658,7 @@ impl SlimphonyApp {
         // this frame is exactly the kind of race `focus_until` exists to
         // route around). See `MidiClip::focus_until`'s own doc comment.
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
+        let snap_enabled = &mut self.snap_enabled;
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
@@ -737,6 +738,7 @@ impl SlimphonyApp {
                         playhead_beat,
                         automation_library,
                         &note_name_overrides,
+                        snap_enabled,
                         |note| tracks.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
                         move |pitch, vel| {
                             if let Some(t) = &preview_track_on {
