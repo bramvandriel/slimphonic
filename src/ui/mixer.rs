@@ -650,6 +650,14 @@ impl SlimphonyApp {
                     });
 
                 ui.separator();
+                // Top of the whole Master box (label, knob row, and the
+                // loudness chart below) — captured here so the click
+                // check below (`master_box_rect`) can cover the entire
+                // section, not just the narrow knob row, per the user's
+                // own report: clicking the surrounding grey background
+                // (the label line, the chart, the padding around either)
+                // used to do nothing.
+                let master_box_top = ui.cursor().top();
                 // "Master" sits on its own line above the knob row — not
                 // inline to their left — so the knobs themselves still
                 // line up on the same x positions as every track row's
@@ -748,7 +756,18 @@ impl SlimphonyApp {
                         }
                     }
                 }
-                if master_label_response.clicked() || ui.interact(master_row_rect, egui::Id::new("mixer_master_click"), egui::Sense::click()).clicked() {
+                // The full Master box — label line, knob row, and the
+                // loudness chart below, edge to edge across the panel's
+                // own width (not just `master_row_rect`'s narrower knob
+                // area) — so clicking anywhere in it, including the
+                // surrounding grey background and the chart itself,
+                // selects Master. Layered on top of the knobs/chart
+                // already drawn above the same way `master_row_rect`'s
+                // own interact already was — an overlapping `Sense::
+                // click()` check here doesn't steal their own drag/click
+                // handling, it just adds this one on top.
+                let master_box_rect = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), master_box_top), egui::pos2(ui.max_rect().right(), ui.cursor().top()));
+                if master_label_response.clicked() || ui.interact(master_box_rect, egui::Id::new("mixer_master_click"), egui::Sense::click()).clicked() {
                     select_master = true;
                 }
             });
