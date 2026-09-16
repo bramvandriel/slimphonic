@@ -13,7 +13,7 @@ use eframe::egui;
 use crate::clap_host::ClapMenuItem;
 use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget, Vst3InstrumentHandle};
 use super::tracks::track_color;
-use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, AdsrLabels, KnobSize, ADSR_PARAM_NAMES};
+use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, right_aligned_knob, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES};
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
@@ -96,16 +96,22 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
 /// hardcoded Sampler used.
 pub(crate) const TEST_NOTE: u8 = 72;
 /// Every effect-chain slot box (`draw_effect_chain_ui`) is this exact
-/// size, regardless of how much it's showing today — a plain bypass/
-/// remove slot looks the same size as a slot exposing controls, and
-/// adding a new one to the chain never reflows the others taller or
-/// shorter. Height specifically leaves room for the existing handle/
-/// label and bypass/remove rows, plus one more row fitting two small
-/// control knobs (`KNOB_SIZE` each) below them — some LADSPA plugin
-/// sliders can be exposed as knobs there later; nothing draws in that
-/// space yet.
-const EFFECT_SLOT_WIDTH: f32 = 88.0;
-const EFFECT_SLOT_HEIGHT: f32 = 80.0;
+/// size, regardless of how much it's showing today — a slot with few
+/// parameters looks the same size as one with many, and adding a new
+/// one to the chain never reflows the others taller or shorter. Wide/
+/// tall enough for the name+Bypass row, a separator, and several rows
+/// of the slot's own generic parameter knobs (`right_aligned_knob`,
+/// `KnobSize::S`) below — a slot with more parameters than fit just
+/// scrolls (`draw_effect_chain_ui`'s own inner `ScrollArea::vertical`)
+/// rather than growing the box.
+const EFFECT_SLOT_WIDTH: f32 = 150.0;
+const EFFECT_SLOT_HEIGHT: f32 = 160.0;
+/// Rough vertical budget the name+Bypass row, separator, and their own
+/// spacing take out of `EFFECT_SLOT_HEIGHT` before the parameter
+/// `ScrollArea` gets whatever's left — kept as its own constant so the
+/// `ScrollArea`'s `max_height` and the fixed row heights above it stay
+/// in agreement without repeating the same number.
+const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
 /// Height of the instrument-editor wrapper's top bar — see
 /// `draw_instrument_windows`.
 const WRAPPER_BAR_HEIGHT: f32 = 28.0;
@@ -1186,6 +1192,47 @@ fn draw_effect_chain_ui(
                 let slots: Vec<Arc<effects::EffectSlot>> = chain.slots.lock().unwrap().clone();
                 for (i, slot) in slots.iter().enumerate() {
                     let bypassed = slot.bypassed.load(Ordering::Relaxed);
+                    let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
+                    let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
+                    // The whole box is the drag source (and the right-
+                    // click target — see the `context_menu` below) now,
+                    // not a dedicated "☰" handle — reported directly as
+                    // "I want the entire black background box... to be
+                    // draggable", freeing up the name's own width too.
+                    // Registered *before* the box's own content is drawn
+                    // (below) so egui's own hit-test rules let the
+                    // smaller click-only children (the name label, the
+                    // Bypass button, each parameter knob) drawn on top
+                    // still win their own plain clicks — a big drag-
+                    // sense widget behind smaller click widgets is
+                    // exactly the "ScrollArea behind a Button" case
+                    // egui's own `hit_test` is built to resolve
+                    // correctly; only registering this *after* the
+                    // content (as the old handle-only approach could
+                    // have gotten away without worrying about) would
+                    // instead have let it swallow their clicks.
+                    let drag_id = ui.id().with(("effect_slot_drag", chain as *const effects::EffectChain as usize, slot.id));
+                    let drag_response = ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
+                    if drag_response.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    } else if drag_response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                    if drag_response.drag_started() {
+                        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
+                    }
+                    drag_response.context_menu(|ui| {
+                        // Matches the rest of the app's own convention
+                        // (`draw_track_context_menu` et al.) — right-
+                        // click for destructive/structural actions,
+                        // rather than the small trash-can icon this
+                        // used to have of its own.
+                        if ui.button("Remove").clicked() {
+                            remove_idx = Some(i);
+                            ui.close_menu();
+                        }
+                    });
+
                     let slot_response = egui::Frame::group(ui.style())
                         .fill(if bypassed { ui.visuals().faint_bg_color } else { ui.visuals().extreme_bg_color })
                         .show(ui, |ui| {
@@ -1193,15 +1240,8 @@ fn draw_effect_chain_ui(
                             ui.set_height(EFFECT_SLOT_HEIGHT);
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
-                                    let handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()).selectable(false)).on_hover_text("Drag to reorder");
-                                    if handle.dragged() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                                    }
-                                    if handle.drag_started() {
-                                        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
-                                    }
                                     let label = ui
-                                        .add(egui::Label::new(truncate_label(&slot.display_name, 11)).sense(egui::Sense::click()).selectable(false))
+                                        .add(egui::Label::new(truncate_label(&slot.display_name, 16)).sense(egui::Sense::click()).selectable(false))
                                         .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
                                     if label.clicked() {
                                         slot.show_editor.store(true, Ordering::Relaxed);
@@ -1211,18 +1251,42 @@ fn draw_effect_chain_ui(
                                         // doc comment.
                                         *slot.focus_until.lock().unwrap() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
                                     }
+                                    // Bypass now sits top-right, level
+                                    // with the name — Remove moved to the
+                                    // right-click menu above, freeing
+                                    // this row for just these two.
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button(if bypassed { "🔇" } else { "🔊" }).on_hover_text("Bypass").clicked() {
+                                            slot.bypassed.store(!bypassed, Ordering::Relaxed);
+                                        }
+                                    });
                                 });
-                                ui.horizontal(|ui| {
-                                    if ui.small_button(if bypassed { "🔇" } else { "🔊" }).on_hover_text("Bypass").clicked() {
-                                        slot.bypassed.store(!bypassed, Ordering::Relaxed);
-                                    }
-                                    if ui.small_button("🗑").on_hover_text("Remove from chain").clicked() {
-                                        remove_idx = Some(i);
-                                    }
-                                });
-                                // Reserved for two future small control
-                                // knobs (see `EFFECT_SLOT_HEIGHT`'s own doc
-                                // comment) — deliberately empty for now.
+                                ui.separator();
+                                // The generic parameter list — every
+                                // loaded effect's own controls, plain
+                                // name-left/knob-right rows, same shared
+                                // widget the dedicated panels use
+                                // (`right_aligned_knob`). Scrolls instead
+                                // of growing the box for a plugin with
+                                // more parameters than fit — per the
+                                // user's own "there is a lot more room in
+                                // the effect now; let's use that to
+                                // expose the generic interface" call.
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("effect_slot_params", chain as *const effects::EffectChain as usize, slot.id))
+                                    .max_height((EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT).max(0.0))
+                                    .show(ui, |ui| {
+                                        for (p, control) in slot.controls.iter().enumerate() {
+                                            right_aligned_knob(
+                                                ui,
+                                                &control.name,
+                                                (chain as *const effects::EffectChain as usize, slot.id, p),
+                                                control,
+                                                KnobSize::S,
+                                                KnobFormat::Raw { decimals: 2, suffix: "" },
+                                            );
+                                        }
+                                    });
                             });
                         })
                         .response;
@@ -1230,12 +1294,41 @@ fn draw_effect_chain_ui(
                         if from != i {
                             if let Some(pos) = pointer_pos {
                                 if slot_response.rect.contains(pos) {
-                                    ui.painter().rect_stroke(slot_response.rect, 3.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                    if pointer_released {
-                                        reorder = Some((from, i));
-                                    }
+                                    // Live reflow — applied the instant the
+                                    // drag crosses into another slot's own
+                                    // rect, not just on release, mirroring
+                                    // Track reordering's own `DragPayload::
+                                    // TrackReorder` handling: the dragged
+                                    // effect's neighbors make room for it
+                                    // right away, so the user can see
+                                    // exactly where it will land before
+                                    // ever letting go — reported directly.
+                                    reorder = Some((from, i));
                                 }
                             }
+                        }
+                    }
+                }
+                // A small "holding" ghost label follows the cursor while
+                // reordering — the same "physically attached to the
+                // cursor" idea `main.rs`'s own app-global `dragging_
+                // ghost` uses for every other drag payload, reimplemented
+                // locally here since this function has no `&mut self` to
+                // route through that shared one. Reported directly:
+                // dragging via the old small handle didn't feel like it
+                // was really "holding" the effect.
+                if let Some(from) = dragging_slot {
+                    if let Some(pos) = pointer_pos {
+                        if let Some(dragged_name) = slots.get(from).map(|s| s.display_name.clone()) {
+                            egui::Area::new(ui.id().with(("effect_drag_ghost", chain as *const effects::EffectChain as usize)))
+                                .fixed_pos(pos + egui::vec2(12.0, 12.0))
+                                .order(egui::Order::Tooltip)
+                                .interactable(false)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(&ui.ctx().style()).show(ui, |ui| {
+                                        ui.label(format!("🔌 {dragged_name}"));
+                                    });
+                                });
                         }
                     }
                 }
@@ -1244,9 +1337,19 @@ fn draw_effect_chain_ui(
                 ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
             }
             if let Some((from, to)) = reorder {
-                let mut slots = chain.slots.lock().unwrap();
-                let moved = slots.remove(from);
-                slots.insert(to, moved);
+                {
+                    let mut slots = chain.slots.lock().unwrap();
+                    let moved = slots.remove(from);
+                    slots.insert(to, moved);
+                }
+                // The dragged effect now sits at `to` — keep tracking it
+                // from there so next frame's own crossing check compares
+                // against its *current* spot, not where it started (same
+                // "reorder_target" live-tracking `ui/tracks.rs`'s own
+                // Track reordering already does).
+                if !pointer_released {
+                    ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
+                }
             }
             if let Some(idx) = remove_idx {
                 let mut slots = chain.slots.lock().unwrap();
