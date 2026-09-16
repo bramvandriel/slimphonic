@@ -48,19 +48,16 @@ use crate::atomic_value::AtomicF32;
 // bundled plugins).
 use clap_abi::*;
 
-/// Per-instance host-side state a plugin's GUI extensions call back into
-/// (reached via `ClapHost::host_data`) — timers it has registered via
-/// `clap.timer-support`, anything it's asked the host to do
-/// asynchronously (resize, close) since we last checked, and the
-/// `clap.thread-check` bookkeeping described on `main_thread_id` and
-/// `pretend_audio_thread` below. Lives in a `Box` on
-/// `LoadedClapPlugin`/`ClapInstrument` so its heap address stays stable
-/// for the plugin's whole lifetime, same reasoning as `ClapHost` itself.
-struct ClapHostState {
-    timers: Vec<ClapHostTimer>,
-    next_timer_id: u32,
-    pending_resize: Option<(u32, u32)>,
-    gui_closed: bool,
+/// The `clap.thread-check`/`clap.thread-pool` bookkeeping a plugin's host
+/// callbacks touch *while its `process()` is actually running* — the only
+/// piece of the old, single `ClapHostState` genuinely reachable from the
+/// audio thread (indirectly: the plugin calls back into these from inside
+/// the `process()` call the audio thread itself made). Stays inline on
+/// whichever struct (`ClapEffect`/`ClapInstrument`) owns the real-time
+/// `render()`/`process()` call, protected by that struct's own existing
+/// mutex exactly as before the `ClapGuiHostState` split below — see
+/// `ClapHostData`'s own doc comment for why that split exists at all.
+struct ClapThreadCheckState {
     /// The OS thread that loaded this plugin — every call into it *except*
     /// `render`/`process` (the real cpal audio callback thread) and the
     /// two exceptions below happens from here, so `clap.thread-check`
@@ -71,7 +68,7 @@ struct ClapHostState {
     /// (`load_and_activate`, immediately after `activate`) and once at
     /// teardown (`Drop`), never concurrently with a real `process()` call
     /// on the same instance either time — `render`'s `try_lock` and the
-    /// GUI thread's blocking `lock` on the same `TrackHandle.instrument`
+    /// GUI thread's own locking on the same `TrackHandle.instrument`
     /// mutex already guarantee that mutual exclusion. Setting this before
     /// each of those two calls (and clearing it right after) answers
     /// `clap.thread-check` honestly about *why* it's safe — same
@@ -99,6 +96,46 @@ struct ClapHostState {
     /// THREAD_POOL` in the first place, so `request_exec` is never
     /// actually reachable either way.
     thread_pool_exec: Option<unsafe extern "C" fn(*const ClapPlugin, u32)>,
+}
+
+impl ClapThreadCheckState {
+    fn new() -> Self {
+        Self { main_thread_id: std::thread::current().id(), pretend_audio_thread: false, plugin_ptr: std::ptr::null(), thread_pool_exec: None }
+    }
+}
+
+/// Everything a plugin's `clap.gui`/`clap.timer-support`/`clap.undo`/
+/// `clap.preset-load` host callbacks touch — every one of those is
+/// `[main-thread]`-only per spec, so unlike `ClapThreadCheckState` above,
+/// nothing here is ever genuinely reachable from the audio thread.
+///
+/// Split out from the old combined `ClapHostState` specifically so
+/// `ClapInstrument` can hand this half off to its own, separate mutex
+/// (`TrackHandle::clap_gui`, via `ClapGuiState`) — before this split,
+/// every single `gui_*` call (driven ~60x/sec from `ui/effects_ui.rs`
+/// while a `clap.gui` window is open) needed the *same* lock the audio
+/// thread holds for the whole duration of that plugin's own `process()`
+/// call, not just a quick read. For a CPU-heavy plugin (Vital) that
+/// lock is held long enough, often enough, that the GUI thread's own
+/// `try_lock()` on it lost the race constantly — every failure degraded
+/// gracefully on its own, but "constantly" is what read visually as
+/// Vital's own native window flickering/rebuilding, confirmed by diffing
+/// this exact code against its state from before the speed-optimization
+/// pass that first introduced these `try_lock()`s (to fix a *different*,
+/// audible stutter bug — see `TrackHandle::try_with_clap_instrument_mut`'s
+/// own doc comment). With this split, `ClapInstrument`'s own gui_* calls
+/// never touch the audio thread's lock at all, so they can go back to
+/// plain blocking locks — on a mutex the audio thread never contends for
+/// — without reintroducing that stutter. `ClapEffect` keeps this inline
+/// (protected by its own single existing mutex, unchanged) rather than
+/// also splitting it out: its own hosted-effect GUI flicker traced back
+/// to an unrelated mutex (`EffectChain::slots`, already fixed) and
+/// effects haven't shown this particular symptom.
+struct ClapGuiHostState {
+    timers: Vec<ClapHostTimer>,
+    next_timer_id: u32,
+    pending_resize: Option<(u32, u32)>,
+    gui_closed: bool,
     /// One entry per `clap.undo` host callback the plugin has made
     /// since the last time `take_pending_undo_events` drained it —
     /// polled once per frame by `ui/effects_ui.rs`, the same "poll a
@@ -124,6 +161,51 @@ struct ClapHostState {
     /// message` by whichever UI code just asked this plugin to load a
     /// preset.
     pending_preset_result: Option<Result<(), String>>,
+}
+
+impl ClapGuiHostState {
+    fn new() -> Self {
+        Self { timers: Vec::new(), next_timer_id: 1, pending_resize: None, gui_closed: false, pending_undo_events: Vec::new(), wants_undo_context_updates: false, pending_preset_result: None }
+    }
+}
+
+/// What `ClapHost::host_data` actually points to (a stable-address `Box`,
+/// exactly as `ClapHostState` alone used to be) — bridges a plugin's host
+/// callbacks to both halves of this host's own per-instance state,
+/// regardless of which outer Rust lock (if any) currently guards
+/// concurrent access to each half. Every `host_*` callback dispatch
+/// function below reaches its own half through here, unsafely, trusting
+/// that it's only ever invoked synchronously from within a call this host
+/// itself made while already holding whichever lock actually owns that
+/// half's memory right now — the exact same "raw pointer, implicitly
+/// protected by the caller's own lock" contract the single combined
+/// `ClapHostState` this replaces already relied on.
+struct ClapHostData {
+    thread_check: ClapThreadCheckState,
+    /// Raw pointer to the gui-side state's own memory. For
+    /// `ClapInstrument`, this points into a separately-`Box`-owned
+    /// `ClapGuiState` reachable via `TrackHandle::clap_gui`'s own
+    /// independent mutex; for `ClapEffect`, it points at an inline field
+    /// on the very struct `thread_check` above lives on too, still
+    /// behind that struct's own single existing mutex — see
+    /// `ClapGuiHostState`'s own doc comment. Never null once
+    /// `load_and_activate` finishes constructing it, since both halves
+    /// are always allocated together, before `create_plugin` is ever
+    /// called.
+    gui: *mut ClapGuiHostState,
+}
+
+/// Reaches the gui-side half of whichever plugin instance `host` belongs
+/// to. `[main-thread]` only — every one of this pointer's callers below
+/// is a `clap.gui`/`clap.timer-support`/`clap.undo`/`clap.preset-load`
+/// host callback, none of which the CLAP spec ever allows off the main
+/// thread, so this never races the audio thread's own access to
+/// `ClapThreadCheckState`. Safety: only valid to call synchronously from
+/// within a call this host itself made while already holding whichever
+/// lock currently owns the target `ClapGuiHostState`'s memory — see
+/// `ClapHostData`'s own doc comment.
+unsafe fn gui_state_ptr(host: *const ClapHost) -> *mut ClapGuiHostState {
+    (*((*host).host_data as *const ClapHostData)).gui
 }
 
 /// One `clap.undo`/`clap.undo_delta` host callback a plugin has made,
@@ -152,30 +234,12 @@ pub(crate) enum PendingUndoEvent {
     /// push_app_undo`, capturing/restoring `clap.params` values, not
     /// raw `clap.state`/delta bytes), so there's nothing here that
     /// would ever replay a delta byte-for-byte even if one were kept —
-    /// see `ClapHostState::pending_undo_events`'s own doc comment for
+    /// see `ClapGuiHostState::pending_undo_events`'s own doc comment for
     /// the real, named limitation that implies for a plugin edit that
     /// isn't visible through its own params.
     ChangeMade,
     RequestUndo,
     RequestRedo,
-}
-
-impl ClapHostState {
-    fn new() -> Self {
-        Self {
-            timers: Vec::new(),
-            next_timer_id: 1,
-            pending_resize: None,
-            gui_closed: false,
-            main_thread_id: std::thread::current().id(),
-            pretend_audio_thread: false,
-            plugin_ptr: std::ptr::null(),
-            thread_pool_exec: None,
-            pending_undo_events: Vec::new(),
-            wants_undo_context_updates: false,
-            pending_preset_result: None,
-        }
-    }
 }
 
 struct ClapHostTimer {
@@ -187,7 +251,7 @@ struct ClapHostTimer {
 unsafe extern "C" fn host_gui_resize_hints_changed(_host: *const ClapHost) {}
 
 unsafe extern "C" fn host_gui_request_resize(host: *const ClapHost, width: u32, height: u32) -> bool {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_resize = Some((width, height));
     true
 }
@@ -198,7 +262,7 @@ unsafe extern "C" fn host_gui_request_hide(_host: *const ClapHost) -> bool {
     true
 }
 unsafe extern "C" fn host_gui_closed(host: *const ClapHost, _was_destroyed: bool) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.gui_closed = true;
 }
 static HOST_GUI: ClapHostGui = ClapHostGui {
@@ -210,7 +274,7 @@ static HOST_GUI: ClapHostGui = ClapHostGui {
 };
 
 unsafe extern "C" fn host_register_timer(host: *const ClapHost, period_ms: u32, timer_id_out: *mut u32) -> bool {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     let id = state.next_timer_id;
     state.next_timer_id += 1;
     // "30 Hz should be allowed" per the spec — clamp anything shorter
@@ -222,7 +286,7 @@ unsafe extern "C" fn host_register_timer(host: *const ClapHost, period_ms: u32, 
     true
 }
 unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32) -> bool {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     let before = state.timers.len();
     state.timers.retain(|t| t.id != timer_id);
     state.timers.len() != before
@@ -230,11 +294,11 @@ unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32)
 static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport { register_timer: host_register_timer, unregister_timer: host_unregister_timer };
 
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
-    let state = &*((*host).host_data as *const ClapHostState);
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     !state.pretend_audio_thread && std::thread::current().id() == state.main_thread_id
 }
 unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
-    let state = &*((*host).host_data as *const ClapHostState);
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     state.pretend_audio_thread || std::thread::current().id() != state.main_thread_id
 }
 static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck { is_main_thread: host_is_main_thread, is_audio_thread: host_is_audio_thread };
@@ -309,7 +373,7 @@ fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
 }
 
 unsafe extern "C" fn host_thread_pool_request_exec(host: *const ClapHost, num_tasks: u32) -> bool {
-    let state = &*((*host).host_data as *const ClapHostState);
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     let Some(exec) = state.thread_pool_exec else { return false };
     if state.plugin_ptr.is_null() {
         return false;
@@ -329,26 +393,26 @@ static HOST_THREAD_POOL: ClapHostThreadPool = ClapHostThreadPool { request_exec:
 // ============================================================
 
 unsafe extern "C" fn host_undo_begin_change(host: *const ClapHost) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_undo_events.push(PendingUndoEvent::BeginChange);
 }
 unsafe extern "C" fn host_undo_cancel_change(host: *const ClapHost) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_undo_events.push(PendingUndoEvent::CancelChange);
 }
 unsafe extern "C" fn host_undo_change_made(host: *const ClapHost, _name: *const c_char, _delta: *const c_void, _delta_size: usize, _delta_can_undo: bool) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_undo_events.push(PendingUndoEvent::ChangeMade);
 }
 unsafe extern "C" fn host_undo_request_undo(host: *const ClapHost) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_undo_events.push(PendingUndoEvent::RequestUndo);
 }
 unsafe extern "C" fn host_undo_request_redo(host: *const ClapHost) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_undo_events.push(PendingUndoEvent::RequestRedo);
 }
-/// Accepted and stored, not acted on — see `ClapHostState::wants_undo_
+/// Accepted and stored, not acted on — see `ClapGuiHostState::wants_undo_
 /// context_updates`'s own doc comment. A named scope cut: pushing this
 /// host's own can-undo/can-redo/names *back* into a subscribed plugin's
 /// `clap.undo_context` whenever `SlimphonyApp::app_undo_stack`/`app_
@@ -362,7 +426,7 @@ unsafe extern "C" fn host_undo_request_redo(host: *const ClapHost) {
 /// button (if it draws one from this data) may not reflect the host's
 /// own state.
 unsafe extern "C" fn host_undo_set_wants_context_updates(host: *const ClapHost, is_subscribed: bool) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.wants_undo_context_updates = is_subscribed;
 }
 static HOST_UNDO: ClapHostUndo = ClapHostUndo {
@@ -382,13 +446,13 @@ static HOST_UNDO: ClapHostUndo = ClapHostUndo {
 // ============================================================
 
 unsafe extern "C" fn host_preset_load_on_error(host: *const ClapHost, _location_kind: u32, _location: *const c_char, _load_key: *const c_char, os_error: i32, msg: *const c_char) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     let text = c_str_to_string(msg);
     let text = if text.is_empty() { format!("preset load failed (os error {os_error})") } else { text };
     state.pending_preset_result = Some(Err(text));
 }
 unsafe extern "C" fn host_preset_load_loaded(host: *const ClapHost, _location_kind: u32, _location: *const c_char, _load_key: *const c_char) {
-    let state = &mut *((*host).host_data as *mut ClapHostState);
+    let state = &mut *gui_state_ptr(host);
     state.pending_preset_result = Some(Ok(()));
 }
 static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad { on_error: host_preset_load_on_error, loaded: host_preset_load_loaded };
@@ -670,7 +734,7 @@ pub struct ClapEffect {
     // lifetime (see `load_and_activate`) — Drop below also uses it to
     // answer `clap.thread-check` correctly around `stop_processing`, same
     // as `ClapInstrument`.
-    host_state: Box<ClapHostState>,
+    host_data: Box<ClapHostData>,
     entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
     in_bufs: Vec<Vec<f32>>,
@@ -757,6 +821,13 @@ pub struct ClapEffect {
     /// this is what actually lets `ui/effects_ui.rs` offer it a Native
     /// tab too, not just the bundled/third-party instruments.
     gui: ClapGui,
+    /// `clap.gui`/`clap.timer-support`/`clap.undo`/`clap.preset-load`
+    /// host-callback bookkeeping — see `ClapGuiHostState`'s own doc
+    /// comment for why this stays inline here (rather than moving to a
+    /// separate lock the way `ClapInstrument`'s own copy does): effects
+    /// haven't shown the audio/GUI-thread lock-contention symptom that
+    /// split was built to fix.
+    gui_host_state: Box<ClapGuiHostState>,
 }
 
 // The raw pointers here (the plugin instance, the boxed host vtable, the
@@ -778,12 +849,12 @@ impl Drop for ClapEffect {
                 self.gui_destroy();
             }
             let plugin = &*self.plugin_ptr;
-            // See `ClapHostState::pretend_audio_thread` — `stop_processing`
+            // See `ClapThreadCheckState::pretend_audio_thread` — `stop_processing`
             // is spec'd `[audio-thread]` but this always runs wherever the
             // effect chain's `Mutex<EffectChain>` last gets dropped from.
-            self.host_state.pretend_audio_thread = true;
+            self.host_data.thread_check.pretend_audio_thread = true;
             (plugin.stop_processing)(self.plugin_ptr);
-            self.host_state.pretend_audio_thread = false;
+            self.host_data.thread_check.pretend_audio_thread = false;
             (plugin.deactivate)(self.plugin_ptr);
             (plugin.destroy)(self.plugin_ptr);
             let entry = &*self.entry_ptr;
@@ -1157,7 +1228,7 @@ impl ClapEffect {
     /// last poll — `Some(Ok(()))`/`Some(Err(message))` once, then `None`
     /// again until another `load_preset` call resolves.
     pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
-        self.host_state.pending_preset_result.take()
+        self.gui_host_state.pending_preset_result.take()
     }
 
     /// Drains whatever `clap.undo` host callbacks this plugin has made
@@ -1166,7 +1237,7 @@ impl ClapEffect {
     /// frame call site for how they turn into real `SlimphonyApp::
     /// push_app_undo`/`undo`/`redo` calls.
     pub fn drain_undo_events(&mut self) -> Vec<PendingUndoEvent> {
-        std::mem::take(&mut self.host_state.pending_undo_events)
+        std::mem::take(&mut self.gui_host_state.pending_undo_events)
     }
 
     /// This slot's own `clap.params` id for `slot.controls[index]` —
@@ -1289,16 +1360,16 @@ impl ClapEffect {
         self.gui.set_size(self.plugin_ptr, width, height)
     }
     pub fn gui_pump(&mut self) {
-        self.gui.pump(self.plugin_ptr, &mut self.host_state)
+        self.gui.pump(self.plugin_ptr, &mut self.gui_host_state)
     }
     pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
-        self.gui.take_pending_resize(&mut self.host_state)
+        self.gui.take_pending_resize(&mut self.gui_host_state)
     }
     pub fn gui_was_closed(&mut self) -> bool {
-        self.gui.was_closed(&mut self.host_state)
+        self.gui.was_closed(&mut self.gui_host_state)
     }
     pub fn gui_destroy(&mut self) {
-        self.gui.destroy(self.plugin_ptr, &mut self.host_state)
+        self.gui.destroy(self.plugin_ptr, &mut self.gui_host_state)
     }
 }
 
@@ -1311,7 +1382,18 @@ struct LoadedClapPlugin {
     library: Arc<LeakedLibrary>,
     host: Box<ClapHost>,
     host_strings: ClapHostStrings,
-    host_state: Box<ClapHostState>,
+    /// The audio-side half `ClapHost::host_data` points at — see
+    /// `ClapHostData`'s own doc comment. Each final caller
+    /// (`instantiate`/`instantiate_instrument`) embeds this directly on
+    /// its own `ClapEffect`/`ClapInstrument`, unchanged from before this
+    /// was split.
+    host_data: Box<ClapHostData>,
+    /// The gui-side half `host_data.gui` points into — see
+    /// `ClapGuiHostState`'s own doc comment for why `ClapEffect` keeps
+    /// this inline (as one more field on itself, still behind its own
+    /// single mutex) while `ClapInstrument` hands it off to a separate,
+    /// independently-locked `ClapGuiState` instead.
+    gui_host_state: Box<ClapGuiHostState>,
     entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
 }
@@ -1402,21 +1484,24 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
     let plugin_id_c = CString::new(plugin_id).map_err(|e| e.to_string())?;
 
     let host_strings = ClapHostStrings::new();
-    // Same reasoning as `host` below: boxed so the plugin can hold this
-    // pointer (via `ClapHost::host_data`) for its whole lifetime and call
-    // back into it any time (`clap.gui`'s request_resize/closed,
-    // `clap.timer-support`'s register_timer) — must exist before
+    // Both boxed so the plugin can hold pointers into them (via
+    // `ClapHost::host_data`) for its whole lifetime and call back into
+    // either any time (`clap.gui`'s request_resize/closed, `clap.timer-
+    // support`'s register_timer, ...) — both must exist before
     // `create_plugin` in case the plugin queries host extensions
-    // synchronously during creation.
-    let mut host_state = Box::new(ClapHostState::new());
-    let host_state_ptr: *mut ClapHostState = &mut *host_state;
+    // synchronously during creation. See `ClapHostData`'s own doc
+    // comment for why this is two separate allocations rather than one.
+    let mut gui_host_state = Box::new(ClapGuiHostState::new());
+    let gui_host_state_ptr: *mut ClapGuiHostState = &mut *gui_host_state;
+    let mut host_data = Box::new(ClapHostData { thread_check: ClapThreadCheckState::new(), gui: gui_host_state_ptr });
+    let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
     // Boxed so its heap address stays stable for the plugin's whole
     // lifetime — the plugin captures this pointer in `create_plugin` and
     // may call back into it (via `get_extension` etc.) any time afterward.
     let host = Box::new(ClapHost {
         clap_version: CLAP_VERSION,
-        host_data: host_state_ptr as *mut c_void,
+        host_data: host_data_ptr as *mut c_void,
         name: host_strings.name.as_ptr(),
         vendor: host_strings.vendor.as_ptr(),
         url: host_strings.url.as_ptr(),
@@ -1446,18 +1531,18 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
         return Err(format!("{name} failed to activate"));
     }
     // `start_processing` is spec'd `[audio-thread]` — see
-    // `ClapHostState::pretend_audio_thread` for why answering
+    // `ClapThreadCheckState::pretend_audio_thread` for why answering
     // `clap.thread-check` this way here is safe despite `load_and_activate`
     // itself always running on the main/GUI thread.
-    host_state.pretend_audio_thread = true;
+    host_data.thread_check.pretend_audio_thread = true;
     let started = (plugin.start_processing)(plugin_ptr);
-    host_state.pretend_audio_thread = false;
+    host_data.thread_check.pretend_audio_thread = false;
     if !started {
         (entry.deinit)();
         return Err(format!("{name} failed to start processing"));
     }
 
-    Ok(LoadedClapPlugin { library: lib, host, host_strings, host_state, entry_ptr, plugin_ptr })
+    Ok(LoadedClapPlugin { library: lib, host, host_strings, host_data, gui_host_state, entry_ptr, plugin_ptr })
 }
 
 /// Parameters: enumerate once at load time and mirror each into a shared
@@ -1555,22 +1640,23 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) ->
         let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
         let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
         let dynamics_meter_ext = query_ext::<ClapPluginDynamicsMeter>(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER);
-        // `host_state.plugin_ptr`/`thread_pool_exec` are what `host_
-        // thread_pool_request_exec` (`ClapHostState`'s own doc comment)
-        // needs to call back into this exact plugin instance — set
-        // regardless of whether `clap.thread-pool` turns out to be
+        // `thread_check.plugin_ptr`/`thread_pool_exec` are what `host_
+        // thread_pool_request_exec` (`ClapThreadCheckState`'s own doc
+        // comment) needs to call back into this exact plugin instance —
+        // set regardless of whether `clap.thread-pool` turns out to be
         // supported, cheap either way.
-        let mut host_state = loaded.host_state;
-        host_state.plugin_ptr = plugin_ptr;
+        let mut host_data = loaded.host_data;
+        host_data.thread_check.plugin_ptr = plugin_ptr;
         if let Some(ext) = query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL) {
-            host_state.thread_pool_exec = Some((*ext).exec);
+            host_data.thread_check.thread_pool_exec = Some((*ext).exec);
         }
 
         let effect = ClapEffect {
             _library: loaded.library,
             _host: loaded.host,
             _host_strings: loaded.host_strings,
-            host_state,
+            host_data,
+            gui_host_state: loaded.gui_host_state,
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
@@ -1865,7 +1951,7 @@ impl ClapGui {
     /// Services any `clap.timer-support` timers due since the last
     /// call — call this once per host frame while the GUI is open, so
     /// a JUCE-toolkit plugin like Vital keeps animating. `[main-thread]`.
-    fn pump(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapHostState) {
+    fn pump(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapGuiHostState) {
         let Some(timer_ext) = self.timer_ext else { return };
         let now = std::time::Instant::now();
         // Collect due ids first — `on_timer` could plausibly call back
@@ -1893,7 +1979,7 @@ impl ClapGui {
     /// A size the plugin itself asked for via `clap_host_gui`'s
     /// `request_resize` since the last call, if any (draining it, so
     /// it's only ever handed back once). `[main-thread]`.
-    fn take_pending_resize(&mut self, host_state: &mut ClapHostState) -> Option<(u32, u32)> {
+    fn take_pending_resize(&mut self, host_state: &mut ClapGuiHostState) -> Option<(u32, u32)> {
         host_state.pending_resize.take()
     }
 
@@ -1902,14 +1988,14 @@ impl ClapGui {
     /// normally fire (there's no plugin-owned window chrome to close),
     /// but it's handled so a plugin that does it anyway doesn't leave
     /// us pointing at a dead window. `[main-thread]`.
-    fn was_closed(&mut self, host_state: &mut ClapHostState) -> bool {
+    fn was_closed(&mut self, host_state: &mut ClapGuiHostState) -> bool {
         std::mem::take(&mut host_state.gui_closed)
     }
 
     /// Frees the plugin's GUI resources — call when the "Native" tab is
     /// hidden or the editor window closes. Safe to call even if
     /// `create` was never called or already failed. `[main-thread]`.
-    fn destroy(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapHostState) {
+    fn destroy(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapGuiHostState) {
         if !self.created {
             return;
         }
@@ -1929,14 +2015,115 @@ impl ClapGui {
     }
 }
 
+/// `ClapInstrument`'s own `clap.gui` embedding state, plus the gui-side
+/// host-callback bookkeeping (`ClapGuiHostState`) it needs — bundled into
+/// one `Box`-owned, stable-address struct so it can be handed off to its
+/// own independent lock (`TrackHandle::clap_gui`) the instant the
+/// instrument that owns it is loaded, via `ClapInstrument::take_gui_
+/// state`. See `ClapGuiHostState`'s own doc comment for why this exists
+/// as a separate piece at all. `plugin_ptr` is a plain duplicate of
+/// `ClapInstrument`'s own copy (a raw pointer, trivially `Copy`) — needed
+/// here since every `gui_*` call below reaches the plugin directly,
+/// without going through `ClapInstrument` at all once this has been
+/// taken.
+pub struct ClapGuiState {
+    gui: ClapGui,
+    host_state: Box<ClapGuiHostState>,
+    plugin_ptr: *const ClapPlugin,
+}
+
+unsafe impl Send for ClapGuiState {}
+
+impl Drop for ClapGuiState {
+    fn drop(&mut self) {
+        // Same safety net `ClapInstrument`'s own `Drop` keeps for the
+        // (now rare — only a `clap_host.rs` test constructing one
+        // directly and never calling `take_gui_state`) case where this
+        // is still attached to its own `ClapInstrument` when *that*
+        // drops: here, the normal case, `TrackHandle::set_instrument`
+        // always drops the *old* `ClapGuiState` (via this same impl)
+        // before it ever drops the *old* `ClapInstrument` — see that
+        // method's own doc comment for why that order is load-bearing
+        // (`self.plugin_ptr` below would otherwise be dangling by the
+        // time this runs). A no-op if `ClapInstrument::drop` already
+        // called `destroy_if_created` on this exact `ClapGuiState`
+        // itself (it does, deliberately, before dropping it — see that
+        // method's own doc comment): `gui.destroy()` clears `created`,
+        // so a second call here finds it already `false`.
+        self.destroy_if_created();
+    }
+}
+
+impl ClapGuiState {
+    /// Tears down the plugin's own `clap.gui` resources if it ever
+    /// created one, *without* deallocating `self` — deliberately
+    /// separate from `Drop::drop` (which does deallocate) because both
+    /// `ClapInstrument::drop` and `TrackHandle::set_instrument`/`Drop`
+    /// (audio.rs) need exactly this half, at a point where deallocating
+    /// `self` yet would be a use-after-free from the *other* direction
+    /// — see those call sites' own doc comments.
+    pub(crate) fn destroy_if_created(&mut self) {
+        if self.gui.created {
+            self.gui.destroy(self.plugin_ptr, &mut self.host_state);
+        }
+    }
+    // `clap.gui`/`clap.timer-support` — thin delegations to `self.gui`,
+    // identical in shape to `ClapEffect`'s own copies of these (see that
+    // struct's own doc comment on why they aren't shared as trait
+    // methods between the two).
+    pub fn gui_supported(&self) -> bool {
+        self.gui.supported(self.plugin_ptr)
+    }
+    pub fn gui_create(&mut self) -> Option<(u32, u32)> {
+        self.gui.create(self.plugin_ptr)
+    }
+    pub fn gui_embed(&mut self, x11_window: u64) -> bool {
+        self.gui.embed(self.plugin_ptr, x11_window)
+    }
+    pub fn gui_show(&mut self) {
+        self.gui.show(self.plugin_ptr)
+    }
+    pub fn gui_hide(&mut self) {
+        self.gui.hide(self.plugin_ptr)
+    }
+    pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.gui.set_size(self.plugin_ptr, width, height)
+    }
+    pub fn gui_pump(&mut self) {
+        self.gui.pump(self.plugin_ptr, &mut self.host_state)
+    }
+    pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        self.gui.take_pending_resize(&mut self.host_state)
+    }
+    pub fn gui_was_closed(&mut self) -> bool {
+        self.gui.was_closed(&mut self.host_state)
+    }
+    pub fn gui_destroy(&mut self) {
+        self.gui.destroy(self.plugin_ptr, &mut self.host_state)
+    }
+    /// Drains whatever `clap_host_preset_load` result arrived since the
+    /// last poll — see `ClapInstrument::take_preset_result`'s own doc
+    /// comment (unchanged besides which struct owns the state).
+    pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
+        self.host_state.pending_preset_result.take()
+    }
+    /// Drains whatever `clap.undo` host callbacks this plugin has made
+    /// since the last poll — see `ClapInstrument::drain_undo_events`'s
+    /// own doc comment.
+    pub fn drain_undo_events(&mut self) -> Vec<PendingUndoEvent> {
+        std::mem::take(&mut self.host_state.pending_undo_events)
+    }
+}
+
 pub struct ClapInstrument {
     _library: Arc<LeakedLibrary>,
     _host: Box<ClapHost>,
     _host_strings: ClapHostStrings,
-    /// `ClapHost::host_data` points into this — see `gui_*` below for the
-    /// only thing that actually reads/writes it (timer registrations,
-    /// pending-resize/closed flags from `clap.gui`/`clap.timer-support`).
-    host_state: Box<ClapHostState>,
+    /// `ClapHost::host_data` points into this — see `ClapThreadCheckState`
+    /// and `ClapHostData`'s own doc comments for what's actually reached
+    /// through it now that `clap.gui`/`clap.timer-support`/etc.'s own
+    /// bookkeeping has moved to `gui_state` below.
+    host_data: Box<ClapHostData>,
     entry_ptr: *const ClapPluginEntry,
     plugin_ptr: *const ClapPlugin,
     /// Cached `clap.state` extension pointer, if the plugin implements it
@@ -1978,11 +2165,16 @@ pub struct ClapInstrument {
     /// Same role as `ClapEffect`'s own identically-named field — see
     /// that struct's own doc comment.
     last_process_status: AtomicI32,
-    /// `clap.gui`/`clap.timer-support` embedding state — see `ClapGui`'s
-    /// own doc comment for why this is a shared type rather than fields
-    /// directly on `ClapInstrument` (only `ClapEffect`, below, is the
-    /// other user today, but nothing here is instrument-specific).
-    gui: ClapGui,
+    /// `clap.gui` embedding state plus its own gui-side host-callback
+    /// bookkeeping, bundled — see `ClapGuiState`'s own doc comment.
+    /// `Some` from construction until `take_gui_state` moves it out
+    /// (`TrackHandle::set_instrument`, immediately on load — see that
+    /// method's own doc comment); stays `None` for the rest of this
+    /// instance's life afterward. A `clap_host.rs` test that constructs
+    /// a `ClapInstrument` directly and never calls `take_gui_state`
+    /// simply keeps it `Some` for its own lifetime instead — `Drop`
+    /// below handles both cases identically.
+    gui_state: Option<Box<ClapGuiState>>,
     out_bufs: Vec<Vec<f32>>,
     /// See `ClapEffect`'s own identically-named field's doc comment —
     /// same "sized once, overwritten in place" reasoning, just with no
@@ -2027,26 +2219,44 @@ unsafe impl Send for ClapInstrument {}
 impl Drop for ClapInstrument {
     fn drop(&mut self) {
         unsafe {
-            // Safety net: a well-behaved caller calls `gui_destroy` when
-            // the editor window closes, but if the instrument is dropped
-            // first (channel removed while its editor was open), the
-            // plugin still needs `destroy()` before the instance itself
-            // goes away.
-            if self.gui.created {
-                self.gui_destroy();
+            // Safety net for a `ClapInstrument` whose `gui_state` was
+            // never taken (a `clap_host.rs` test constructing one
+            // directly, bypassing `TrackHandle::set_instrument`'s own
+            // extraction). `destroy_if_created` (not a plain `drop`)
+            // deliberately, and the `Box` itself is kept alive in the
+            // `gui_state` local below, past `stop_processing`/
+            // `deactivate`/`destroy` — freeing it any earlier leaves
+            // `self.host_data.gui` (a raw pointer into its own memory)
+            // dangling while the plugin can still legitimately reach it:
+            // a well-behaved plugin's own shutdown routinely unregisters
+            // its `clap.timer-support` timers (or makes some other
+            // `clap.gui`/`clap.undo`/`clap.preset-load` host callback)
+            // from inside `stop_processing`/`deactivate`/`destroy`, and
+            // that callback resolves through `host_data.gui` exactly the
+            // same as it would mid-render. Confirmed as a real,
+            // reproducible use-after-free crash inside a real plugin's
+            // own `destroy()` — not a theoretical concern — by bisecting
+            // a hang/segfault regression down to this exact ordering.
+            let mut gui_state = self.gui_state.take();
+            if let Some(gui_state) = gui_state.as_mut() {
+                gui_state.destroy_if_created();
             }
             let plugin = &*self.plugin_ptr;
-            // See `ClapHostState::pretend_audio_thread` — `stop_processing`
+            // See `ClapThreadCheckState::pretend_audio_thread` — `stop_processing`
             // is spec'd `[audio-thread]` but this always runs on whatever
             // thread drops the instrument (removing/replacing a channel is
             // a GUI-thread action).
-            self.host_state.pretend_audio_thread = true;
+            self.host_data.thread_check.pretend_audio_thread = true;
             (plugin.stop_processing)(self.plugin_ptr);
-            self.host_state.pretend_audio_thread = false;
+            self.host_data.thread_check.pretend_audio_thread = false;
             (plugin.deactivate)(self.plugin_ptr);
             (plugin.destroy)(self.plugin_ptr);
             let entry = &*self.entry_ptr;
             (entry.deinit)();
+            // Only now — plugin fully torn down, no further host
+            // callback possible — safe to actually free `gui_state`'s
+            // own memory (`host_data.gui`'s target).
+            drop(gui_state);
         }
     }
 }
@@ -2277,13 +2487,13 @@ impl crate::instrument::Instrument for ClapInstrument {
             let plugin = &*self.plugin_ptr;
             // `reset` is spec'd `[audio-thread]` too, same reasoning as
             // `start_processing`/`stop_processing` — see
-            // `ClapHostState::pretend_audio_thread`. Called from transport
+            // `ClapThreadCheckState::pretend_audio_thread`. Called from transport
             // Stop (`TrackHandle::reset_instrument`), always on the
             // GUI/main thread, never concurrently with a real `process()`
             // on this same instance (same mutex).
-            self.host_state.pretend_audio_thread = true;
+            self.host_data.thread_check.pretend_audio_thread = true;
             (plugin.reset)(self.plugin_ptr);
-            self.host_state.pretend_audio_thread = false;
+            self.host_data.thread_check.pretend_audio_thread = false;
         }
         self.pending_notes.clear();
         // `reset` itself only guarantees clearing DSP/buffer state per
@@ -2359,13 +2569,6 @@ impl ClapInstrument {
         let Ok(location) = std::ffi::CString::new(path) else { return false };
         unsafe { ((*ext).from_location)(self.plugin_ptr, CLAP_PRESET_DISCOVERY_LOCATION_FILE, location.as_ptr(), std::ptr::null()) }
     }
-    pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
-        self.host_state.pending_preset_result.take()
-    }
-    pub fn drain_undo_events(&mut self) -> Vec<PendingUndoEvent> {
-        std::mem::take(&mut self.host_state.pending_undo_events)
-    }
-
     /// This instrument's own `clap.note-name` list, if it implements the
     /// extension — re-queried fresh every call rather than cached (see
     /// `HOST_NOTE_NAME`'s own doc comment for why no dirty-flag tracking
@@ -2413,7 +2616,7 @@ impl ClapInstrument {
 
     /// Forces one synchronous `render` call (its audio output discarded)
     /// with `clap.thread-check` answering as if this were the real audio
-    /// thread — see `ClapHostState::pretend_audio_thread`. Used by
+    /// thread — see `ClapThreadCheckState::pretend_audio_thread`. Used by
     /// `TrackHandle::reset_instrument` to make sure a just-queued
     /// `note_off`/choke (from `reset`/`note_off` themselves, called just
     /// before this) actually reaches the plugin's `process()` right now,
@@ -2421,11 +2624,11 @@ impl ClapInstrument {
     /// — which might not come in time if the app is about to exit (see
     /// `SlimphonyApp::on_exit`).
     pub fn flush_pending_events(&mut self) {
-        self.host_state.pretend_audio_thread = true;
+        self.host_data.thread_check.pretend_audio_thread = true;
         let mut scratch = [0.0f32; 64];
         let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
         crate::instrument::Instrument::render(self, &mut scratch, 2, 48000, 0.0, 0.0, &transport);
-        self.host_state.pretend_audio_thread = false;
+        self.host_data.thread_check.pretend_audio_thread = false;
     }
 
     /// Feeds `buffer` into the plugin via `clap.state.load()` — the
@@ -2493,38 +2696,15 @@ impl ClapInstrument {
         }
     }
 
-    // `clap.gui`/`clap.timer-support` — thin delegations to `self.gui`
-    // (`ClapGui`, shared with `ClapEffect` below); see that type's own
-    // doc comments for what each of these actually does.
-    pub fn gui_supported(&self) -> bool {
-        self.gui.supported(self.plugin_ptr)
-    }
-    pub fn gui_create(&mut self) -> Option<(u32, u32)> {
-        self.gui.create(self.plugin_ptr)
-    }
-    pub fn gui_embed(&mut self, x11_window: u64) -> bool {
-        self.gui.embed(self.plugin_ptr, x11_window)
-    }
-    pub fn gui_show(&mut self) {
-        self.gui.show(self.plugin_ptr)
-    }
-    pub fn gui_hide(&mut self) {
-        self.gui.hide(self.plugin_ptr)
-    }
-    pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
-        self.gui.set_size(self.plugin_ptr, width, height)
-    }
-    pub fn gui_pump(&mut self) {
-        self.gui.pump(self.plugin_ptr, &mut self.host_state)
-    }
-    pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
-        self.gui.take_pending_resize(&mut self.host_state)
-    }
-    pub fn gui_was_closed(&mut self) -> bool {
-        self.gui.was_closed(&mut self.host_state)
-    }
-    pub fn gui_destroy(&mut self) {
-        self.gui.destroy(self.plugin_ptr, &mut self.host_state)
+    /// Moves this instrument's own `clap.gui` embedding state (plus its
+    /// gui-side host-callback bookkeeping) out into its own independent
+    /// `ClapGuiState`, for the caller (`TrackHandle::set_instrument`) to
+    /// store separately — see `gui_state`'s own field doc comment and
+    /// `ClapGuiState`'s own doc comment for why. Returns `None` on a
+    /// second call (already taken) — every real caller only ever calls
+    /// this once, immediately after construction.
+    pub fn take_gui_state(&mut self) -> Option<Box<ClapGuiState>> {
+        self.gui_state.take()
     }
 }
 
@@ -2598,12 +2778,12 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         let note_name_ext = query_ext::<ClapPluginNoteName>(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME);
         let drumkit_pad_ext = query_ext::<ClapPluginDrumkitPad>(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD);
         // See `ClapEffect`'s own identical block for why `plugin_ptr`/
-        // `thread_pool_exec` are set on `host_state` regardless of
+        // `thread_pool_exec` are set on `thread_check` regardless of
         // whether this particular plugin turns out to support it.
-        let mut host_state = loaded.host_state;
-        host_state.plugin_ptr = plugin_ptr;
+        let mut host_data = loaded.host_data;
+        host_data.thread_check.plugin_ptr = plugin_ptr;
         if let Some(ext) = query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL) {
-            host_state.thread_pool_exec = Some((*ext).exec);
+            host_data.thread_check.thread_pool_exec = Some((*ext).exec);
         }
         // `clap.note-ports`: which port id note events should target,
         // and whether this host's own `CLAP_NOTE_DIALECT_CLAP` events
@@ -2631,13 +2811,13 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             }
             (port_id, dialect)
         };
-        let gui = ClapGui::lookup(plugin_ptr);
+        let gui_state = Some(Box::new(ClapGuiState { gui: ClapGui::lookup(plugin_ptr), host_state: loaded.gui_host_state, plugin_ptr }));
 
         let instrument = ClapInstrument {
             _library: loaded.library,
             _host: loaded.host,
             _host_strings: loaded.host_strings,
-            host_state,
+            host_data,
             entry_ptr: loaded.entry_ptr,
             plugin_ptr,
             state_ext,
@@ -2652,7 +2832,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             note_port_id,
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
-            gui,
+            gui_state,
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
             pending_events: EventList::default(),
@@ -2718,6 +2898,30 @@ mod thread_pool_hosting_tests {
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
         assert!(buf.iter().all(|s| s.is_finite()), "rendered output right after note-off should never be non-finite");
+    }
+
+    /// Regression test for a real, reproducible use-after-free: dropping
+    /// a `ClapInstrument` whose `gui_state` had already been extracted
+    /// (the normal `TrackHandle::set_instrument` path) used to free the
+    /// `ClapGuiHostState` a plugin's own host callbacks can still reach
+    /// (`host_data.gui`) *before* calling `stop_processing`/`deactivate`/
+    /// `destroy` on it — and a well-behaved plugin's own shutdown can
+    /// make exactly one of those calls (Vital does; confirmed by
+    /// bisecting a real segfault/hang down to this exact ordering). A
+    /// bare instantiate-then-drop, no rendering needed, reproduced it
+    /// every time before the fix.
+    #[test]
+    fn dropping_an_instrument_after_its_gui_state_was_already_taken_does_not_crash() {
+        let Some(info) = find_vital() else {
+            eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
+            return;
+        };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
+        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("instantiate_instrument returns a real ClapInstrument");
+        let gui_state = clap_instrument.take_gui_state();
+        assert!(gui_state.is_some(), "a freshly instantiated CLAP instrument should always have a gui_state to take");
+        drop(instrument);
+        drop(gui_state);
     }
 }
 

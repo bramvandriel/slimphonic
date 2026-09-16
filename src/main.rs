@@ -1199,7 +1199,7 @@ impl Track {
     /// why that distinction is a real one, not just a naming nicety.
     fn close_editor(&mut self) {
         if self.embedded_gui.is_some() {
-            self.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+            self.track.with_clap_gui_mut(|gui| gui.gui_destroy());
         }
         self.embedded_gui = None;
         self.show_editor = false;
@@ -1233,7 +1233,7 @@ impl Track {
         if let Some(win) = self.embedded_gui.as_mut() {
             win.hide();
         }
-        self.track.with_clap_instrument_mut(|inst| inst.gui_hide());
+        self.track.with_clap_gui_mut(|gui| gui.gui_hide());
         self.show_editor = false;
         if self.embedded_gui.is_some() {
             self.gui_hidden_since = Some(now);
@@ -3069,7 +3069,7 @@ impl SlimphonyApp {
                     // the Drop safety net below still fires afterward,
                     // now just a guaranteed no-op (`gui_destroy` itself
                     // already guards `!gui_created`).
-                    track.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+                    track.track.with_clap_gui_mut(|gui| gui.gui_destroy());
                     // ...*then* our own companion window (wrapping the
                     // GUI just destroyed above) — nothing above ever
                     // clears it when the instrument being replaced is
@@ -3128,9 +3128,9 @@ impl SlimphonyApp {
     /// separate implementations" shape `vst3_host.rs`'s own `instantiate`
     /// /`instantiate_instrument` split already uses, for the same reason.
     /// Still tears down any *previous* CLAP instrument's own embedded GUI
-    /// first (`with_clap_instrument_mut`/`embedded_gui`) — see that
-    /// block's own comment in `load_clap_instrument_onto_track` for why
-    /// the ordering matters; a harmless no-op when there wasn't one.
+    /// first (`with_clap_gui_mut`/`embedded_gui`) — see that block's own
+    /// comment in `load_clap_instrument_onto_track` for why the ordering
+    /// matters; a harmless no-op when there wasn't one.
     fn load_vst3_instrument_onto_track(&mut self, idx: usize, so_path: &Path, class_id: [u8; 16], display_name: &str, params: &[(String, f32)]) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let info = vst3_host::Vst3PluginInfo { so_path: so_path.to_path_buf(), class_id, name: display_name.to_string(), is_instrument: true };
@@ -3143,7 +3143,7 @@ impl SlimphonyApp {
                 }
                 let handle = Arc::new(Vst3InstrumentHandle { so_path: so_path.to_path_buf(), class_id, display_name: display_name.to_string(), controls });
                 if let Some(track) = self.tracks.get_mut(idx) {
-                    track.track.with_clap_instrument_mut(|inst| inst.gui_destroy());
+                    track.track.with_clap_gui_mut(|gui| gui.gui_destroy());
                     if track.embedded_gui.is_some() {
                         self.any_gui_destroyed_at = Some(self.ui_time);
                     }

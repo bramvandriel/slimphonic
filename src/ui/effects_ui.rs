@@ -167,62 +167,50 @@ trait PluginGuiAccess {
 
 struct InstrumentGuiAccess<'a>(&'a Arc<crate::audio::TrackHandle>);
 
-// Every method here runs somewhere in the per-frame native-GUI-driving
-// path (`draw_native_gui_or_fallback`, called ~60x/sec while a `clap.
-// gui` window is open) — `try_with_clap_instrument_mut`, not the
-// blocking `with_clap_instrument_mut`, throughout. See that method's
-// own doc comment (`audio.rs`) for why: several of these calls (`gui_
-// show`/`gui_set_size`/`gui_pump` in particular) run real, unbounded-
-// duration third-party plugin code, and a blocking lock here held the
-// same `Mutex` the audio thread's own `try_lock()` needs every block —
-// confirmed as a real source of audible stutter that scaled with mouse
-// movement over a hosted plugin's native GUI (Vital, say). Skipping one
-// frame's worth of GUI upkeep on contention is inaudible; the next
-// frame (at most ~16ms later) just tries again.
+// Every method here runs through `TrackHandle::with_clap_gui_mut` — a
+// plain blocking lock, safe to use unconditionally now because that
+// mutex is never touched by the audio thread at all (see `clap_gui`'s
+// own field doc comment, `audio.rs`, for the full story: before this
+// split, every one of these calls shared the *same* lock the audio
+// thread holds for the whole duration of that instrument's own
+// `process()`, and losing that race often enough — a CPU-heavy plugin
+// like Vital — is what read as its native GUI window flickering/
+// rebuilding). No more graceful-skip-on-contention needed anywhere here.
 impl PluginGuiAccess for InstrumentGuiAccess<'_> {
-    // Cached, not a fresh `try_lock` every frame — see `audio::
-    // TrackHandle::gui_supported_cache`'s own doc comment for why a
-    // *transient* lock failure here used to read as "no GUI" and
-    // directly caused Vital's own native window to flicker: hidden,
-    // then rebuilt, every time the audio thread happened to be mid-
-    // render of that same instrument on the exact frame this was
-    // checked. `get_or_init`'s own closure runs at most once per
-    // instance, ever — a single blocking lock at that point is a
-    // one-time, harmless cost, not a per-frame one, since a plugin's
-    // own declared GUI support never changes afterward.
+    // Cached, not re-checked every frame — see `audio::TrackHandle::
+    // gui_supported_cache`'s own doc comment: a plugin's own declared
+    // GUI support never changes after the first successful check, so
+    // `get_or_init`'s closure running once, ever, is deliberate, not
+    // just an optimization.
     fn gui_supported(&self) -> bool {
-        *self.0.gui_supported_cache().get_or_init(|| self.0.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false))
+        *self.0.gui_supported_cache().get_or_init(|| self.0.with_clap_gui_mut(|gui| gui.gui_supported()).unwrap_or(false))
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0.try_with_clap_instrument_mut(|inst| inst.gui_create()).flatten()
+        self.0.with_clap_gui_mut(|gui| gui.gui_create()).flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
-        // The one exception: a one-shot transition (Native tab just
-        // opened), not a steady-state per-frame call — this must
-        // actually succeed, not silently no-op on a rare contended
-        // frame and leave the tab looking broken.
-        self.0.with_clap_instrument_mut(|inst| inst.gui_embed(x11_window)).unwrap_or(false)
+        self.0.with_clap_gui_mut(|gui| gui.gui_embed(x11_window)).unwrap_or(false)
     }
     fn gui_show(&self) {
-        let _ = self.0.try_with_clap_instrument_mut(|inst| inst.gui_show());
+        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_show());
     }
     fn gui_hide(&self) {
-        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_hide());
+        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_hide());
     }
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
-        self.0.try_with_clap_instrument_mut(|inst| inst.gui_set_size(width, height)).flatten()
+        self.0.with_clap_gui_mut(|gui| gui.gui_set_size(width, height)).flatten()
     }
     fn gui_pump(&self) {
-        let _ = self.0.try_with_clap_instrument_mut(|inst| inst.gui_pump());
+        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_pump());
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
-        self.0.try_with_clap_instrument_mut(|inst| inst.gui_take_pending_resize()).flatten()
+        self.0.with_clap_gui_mut(|gui| gui.gui_take_pending_resize()).flatten()
     }
     fn gui_was_closed(&self) -> bool {
-        self.0.try_with_clap_instrument_mut(|inst| inst.gui_was_closed()).unwrap_or(false)
+        self.0.with_clap_gui_mut(|gui| gui.gui_was_closed()).unwrap_or(false)
     }
     fn gui_destroy(&self) {
-        let _ = self.0.with_clap_instrument_mut(|inst| inst.gui_destroy());
+        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_destroy());
     }
 }
 
@@ -1526,17 +1514,12 @@ impl SlimphonyApp {
         // mut()` is still borrowed).
         let mut undo_events = Vec::new();
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
-            // `try_with_clap_instrument_mut`, not the blocking `with_
-            // clap_instrument_mut` — this runs for *every* track, every
-            // frame, regardless of whether that instrument's own window
-            // is even open, on the exact `Mutex` the audio thread `try_
-            // lock()`s every block to render it. A contended frame just
-            // means these undo events drain one frame late, which is
-            // inaudible; see `audio::TrackHandle::try_with_clap_
-            // instrument_mut`'s own doc comment for the full reasoning
-            // (the same class of bug the native-GUI-driving path was
-            // already fixed for).
-            if let Some(events) = track.track.try_with_clap_instrument_mut(|inst| inst.drain_undo_events()) {
+            // `with_clap_gui_mut`, not `with_clap_instrument_mut` — this
+            // state moved to `ClapGuiState` (see that struct's own doc
+            // comment); a plain blocking lock here is fine (and correct
+            // — no result to lose to contention) since the audio thread
+            // never touches this mutex at all.
+            if let Some(events) = track.track.with_clap_gui_mut(|gui| gui.drain_undo_events()) {
                 undo_events.extend(events);
             }
             // Keep the wrapper's own OS window alive — just invisible —
@@ -1571,7 +1554,7 @@ impl SlimphonyApp {
             // unsupported.
             // Cached, not a fresh `try_lock` every frame — see `audio::
             // TrackHandle::gui_supported_cache`'s own doc comment.
-            let gui_supported = *track.track.gui_supported_cache().get_or_init(|| track.track.with_clap_instrument_mut(|inst| inst.gui_supported()).unwrap_or(false));
+            let gui_supported = *track.track.gui_supported_cache().get_or_init(|| track.track.with_clap_gui_mut(|gui| gui.gui_supported()).unwrap_or(false));
             let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
             let viewport_id = instrument_viewport_id(track.id);
@@ -1599,7 +1582,7 @@ impl SlimphonyApp {
             // wrapper bar reserved above it. The fallback for every case
             // below that isn't TriWave's own measured size.
             let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
-            let native_size_hint = if gui_supported { track.track.try_with_clap_instrument_mut(|inst| inst.gui_create()).flatten() } else { None };
+            let native_size_hint = if gui_supported { track.track.with_clap_gui_mut(|gui| gui.gui_create()).flatten() } else { None };
             let default_size = if let Some(native_size) = native_size_hint {
                 let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
                 [v.x, v.y]
@@ -1759,7 +1742,7 @@ impl SlimphonyApp {
                                 }
                             }
                             ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                            if let Some(result) = track_handle.with_clap_instrument_mut(|inst| inst.take_preset_result()).flatten() {
+                            if let Some(result) = track_handle.with_clap_gui_mut(|gui| gui.take_preset_result()).flatten() {
                                 let text = match result {
                                     Ok(()) => "Preset loaded.".to_string(),
                                     Err(msg) => format!("Preset load failed: {msg}"),

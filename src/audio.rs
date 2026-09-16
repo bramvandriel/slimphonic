@@ -292,6 +292,49 @@ pub struct TrackHandle {
     /// read as "no GUI," which fed straight into hiding an already-
     /// embedded native GUI window for that one frame.
     gui_supported_cache: std::sync::OnceLock<bool>,
+    /// This track's own hosted CLAP instrument's `clap.gui` embedding
+    /// state, kept behind its own mutex — completely independent of
+    /// `instrument` above, and never touched by `render()`/`process()`.
+    /// See `clap_host::ClapGuiState`'s own doc comment for why this
+    /// split exists: before it, every `gui_*` call from `ui/effects_ui.
+    /// rs` needed the *same* lock the audio thread holds for the whole
+    /// duration of that instrument's own `process()` call, and losing
+    /// that race often enough (a CPU-heavy plugin like Vital) is what
+    /// read as its native GUI window flickering/rebuilding. Kept in
+    /// lockstep with `instrument` by `set_instrument`, the sole place
+    /// either ever gets replaced — see that method's own doc comment.
+    /// `None` for any non-CLAP instrument (or no instrument at all).
+    clap_gui: Mutex<Option<Box<crate::clap_host::ClapGuiState>>>,
+}
+
+/// Tears down (but doesn't yet deallocate) `clap_gui`'s own `clap.gui`
+/// resources, if any — needs `instrument`'s `plugin_ptr` still valid,
+/// i.e. must run *before* `instrument` itself is dropped. Actual
+/// deallocation of `clap_gui`'s own memory is deliberately left to
+/// plain field-declaration-order drop afterward (`instrument` is
+/// declared well above `clap_gui`, so it drops — and fully tears the
+/// plugin down via `ClapInstrument::drop` — first): freeing `clap_gui`
+/// any earlier leaves `self.host_data.gui` (a raw pointer into its own
+/// memory, read by every `clap.gui`/`clap.timer-support`/`clap.undo`/
+/// `clap.preset-load` host callback) dangling while the plugin can
+/// still legitimately reach it — a well-behaved plugin's own
+/// `stop_processing`/`deactivate`/`destroy` routinely makes exactly
+/// one of those calls as part of its own shutdown (unregistering a
+/// `clap.timer-support` timer, say). Confirmed as a real, reproducible
+/// use-after-free crash inside a real plugin's own `destroy()`, not a
+/// theoretical concern — see `ClapInstrument::drop`'s own doc comment,
+/// which needs the identical two-phase ("destroy now, deallocate only
+/// once the plugin is fully gone") handling for the exact same reason.
+/// `set_instrument` needs its own explicit version of this same
+/// two-phase handling too, since replacing `self.instrument`'s value
+/// (rather than the whole `TrackHandle` going away) can't rely on
+/// field-declaration order at all.
+impl Drop for TrackHandle {
+    fn drop(&mut self) {
+        if let Some(gui_state) = self.clap_gui.lock().unwrap().as_mut() {
+            gui_state.destroy_if_created();
+        }
+    }
 }
 
 /// Generous headroom for realistic plugin latency (a linear-phase EQ's
@@ -328,6 +371,7 @@ impl TrackHandle {
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
             instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
             gui_supported_cache: std::sync::OnceLock::new(),
+            clap_gui: Mutex::new(None),
         })
     }
 
@@ -431,8 +475,37 @@ impl TrackHandle {
         *self.sample_notes.lock().unwrap() = notes;
     }
 
+    /// The sole place `instrument`/`clap_gui` ever get replaced — see
+    /// `clap_gui`'s own field doc comment for why they're linked at all.
+    /// Ordering here is deliberately two-phase, not a single swap either
+    /// direction:
+    /// 1. Tear down (but don't yet deallocate) the *old* `clap_gui`'s
+    ///    own `clap.gui` resources — needs the *old* instrument's
+    ///    `plugin_ptr` still valid, i.e. must run before that instrument
+    ///    is dropped.
+    /// 2. Replace `instrument`, dropping the *old* one *now* (`plugin.
+    ///    stop_processing`/`deactivate`/`destroy` all run here) — while
+    ///    the *old* `clap_gui`'s own memory is still allocated, since a
+    ///    well-behaved plugin's own shutdown can still make a host
+    ///    callback that reaches it (`clap.timer-support` unregistering a
+    ///    timer, say) — freeing it any earlier is a real, reproducible
+    ///    use-after-free crash inside the plugin's own `destroy()`, not
+    ///    a theoretical concern. See `ClapInstrument::drop`'s own doc
+    ///    comment, which needs the identical two-phase handling for the
+    ///    exact same reason.
+    /// 3. *Now* safe to actually deallocate the *old* `clap_gui`.
+    /// 4. Populate `clap_gui` for the *new* instrument, if it's CLAP.
     pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
-        *self.instrument.lock().unwrap() = instrument;
+        if let Some(gui_state) = self.clap_gui.lock().unwrap().as_mut() {
+            gui_state.destroy_if_created();
+        }
+        let old_instrument = std::mem::replace(&mut *self.instrument.lock().unwrap(), instrument);
+        drop(old_instrument);
+        self.clap_gui.lock().unwrap().take();
+        let mut guard = self.instrument.lock().unwrap();
+        if let Some(clap_instrument) = guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) {
+            *self.clap_gui.lock().unwrap() = clap_instrument.take_gui_state();
+        }
     }
 
     pub fn note_on(&self, note: u8, velocity: u8) {
@@ -559,29 +632,23 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
-    /// Same as `with_clap_instrument_mut`, but `try_lock()` instead of a
-    /// blocking `.lock()` — for the one class of caller where that
-    /// matters: the per-frame native-GUI-driving path (`ui/effects_ui.
-    /// rs`'s `PluginGuiAccess`, called ~60x/sec while a `clap.gui`
-    /// window is open). Those calls run real, unbounded-duration
-    /// third-party plugin code (`clap.gui`'s `show`/`set_size`, `clap.
-    /// timer-support`'s `on_timer` — what a JUCE-toolkit plugin like
-    /// Vital animates its own GUI off, taking measurably longer the
-    /// more the user interacts with it) — a blocking `.lock()` there
-    /// held this same `Mutex` the audio thread's own `try_lock()` needs
-    /// every block, for however long the plugin's own native call took,
-    /// which is exactly what was producing audible stutter that scaled
-    /// with mouse movement over a plugin's native GUI (confirmed by
-    /// direct investigation, not assumed). `None` here just means "skip
-    /// this one frame's GUI upkeep, try again next frame" — never a
-    /// user-visible failure, unlike every other caller of `with_clap_
-    /// instrument_mut` (preset loads, sample drops, ...) which must
-    /// still always succeed and so keeps the blocking version.
-    pub fn try_with_clap_instrument_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R) -> Option<R> {
-        let mut guard = self.instrument.try_lock().ok()?;
-        let instrument = guard.as_mut()?;
-        let clap_instrument = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()?;
-        Some(f(clap_instrument))
+    /// Runs `f` against this track's own `clap.gui` embedding state, if
+    /// its instrument is a real CLAP plugin that's actually been loaded
+    /// (`set_instrument` populates `clap_gui` — see that method's own
+    /// doc comment). This is a *separate* lock from `instrument`/`with_
+    /// clap_instrument_mut` above — see `clap_gui`'s own field doc
+    /// comment for why: the audio thread never touches it, so a plain
+    /// blocking `.lock()` here never actually contends with anything
+    /// real, unlike locking `instrument` itself would while the audio
+    /// thread's `try_lock()` on that one is mid-`process()`. Used by the
+    /// wrapper window's native GUI embedding (`ui/effects_ui.rs`'s
+    /// `InstrumentGuiAccess`), which can now call every `gui_*` method
+    /// unconditionally, every frame, with no risk of silently skipping
+    /// GUI upkeep on lock contention the way the old, `instrument`-
+    /// sharing `try_with_clap_instrument_mut` sometimes did.
+    pub fn with_clap_gui_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapGuiState) -> R) -> Option<R> {
+        let mut guard = self.clap_gui.lock().unwrap();
+        Some(f(guard.as_mut()?))
     }
 
     /// See `gui_supported_cache`'s own field doc comment.
