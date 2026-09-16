@@ -374,13 +374,26 @@ fn snap(beat: f32, grid_division: u32) -> f32 {
     (beat / step).round().max(0.0) * step
 }
 
+/// The shortest a note is ever allowed to shrink to with grid snap
+/// *disabled* (Alt held) — small enough to read as "no grid lock" (a
+/// tiny fraction of a beat at any normal tempo), never zero. Grid-snap
+/// mode instead floors at one grid division, same as it always has;
+/// this constant only applies to the raw/unsnapped drag path — see
+/// `resize_note_left_result`/`ResizeEdge::Right`'s own handling below.
+const MIN_NOTE_LENGTH_BEATS_UNSNAPPED: f32 = 1.0 / 128.0;
+
 /// Pure resize math for shortening/lengthening a note from its *left*
 /// edge — the start moves (so the note starts later when dragged
 /// right), the end stays fixed, mirroring how a placed clip instance's
 /// own `resize_left_result` (`ui/tracks.rs`) behaves; simplified here
 /// since a raw note has no library clip/`trim_start` to carry along,
 /// just its own two endpoints. Clamped so the start can't go negative
-/// and the note can't shrink below one grid division. Returns the new
+/// and the note can't shrink below one grid division while snapped, or
+/// `MIN_NOTE_LENGTH_BEATS_UNSNAPPED` while Alt-held/unsnapped — see
+/// that constant's own doc comment for why unsnapped mode gets a much
+/// smaller floor instead of still being grid-locked at the minimum
+/// end, which is what "Alt should let me drag without grid lock"
+/// turned out to actually mean in practice. Returns the new
 /// `(start_beat, length_beats)`. Extracted out of the drag handler
 /// specifically so it's unit-testable without a live egui context/
 /// pointer — see `resize_left_tests` below.
@@ -390,7 +403,8 @@ fn resize_note_left_result(orig_start_beat: f32, orig_length_beats: f32, delta_b
     // `clamp` a max below its min (0.0), which panics rather than
     // clamping. Capping keeps the low/high pair correctly ordered
     // while still shrinking as far as the note actually allows.
-    let min_len = (1.0 / grid_division.max(1) as f32).min(orig_length_beats.max(0.0));
+    let grid_floor = if snap_enabled { 1.0 / grid_division.max(1) as f32 } else { MIN_NOTE_LENGTH_BEATS_UNSNAPPED };
+    let min_len = grid_floor.min(orig_length_beats.max(0.0));
     let end = orig_start_beat + orig_length_beats;
     let raw_start = orig_start_beat + delta_beats;
     let snapped_start = if snap_enabled { snap(raw_start, grid_division) } else { raw_start };
@@ -1463,7 +1477,13 @@ pub fn draw_panel(
                                 let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
                                 match edge {
                                     ResizeEdge::Right => {
-                                        let min_len = 1.0 / *grid_division as f32;
+                                        // Same "grid floor while snapped,
+                                        // MIN_NOTE_LENGTH_BEATS_UNSNAPPED
+                                        // while Alt-held" split as
+                                        // `resize_note_left_result`'s own
+                                        // `min_len` — see that constant's
+                                        // doc comment.
+                                        let min_len = if alt_held { MIN_NOTE_LENGTH_BEATS_UNSNAPPED } else { 1.0 / *grid_division as f32 };
                                         n.length_beats = snap_or_raw(orig_length_beats + delta_beats).max(min_len);
                                     }
                                     ResizeEdge::Left => {
@@ -1998,6 +2018,21 @@ mod tests {
     fn resize_left_ignores_snapping_when_disabled() {
         let (new_start, _) = resize_note_left_result(2.0, 4.0, 1.13, 2, false);
         assert_eq!(new_start, 3.13, "raw, unsnapped delta when snap_enabled is false (Alt held)");
+    }
+
+    /// Reported directly: holding Alt while shortening a note should
+    /// mean "no grid lock" all the way down, not just for the start
+    /// position — before this, the minimum-length floor stayed pinned
+    /// to the grid division even with Alt held, which still *felt*
+    /// grid-locked right at the short end of the drag. Coarse 1/2-beat
+    /// grid (division 2); dragging the start almost all the way to the
+    /// note's own end should be able to shrink it far below that 0.5
+    /// beat floor, down to `MIN_NOTE_LENGTH_BEATS_UNSNAPPED`.
+    #[test]
+    fn resize_left_can_shrink_well_below_one_grid_division_when_snapping_is_disabled() {
+        let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
+        assert!(new_length < 0.02, "expected Alt-held resize to shrink far below the 0.5-beat grid floor, got length {new_length}");
+        assert!(new_length >= MIN_NOTE_LENGTH_BEATS_UNSNAPPED, "must never shrink below the absolute floor, got {new_length}");
     }
 
     #[test]
