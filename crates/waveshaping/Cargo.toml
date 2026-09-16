@@ -1,0 +1,23 @@
+[package]
+name = "waveshaping"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+biquad = { path = "../biquad" }
+
+[dev-dependencies]
+# Only the sine-sweep aliasing test harness needs this — reusing the
+# host UI's own spectrum analyzer FFT rather than a second copy, per
+# this project's own "reuse before you build a second copy" convention
+# (`plans/J.StyleGuideAndTips.md` §7).
+fft = { path = "../fft" }
+
+# Standalone workspace root — same reasoning as `crates/biquad`/
+# `crates/mix_law`: referenced by path from `plugins/slimphony_saturation`
+# (`plans/R.Saturation.md`) without pulling either's dependency tree into
+# the other. `[workspace]` here is what stops Cargo from folding this
+# crate into whichever one references it first.
+[workspace]
