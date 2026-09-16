@@ -58,7 +58,10 @@ impl EffectSource {
     }
 }
 
-pub const MAX_CHAIN_LEN: usize = 10;
+/// Capped at 12, not unbounded — a long chain of real plugins in series
+/// adds up in per-block CPU/latency, and 12 is generous headroom over
+/// what a track realistically needs while keeping that bounded.
+pub const MAX_CHAIN_LEN: usize = 12;
 
 /// Upper bound on how many frames a single audio-callback block can ever
 /// contain — plugin scratch buffers are allocated once at this size (their

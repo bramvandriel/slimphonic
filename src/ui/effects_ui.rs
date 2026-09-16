@@ -1149,125 +1149,144 @@ fn draw_effect_chain_ui(
     let reorder_drag_id = ui.id().with(("effect_reorder_drag", chain as *const effects::EffectChain as usize));
     let dragging_slot: Option<usize> = ui.memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id)).flatten();
     let mut reorder: Option<(usize, usize)> = None;
-    ui.horizontal(|ui| {
-        let mut remove_idx: Option<usize> = None;
-        {
-            let slots = chain.slots.lock().unwrap();
-            for (i, slot) in slots.iter().enumerate() {
-                let bypassed = slot.bypassed.load(Ordering::Relaxed);
-                let slot_response = egui::Frame::group(ui.style())
-                    .fill(if bypassed { ui.visuals().faint_bg_color } else { ui.visuals().extreme_bg_color })
-                    .show(ui, |ui| {
-                        ui.set_width(EFFECT_SLOT_WIDTH);
-                        ui.set_height(EFFECT_SLOT_HEIGHT);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                let handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()).selectable(false)).on_hover_text("Drag to reorder");
-                                if handle.dragged() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                                }
-                                if handle.drag_started() {
-                                    ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
-                                }
-                                let label = ui
-                                    .add(egui::Label::new(truncate_label(&slot.display_name, 11)).sense(egui::Sense::click()).selectable(false))
-                                    .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
-                                if label.clicked() {
-                                    slot.show_editor.store(true, Ordering::Relaxed);
-                                    // Bring it to the foreground even
-                                    // if it was already open — see
-                                    // `EffectSlot::focus_until`'s own
-                                    // doc comment.
-                                    *slot.focus_until.lock().unwrap() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
-                                }
+
+    // Middle-mouse-drag panning, same "grab and drag" convention as the
+    // timeline's own middle-drag pan (`ui/timeline.rs::apply_span_pan_
+    // gesture`) — dragging right reveals content to the left. Must run
+    // on `ui` right before the `ScrollArea` below consumes it
+    // (`Ui::scroll_with_delta` stashes it in a single process-wide slot
+    // that the very next `ScrollArea::show` call reads and clears).
+    if let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
+        if row_rect.contains(pos) && ui.ctx().input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            let delta_x = ui.ctx().input(|i| i.pointer.delta().x);
+            if delta_x != 0.0 {
+                ui.scroll_with_delta(egui::vec2(delta_x, 0.0));
+            }
+        }
+    }
+
+    egui::ScrollArea::horizontal().id_salt(("effect_chain_scroll", chain as *const effects::EffectChain as usize)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let mut remove_idx: Option<usize> = None;
+            {
+                let slots = chain.slots.lock().unwrap();
+                for (i, slot) in slots.iter().enumerate() {
+                    let bypassed = slot.bypassed.load(Ordering::Relaxed);
+                    let slot_response = egui::Frame::group(ui.style())
+                        .fill(if bypassed { ui.visuals().faint_bg_color } else { ui.visuals().extreme_bg_color })
+                        .show(ui, |ui| {
+                            ui.set_width(EFFECT_SLOT_WIDTH);
+                            ui.set_height(EFFECT_SLOT_HEIGHT);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()).selectable(false)).on_hover_text("Drag to reorder");
+                                    if handle.dragged() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                    }
+                                    if handle.drag_started() {
+                                        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
+                                    }
+                                    let label = ui
+                                        .add(egui::Label::new(truncate_label(&slot.display_name, 11)).sense(egui::Sense::click()).selectable(false))
+                                        .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
+                                    if label.clicked() {
+                                        slot.show_editor.store(true, Ordering::Relaxed);
+                                        // Bring it to the foreground even
+                                        // if it was already open — see
+                                        // `EffectSlot::focus_until`'s own
+                                        // doc comment.
+                                        *slot.focus_until.lock().unwrap() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.small_button(if bypassed { "🔇" } else { "🔊" }).on_hover_text("Bypass").clicked() {
+                                        slot.bypassed.store(!bypassed, Ordering::Relaxed);
+                                    }
+                                    if ui.small_button("🗑").on_hover_text("Remove from chain").clicked() {
+                                        remove_idx = Some(i);
+                                    }
+                                });
+                                // Reserved for two future small control
+                                // knobs (see `EFFECT_SLOT_HEIGHT`'s own doc
+                                // comment) — deliberately empty for now.
                             });
-                            ui.horizontal(|ui| {
-                                if ui.small_button(if bypassed { "🔇" } else { "🔊" }).on_hover_text("Bypass").clicked() {
-                                    slot.bypassed.store(!bypassed, Ordering::Relaxed);
-                                }
-                                if ui.small_button("🗑").on_hover_text("Remove from chain").clicked() {
-                                    remove_idx = Some(i);
-                                }
-                            });
-                            // Reserved for two future small control
-                            // knobs (see `EFFECT_SLOT_HEIGHT`'s own doc
-                            // comment) — deliberately empty for now.
-                        });
-                    })
-                    .response;
-                if let Some(from) = dragging_slot {
-                    if from != i {
-                        if let Some(pos) = pointer_pos {
-                            if slot_response.rect.contains(pos) {
-                                ui.painter().rect_stroke(slot_response.rect, 3.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                if pointer_released {
-                                    reorder = Some((from, i));
+                        })
+                        .response;
+                    if let Some(from) = dragging_slot {
+                        if from != i {
+                            if let Some(pos) = pointer_pos {
+                                if slot_response.rect.contains(pos) {
+                                    ui.painter().rect_stroke(slot_response.rect, 3.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
+                                    if pointer_released {
+                                        reorder = Some((from, i));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        if pointer_released && dragging_slot.is_some() {
-            ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
-        }
-        if let Some((from, to)) = reorder {
-            let mut slots = chain.slots.lock().unwrap();
-            let moved = slots.remove(from);
-            slots.insert(to, moved);
-        }
-        if let Some(idx) = remove_idx {
-            let mut slots = chain.slots.lock().unwrap();
-            if let Some(slot) = slots.get(idx) {
-                // Torn down explicitly, *before* the `Vec::remove` below
-                // drops this slot's last `Arc` — not just relying on
-                // `ClapEffect`'s own `Drop` safety net to eventually get
-                // to it, since that drop and this frame's viewport loop
-                // no longer requesting this slot's window would
-                // otherwise both land in the very same tick, the same
-                // simultaneous-teardown race `main.rs`'s own
-                // `remove_track` guards against (see its doc comment).
-                if slot.embedded_gui.lock().unwrap().is_some() {
-                    gui_destroyed = true;
+            if pointer_released && dragging_slot.is_some() {
+                ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
+            }
+            if let Some((from, to)) = reorder {
+                let mut slots = chain.slots.lock().unwrap();
+                let moved = slots.remove(from);
+                slots.insert(to, moved);
+            }
+            if let Some(idx) = remove_idx {
+                let mut slots = chain.slots.lock().unwrap();
+                if let Some(slot) = slots.get(idx) {
+                    // Torn down explicitly, *before* the `Vec::remove` below
+                    // drops this slot's last `Arc` — not just relying on
+                    // `ClapEffect`'s own `Drop` safety net to eventually get
+                    // to it, since that drop and this frame's viewport loop
+                    // no longer requesting this slot's window would
+                    // otherwise both land in the very same tick, the same
+                    // simultaneous-teardown race `main.rs`'s own
+                    // `remove_track` guards against (see its doc comment).
+                    if slot.embedded_gui.lock().unwrap().is_some() {
+                        gui_destroyed = true;
+                    }
+                    slot.close_editor();
                 }
-                slot.close_editor();
+                slots.remove(idx);
             }
-            slots.remove(idx);
-        }
-
-        let can_add = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
-        if can_add {
-            // Same `Frame::group` (fill, stroke, padding) as a real slot
-            // box just above — a bare `allocate_exact_size` rect here
-            // used to sit slightly lower than the slots beside it, since
-            // it had none of the group frame's own top padding baked in.
-            let weak_color = ui.visuals().weak_text_color();
-            let group_response = egui::Frame::group(ui.style()).fill(ui.visuals().extreme_bg_color).show(ui, |ui| {
-                ui.set_width(48.0);
-                ui.set_height(EFFECT_SLOT_HEIGHT);
-                ui.centered_and_justified(|ui| {
-                    ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
+    
+            let can_add = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
+            if can_add {
+                // Same `Frame::group` (fill, stroke, padding) as a real slot
+                // box just above — a bare `allocate_exact_size` rect here
+                // used to sit slightly lower than the slots beside it, since
+                // it had none of the group frame's own top padding baked in.
+                let weak_color = ui.visuals().weak_text_color();
+                let group_response = egui::Frame::group(ui.style()).fill(ui.visuals().extreme_bg_color).show(ui, |ui| {
+                    ui.set_width(48.0);
+                    ui.set_height(EFFECT_SLOT_HEIGHT);
+                    ui.centered_and_justified(|ui| {
+                        ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
+                    });
                 });
-            });
-            let response = ui.interact(group_response.response.rect, ui.id().with(("add_effect_slot", chain as *const effects::EffectChain as usize)), egui::Sense::click());
-            let popup_id = ui.make_persistent_id(("add_effect_popup", chain as *const effects::EffectChain as usize));
-            if response.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(popup_id));
-            }
-            egui::popup_below_widget(ui, popup_id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                ui.set_min_width(160.0);
-                if available_effects.is_empty() {
-                    ui.weak("No effects found.");
-                } else {
-                    for plugin in available_effects {
-                        if ui.button(plugin.name()).clicked() {
-                            result = Some(plugin.clone());
+                let response = ui.interact(group_response.response.rect, ui.id().with(("add_effect_slot", chain as *const effects::EffectChain as usize)), egui::Sense::click());
+                let popup_id = ui.make_persistent_id(("add_effect_popup", chain as *const effects::EffectChain as usize));
+                if response.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                }
+                egui::popup_below_widget(ui, popup_id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                    ui.set_min_width(160.0);
+                    if available_effects.is_empty() {
+                        ui.weak("No effects found.");
+                    } else {
+                        for plugin in available_effects {
+                            if ui.button(plugin.name()).clicked() {
+                                result = Some(plugin.clone());
+                            }
                         }
                     }
-                }
-            });
-        }
+                });
+            }
+        });
     });
 
     let can_add_drop = chain.slots.lock().unwrap().len() < effects::MAX_CHAIN_LEN;
@@ -1347,18 +1366,6 @@ impl SlimphonyApp {
         let panel_bg =
             if self.master_selected { None } else { self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15)) };
 
-        // The one-line header's own allotted height (top space + text
-        // line + space before the effect slots) — kept as its own
-        // constant so the header-tint rect below and `PANEL_HEIGHT` stay
-        // in exact agreement rather than repeating the same three
-        // numbers twice.
-        const HEADER_HEIGHT: f32 = 4.0 + 18.0 + 10.0;
-        // Tall enough for the header above, plus one row of fixed-size
-        // effect slots (`EFFECT_SLOT_HEIGHT`) below — every slot is the
-        // same size regardless of what it's showing, so this never has
-        // to grow or shrink as effects are added/removed.
-        const PANEL_HEIGHT: f32 = HEADER_HEIGHT + EFFECT_SLOT_HEIGHT + 6.0;
-
         let panel_frame = egui::Frame::side_top_panel(&ctx.style());
         // The frame's own inner margin insets `ui.max_rect()`/
         // `available_width()` on every side — reversing it out here is
@@ -1366,10 +1373,30 @@ impl SlimphonyApp {
         // edges (left/right) instead of stopping short by that margin.
         let panel_margin = panel_frame.inner_margin;
 
+        // The one-line header's own allotted height (top space + text
+        // line + space before the effect slots) — kept as its own
+        // variable so the header-tint rect below and `panel_height` stay
+        // in exact agreement rather than repeating the same numbers
+        // twice.
+        let header_height: f32 = 4.0 + 18.0 + 14.0;
+        // Tall enough for the header above, plus one row of fixed-size
+        // effect slots (`EFFECT_SLOT_HEIGHT`) below, plus the frame's
+        // own top/bottom margin — every slot is the same size regardless
+        // of what it's showing, so this never has to grow or shrink as
+        // effects are added/removed. This used to omit the frame's own
+        // margins entirely, which silently clipped the bottom of the
+        // effect boxes — reported directly ("Filters & Effects pane is
+        // not high enough to hold the black boxes"). The +20 (rather
+        // than a tighter fit) also leaves room for the effect row's own
+        // horizontal scrollbar (`draw_effect_chain_ui`'s `ScrollArea`,
+        // needed now that up to `MAX_CHAIN_LEN` slots can outgrow the
+        // panel's width) sitting just below the slots.
+        let panel_height: f32 = panel_margin.top + header_height + EFFECT_SLOT_HEIGHT + panel_margin.bottom + 20.0;
+
         egui::TopBottomPanel::bottom("bottom_panel")
             .frame(panel_frame)
             .resizable(false)
-            .exact_height(PANEL_HEIGHT)
+            .exact_height(panel_height)
             .show(ctx, |ui| {
                 if let Some(bg) = panel_bg {
                     // Top-to-bottom gradient (the track's own tint
@@ -1381,7 +1408,7 @@ impl SlimphonyApp {
                     // background either way.
                     let header_rect = egui::Rect::from_min_size(
                         ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
-                        egui::vec2(ui.available_width() + panel_margin.left + panel_margin.right, HEADER_HEIGHT + panel_margin.top),
+                        egui::vec2(ui.available_width() + panel_margin.left + panel_margin.right, header_height + panel_margin.top),
                     );
                     vertical_gradient_rect(ui.painter(), header_rect, bg, ctx.style().visuals.panel_fill);
                 }
