@@ -576,6 +576,20 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
                     found.extend(plugins_in_file(&entry.path()));
                 }
             }
+            // A bundled plugin's own `plugins/slimphony_*` directory and
+            // `~/.clap` (`tools/install_clap_plugins.sh` symlinks the
+            // former into the latter, so third-party hosts can find them
+            // too) both appear in `default_search_paths()` above, so the
+            // loop can dlopen the exact same plugin twice — same
+            // `plugin_id`, just reached via two different paths. A CLAP
+            // plugin's own `id` is spec'd globally unique, so that's the
+            // right key to dedupe on (not `path`, which would treat the
+            // symlink and its target as different plugins and keep both).
+            // Keeps whichever copy was found first — the explicit
+            // `plugins/slimphony_*` entry, since `default_search_paths()`
+            // lists those before `~/.clap`.
+            let mut seen_ids = std::collections::HashSet::new();
+            found.retain(|p| seen_ids.insert(p.plugin_id.clone()));
             found.sort_by_key(|a| a.name.to_lowercase());
             found
         })
