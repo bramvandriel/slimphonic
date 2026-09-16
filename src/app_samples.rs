@@ -350,16 +350,6 @@ impl SlimphonyApp {
         }
     }
 
-    /// Space, while the Samples tab has a selection: stop if currently
-    /// previewing, else restart the same sample from the beginning —
-    /// never re-decodes, since `PreviewPlayer` already remembers the
-    /// last-loaded buffer itself.
-    pub(crate) fn toggle_sample_preview(&mut self) {
-        if let Some(audio) = &self.audio {
-            audio.preview_toggle();
-        }
-    }
-
     /// Double-click or Enter on a Samples-tab row: creates a brand new
     /// Instrument track with the bundled Sampler loaded and this sample
     /// in it — distinct from a plain click/arrow-key selection, which

@@ -866,9 +866,24 @@ impl SlimphonyApp {
                 // without clicking into it first.
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
+                let filter_was_empty = self.browser_filter.is_empty();
                 let filter_response = ui.add(egui::TextEdit::singleline(&mut self.browser_filter).hint_text("Filter…").desired_width(f32::INFINITY));
                 if tab_just_switched {
                     filter_response.request_focus();
+                }
+                // A Space as the very first character typed into an empty
+                // filter box is dropped rather than entered — nobody
+                // starts a search with a leading space — and falls through
+                // to the same global Play/Stop shortcut Space is
+                // everywhere else in the app (`top_bar.rs`), rather than
+                // silently vanishing. `filter_was_empty` (captured before
+                // this frame's own `TextEdit` ran) is what tells a
+                // deliberate " " search apart from this: only the box's
+                // very first keystroke is ever eaten this way, not a space
+                // typed into existing text.
+                if filter_was_empty && self.browser_filter == " " {
+                    self.browser_filter.clear();
+                    self.toggle_playback();
                 }
                 ui.separator();
 
@@ -930,14 +945,24 @@ impl SlimphonyApp {
                             // folder rows and sample rows alike, any
                             // number of them expanded at once — previewing
                             // each newly-selected sample as it's landed
-                            // on; Space toggles play/pause of whichever
-                            // sample is currently selected, from the
-                            // start each time it (re)starts. Enter/Right-
-                            // arrow on a folder expands it in place and
-                            // moves onto its own first row; Left-arrow
-                            // collapses whichever folder is now enclosing
-                            // the selection (itself, if a folder is what's
-                            // selected) and lands on it.
+                            // on. Enter/Right-arrow on a folder expands it
+                            // in place and moves onto its own first row;
+                            // Left-arrow collapses whichever folder is now
+                            // enclosing the selection (itself, if a folder
+                            // is what's selected) and lands on it.
+                            //
+                            // Space deliberately does **not** play/pause
+                            // the selected sample here (it used to) — that
+                            // collided with Space's own, more important
+                            // job as the main transport's Play/Stop
+                            // shortcut (reported directly: pressing Space
+                            // while browsing samples should never be
+                            // ambiguous with starting/stopping the song).
+                            // A sample can still be previewed by clicking
+                            // it, or via Up/Down as noted above; Space
+                            // here now falls through to `top_bar.rs`'s own
+                            // global handler like everywhere else in the
+                            // app.
                             let had_selection = self.browser_selected_sample.clone();
                             let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample);
                             let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
@@ -962,9 +987,6 @@ impl SlimphonyApp {
                                 if left_pressed {
                                     self.collapse_sample_dir(&path);
                                 }
-                            }
-                            if !ui.ctx().wants_keyboard_input() && ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) {
-                                self.toggle_sample_preview();
                             }
                         });
                     }

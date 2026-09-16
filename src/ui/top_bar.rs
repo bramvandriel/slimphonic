@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::widgets::{vu_light_ui, KnobSize};
-use super::LeftTab;
 use crate::{audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
 
 /// One row of the CPU dropdown (`SlimphonyApp::draw_cpu_button`) — a
@@ -83,12 +82,20 @@ impl SlimphonyApp {
 
                 // One play/stop toggle rather than separate play/pause and
                 // stop buttons — there's no pause state, so showing both
-                // never made sense. Space bar does the same thing, except
-                // while some other widget (a text field, a rename) wants
-                // the keyboard, or the Samples tab is open — there, Space
-                // means "stop/restart the selected sample preview"
-                // instead (see `file_browser.rs`).
-                let space_toggled = !ctx.wants_keyboard_input() && self.left_tab != LeftTab::Samples && ctx.input(|i| i.key_pressed(egui::Key::Space));
+                // never made sense. Space bar does the same thing,
+                // everywhere in the app, except while some other widget (a
+                // text field, a rename) wants the keyboard — the Samples
+                // tab used to be a second exception (Space there used to
+                // stop/restart the selected sample preview instead), which
+                // read as "the spacebar sometimes doesn't control
+                // playback" (reported directly, same complaint the
+                // instrument-editor window's own Space handling already
+                // had to fix once — see `effects_ui::draw_instrument_
+                // windows`'s own comment). Browsing samples no longer
+                // changes what Space does to the transport; a sample is
+                // still previewed by clicking it or via Up/Down
+                // (`file_browser.rs`).
+                let space_toggled = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
                 let icon = if self.playing { "⏹" } else { "▶" };
                 let hover = if self.playing { "Stop (Space)" } else { "Play (Space)" };
                 // A fixed min width — "⏹" and "▶" aren't the same glyph

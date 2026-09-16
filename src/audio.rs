@@ -64,18 +64,6 @@ impl PreviewPlayer {
         self.playing.store(true, Ordering::Relaxed);
     }
 
-    /// Space: stop if currently playing, else restart the last-loaded
-    /// buffer from the beginning — never re-decodes anything, since the
-    /// buffer from the last `play` call is still sitting there.
-    fn toggle(&self) {
-        if self.playing.swap(false, Ordering::Relaxed) {
-            // Was playing; the swap above already stopped it.
-        } else {
-            self.position_frames.store(0, Ordering::Relaxed);
-            self.playing.store(true, Ordering::Relaxed);
-        }
-    }
-
     /// Audio-thread side: mixes (adds) this voice's next `output.len() /
     /// channels` frames starting from its current position, advancing
     /// it — auto-stops once the buffer is exhausted, since this is a
@@ -1030,13 +1018,6 @@ impl AudioEngine {
     /// standalone preview voice — see `PreviewPlayer::play`.
     pub fn preview_play(&self, buffer: Arc<AudioBuffer>) {
         self.preview.play(buffer);
-    }
-
-    /// Space, for the Samples tab's own selection: stop if currently
-    /// previewing, else restart the last-loaded sample from the
-    /// beginning. See `PreviewPlayer::toggle`.
-    pub fn preview_toggle(&self) {
-        self.preview.toggle();
     }
 
     /// Whether the callback has wrapped the playhead due to looped
