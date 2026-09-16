@@ -18,6 +18,21 @@ use crate::atomic_value::AtomicF32;
 
 type LadspaHandle = *mut c_void;
 
+/// `libloading::Library::new` `dlopen`s with `RTLD_LAZY` by default —
+/// see `clap_host.rs`'s own `open_library_eager` doc comment for the
+/// full "why": lazy binding lets an already-loaded plugin's first call
+/// into some external symbol land on the dynamic linker's own runtime
+/// resolver at any later, unpredictable moment — including from the
+/// audio thread mid-block — racing a concurrent `dlopen`/`dlsym`
+/// elsewhere (loading a *different* plugin) on the same process-wide
+/// linker lock. `RTLD_NOW` resolves everything up front, here, so a
+/// loaded plugin never touches the dynamic linker again afterward.
+fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
+    unsafe { libloading::os::unix::Library::open(Some(path), libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL) }
+        .map(libloading::Library::from)
+        .map_err(|e| e.to_string())
+}
+
 const PORT_INPUT: i32 = 0x1;
 const PORT_CONTROL: i32 = 0x4;
 const PORT_AUDIO: i32 = 0x8;
@@ -141,7 +156,7 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
     }
     let mut found = Vec::new();
     unsafe {
-        let Ok(lib) = libloading::Library::new(path) else { return found };
+        let Ok(lib) = open_library_eager(path) else { return found };
         let Ok(descriptor_fn) = lib.get::<DescriptorFn>(b"ladspa_descriptor") else { return found };
         let mut index: c_ulong = 0;
         loop {
@@ -324,7 +339,7 @@ impl Effect for LadspaEffect {
 /// atomics the processor reads every block.
 pub fn instantiate(info: &LadspaPluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     unsafe {
-        let lib = Arc::new(libloading::Library::new(&info.path).map_err(|e| e.to_string())?);
+        let lib = Arc::new(open_library_eager(&info.path)?);
         let desc_ptr: *const RawDescriptor = {
             let sym: libloading::Symbol<DescriptorFn> = lib.get(b"ladspa_descriptor").map_err(|e| e.to_string())?;
             sym(info.index as c_ulong)

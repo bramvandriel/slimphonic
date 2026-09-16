@@ -80,6 +80,20 @@ use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
 use vst3_abi::*;
 
+/// `libloading::os::unix::Library::new` `dlopen`s with `RTLD_LAZY` by
+/// default — see `clap_host.rs`'s own `open_library_eager` doc comment
+/// for the full "why": lazy binding lets an already-loaded plugin's
+/// first call into some external symbol land on the dynamic linker's
+/// own runtime resolver at any later, unpredictable moment — including
+/// from the audio thread mid-block — racing a concurrent `dlopen`/
+/// `dlsym` elsewhere (loading a *different* plugin) on the same
+/// process-wide linker lock. `RTLD_NOW` resolves everything up front,
+/// here, so a loaded plugin never touches the dynamic linker again
+/// afterward.
+fn open_library_eager(path: &std::path::Path) -> Result<libloading::os::unix::Library, libloading::Error> {
+    unsafe { libloading::os::unix::Library::open(Some(path), libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL) }
+}
+
 // ============================================================
 // Library loading — Linux-only (`libloading::os::unix`, not the
 // cross-platform wrapper), specifically because `ModuleEntry` needs the
@@ -247,7 +261,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     // for a real load.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
     unsafe {
-        let Ok(lib) = libloading::os::unix::Library::new(so_path) else { return found };
+        let Ok(lib) = open_library_eager(so_path) else { return found };
         let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else { return found };
         // Still required to exist (a well-formed VST3 module always
         // exports it) even though it's never actually called below.
@@ -627,7 +641,7 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
     // early `?`s below).
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
     unsafe {
-        let lib = Arc::new(LeakedLibrary::new(libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?));
+        let lib = Arc::new(LeakedLibrary::new(open_library_eager(&info.so_path).map_err(|e| e.to_string())?));
         let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
         let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> = lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
         // `lib` itself already owns the raw handle for the lifetime of
@@ -639,7 +653,7 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
         // lived unix `Library` for the same path is both correct and
         // simple — avoids consuming `lib` itself just to get one u8
         // pointer out of it.
-        let handle_probe = libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?;
+        let handle_probe = open_library_eager(&info.so_path).map_err(|e| e.to_string())?;
         let raw = handle_probe.into_raw();
         if !(module_entry)(raw) {
             let _ = libloading::os::unix::Library::from_raw(raw);
@@ -979,13 +993,13 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
     // load, same as `instantiate`'s own hold.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
     unsafe {
-        let lib = Arc::new(LeakedLibrary::new(libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?));
+        let lib = Arc::new(LeakedLibrary::new(open_library_eager(&info.so_path).map_err(|e| e.to_string())?));
         let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
         let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> = lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
         // See `instantiate`'s own doc comment for why a second, short-
         // lived `Library` handle (rather than consuming `lib` itself) is
         // the correct way to hand `ModuleEntry` a valid raw handle.
-        let handle_probe = libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?;
+        let handle_probe = open_library_eager(&info.so_path).map_err(|e| e.to_string())?;
         let raw = handle_probe.into_raw();
         if !(module_entry)(raw) {
             let _ = libloading::os::unix::Library::from_raw(raw);

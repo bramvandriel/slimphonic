@@ -1576,6 +1576,31 @@ fn library_cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::p
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// `libloading::Library::new` (and `os::unix::Library::new`) both
+/// `dlopen` with `RTLD_LAZY` by default — meaning a loaded plugin's own
+/// external symbol references (into libc, libm, its own other shared
+/// deps, ...) aren't actually resolved until the *first* call into
+/// each one, whenever that happens to be. That first call runs through
+/// the dynamic linker's own runtime resolver (`_dl_runtime_resolve`),
+/// which takes the same process-wide lock `dlopen`/`dlsym` themselves
+/// use — so if that first, lazy resolution happens to land on the
+/// *audio* thread (an already-loaded plugin calling some external
+/// function for the first time, mid-block) at the same moment the GUI
+/// thread is `dlopen`/`dlsym`-ing a *different*, newly-added plugin,
+/// both threads are inside the dynamic linker's own internal state at
+/// once. Reported directly as a real, reproducible segfault inside
+/// `dlsym` itself, loading a new instrument while the song was
+/// playing. `RTLD_NOW` (eager binding) resolves every external symbol
+/// once, right here, at load time — always on this same, already-
+/// serialized (`CLAP_ENTRY_LOCK`) main-thread path — so a loaded
+/// plugin's own code never touches the dynamic linker again for the
+/// rest of the process, no matter which thread calls into it or when.
+fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
+    unsafe { libloading::os::unix::Library::open(Some(path), libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL) }
+        .map(libloading::Library::from)
+        .map_err(|e| e.to_string())
+}
+
 /// Loads `path` via `library_cache`, `dlopen`-ing it only the first time
 /// any plugin instance asks for this exact path this session.
 /// `[main-thread]` — same as every other plugin-instantiation entry
@@ -1585,7 +1610,7 @@ unsafe fn load_library_cached(path: &std::path::Path) -> Result<Arc<LeakedLibrar
     if let Some(lib) = cache.get(path) {
         return Ok(lib.clone());
     }
-    let lib = Arc::new(LeakedLibrary::new(libloading::Library::new(path).map_err(|e| e.to_string())?));
+    let lib = Arc::new(LeakedLibrary::new(open_library_eager(path)?));
     cache.insert(path.to_path_buf(), lib.clone());
     Ok(lib)
 }
