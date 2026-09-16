@@ -2064,52 +2064,54 @@ impl SlimphonyApp {
 
                     // The "add track" slot always sits right after the
                     // last track, in the middle of where the next one
-                    // will appear, laid out exactly like a real track row
-                    // (knob/name/mute columns, then a lane) so it reads as
-                    // a preview of that shape rather than a generic button.
-                    // The "+" sits specifically in the name column — where
-                    // the new track's instrument name will appear — to
-                    // make clear what clicking it is for.
+                    // will appear. No border, no filled lane behind it —
+                    // reported directly as a "strange layout" — just the
+                    // button itself, floating, sized and aligned exactly
+                    // like a real track's own name button (`draw_track_
+                    // name_button`'s `[NAME_COL_WIDTH, KNOB_SIZE]`): the
+                    // same two invisible spacers a real row's reorder
+                    // handle and knob occupy put its left edge in exactly
+                    // the same column.
                     let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                         ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::hover());
                         ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
 
-                        ui.menu_button("+ Add", |ui| {
+                        let response = ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::Button::new("+ Add track"));
+                        let popup_id = ui.make_persistent_id("add_track_popup");
+                        if response.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(popup_id));
+                        }
+                        egui::popup_below_widget(ui, popup_id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                             ui.set_min_width(160.0);
-                            // A bare "Add instrument track" here, not the
+                            // A bare "+ Instrument track" here, not the
                             // full discovered-plugin list — picking a
                             // specific instrument is now the empty
                             // track's own name button's job (see
                             // `PickedInstrument::EmptyInstrument`'s doc
                             // comment), which keeps this first menu the
-                            // same three-item shape regardless of how
-                            // many plugins are installed.
-                            if ui.button("Add instrument track").clicked() {
+                            // same four-item shape regardless of how many
+                            // plugins are installed.
+                            if ui.button("+ Instrument track").clicked() {
                                 new_track_slot = Some(PickedInstrument::EmptyInstrument);
-                                ui.close_menu();
                             }
-                            if ui.button(InstrumentKind::Bus.label()).clicked() {
-                                new_track_slot = Some(PickedInstrument::Bus);
-                                ui.close_menu();
-                            }
-                            if ui.button(InstrumentKind::Sample.label()).clicked() {
+                            if ui.button("+ Samples track").clicked() {
                                 new_track_slot = Some(PickedInstrument::Sample);
-                                ui.close_menu();
                             }
-                            if ui.button("Automation").clicked() {
+                            if ui.button("+ Automation track").clicked() {
                                 new_track_slot = Some(PickedInstrument::Automation);
-                                ui.close_menu();
+                            }
+                            if ui.button("+ Bus").clicked() {
+                                new_track_slot = Some(PickedInstrument::Bus);
                             }
                         });
-
-                        ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
-
-                        let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
-                        let (lane_rect, _) = ui.allocate_exact_size(lane_size, egui::Sense::hover());
-                        ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
                     });
-                    ui.painter().rect_stroke(add_rect.shrink(3.0), 4.0, egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
 
+                    // Still a generous drop target for a dragged plugin/
+                    // sample (the same full row-width area as before) —
+                    // only the always-drawn static border was removed;
+                    // this highlight is dynamic, functional feedback
+                    // while a drag is actually in progress, not the
+                    // decorative outline that was reported.
                     if self.dragging.is_some() {
                         if let Some(pos) = pointer_pos {
                             if add_rect.contains(pos) {
