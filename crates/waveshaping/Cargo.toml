@@ -7,6 +7,11 @@ publish = false
 
 [dependencies]
 biquad = { path = "../biquad" }
+# CustomCurveWaveshaper's own point-based curve representation — the
+# same generic point+tension+kind curve `plugins/slimphony_wumsgeber`'s
+# own looping envelope already reuses, not a second parallel curve
+# implementation (`plans/R.Saturation.md`'s own reuse note).
+curve = { path = "../curve" }
 
 [dev-dependencies]
 # Only the sine-sweep aliasing test harness needs this — reusing the

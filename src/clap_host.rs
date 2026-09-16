@@ -515,6 +515,7 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_compressor")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_limiter")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_wumsgeber")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_saturation")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -3867,5 +3868,99 @@ mod wumsgeber_hosting_tests {
             }
         }
         assert!(ducked, "expected a loud sidechain burst to eventually trigger and duck the main signal");
+    }
+}
+
+/// Hosting tests for `plugins/slimphony_saturation` (`plans/
+/// R.Saturation.md`) — same "skip gracefully if the plugin hasn't been
+/// built yet" convention every other bundled-plugin hosting-test
+/// module here already follows.
+#[cfg(test)]
+mod saturation_hosting_tests {
+    use super::*;
+
+    fn find_saturation() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Saturation")
+    }
+
+    #[test]
+    fn loads_and_exposes_every_declared_parameter() {
+        let Some(info) = find_saturation() else {
+            eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
+            return;
+        };
+        assert!(!info.is_instrument, "Saturation is an effect, not an instrument");
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        assert_eq!(controls.len(), 22, "expected 22 parameters, got {}: {:?}", controls.len(), names);
+        for name in ["Character", "Drive", "Tone", "Mix", "Output", "Auto-Gain", "Punish", "Oversampling", "Custom Curve", "Curve Tension"] {
+            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        }
+        for point in 1..=6 {
+            let value_name = format!("Curve Point {point} Value");
+            let kind_name = format!("Curve Point {point} Kind");
+            assert!(controls.iter().any(|c| c.name == value_name), "expected a {value_name:?} parameter among {:?}", names);
+            assert!(controls.iter().any(|c| c.name == kind_name), "expected a {kind_name:?} parameter among {:?}", names);
+        }
+    }
+
+    /// Drives the real, hosted plugin at high Drive on the Digital Clip
+    /// character and confirms the output is both audibly different
+    /// from a bit-exact copy of the input (the effect is actually
+    /// doing something) and free of NaN/Infinity — an end-to-end
+    /// sanity check exercising the real CLAP `params`/`process` path,
+    /// not just `PluginInstance::process_block` directly the way
+    /// `plugins/slimphony_saturation`'s own unit tests already do.
+    #[test]
+    fn hosted_plugin_processes_audio_without_producing_non_finite_output() {
+        let Some(info) = find_saturation() else {
+            eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        set("Character", 4.0); // Digital Clip
+        set("Drive", 20.0);
+        set("Mix", 100.0);
+
+        let mut block: Vec<f32> = (0..1024).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let original = block.clone();
+        effect.process(&mut block, 2, sample_rate);
+        assert!(block.iter().all(|s| s.is_finite()), "hosted plugin produced non-finite output");
+        let changed = block.iter().zip(original.iter()).any(|(a, b)| (a - b).abs() > 1e-4);
+        assert!(changed, "expected high-drive Digital Clip at 100% mix to audibly change the signal");
+    }
+
+    /// Confirms `clap.latency` is actually wired end-to-end through
+    /// this project's own host (not just correct inside the plugin's
+    /// own unit tests) — Off reports zero, Heavy reports nonzero.
+    /// `ClapEffect::latency_samples` is a *cached* read (see its own
+    /// doc comment — the real `[main-thread]` call is `refresh_
+    /// latency_cache`, never called from the audio thread), so this
+    /// drives the same sequence `SlimphonyApp` does: set the param,
+    /// `process()` once so the plugin's own internal atomic actually
+    /// picks up the flushed event, then refresh the cache before
+    /// reading it back.
+    #[test]
+    fn hosted_plugin_reports_latency_through_the_real_host_path() {
+        let Some(info) = find_saturation() else {
+            eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
+            return;
+        };
+        let sample_rate = 48_000u32;
+
+        let latency_for = |oversampling_value: f32| -> u32 {
+            let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+            controls.iter().find(|c| c.name == "Oversampling").unwrap().value.set(oversampling_value);
+            let mut dummy = vec![0.0f32; 256];
+            effect.process(&mut dummy, 2, sample_rate);
+            let clap_effect = effect.as_any_mut().downcast_mut::<ClapEffect>().expect("Saturation is a real ClapEffect");
+            clap_effect.refresh_latency_cache();
+            clap_effect.latency_samples()
+        };
+
+        assert_eq!(latency_for(0.0), 0, "Oversampling Off should report zero latency");
+        assert!(latency_for(2.0) > 0, "Oversampling Heavy should report nonzero latency");
     }
 }

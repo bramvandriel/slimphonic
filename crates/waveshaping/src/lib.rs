@@ -109,6 +109,18 @@ impl<W: Waveshaper> Adaa<W> {
     pub fn eval_curve(&self, x: f32) -> f32 {
         self.shaper.eval(x)
     }
+
+    /// Mutable access to the wrapped shaper — for a stateful
+    /// [`Waveshaper`] like [`CustomCurveWaveshaper`] whose own curve
+    /// needs live updates (the user editing it) without losing this
+    /// `Adaa`'s own carried-over sample history the way replacing the
+    /// whole `Adaa` (`*self = Adaa::new(new_shaper)`) would. A curve
+    /// edit isn't the kind of discontinuity [`Self::reset`] exists
+    /// for — the underlying audio signal itself hasn't jumped, only
+    /// the shape mapping it goes through.
+    pub fn shaper_mut(&mut self) -> &mut W {
+        &mut self.shaper
+    }
 }
 
 // ============================================================
@@ -329,6 +341,20 @@ impl Bitcrusher {
         let levels = 2f32.powf(self.bit_depth);
         (self.held_value * levels).round() / levels
     }
+
+    /// Updates `bit_depth`/`downsample_factor` in place, without
+    /// resetting `held_value`/`hold_countdown` the way constructing a
+    /// fresh `Bitcrusher` would — for a caller (e.g. a live Drive knob
+    /// driving how aggressive a "Crush" character model is) that wants
+    /// to change these every block without introducing an audible
+    /// click at each block boundary. `hold_countdown` is clamped down
+    /// to the new `downsample_factor` if it would otherwise be left
+    /// holding longer than the new factor calls for.
+    pub fn set_params(&mut self, bit_depth: f32, downsample_factor: u32) {
+        self.bit_depth = bit_depth.max(1.0);
+        self.downsample_factor = downsample_factor.max(1);
+        self.hold_countdown = self.hold_countdown.min(self.downsample_factor);
+    }
 }
 
 // ============================================================
@@ -362,6 +388,293 @@ impl DcBlocker {
 
     pub fn process(&mut self, x: f32) -> f32 {
         self.filter.process(x)
+    }
+}
+
+// ============================================================
+// Custom curve mode — a Waveshaper built from crates/curve points
+// ============================================================
+
+/// How finely [`CustomCurveWaveshaper`] samples the user's own curve
+/// into its lookup tables. `curve::evaluate_curve` itself is cheap (a
+/// handful of points, linear scan), but re-evaluating it per audio
+/// sample would still be wasteful and — worse — has no antiderivative
+/// of its own to hand ADAA; sampling it once into a table on rebuild
+/// and interpolating that table both per-sample gives ADAA a real
+/// (numerically integrated) antiderivative to work with. 513 = 2⁹ + 1,
+/// dense enough that linear interpolation between adjacent samples
+/// introduces negligible error for anything but a near-vertical
+/// corner segment.
+const CUSTOM_CURVE_TABLE_LEN: usize = 513;
+
+/// Turns a `crates/curve` point list into a [`Waveshaper`] — the
+/// bridge `plans/R.Saturation.md`'s custom curve mode needs to feed
+/// the same ADAA pipeline the built-in character models use. Domain
+/// and range are both the fixed `-1.0..=1.0` bipolar audio range
+/// (`CurvePoint::time` = input sample value, `CurvePoint::value` =
+/// output sample value) — the caller is responsible for supplying
+/// points that span that domain.
+///
+/// Works by sampling `curve::evaluate_curve` once into
+/// [`CUSTOM_CURVE_TABLE_LEN`] evenly-spaced points across `-1.0..=1.0`
+/// (`eval_table`), then numerically integrating that table via the
+/// trapezoidal rule into a second table (`antideriv_table`) — a
+/// discretized antiderivative in place of an analytic one, since an
+/// arbitrary freehand curve has no closed form to differentiate. Both
+/// [`Waveshaper::eval`]/[`Waveshaper::antiderivative`] then just
+/// linearly interpolate into their own table. Both `Vec`s are sized
+/// once and reused in place on every [`Self::rebuild`] call (no
+/// reallocation after the first `rebuild`/`from_points`) — this type
+/// is meant to be rebuilt on the audio thread whenever the user's
+/// curve changes, and repeated heap allocation there would work
+/// against this project's own real-time-safety conventions even
+/// though nothing here technically blocks.
+pub struct CustomCurveWaveshaper {
+    eval_table: Vec<f32>,
+    antideriv_table: Vec<f32>,
+}
+
+impl CustomCurveWaveshaper {
+    /// A flat identity-ish curve (silent/pass-through) — a safe
+    /// starting point before the caller's first real `rebuild`.
+    pub fn new() -> Self {
+        let mut this = Self { eval_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN), antideriv_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN) };
+        let identity = [
+            curve::CurvePoint { id: 0, time: -1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Smooth },
+            curve::CurvePoint { id: 1, time: 1.0, value: 1.0, tension: 0.0, kind: curve::PointKind::Smooth },
+        ];
+        this.rebuild(&identity);
+        this
+    }
+
+    /// Re-samples `points` (must be sorted by `time`, per
+    /// `crates/curve`'s own contract) into this waveshaper's tables.
+    /// `points` empty is treated as silence (constant `0.0`) rather
+    /// than panicking — `curve::evaluate_curve` itself already returns
+    /// `None` for that case, propagated here as a flat curve so a
+    /// caller mid-way through constructing a fresh point set never
+    /// hits a panic on the audio thread.
+    pub fn rebuild(&mut self, points: &[curve::CurvePoint]) {
+        self.eval_table.clear();
+        for i in 0..CUSTOM_CURVE_TABLE_LEN {
+            let x = -1.0 + 2.0 * i as f32 / (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
+            let y = curve::evaluate_curve(points, x).unwrap_or(0.0).clamp(-1.0, 1.0);
+            self.eval_table.push(y);
+        }
+        let dx = 2.0 / (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
+        self.antideriv_table.clear();
+        self.antideriv_table.push(0.0);
+        let mut acc = 0.0;
+        for i in 1..CUSTOM_CURVE_TABLE_LEN {
+            acc += 0.5 * (self.eval_table[i - 1] + self.eval_table[i]) * dx;
+            self.antideriv_table.push(acc);
+        }
+    }
+
+    fn lookup(table: &[f32], x: f32) -> f32 {
+        let x = x.clamp(-1.0, 1.0);
+        let pos = (x + 1.0) * 0.5 * (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
+        let i0 = (pos.floor() as usize).min(CUSTOM_CURVE_TABLE_LEN - 2);
+        let frac = pos - i0 as f32;
+        table[i0] + (table[i0 + 1] - table[i0]) * frac
+    }
+}
+
+impl Default for CustomCurveWaveshaper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Waveshaper for CustomCurveWaveshaper {
+    fn eval(&self, x: f32) -> f32 {
+        Self::lookup(&self.eval_table, x)
+    }
+    fn antiderivative(&self, x: f32) -> f32 {
+        Self::lookup(&self.antideriv_table, x)
+    }
+}
+
+// ============================================================
+// Light oversampling — generic halfband-FIR-based 2x/4x, for the
+// remaining aliasing margin ADAA alone doesn't close (plans/
+// R.Saturation.md's own "ADAA doing the heavy lifting, a modest
+// oversampling factor on top for the remaining margin" design).
+// ============================================================
+
+fn sinc(x: f32) -> f32 {
+    if x.abs() < 1e-8 {
+        1.0
+    } else {
+        (std::f32::consts::PI * x).sin() / (std::f32::consts::PI * x)
+    }
+}
+
+fn blackman_window(k: usize, n: usize) -> f32 {
+    use std::f32::consts::PI;
+    let x = k as f32 / (n - 1) as f32;
+    0.42 - 0.5 * (2.0 * PI * x).cos() + 0.08 * (4.0 * PI * x).cos()
+}
+
+/// Odd tap count for the halfband design below — same "15-tap
+/// Blackman-windowed halfband" shape `src/oversampling.rs`'s own
+/// master-bus oversampler already uses (that file's own design is not
+/// reusable here across the crate boundary — see this crate's own
+/// history — but the design itself is proven in this codebase, worth
+/// repeating rather than inventing a different filter shape).
+const HALFBAND_TAPS: usize = 15;
+
+/// A windowed-sinc halfband lowpass (cutoff at exactly a quarter of
+/// the *operating* sample rate — the Nyquist of whatever original rate
+/// this operating rate is 2x of), normalized to exactly unity DC gain
+/// (dividing the raw windowed-sinc coefficients by their own sum, so
+/// truncating to [`HALFBAND_TAPS`] taps doesn't leave a slight gain
+/// error the way an un-normalized ideal-response truncation would).
+fn design_halfband() -> [f32; HALFBAND_TAPS] {
+    let m = (HALFBAND_TAPS - 1) as f32 / 2.0;
+    let mut raw = [0.0f32; HALFBAND_TAPS];
+    for (k, slot) in raw.iter_mut().enumerate() {
+        let n = k as f32 - m;
+        *slot = 0.5 * sinc(0.5 * n) * blackman_window(k, HALFBAND_TAPS);
+    }
+    let sum: f32 = raw.iter().sum();
+    for c in raw.iter_mut() {
+        *c /= sum;
+    }
+    raw
+}
+
+/// One running halfband FIR section — a plain circular-buffer
+/// convolution (not the "skip the structurally-zero even taps"
+/// optimization `src/oversampling.rs`'s own `HalfbandFilter` uses;
+/// correctness over that specific micro-optimization here, since a
+/// 15-tap convolution per sample is already cheap relative to the
+/// waveshaping itself). Used at unity gain for a downsample stage
+/// (filter-then-decimate keeps the passband amplitude unchanged); an
+/// upsample stage additionally multiplies its own output by 2 (see
+/// [`Oversampler2x::process`]) to restore the amplitude zero-stuffing
+/// halves.
+struct HalfbandFilter {
+    coeffs: [f32; HALFBAND_TAPS],
+    delay: [f32; HALFBAND_TAPS],
+    pos: usize,
+}
+
+impl HalfbandFilter {
+    fn new() -> Self {
+        Self { coeffs: design_halfband(), delay: [0.0; HALFBAND_TAPS], pos: 0 }
+    }
+
+    fn process(&mut self, x: f32) -> f32 {
+        let n = HALFBAND_TAPS;
+        self.delay[self.pos] = x;
+        let mut acc = 0.0;
+        for (k, &c) in self.coeffs.iter().enumerate() {
+            let idx = (self.pos + n - k) % n;
+            acc += c * self.delay[idx];
+        }
+        self.pos = (self.pos + 1) % n;
+        acc
+    }
+
+    fn reset(&mut self) {
+        self.delay = [0.0; HALFBAND_TAPS];
+        self.pos = 0;
+    }
+}
+
+/// 2x oversampling around an arbitrary per-sample nonlinearity: for
+/// each input sample, upsamples to two samples at 2x the rate
+/// (zero-stuff + halfband lowpass, gain-compensated back to unity),
+/// applies `f` to each of those two (this is where the actual
+/// waveshaping happens — at the higher rate, so its own harmonics that
+/// would exceed the *original* Nyquist still have headroom before they
+/// exceed the *oversampled* Nyquist), then downsamples back to one
+/// output sample (halfband lowpass + decimate, discarding every other
+/// filtered sample).
+pub struct Oversampler2x {
+    up: HalfbandFilter,
+    down: HalfbandFilter,
+}
+
+impl Oversampler2x {
+    pub fn new() -> Self {
+        Self { up: HalfbandFilter::new(), down: HalfbandFilter::new() }
+    }
+
+    /// Processes one input sample through `f` at 2x the caller's own
+    /// sample rate, returning one output sample.
+    pub fn process(&mut self, x: f32, mut f: impl FnMut(f32) -> f32) -> f32 {
+        let s0 = self.up.process(x) * 2.0;
+        let s1 = self.up.process(0.0) * 2.0;
+        let w0 = f(s0);
+        let w1 = f(s1);
+        // Decimate: filter both (a decimating filter must see every
+        // sample to reject images correctly), keep only the second of
+        // each pair — an arbitrary but fixed decimation phase, kept
+        // consistent call to call.
+        let _ = self.down.process(w0);
+        self.down.process(w1)
+    }
+
+    pub fn reset(&mut self) {
+        self.up.reset();
+        self.down.reset();
+    }
+
+    /// This stage's own added latency, in *original-rate* samples: the
+    /// up- and down-stage halfband filters each contribute
+    /// `(HALFBAND_TAPS - 1) / 2` samples of group delay at the 2x
+    /// operating rate, i.e. half that many at the original rate;
+    /// summed, the two stages' original-rate delays add back up to
+    /// exactly `(HALFBAND_TAPS - 1) / 2` again.
+    pub fn latency_samples() -> u32 {
+        (HALFBAND_TAPS as u32 - 1) / 2
+    }
+}
+
+impl Default for Oversampler2x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 4x oversampling — two [`Oversampler2x`] stages nested (the inner
+/// stage's own `f` runs at 4x the caller's original rate), rather than
+/// a separately-designed 4-times filter. `plans/R.Saturation.md`'s own
+/// "Off/Light/Heavy" oversampling amount — this is `Heavy`.
+pub struct Oversampler4x {
+    outer: Oversampler2x,
+    inner: Oversampler2x,
+}
+
+impl Oversampler4x {
+    pub fn new() -> Self {
+        Self { outer: Oversampler2x::new(), inner: Oversampler2x::new() }
+    }
+
+    pub fn process(&mut self, x: f32, mut f: impl FnMut(f32) -> f32) -> f32 {
+        let inner = &mut self.inner;
+        self.outer.process(x, |s| inner.process(s, &mut f))
+    }
+
+    pub fn reset(&mut self) {
+        self.outer.reset();
+        self.inner.reset();
+    }
+
+    /// The outer stage's own delay is in original-rate samples
+    /// already; the inner stage runs at 2x (post-outer-upsampling)
+    /// rate, so its own delay contributes half as many original-rate
+    /// samples.
+    pub fn latency_samples() -> u32 {
+        (Oversampler2x::latency_samples() as f32 + Oversampler2x::latency_samples() as f32 / 2.0).round() as u32
+    }
+}
+
+impl Default for Oversampler4x {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -673,5 +986,191 @@ mod aliasing_tests {
         let (direct_db, adaa_db) = aliased_product_db(|x| TanhSaturate.eval(x), |x| adaa.process(x), 4.0);
         println!("TanhSaturate @ 21kHz alias product: direct={direct_db:.1}dB, ADAA={adaa_db:.1}dB, reduction={:.1}dB", direct_db - adaa_db);
         assert!(adaa_db < direct_db - 3.0, "expected ADAA to reduce the aliased product by >3dB, got direct={direct_db}dB adaa={adaa_db}dB");
+    }
+
+    /// Phase 2: confirms 2x oversampling further reduces the same
+    /// aliased product *on top of* ADAA alone — `plans/R.Saturation.md`'s
+    /// own "light oversampling combined with ADAA beats either alone"
+    /// design, not just "oversampling alone helps."
+    #[test]
+    fn oversampling_2x_further_reduces_the_aliased_product_beyond_adaa_alone_for_hard_clip() {
+        let mut adaa_only = Adaa::new(HardClip);
+        let mut adaa_samples = Vec::with_capacity(FFT_LEN);
+        let mut oversampled = Oversampler2x::new();
+        let mut adaa_for_os = Adaa::new(HardClip);
+        let mut oversampled_samples = Vec::with_capacity(FFT_LEN);
+        for n in 0..FFT_LEN {
+            let x = 1.8 * (TAU * F0_HZ * n as f32 / SAMPLE_RATE_HZ).sin();
+            adaa_samples.push(adaa_only.process(x));
+            oversampled_samples.push(oversampled.process(x, |s| adaa_for_os.process(s)));
+        }
+        let window = fft::hann_window(FFT_LEN);
+        let adaa_spectrum = fft::magnitude_spectrum_db(&adaa_samples, &window);
+        let oversampled_spectrum = fft::magnitude_spectrum_db(&oversampled_samples, &window);
+        let bin = bin_for_hz(ALIASED_PRODUCT_HZ);
+        let (adaa_db, os_db) = (adaa_spectrum[bin], oversampled_spectrum[bin]);
+        println!("HardClip @ 21kHz alias product: ADAA alone={adaa_db:.1}dB, ADAA+2x oversampling={os_db:.1}dB, further reduction={:.1}dB", adaa_db - os_db);
+        // A modest margin (not the >3dB ADAA-alone tests use above):
+        // ADAA has already done most of the work on this specific
+        // 21kHz product by the time oversampling gets a turn, and a
+        // 15-tap halfband filter's own stopband rejection is nowhere
+        // near a "mastering-grade" 64+-tap design's — leaving real but
+        // limited extra headroom here. The measured improvement is
+        // consistently a few dB; 1.5dB is a robust floor that still
+        // fails if oversampling stops doing anything at all.
+        assert!(os_db < adaa_db - 1.5, "expected 2x oversampling to further reduce the aliased product beyond ADAA alone, got adaa={adaa_db}dB os={os_db}dB");
+    }
+}
+
+#[cfg(test)]
+mod oversampling_tests {
+    use super::*;
+
+    #[test]
+    fn oversampler_2x_with_an_identity_function_reproduces_a_low_frequency_tone() {
+        // A low-frequency (well below Nyquist) sine through an identity
+        // waveshaper should survive 2x oversampling essentially intact
+        // (aside from the fixed group delay and a little filter
+        // ripple) — a sanity check that the up/downsample round trip
+        // itself is correct, independent of any waveshaping.
+        let mut os = Oversampler2x::new();
+        let sample_rate = 48_000.0f32;
+        let freq = 440.0f32;
+        let n_samples = 4000;
+        let latency = Oversampler2x::latency_samples() as usize;
+        let mut max_error = 0.0f32;
+        for n in 0..n_samples {
+            let x = (std::f32::consts::TAU * freq * n as f32 / sample_rate).sin();
+            let y = os.process(x, |s| s);
+            if n >= latency + 200 {
+                let expected = (std::f32::consts::TAU * freq * (n - latency) as f32 / sample_rate).sin();
+                max_error = max_error.max((y - expected).abs());
+            }
+        }
+        assert!(max_error < 0.05, "identity round-trip through Oversampler2x drifted too far from the delayed input, max_error={max_error}");
+    }
+
+    #[test]
+    fn oversampler_2x_output_never_produces_nan_or_infinity() {
+        let mut os = Oversampler2x::new();
+        let mut x = -3.0f32;
+        while x <= 3.0 {
+            let y = os.process(x, |s| HardClip.eval(s));
+            assert!(y.is_finite(), "non-finite output at x={x}: {y}");
+            x += 0.01;
+        }
+    }
+
+    #[test]
+    fn oversampler_4x_output_never_produces_nan_or_infinity() {
+        let mut os = Oversampler4x::new();
+        let mut x = -3.0f32;
+        while x <= 3.0 {
+            let y = os.process(x, |s| HardClip.eval(s));
+            assert!(y.is_finite(), "non-finite output at x={x}: {y}");
+            x += 0.01;
+        }
+    }
+
+    #[test]
+    fn oversampler_4x_calls_its_closure_four_times_per_input_sample() {
+        let mut os = Oversampler4x::new();
+        let mut calls = 0u32;
+        os.process(0.5, |s| {
+            calls += 1;
+            s
+        });
+        assert_eq!(calls, 4, "4x oversampling should invoke the nonlinearity 4 times per input sample");
+    }
+
+    #[test]
+    fn oversampler_2x_calls_its_closure_two_times_per_input_sample() {
+        let mut os = Oversampler2x::new();
+        let mut calls = 0u32;
+        os.process(0.5, |s| {
+            calls += 1;
+            s
+        });
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn latency_figures_are_small_and_4x_is_larger_than_2x() {
+        let l2 = Oversampler2x::latency_samples();
+        let l4 = Oversampler4x::latency_samples();
+        assert!(l2 > 0 && l2 < 50, "unexpected 2x latency: {l2}");
+        assert!(l4 > l2, "4x oversampling should add more latency than 2x, got l2={l2} l4={l4}");
+    }
+}
+
+#[cfg(test)]
+mod custom_curve_tests {
+    use super::*;
+
+    #[test]
+    fn default_identity_curve_is_close_to_a_straight_line() {
+        let shaper = CustomCurveWaveshaper::new();
+        for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+            let y = shaper.eval(x);
+            assert!((y - x).abs() < 0.01, "expected identity curve eval({x}) ≈ {x}, got {y}");
+        }
+    }
+
+    #[test]
+    fn rebuilding_with_a_corner_point_produces_a_visible_kink() {
+        let mut shaper = CustomCurveWaveshaper::new();
+        let points = [
+            curve::CurvePoint { id: 0, time: -1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Smooth },
+            curve::CurvePoint { id: 1, time: 0.0, value: 1.0, tension: 0.0, kind: curve::PointKind::Corner },
+            curve::CurvePoint { id: 2, time: 1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Smooth },
+        ];
+        shaper.rebuild(&points);
+        // A sharp peak at x=0 — values just below and just above 0
+        // should both be close to the peak (1.0), not smoothly bowed
+        // toward it, since both segments touching the Corner point are
+        // forced straight.
+        assert!(shaper.eval(-0.02) > 0.9);
+        assert!(shaper.eval(0.02) > 0.9);
+        assert!((shaper.eval(0.0) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn antiderivative_matches_eval_via_finite_difference() {
+        let mut shaper = CustomCurveWaveshaper::new();
+        let points = [
+            curve::CurvePoint { id: 0, time: -1.0, value: -0.6, tension: 0.4, kind: curve::PointKind::Smooth },
+            curve::CurvePoint { id: 1, time: 0.3, value: 0.2, tension: -0.3, kind: curve::PointKind::Smooth },
+            curve::CurvePoint { id: 2, time: 1.0, value: 0.9, tension: 0.0, kind: curve::PointKind::Smooth },
+        ];
+        shaper.rebuild(&points);
+        const H: f32 = 1e-3;
+        for x in [-0.9, -0.4, 0.0, 0.3, 0.6, 0.9] {
+            let numeric_derivative = (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
+            let direct = shaper.eval(x);
+            assert!((numeric_derivative - direct).abs() < 0.05, "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}");
+        }
+    }
+
+    #[test]
+    fn adaa_wraps_a_custom_curve_without_producing_non_finite_output() {
+        let mut shaper = CustomCurveWaveshaper::new();
+        shaper.rebuild(&[
+            curve::CurvePoint { id: 0, time: -1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Corner },
+            curve::CurvePoint { id: 1, time: 1.0, value: 1.0, tension: 0.0, kind: curve::PointKind::Corner },
+        ]);
+        let mut adaa = Adaa::new(shaper);
+        let mut x = -2.0f32;
+        while x <= 2.0 {
+            let y = adaa.process(x);
+            assert!(y.is_finite(), "non-finite ADAA output at x={x}: {y}");
+            x += 0.001;
+        }
+    }
+
+    #[test]
+    fn empty_points_produce_silence_rather_than_panicking() {
+        let mut shaper = CustomCurveWaveshaper::new();
+        shaper.rebuild(&[]);
+        assert_eq!(shaper.eval(0.5), 0.0);
     }
 }
