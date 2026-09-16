@@ -397,8 +397,11 @@ fn draw_native_gui_or_fallback(
             // `None`, so the next frame this app (or this specific
             // wrapper) regains focus, the `sync_rect` call below
             // naturally remaps and repositions it — the same "just
-            // shown" path a fresh embed takes.
-            win.hide();
+            // shown" path a fresh embed takes, MINUS that path's own
+            // focus-steal (`hide_for_focus_loss`, not plain `hide` —
+            // see that method's own doc comment for the self-sustaining
+            // flicker loop stealing focus back here would cause).
+            win.hide_for_focus_loss();
         } else {
             // Drain a plugin-initiated resize (e.g. a size preset
             // picked inside its own GUI) *before* computing this

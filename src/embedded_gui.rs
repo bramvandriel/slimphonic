@@ -55,6 +55,21 @@ mod linux {
         /// Set by `pump()` when a `KeyPress` for the grabbed Space key
         /// arrives — see `take_space_pressed`.
         space_pressed: bool,
+        /// Set by `hide_for_focus_loss` (never by the plain `hide`) —
+        /// tells the *next* `sync_rect` call not to steal X11 input
+        /// focus back onto this window even though `rect` being `None`
+        /// would otherwise look exactly like a fresh embed. Without
+        /// this, `hide_for_focus_loss`'s own reshow re-triggers
+        /// `sync_rect`'s focus-steal (added for a real, different bug —
+        /// see `sync_rect`'s own doc comment), which itself causes the
+        /// wrapper window to read as unfocused again next frame,
+        /// re-triggering `hide_for_focus_loss` — a self-sustaining
+        /// hide/refocus-steal/lose-focus loop, observed live as a
+        /// near-constant flicker between the plugin's own GUI and a
+        /// plain black wrapper. Consumed (reset to `false`) the moment
+        /// `sync_rect` reads it, so it only suppresses the one reshow
+        /// immediately following a focus-loss hide, not any later one.
+        suppress_next_focus_steal: bool,
     }
 
     impl EmbeddedPluginGui {
@@ -126,7 +141,7 @@ mod linux {
             }
 
             conn.flush().map_err(|e| e.to_string())?;
-            Ok(Self { conn, win_id, rect: None, space_keycode, space_pressed: false })
+            Ok(Self { conn, win_id, rect: None, space_keycode, space_pressed: false, suppress_next_focus_steal: false })
         }
 
         pub fn window_id(&self) -> u64 {
@@ -145,16 +160,17 @@ mod linux {
                 return;
             }
             // `rect` is only ever `None` right after `new()` (a fresh
-            // embed) or `hide()` (unmapped) — i.e. exactly the "this
-            // window just went from not-shown to shown" transition, not
-            // every ordinary per-frame resync.
+            // embed), `hide()` (unmapped), or `hide_for_focus_loss()`
+            // (also unmapped) — i.e. exactly the "this window just went
+            // from not-shown to shown" transition, not every ordinary
+            // per-frame resync.
             let just_shown = self.rect.is_none();
             let _ = self.conn.configure_window(
                 self.win_id,
                 &ConfigureWindowAux::new().x(x).y(y).width(width).height(height).stack_mode(StackMode::ABOVE),
             );
             let _ = self.conn.map_window(self.win_id);
-            if just_shown {
+            if just_shown && !self.suppress_next_focus_steal {
                 // Being `override_redirect` (so the window manager
                 // leaves it alone entirely — see `new()`'s own doc
                 // comment) also means it never gets the WM's normal
@@ -164,9 +180,13 @@ mod linux {
                 // JUCE-toolkit plugin like Vital gates behind having
                 // focus) can silently go nowhere right after a
                 // hide/show cycle — this is what "Vital's GUI sometimes
-                // becomes non-responsive" actually was.
+                // becomes non-responsive" actually was. Skipped when
+                // `suppress_next_focus_steal` is set — see that field's
+                // own doc comment for the flicker loop this would
+                // otherwise sustain right after a focus-loss hide.
                 let _ = self.conn.set_input_focus(InputFocus::PARENT, self.win_id, x11rb::CURRENT_TIME);
             }
+            self.suppress_next_focus_steal = false;
             let _ = self.conn.flush();
             self.rect = Some(target);
         }
@@ -174,10 +194,28 @@ mod linux {
         /// Unmaps the companion window without destroying it — used when
         /// switching away from the Native tab so the plugin's GUI resources
         /// stay alive (cheap to show again) but nothing is drawn on screen.
+        /// The *next* reshow still steals focus back (`sync_rect`'s own
+        /// doc comment) — the right behavior for this heavier, user-
+        /// initiated hide, unlike `hide_for_focus_loss` below.
         pub fn hide(&mut self) {
             let _ = self.conn.unmap_window(self.win_id);
             let _ = self.conn.flush();
             self.rect = None;
+            self.suppress_next_focus_steal = false;
+        }
+
+        /// Same as `hide`, except the *next* `sync_rect` call won't steal
+        /// X11 input focus back onto this window when it reshows — for
+        /// the transient, expected-to-reverse-instantly "this app lost
+        /// OS focus entirely" unmap (`ui/effects_ui.rs`'s own `own_app_
+        /// focused` check), not the heavier tab-switch/editor-close
+        /// `hide` above. See `suppress_next_focus_steal`'s own doc
+        /// comment for the self-sustaining flicker loop this avoids.
+        pub fn hide_for_focus_loss(&mut self) {
+            let _ = self.conn.unmap_window(self.win_id);
+            let _ = self.conn.flush();
+            self.rect = None;
+            self.suppress_next_focus_steal = true;
         }
 
         /// Drains any pending X11 events for our own window. The embedded
@@ -256,6 +294,7 @@ impl EmbeddedPluginGui {
     }
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
+    pub fn hide_for_focus_loss(&mut self) {}
     pub fn pump(&mut self) {}
     pub fn take_space_pressed(&mut self) -> bool {
         false
