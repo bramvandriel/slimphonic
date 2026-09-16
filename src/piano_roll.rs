@@ -412,6 +412,54 @@ fn resize_note_left_result(orig_start_beat: f32, orig_length_beats: f32, delta_b
     (clamped_start, end - clamped_start)
 }
 
+/// Multi-note resize: dragging one selected note's edge (`anchor_id`)
+/// applies that *same* length change to every other note passed in
+/// `notes` too (every selected note, or just the anchor alone if it
+/// wasn't part of a bigger selection — decided by the caller). The
+/// shared delta is resolved once from the anchor's own drag (so the
+/// anchor keeps snapping exactly the way a lone note's resize always
+/// has), then globally clamped so the *shortest* note among `notes`
+/// never shrinks below the active floor (`resize_note_left_result`'s
+/// own grid-division/`MIN_NOTE_LENGTH_BEATS_UNSNAPPED` split) — a
+/// longer note in the selection can never be shrunk past the point
+/// the shortest one would hit that floor, even though its own length
+/// alone would tolerate more. Returns every note's own new
+/// `(id, start_beat, length_beats)`, in the same order as `notes`.
+fn resize_selection_result(notes: &[(u64, f32, f32)], anchor_id: u64, edge: ResizeEdge, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> Vec<(u64, f32, f32)> {
+    let Some(&(_, anchor_start, anchor_length)) = notes.iter().find(|&&(id, _, _)| id == anchor_id) else {
+        return notes.to_vec();
+    };
+    let floor = if snap_enabled { 1.0 / grid_division.max(1) as f32 } else { MIN_NOTE_LENGTH_BEATS_UNSNAPPED };
+    let min_orig_length = notes.iter().map(|&(_, _, len)| len).fold(f32::INFINITY, f32::min).max(0.0);
+
+    match edge {
+        ResizeEdge::Right => {
+            // Positive delta lengthens (no floor concern); negative
+            // shortens, clamped so the shortest note in the selection
+            // never dips below `floor`.
+            let anchor_desired_length = if snap_enabled { snap(anchor_length + delta_beats, grid_division) } else { anchor_length + delta_beats };
+            let resolved_delta = (anchor_desired_length - anchor_length).max(floor - min_orig_length);
+            notes.iter().map(|&(id, start, length)| (id, start, (length + resolved_delta).max(floor))).collect()
+        }
+        ResizeEdge::Left => {
+            // `resize_note_left_result`'s own start/end convention:
+            // dragging right (positive delta) shrinks (start moves
+            // later, end fixed) — so a positive resolved_delta here is
+            // the "shrinking" direction, clamped the same way.
+            let (anchor_new_start, _) = resize_note_left_result(anchor_start, anchor_length, delta_beats, grid_division, snap_enabled);
+            let resolved_delta = (anchor_new_start - anchor_start).min(min_orig_length - floor);
+            notes
+                .iter()
+                .map(|&(id, start, length)| {
+                    let end = start + length;
+                    let new_start = (start + resolved_delta).clamp(0.0, (end - floor).max(0.0));
+                    (id, new_start, end - new_start)
+                })
+                .collect()
+        }
+    }
+}
+
 const MAX_UNDO_DEPTH: usize = 50;
 
 /// One entry on a clip's own undo/redo stack: the note list *and* which
@@ -638,15 +686,17 @@ enum DragState {
     /// every note in a large chord/selection at once is just noise, not
     /// useful feedback.
     Move { notes: Vec<(u64, f32, u8)>, anchor_id: u64 },
-    /// Resizing a single note's left or right edge. Never multi —
-    /// resizing a whole selection at once isn't supported (same as most
-    /// DAWs' basic piano rolls). `orig_start_beat` is only used by
-    /// `ResizeEdge::Left` (`resize_note_left_result` needs it to know
-    /// where the note's fixed end is), but kept alongside
-    /// `orig_length_beats` unconditionally rather than only in that
-    /// variant — simpler than splitting `Resize` into two near-
-    /// identical variants for one field's sake.
-    Resize { id: u64, edge: ResizeEdge, orig_start_beat: f32, orig_length_beats: f32 },
+    /// Resizing one edge of whichever note was actually grabbed
+    /// (`anchor_id`) — and, if that note was already part of a bigger
+    /// selection, every other selected note's own matching edge too,
+    /// all shifted by the same amount (`resize_selection_result`),
+    /// same "single note if it wasn't already part of a selection,
+    /// the whole selection if it was" shape `Move`'s own `notes`/
+    /// `anchor_id` pair above already uses. `notes` carries each
+    /// note's own `(id, orig_start_beat, orig_length_beats)` — needed
+    /// per-note (not just for the anchor) since the shared delta gets
+    /// globally clamped against whichever selected note is shortest.
+    Resize { notes: Vec<(u64, f32, f32)>, anchor_id: u64, edge: ResizeEdge },
 }
 
 /// Which edge of a note a `DragState::Resize` is trimming — the right
@@ -1401,10 +1451,20 @@ pub fn draw_panel(
                         // this keeps the existing (longer-standing)
                         // right-edge behavior as the tie-breaker rather
                         // than silently flipping which edge wins.
+                        let resize_ids: Vec<u64> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
+                            notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| nn.id).collect()
+                        } else {
+                            vec![n.id]
+                        };
+                        let resize_set = |edge: ResizeEdge| DragState::Resize {
+                            notes: resize_ids.iter().filter_map(|id| notes.iter().find(|nn| nn.id == *id).map(|nn| (nn.id, nn.start_beat, nn.length_beats))).collect(),
+                            anchor_id: n.id,
+                            edge,
+                        };
                         let state = if (pos.x - right_edge_x).abs() <= 6.0 {
-                            DragState::Resize { id: n.id, edge: ResizeEdge::Right, orig_start_beat: n.start_beat, orig_length_beats: n.length_beats }
+                            resize_set(ResizeEdge::Right)
                         } else if (pos.x - left_edge_x).abs() <= 6.0 {
-                            DragState::Resize { id: n.id, edge: ResizeEdge::Left, orig_start_beat: n.start_beat, orig_length_beats: n.length_beats }
+                            resize_set(ResizeEdge::Left)
                         } else {
                             let mut move_ids: Vec<u64> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
                                 notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| nn.id).collect()
@@ -1472,25 +1532,13 @@ pub fn draw_panel(
                     let alt_held = ui.input(|i| i.modifiers.alt);
                     let snap_or_raw = |beat: f32| if alt_held { beat } else { snap(beat, *grid_division) };
                     match state {
-                        DragState::Resize { id, edge, orig_start_beat, orig_length_beats } => {
-                            if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
-                                let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                                match edge {
-                                    ResizeEdge::Right => {
-                                        // Same "grid floor while snapped,
-                                        // MIN_NOTE_LENGTH_BEATS_UNSNAPPED
-                                        // while Alt-held" split as
-                                        // `resize_note_left_result`'s own
-                                        // `min_len` — see that constant's
-                                        // doc comment.
-                                        let min_len = if alt_held { MIN_NOTE_LENGTH_BEATS_UNSNAPPED } else { 1.0 / *grid_division as f32 };
-                                        n.length_beats = snap_or_raw(orig_length_beats + delta_beats).max(min_len);
-                                    }
-                                    ResizeEdge::Left => {
-                                        let (new_start, new_length) = resize_note_left_result(orig_start_beat, orig_length_beats, delta_beats, *grid_division, !alt_held);
-                                        n.start_beat = new_start;
-                                        n.length_beats = new_length;
-                                    }
+                        DragState::Resize { notes: resize_notes, anchor_id, edge } => {
+                            let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
+                            let resolved = resize_selection_result(&resize_notes, anchor_id, edge, delta_beats, *grid_division, !alt_held);
+                            for (id, new_start, new_length) in resolved {
+                                if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
+                                    n.start_beat = new_start;
+                                    n.length_beats = new_length;
                                 }
                             }
                         }
@@ -1555,8 +1603,8 @@ pub fn draw_panel(
         }
 
         if response.drag_stopped() {
-            if let Some(Some(DragState::Resize { id, .. })) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
-                if let Some(n) = notes.iter().find(|n| n.id == id) {
+            if let Some(Some(DragState::Resize { anchor_id, .. })) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
+                if let Some(n) = notes.iter().find(|n| n.id == anchor_id) {
                     *default_length = n.length_beats;
                 }
             }
@@ -2033,6 +2081,77 @@ mod tests {
         let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
         assert!(new_length < 0.02, "expected Alt-held resize to shrink far below the 0.5-beat grid floor, got length {new_length}");
         assert!(new_length >= MIN_NOTE_LENGTH_BEATS_UNSNAPPED, "must never shrink below the absolute floor, got {new_length}");
+    }
+
+    // --- resize_selection_result: multi-note resize. Reported directly:
+    // dragging one selected note's edge should apply the same length
+    // change to every other selected note too, clamped so the shortest
+    // note in the selection never shrinks below the active floor even
+    // if a longer note's own length would otherwise tolerate more.
+
+    #[test]
+    fn resize_selection_right_edge_shortens_every_selected_note_by_the_same_amount() {
+        // Anchor (id 1, length 4.0) shortened by -1.0 beats (snapped to
+        // a whole beat, grid_division 1) should shorten every other
+        // selected note (id 2, length 6.0) by the same 1.0 beat too.
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 6.0)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
+        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, s, l)| (s, l)).unwrap();
+        assert_eq!(get(1), (0.0, 3.0), "the anchor itself shortens by the dragged amount");
+        assert_eq!(get(2), (10.0, 5.0), "the other selected note shortens by the same amount, start untouched");
+    }
+
+    #[test]
+    fn resize_selection_right_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
+        // Shortest selected note is only 0.5 beats long; even though
+        // the anchor (4.0 beats) could tolerate a much bigger shrink,
+        // the shared delta must stop once the 0.5-beat note would hit
+        // the grid floor (0.5 beats at division 2) — i.e. it must not
+        // shrink at all here, and neither should the anchor.
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -3.9, 2, true);
+        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, _, l)| l).unwrap();
+        assert!((get(2) - 0.5).abs() < 1e-4, "the shortest note must not shrink below its own grid floor, got {}", get(2));
+        assert!((get(1) - 4.0).abs() < 1e-4, "the shared delta was fully clamped to zero by the shortest note, so the anchor shouldn't shrink either, got {}", get(1));
+    }
+
+    #[test]
+    fn resize_selection_right_edge_lengthening_is_never_clamped() {
+        // Growing has no floor concern — every selected note should
+        // lengthen by the full dragged amount regardless of how short
+        // any of them started.
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, 2.0, 1, true);
+        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, _, l)| l).unwrap();
+        assert_eq!(get(1), 6.0);
+        assert_eq!(get(2), 2.5);
+    }
+
+    #[test]
+    fn resize_selection_left_edge_shifts_every_selected_notes_start_by_the_same_amount_keeping_each_ends_fixed() {
+        let notes = [(1u64, 2.0f32, 4.0f32), (2u64, 10.0, 6.0)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 1.0, 1, true);
+        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, s, l)| (s, l)).unwrap();
+        assert_eq!(get(1), (3.0, 3.0), "anchor: start moves later by 1, end (6.0) stays fixed");
+        assert_eq!(get(2), (11.0, 5.0), "other note: same 1-beat shift, its own end (16.0) stays fixed");
+    }
+
+    #[test]
+    fn resize_selection_left_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 3.9, 2, true);
+        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, _, l)| l).unwrap();
+        assert!((get(2) - 0.5).abs() < 1e-4, "the shortest note must not shrink below its own grid floor, got {}", get(2));
+    }
+
+    #[test]
+    fn resize_selection_a_lone_note_not_part_of_a_bigger_selection_behaves_exactly_as_before() {
+        // Single-element `notes` (the "wasn't part of a selection" case
+        // the caller already handles by passing just the one note) must
+        // match plain single-note resize exactly.
+        let notes = [(1u64, 0.0f32, 4.0f32)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
+        assert_eq!(result, vec![(1, 0.0, 3.0)]);
     }
 
     #[test]
