@@ -814,13 +814,18 @@ pub(crate) const PILL_HEIGHT: f32 = 16.0;
 pub(crate) const PILL_SPACING: f32 = 2.0;
 
 /// The shared look for every box in a `triadic_synth_ui`-style panel: a
-/// light-grey fill with a barely-visible top-left-lit gradient (a
-/// hand-built 2-triangle mesh — egui's own `Frame` only offers a flat
-/// fill, no gradient), in place of the plain `Frame::group` these
-/// panels started from. `min_height` (from a row's own tallest pane, if
-/// the caller cares about row alignment — pass `0.0` to just size to
-/// content) height-matches every box sharing that target; `fixed_width`,
-/// when given, forces an exact width rather than sizing to content.
+/// flat fill read from `ui.visuals().widgets.noninteractive` — which,
+/// for every call site this function actually has (every bundled
+/// plugin's own dedicated panel), is `theme::plugin_visuals()`'s own
+/// pane tone (see `ui/effects_ui.rs`'s editor-viewport `ui.scope`), not
+/// egui's stock default — in place of the plain `Frame::group` these
+/// panels started from (and, later, a hand-built gradient mesh, dropped
+/// so this reads as one flat theme-linked surface rather than its own
+/// separate decorative treatment). `min_height` (from a row's own
+/// tallest pane, if the caller cares about row alignment — pass `0.0`
+/// to just size to content) height-matches every box sharing that
+/// target; `fixed_width`, when given, forces an exact width rather than
+/// sizing to content.
 pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Option<f32>, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Rect, R) {
     let margin = egui::Margin::same(PANE_MARGIN);
     let bg_idx = ui.painter().add(egui::Shape::Noop);
@@ -843,20 +848,7 @@ pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Op
         final_rect.max.x = final_rect.min.x + w;
     }
 
-    // Plain neutral grey (`Color32::from_gray`, R=G=B — zero chroma) —
-    // deliberately not derived from any theme token with its own hue,
-    // so every pane reads as colorless rather than faintly tinted.
-    let light = egui::Color32::from_gray(58);
-    let mid = egui::Color32::from_gray(54);
-    let dark = egui::Color32::from_gray(50);
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(final_rect.left_top(), light);
-    mesh.colored_vertex(final_rect.right_top(), mid);
-    mesh.colored_vertex(final_rect.left_bottom(), mid);
-    mesh.colored_vertex(final_rect.right_bottom(), dark);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    ui.painter().set(bg_idx, egui::Shape::mesh(mesh));
+    ui.painter().set(bg_idx, egui::Shape::rect_filled(final_rect, 2.0, ui.visuals().widgets.noninteractive.bg_fill));
     ui.painter().rect_stroke(final_rect, 2.0, egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color));
     ui.allocate_rect(final_rect, egui::Sense::hover());
 

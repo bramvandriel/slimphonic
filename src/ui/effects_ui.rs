@@ -964,6 +964,14 @@ fn draw_effect_editor_window(
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            // A host-drawn plugin panel's own content (dedicated `*_ui.rs`
+            // panel, generic param sliders, or the Routing tab) gets its
+            // own nested theme (`theme::plugin_visuals()`), distinct from
+            // the DAW's own chrome — a third-party plugin's real "Native"
+            // GUI, drawn by `draw_native_gui_or_fallback` outside egui
+            // entirely, is unaffected either way.
+            ui.scope(|ui| {
+            *ui.visuals_mut() = theme::plugin_visuals();
             if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
                 draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
                 return;
@@ -1046,6 +1054,7 @@ fn draw_effect_editor_window(
             if embedded_gui.as_mut().is_some_and(|w| w.take_space_pressed()) {
                 space_toggled = true;
             }
+            });
         });
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
@@ -1430,22 +1439,6 @@ fn draw_effect_chain_ui(
     (result, gui_destroyed)
 }
 
-/// Fills `rect` with a plain top-to-bottom gradient between two colors —
-/// `egui::Painter::rect_filled` only ever does a flat fill, so this is a
-/// tiny 4-vertex/2-triangle mesh instead (the same general technique as
-/// the mixer's own tapered routing cables, just far simpler: no curve,
-/// no taper, only the vertex colors vary).
-fn vertical_gradient_rect(painter: &egui::Painter, rect: egui::Rect, top: egui::Color32, bottom: egui::Color32) {
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
 impl SlimphonyApp {
     /// The Filters & Effects pane: the selected track's (or Master's)
     /// effect chain, plus a read-only summary of who currently feeds it
@@ -1524,18 +1517,17 @@ impl SlimphonyApp {
             .exact_height(panel_height)
             .show(ctx, |ui| {
                 if let Some(bg) = panel_bg {
-                    // Top-to-bottom gradient (the track's own tint
-                    // fading to the pane's standard background) rather
-                    // than a flat fill cut off at a fixed height — it
-                    // never needs to line up with the separator below
-                    // `Filters & Effects`, since by the bottom of this
-                    // rect it's already indistinguishable from the plain
-                    // background either way.
+                    // Flat fill (the track's own tint, already blended
+                    // 85%/15% into the panel background above) rather
+                    // than a gradient — it never needs to line up with
+                    // the separator below `Filters & Effects` anyway,
+                    // since `bg` is already close to indistinguishable
+                    // from the plain background.
                     let header_rect = egui::Rect::from_min_size(
                         ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
                         egui::vec2(ui.available_width() + panel_margin.left + panel_margin.right, header_height + panel_margin.top),
                     );
-                    vertical_gradient_rect(ui.painter(), header_rect, bg, ctx.style().visuals.panel_fill);
+                    ui.painter().rect_filled(header_rect, 0.0, bg);
                 }
                 ui.add_space(4.0);
                 if self.master_selected {
@@ -1990,30 +1982,38 @@ impl SlimphonyApp {
                         }
                     });
                 });
-                egui::CentralPanel::default().show(ctx, |ui| match slot {
-                    InstrumentSlot::Clap(handle) => {
-                        let access = InstrumentGuiAccess(track_handle);
-                        draw_native_gui_or_fallback(
-                            ctx,
-                            ui,
-                            effective_tab == crate::WrapperTab::Native && gui_supported,
-                            main_window_focused,
-                            &access,
-                            embedded_gui,
-                            gui_hidden_since,
-                            last_wrapper_pos,
-                            any_gui_destroyed_at,
-                            viewport_id,
-                            &slot_label,
-                            |ui| draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar),
-                        );
-                    }
-                    InstrumentSlot::Vst3(handle) => {
-                        draw_vst3_instrument_panel(ui, handle, track_handle, test_note_held);
-                    }
-                    InstrumentSlot::Empty => {
-                        ui.weak("No instrument loaded.");
-                    }
+                // Same nested-theme scope as the effect editor viewport
+                // above (`theme::plugin_visuals()`) — see that call
+                // site's own doc comment.
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.scope(|ui| {
+                        *ui.visuals_mut() = theme::plugin_visuals();
+                        match slot {
+                            InstrumentSlot::Clap(handle) => {
+                                let access = InstrumentGuiAccess(track_handle);
+                                draw_native_gui_or_fallback(
+                                    ctx,
+                                    ui,
+                                    effective_tab == crate::WrapperTab::Native && gui_supported,
+                                    main_window_focused,
+                                    &access,
+                                    embedded_gui,
+                                    gui_hidden_since,
+                                    last_wrapper_pos,
+                                    any_gui_destroyed_at,
+                                    viewport_id,
+                                    &slot_label,
+                                    |ui| draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar),
+                                );
+                            }
+                            InstrumentSlot::Vst3(handle) => {
+                                draw_vst3_instrument_panel(ui, handle, track_handle, test_note_held);
+                            }
+                            InstrumentSlot::Empty => {
+                                ui.weak("No instrument loaded.");
+                            }
+                        }
+                    });
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;

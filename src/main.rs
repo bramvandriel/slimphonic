@@ -2232,6 +2232,7 @@ fn main() -> eframe::Result<()> {
                 font_id.size = UI_FONT_SIZE;
             }
             cc.egui_ctx.set_style(style);
+            cc.egui_ctx.set_visuals(theme::daw_visuals());
 
             let (audio, audio_error) = match audio::AudioEngine::new() {
                 Ok(engine) => (Some(engine), None),
