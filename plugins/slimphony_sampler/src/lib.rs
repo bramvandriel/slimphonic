@@ -1030,14 +1030,18 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
         // `draw_adsr_knob_cluster` (`KnobFormat::SecondsFromMs`) also
         // assumes for any plugin whose params match `ADSR_PARAM_NAMES`.
         // Converted to seconds only at the DSP boundary
-        // (`PluginInstance::envelope_params`).
-        PARAM_ATTACK => ("Attack", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 10_000.0, 5.0),
+        // (`PluginInstance::envelope_params`). Attack/Decay/Release top
+        // out at 32s, Hold at 4s — the knob's own reference ceilings
+        // (`widgets::ADSR_TIME_CURVE_EXPONENT`'s doc comment), not an
+        // arbitrary round number: the knob cluster's drag curve is
+        // tuned against these specific maxima.
+        PARAM_ATTACK => ("Attack", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 5.0),
         PARAM_ATTACK_TENSION => ("Attack Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
-        PARAM_HOLD => ("Hold", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 10_000.0, 0.0),
-        PARAM_DECAY => ("Decay", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 10_000.0, 50.0),
+        PARAM_HOLD => ("Hold", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 4_000.0, 0.0),
+        PARAM_DECAY => ("Decay", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 50.0),
         PARAM_DECAY_TENSION => ("Decay Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
         PARAM_SUSTAIN => ("Sustain", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 1.0),
-        PARAM_RELEASE => ("Release", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 10_000.0, 50.0),
+        PARAM_RELEASE => ("Release", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 50.0),
         PARAM_RELEASE_TENSION => ("Release Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
         // 0=Off, 1=Forward, 2=PingPong, 3=UntilRelease.
         PARAM_LOOP_MODE => ("Loop Mode", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 3.0, 0.0),

@@ -483,7 +483,12 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             strncpy(info->name, "Attack", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 3000.0;
+            // Attack/Decay/Release top out at 32s, Hold at 4s -- the
+            // AHDSR knob cluster's own reference ceilings (see the host's
+            // `widgets::ADSR_TIME_CURVE_EXPONENT` doc comment), not an
+            // arbitrary round number: the shared knob widget's drag curve
+            // is tuned against these specific maxima.
+            info->max_value = 32000.0;
             info->default_value = 5.0;
             return true;
         case PARAM_ATTACK_TENSION:
@@ -497,14 +502,14 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             strncpy(info->name, "Hold", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 5000.0;
+            info->max_value = 4000.0;
             info->default_value = 0.0;
             return true;
         case PARAM_DECAY:
             strncpy(info->name, "Decay", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 5000.0;
+            info->max_value = 32000.0;
             info->default_value = 150.0;
             return true;
         case PARAM_DECAY_TENSION:
@@ -525,7 +530,7 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             strncpy(info->name, "Release", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 5000.0;
+            info->max_value = 32000.0;
             info->default_value = 200.0;
             return true;
         case PARAM_RELEASE_TENSION:
@@ -574,7 +579,9 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             strncpy(info->name, "Filter Attack", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 3000.0;
+            // Same 32s/4s ceilings as the amp envelope above -- see that
+            // case's own comment.
+            info->max_value = 32000.0;
             info->default_value = 5.0;
             return true;
         case PARAM_FILTER_ATTACK_TENSION:
@@ -588,14 +595,14 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             strncpy(info->name, "Filter Hold", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 5000.0;
+            info->max_value = 4000.0;
             info->default_value = 0.0;
             return true;
         case PARAM_FILTER_DECAY:
             strncpy(info->name, "Filter Decay", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 5000.0;
+            info->max_value = 32000.0;
             info->default_value = 150.0;
             return true;
         case PARAM_FILTER_DECAY_TENSION:
@@ -616,7 +623,7 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             strncpy(info->name, "Filter Release", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            info->max_value = 5000.0;
+            info->max_value = 32000.0;
             info->default_value = 200.0;
             return true;
         case PARAM_FILTER_RELEASE_TENSION:

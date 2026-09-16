@@ -243,6 +243,166 @@ fn percent_of(value: f32, hundred_percent_at: f32) -> f32 {
     }
 }
 
+/// The AHDSR time knobs' (Attack/Hold/Decay/Release — every knob drawn
+/// with `KnobFormat::SecondsFromMs`, exclusively via `draw_adsr_knob_
+/// cluster`) own drag/rotation curve: `value = min + (max - min) *
+/// t.powf(ADSR_TIME_CURVE_EXPONENT)`, where `t` is the knob's 0..1
+/// rotation/drag position. Every other knob format keeps the plain
+/// linear `t = (value - min) / (max - min)` mapping — this curve is
+/// deliberately scoped to `SecondsFromMs` alone (checked once, in
+/// `knob_at_rect`) rather than threaded through as a per-call-site
+/// option, since that format is *only* ever used for an AHDSR stage
+/// (see `KnobFormat`'s own doc comment), so gating on it automatically
+/// covers every current and future plugin's cluster with no extra
+/// wiring at the call site.
+///
+/// **Why a curve at all**: a direct user report on the old plain-linear
+/// mapping — "too sensitive around 0 and sometimes stretch for too
+/// long" — describes the two faces of the same problem. Linear spends
+/// equal knob travel on every equal-sized time step, but musically
+/// useful attack/decay/release times are *not* evenly distributed: the
+/// difference between 0ms and 50ms is dramatic, the difference between
+/// 8s and 8.05s is inaudible. Equal travel-per-millisecond means the
+/// first few degrees of rotation already sweep through the entire
+/// perceptually-important low end (hence "too sensitive near 0"), while
+/// reaching a useful multi-second value burns most of the knob's travel
+/// on a range where nothing perceptually changes very fast (hence
+/// "stretches too long"). An ease-in power curve fixes both with one
+/// mechanism: it compresses the low end (small `t` needs a much bigger
+/// nudge to move `value`, i.e. less sensitive near 0) and spreads what
+/// travel remains across the rest of the range, all the way out to a
+/// deliberately larger `max` (32s for Attack/Decay/Release, 4s for
+/// Hold — see each plugin's own param bounds) than the old flat 10s/5s
+/// ceilings, without needing yet more of the knob's own travel to reach
+/// it.
+///
+/// **Where the exponent came from**: chosen (not derived) to roughly
+/// match a hand-specified reference table (closed/25%/50%/75%/full ==
+/// 0s/0.08s/2.0s/10s/32s for Attack/Decay/Release, 0s/0.01s/0.2s/1.3s/4s
+/// for Hold's own smaller range) — both tables share the same *shape*
+/// once normalized to their own `max` (their 25/50/75% points land
+/// within a few percent of the same ratios), which is what makes one
+/// shared exponent correct for both rather than a coincidence. A
+/// least-squares power-law fit against the three interior points lands
+/// at ~4.25; deliberately not force-fit tighter than that — the table
+/// was itself a rough target ("roughly align... do not force-fit"), and
+/// a single clean exponent generalizes to a plugin whose own Attack/
+/// Hold/Decay/Release bounds don't exactly match either table, where a
+/// piecewise/multi-parameter fit would not.
+const ADSR_TIME_CURVE_EXPONENT: f32 = 4.25;
+
+/// `value` (in `[min, max]`) -> the knob's own 0..1 rotation/drag
+/// position, inverting [`ADSR_TIME_CURVE_EXPONENT`]'s curve. See that
+/// constant's own doc comment for why this curve exists and how the
+/// exponent was picked.
+fn adsr_time_to_t(value: f32, min: f32, max: f32) -> f32 {
+    if max <= min {
+        return 0.0;
+    }
+    ((value - min) / (max - min)).clamp(0.0, 1.0).powf(1.0 / ADSR_TIME_CURVE_EXPONENT)
+}
+
+/// The knob's own 0..1 rotation/drag position `t` -> `value` (in
+/// `[min, max]`) — see [`ADSR_TIME_CURVE_EXPONENT`]'s own doc comment.
+fn adsr_time_from_t(t: f32, min: f32, max: f32) -> f32 {
+    min + (max - min) * t.clamp(0.0, 1.0).powf(ADSR_TIME_CURVE_EXPONENT)
+}
+
+/// Steps `value` by `frac_delta` (already normalized — a fraction of
+/// the knob's own full sweep, positive or negative) for whichever
+/// mapping `format` implies: the [`ADSR_TIME_CURVE_EXPONENT`] curve for
+/// `SecondsFromMs`, otherwise the plain linear `value += frac_delta *
+/// (max - min)` every other knob format already used before this curve
+/// existed. Pulled out so `knob_at_rect`'s drag and scroll handling
+/// (identical shape, different step size) share one implementation
+/// instead of repeating the format match twice.
+fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
+    match format {
+        KnobFormat::SecondsFromMs => {
+            let t = (adsr_time_to_t(value, min, max) + frac_delta).clamp(0.0, 1.0);
+            adsr_time_from_t(t, min, max)
+        }
+        _ => (value + frac_delta * (max - min)).clamp(min, max),
+    }
+}
+
+#[cfg(test)]
+mod adsr_time_curve_tests {
+    use super::*;
+
+    // Reference points from the user's own hand-specified table
+    // (closed/25%/half/75%/full), checked loosely (`roughly align...
+    // do not force-fit` was the explicit brief) — these assert the
+    // curve is in the right ballpark and monotonic, not an exact
+    // reproduction of the table.
+    #[test]
+    fn attack_curve_roughly_matches_the_reference_table() {
+        let min = 0.0;
+        let max = 32_000.0; // 32s, ms
+        let at = |t: f32| adsr_time_from_t(t, min, max) / 1000.0;
+        assert_eq!(at(0.0), 0.0);
+        assert!((at(0.25) - 0.08).abs() < 0.06, "25%: got {}", at(0.25));
+        assert!((at(0.5) - 2.0).abs() < 0.5, "50%: got {}", at(0.5));
+        assert!((at(0.75) - 10.0).abs() < 1.5, "75%: got {}", at(0.75));
+        assert_eq!(at(1.0), 32.0);
+    }
+
+    #[test]
+    fn hold_curve_roughly_matches_the_reference_table() {
+        let min = 0.0;
+        let max = 4_000.0; // 4s, ms
+        let at = |t: f32| adsr_time_from_t(t, min, max) / 1000.0;
+        assert_eq!(at(0.0), 0.0);
+        assert!((at(0.25) - 0.01).abs() < 0.01, "25%: got {}", at(0.25));
+        assert!((at(0.5) - 0.2).abs() < 0.07, "50%: got {}", at(0.5));
+        assert!((at(0.75) - 1.3).abs() < 0.2, "75%: got {}", at(0.75));
+        assert_eq!(at(1.0), 4.0);
+    }
+
+    #[test]
+    fn curve_is_monotonic_and_covers_the_full_range() {
+        let min = 0.0;
+        let max = 32_000.0;
+        let mut prev = -1.0;
+        let mut t = 0.0;
+        while t <= 1.0 {
+            let v = adsr_time_from_t(t, min, max);
+            assert!(v >= prev, "curve must never decrease as t increases");
+            prev = v;
+            t += 0.01;
+        }
+        assert_eq!(adsr_time_from_t(0.0, min, max), min);
+        assert_eq!(adsr_time_from_t(1.0, min, max), max);
+    }
+
+    #[test]
+    fn to_t_and_from_t_round_trip() {
+        let min = 0.0;
+        let max = 32_000.0;
+        for value in [0.0, 80.0, 2000.0, 10_000.0, 32_000.0] {
+            let t = adsr_time_to_t(value, min, max);
+            let back = adsr_time_from_t(t, min, max);
+            assert!((back - value).abs() < 1.0, "round trip drifted: {value} -> t={t} -> {back}");
+        }
+    }
+
+    #[test]
+    fn near_zero_drag_moves_the_value_much_less_than_a_linear_mapping_would() {
+        // The whole point of the curve: the same small `t` step near the
+        // start of the knob's travel should produce a much smaller value
+        // change than it would under the old plain-linear mapping --
+        // this is the direct fix for "too sensitive around 0".
+        let min = 0.0;
+        let max = 32_000.0;
+        let linear_at_t = |t: f32| min + (max - min) * t;
+        let small_t = 0.05;
+        assert!(
+            adsr_time_from_t(small_t, min, max) < linear_at_t(small_t) * 0.1,
+            "curve should be far below the linear mapping this close to 0"
+        );
+    }
+}
+
 /// A hand-drawn knob widget. Drag or scroll to adjust (showing a small
 /// live popup with the current value while doing so); double-click to
 /// reset to `default`; right-click to type an exact value. `size` names
@@ -525,7 +685,7 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
 
     if response.dragged() {
         let delta = -response.drag_delta().y;
-        *value = (*value + delta * 0.6 * (max - min) / 100.0).clamp(min, max);
+        *value = step_knob_value(*value, min, max, delta * 0.6 / 100.0, format);
         response.mark_changed();
         show_value_popup = true;
     }
@@ -533,7 +693,7 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
     if response.hovered() {
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
-            *value = (*value + scroll * 0.1 * (max - min) / 100.0).clamp(min, max);
+            *value = step_knob_value(*value, min, max, scroll * 0.1 / 100.0, format);
             response.mark_changed();
             show_value_popup = true;
         }
@@ -630,7 +790,16 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
     painter.circle_filled(center, radius, fill);
     painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
 
-    let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    // The dial's own painted rotation always reflects the knob's *drag*
+    // position `t`, not a plain linear reading of `value` — for
+    // `SecondsFromMs` that's `adsr_time_to_t`'s inverse of
+    // `ADSR_TIME_CURVE_EXPONENT`'s curve, so the pointer's visual angle
+    // matches what dragging it there actually felt like, same as
+    // `step_knob_value` above.
+    let t = match format {
+        KnobFormat::SecondsFromMs => adsr_time_to_t(*value, min, max),
+        _ => ((*value - min) / (max - min)).clamp(0.0, 1.0),
+    };
     let start_angle = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
     let angle = start_angle + t * sweep;
