@@ -3,11 +3,23 @@
 version = 4
 
 [[package]]
+name = "clap_abi"
+version = "0.1.0"
+
+[[package]]
 name = "curve"
 version = "0.1.0"
 
 [[package]]
-name = "wumsgeber_core"
+name = "slimphony_wummsgeber"
+version = "0.1.0"
+dependencies = [
+ "clap_abi",
+ "wummsgeber_core",
+]
+
+[[package]]
+name = "wummsgeber_core"
 version = "0.1.0"
 dependencies = [
  "curve",

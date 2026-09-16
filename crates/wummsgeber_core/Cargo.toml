@@ -1,5 +1,5 @@
 [package]
-name = "wumsgeber_core"
+name = "wummsgeber_core"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -7,7 +7,7 @@ publish = false
 
 # Standalone workspace root — same reasoning as `crates/dynamics_core`:
 # referenced by path from the main `slimphony` binary and
-# `plugins/slimphony_wumsgeber`'s own separate Cargo project
+# `plugins/slimphony_wummsgeber`'s own separate Cargo project
 # (`plans/Q.EnvelopeShaper.md`), without pulling either's dependency
 # tree into the other.
 [workspace]

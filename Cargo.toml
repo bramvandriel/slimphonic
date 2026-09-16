@@ -78,17 +78,17 @@ dither = { path = "crates/dither" }
 # The shared point+tension "free-draw" curve model (plans/
 # Q.EnvelopeShaper.md) — extracted out of `src/automation.rs`'s own
 # `AutomationPoint`/`interpolate`, which had this exact shape already;
-# now shared with `plugins/slimphony_wumsgeber`'s own looping envelope.
+# now shared with `plugins/slimphony_wummsgeber`'s own looping envelope.
 curve = { path = "crates/curve" }
-# The Wumsgeber ducker/shaper's own DSP core (plans/Q.EnvelopeShaper.md)
+# The Wummsgeber ducker/shaper's own DSP core (plans/Q.EnvelopeShaper.md)
 # — same "standalone crate, not a module" reasoning as `dynamics_core`
-# above: shared with `plugins/slimphony_wumsgeber`'s own build. The main
-# app depends on it too so its GUI (`ui/wumsgeber_ui.rs`) can draw the
+# above: shared with `plugins/slimphony_wummsgeber`'s own build. The main
+# app depends on it too so its GUI (`ui/wummsgeber_ui.rs`) can draw the
 # exact same envelope curve/meter the plugin itself computes.
-wumsgeber_core = { path = "crates/wumsgeber_core" }
+wummsgeber_core = { path = "crates/wummsgeber_core" }
 # Saturation's own waveshaping function library/ADAA/custom-curve
 # lookup table (plans/R.Saturation.md) — same "standalone crate, not a
-# module" reasoning as `dynamics_core`/`wumsgeber_core` above: shared
+# module" reasoning as `dynamics_core`/`wummsgeber_core` above: shared
 # with `plugins/slimphony_saturation`'s own build. The main app depends
 # on it too so its GUI (`ui/saturation_ui.rs`) can draw each character
 # model's own real curve shape (and preview the custom curve) from the

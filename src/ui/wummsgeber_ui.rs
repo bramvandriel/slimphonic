@@ -1,8 +1,8 @@
-//! Slimphony Wumsgeber's own dedicated editor panel — reached via
+//! Slimphony Wummsgeber's own dedicated editor panel — reached via
 //! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, same
 //! pattern `gate_ui`/`compressor_ui`/`limiter_ui` already use for
 //! their own bundled plugins. All 7 params (`plugins/
-//! slimphony_wumsgeber/src/lib.rs`'s own `PARAM_*` constants) looked
+//! slimphony_wummsgeber/src/lib.rs`'s own `PARAM_*` constants) looked
 //! up by name, same reasoning `delay_ui`'s own top-of-file doc comment
 //! gives for why that beats mirroring a positional index here.
 //!
@@ -75,7 +75,7 @@ fn draw_preview_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot:
     let (Some(depth), Some(attack), Some(hold), Some(release), Some(curve_ctrl)) = (find(c, "Depth"), find(c, "Attack"), find(c, "Hold"), find(c, "Release"), find(c, "Curve")) else {
         return;
     };
-    let points = wumsgeber_core::build_shape_points(attack.value.get() / 100.0, hold.value.get() / 100.0, release.value.get() / 100.0, curve_ctrl.value.get());
+    let points = wummsgeber_core::build_shape_points(attack.value.get() / 100.0, hold.value.get() / 100.0, release.value.get() / 100.0, curve_ctrl.value.get());
     draw_shape_preview(ui, egui::Id::new((salt, "preview")), PREVIEW_SIZE, &points, depth.value.get());
 
     let dt = ui.input(|i| i.stable_dt);
@@ -253,7 +253,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
 /// panel_size`'s probe pass can call the real `draw_panel` — same
 /// reasoning `gate_ui::probe_slot`'s own doc comment gives.
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new("Wumsgeber".to_string(), effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, controls, Box::new(NoopEffect), None)
+    effects::EffectSlot::new("Wummsgeber".to_string(), effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, controls, Box::new(NoopEffect), None)
 }
 
 struct NoopEffect;

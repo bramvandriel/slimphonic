@@ -1,5 +1,5 @@
 [package]
-name = "slimphony_wumsgeber"
+name = "slimphony_wummsgeber"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -12,9 +12,9 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# The shared Wumsgeber DSP core (plans/Q.EnvelopeShaper.md) — envelope
+# The shared Wummsgeber DSP core (plans/Q.EnvelopeShaper.md) — envelope
 # shape, rate/cycle math, phase clock.
-wumsgeber_core = { path = "../../crates/wumsgeber_core" }
+wummsgeber_core = { path = "../../crates/wummsgeber_core" }
 # The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
 # `src/clap_host.rs` and every other Rust-authored bundled plugin.
 clap_abi = { path = "../../crates/clap_abi" }
@@ -31,6 +31,6 @@ opt-level = 2
 # `cargo build`/`test` from the main project root never needs to touch
 # it). Declaring `[workspace]` here (rather than letting Cargo infer
 # one) is what lets both this crate and the main `slimphony` package
-# depend on `../../crates/wumsgeber_core`/`clap_abi` by path without
+# depend on `../../crates/wummsgeber_core`/`clap_abi` by path without
 # fighting over which workspace owns them.
 [workspace]

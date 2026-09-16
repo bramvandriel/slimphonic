@@ -1,6 +1,6 @@
 //! Slimphony Saturation's own dedicated editor panel — reached via
 //! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, the
-//! same pattern `gate_ui`/`delay_ui`/`wumsgeber_ui` already use for
+//! same pattern `gate_ui`/`delay_ui`/`wummsgeber_ui` already use for
 //! their own bundled plugins. All 22 params (`plugins/
 //! slimphony_saturation/src/lib.rs`'s own `PARAM_*` constants) looked
 //! up by name, same reasoning `delay_ui`'s own top-of-file doc comment

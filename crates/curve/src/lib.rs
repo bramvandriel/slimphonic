@@ -6,7 +6,7 @@
 //! (`src/automation.rs`), which had exactly this shape already, tied
 //! to beats-on-a-timeline — this crate keeps the same math but leaves
 //! the unit of `time` up to the caller (beats for an automation clip,
-//! `0.0..=1.0` phase-of-cycle for `plugins/slimphony_wumsgeber`'s own
+//! `0.0..=1.0` phase-of-cycle for `plugins/slimphony_wummsgeber`'s own
 //! looping envelope, `plans/Q.EnvelopeShaper.md`, or normalized input
 //! level for `plugins/slimphony_saturation`'s own custom waveshaping
 //! curve, `plans/R.Saturation.md`) rather than assuming any one of
@@ -21,7 +21,7 @@
 /// visible kink — the same distinction a vector-graphics pen tool's
 /// "smooth vs corner anchor point" toggle makes, applied here to a
 /// free-draw curve rather than Bezier handles. Every existing caller
-/// (`automation.rs`, `wumsgeber_core`) always used `Smooth` (the only
+/// (`automation.rs`, `wummsgeber_core`) always used `Smooth` (the only
 /// behavior that existed before this was added) — passing it
 /// explicitly rather than defaulting it silently keeps that choice
 /// visible at each call site, per this project's own "no implicit

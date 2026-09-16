@@ -26,7 +26,7 @@ clap_abi = { path = "../../crates/clap_abi" }
 waveshaping = { path = "../../crates/waveshaping" }
 # The custom curve mode's own point representation — `curve::CurvePoint`/
 # `PointKind`, the same generic point+tension+kind curve `plugins/
-# slimphony_wumsgeber`'s own looping envelope already reuses.
+# slimphony_wummsgeber`'s own looping envelope already reuses.
 curve = { path = "../../crates/curve" }
 # The Mix knob's own dry/wet blend law — its own crate specifically so
 # every effect plugin's own Mix knob reuses this exact curve.

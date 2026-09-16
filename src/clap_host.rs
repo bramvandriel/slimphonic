@@ -514,7 +514,7 @@ fn default_search_paths() -> Vec<PathBuf> {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_gate")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_compressor")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_limiter")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_wumsgeber")),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_wummsgeber")),
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_saturation")),
     ];
     if let Some(home) = std::env::var_os("HOME") {
@@ -3730,20 +3730,20 @@ mod drumkit_hosting_tests {
 /// built yet" convention every other bundled-plugin hosting-test
 /// module here already follows.
 #[cfg(test)]
-mod wumsgeber_hosting_tests {
+mod wummsgeber_hosting_tests {
     use super::*;
 
-    fn find_wumsgeber() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Wumsgeber")
+    fn find_wummsgeber() -> Option<ClapPluginInfo> {
+        scan_plugins().into_iter().find(|p| p.name == "Slimphony Wummsgeber")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_wumsgeber() else {
-            eprintln!("skipping: Slimphony Wumsgeber not found by scan_plugins (build plugins/slimphony_wumsgeber first)");
+        let Some(info) = find_wummsgeber() else {
+            eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
-        assert!(!info.is_instrument, "Wumsgeber is an effect, not an instrument");
+        assert!(!info.is_instrument, "Wummsgeber is an effect, not an instrument");
         let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(controls.len(), 11, "expected 11 parameters, got {}: {:?}", controls.len(), names);
@@ -3758,12 +3758,12 @@ mod wumsgeber_hosting_tests {
     /// just non-panicking" bar `gate_hosting_tests` holds itself to.
     /// Rate = index 2 (1/4 note = one beat per cycle), Curve = 0.0 (a
     /// straight-line release, so the expected value at the midpoint is
-    /// hand-computable) — see `wumsgeber_core::build_shape_points`'s
+    /// hand-computable) — see `wummsgeber_core::build_shape_points`'s
     /// own doc comment for the shape this reproduces by hand here.
     #[test]
     fn envelope_follows_song_position_and_repeats_every_cycle() {
-        let Some(info) = find_wumsgeber() else {
-            eprintln!("skipping: Slimphony Wumsgeber not found by scan_plugins (build plugins/slimphony_wumsgeber first)");
+        let Some(info) = find_wummsgeber() else {
+            eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3820,13 +3820,13 @@ mod wumsgeber_hosting_tests {
     /// resolves a real sidechain tap (`plans/P.Sidechain.md`).
     #[test]
     fn audio_trigger_mode_ducks_off_the_sidechain_input_not_song_position() {
-        let Some(info) = find_wumsgeber() else {
-            eprintln!("skipping: Slimphony Wumsgeber not found by scan_plugins (build plugins/slimphony_wumsgeber first)");
+        let Some(info) = find_wummsgeber() else {
+            eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
-        assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Wumsgeber declares a second input port — the host must see it");
+        assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Wummsgeber declares a second input port — the host must see it");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Trigger Mode", 1.0); // Audio
         set("Rate", 2.0);

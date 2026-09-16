@@ -1,4 +1,4 @@
-//! Shared DSP core for the Wumsgeber ducker/shaper (`plans/
+//! Shared DSP core for the Wummsgeber ducker/shaper (`plans/
 //! Q.EnvelopeShaper.md`) — the same "one implementation, shared
 //! byte-for-byte between the plugin's own `process()` and the GUI's
 //! own live curve/meter rendering" role `crates/dynamics_core` plays
@@ -33,7 +33,7 @@ pub fn cycle_beats_for_rate_index(rate_index: u32) -> f32 {
 }
 
 /// This engine's own envelope shape: builds the 4-point `curve::
-/// CurvePoint` list `WumsgeberEngine::set_shape` stores, from plain
+/// CurvePoint` list `WummsgeberEngine::set_shape` stores, from plain
 /// `0.0..=1.0` fractions-of-cycle plus one bow. Point values are
 /// `0.0..=100.0` "how much reduction" percentages (`0` = unity gain,
 /// `100` = this engine's own full `depth_db`) — same convention
@@ -68,14 +68,14 @@ pub fn build_shape_points(attack_frac: f32, hold_frac: f32, release_frac: f32, t
 /// A simple rising-edge transient detector on a smoothed level
 /// follower — what drives "Audio" trigger mode (`plans/
 /// Q.EnvelopeShaper.md`'s own step 6): a real sidechain input (or,
-/// absent one, the main signal itself — see `WumsgeberEngine::
+/// absent one, the main signal itself — see `WummsgeberEngine::
 /// feed_trigger_sample`'s own doc comment) retriggers the envelope
 /// each time its smoothed level crosses above `threshold_linear`
 /// having been below it, with a minimum gap (`retrigger_guard_samples`)
 /// so one transient's own decay ripple can't double-fire.
 ///
 /// `smoothing_coeff` is deliberately a *user*-facing knob (`Smooth`,
-/// `plugins/slimphony_wumsgeber`'s own param), not a fixed internal
+/// `plugins/slimphony_wummsgeber`'s own param), not a fixed internal
 /// constant — Cableguys VolumeShaper's own named complaint (`plans/
 /// Q.EnvelopeShaper.md`'s research section) was that its detector felt
 /// slow on fast material with no way to tune it; here a short `Smooth`
@@ -144,7 +144,7 @@ impl TransientTrigger {
 /// comment) — everything the plugin's own `process()` needs each
 /// block, and everything the GUI needs to draw the identical curve.
 #[derive(Clone)]
-pub struct WumsgeberEngine {
+pub struct WummsgeberEngine {
     pub cycle_beats: f32,
     pub points: [curve::CurvePoint; 4],
     /// This engine's own maximum reduction, in dB — always `<= 0.0`.
@@ -174,13 +174,13 @@ pub struct WumsgeberEngine {
     audio_triggered_elapsed_beats: f64,
 }
 
-impl Default for WumsgeberEngine {
+impl Default for WummsgeberEngine {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl WumsgeberEngine {
+impl WummsgeberEngine {
     pub fn new() -> Self {
         Self {
             cycle_beats: cycle_beats_for_rate_index(2),
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn the_cycle_start_is_always_at_full_reduction() {
-        let mut engine = WumsgeberEngine::new();
+        let mut engine = WummsgeberEngine::new();
         engine.depth_db = -18.0;
         let gain_at_zero = engine.gain_linear_at_phase(0.0);
         let expected = 10f32.powf(-18.0 / 20.0);
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn the_envelope_recovers_to_unity_before_the_cycle_wraps() {
-        let mut engine = WumsgeberEngine::new();
+        let mut engine = WummsgeberEngine::new();
         engine.set_shape(0.02, 0.0, 0.3, 0.0);
         let recovered = engine.gain_linear_at_phase(0.9);
         assert!((recovered - 1.0).abs() < 0.01, "expected full recovery well before the cycle wraps, got {recovered}");
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn phase_wraps_across_multiple_cycles() {
-        let mut engine = WumsgeberEngine::new();
+        let mut engine = WummsgeberEngine::new();
         engine.cycle_beats = 1.0;
         assert!((engine.phase_at(0.0) - 0.0).abs() < 1e-6);
         assert!((engine.phase_at(1.0) - 0.0).abs() < 1e-6);
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn output_gain_shifts_every_phase_equally() {
-        let mut engine = WumsgeberEngine::new();
+        let mut engine = WummsgeberEngine::new();
         engine.output_gain_db = 6.0;
         let at_unity = engine.gain_linear_at_phase(0.99); // recovered, no reduction
         let expected = 10f32.powf(6.0 / 20.0);
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn free_running_clock_advances_and_resyncs() {
-        let mut engine = WumsgeberEngine::new();
+        let mut engine = WummsgeberEngine::new();
         engine.advance_free_running(1000, 0.001);
         assert!((engine.free_song_pos_beats() - 1.0).abs() < 1e-6);
         engine.sync_free_running_to(4.0);
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn audio_triggered_phase_resets_on_a_new_transient_and_holds_after_recovery() {
-        let mut engine = WumsgeberEngine::new();
+        let mut engine = WummsgeberEngine::new();
         engine.cycle_beats = 1.0;
         engine.trigger.set_params(-6.0, 0.5, 1.0, 48_000.0);
         for _ in 0..2000 {

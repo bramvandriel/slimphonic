@@ -683,11 +683,11 @@ const BUNDLED_COMPRESSOR_ID: &str = "com.slimphony.compressor";
 /// GATE_ID` above. Must match `PLUGIN_ID` in `plugins/slimphony_
 /// limiter/src/lib.rs` exactly.
 const BUNDLED_LIMITER_ID: &str = "com.slimphony.limiter";
-/// Slimphony Wumsgeber (`plugins/slimphony_wumsgeber`,
+/// Slimphony Wummsgeber (`plugins/slimphony_wummsgeber`,
 /// `plans/Q.EnvelopeShaper.md`) — same role as `BUNDLED_GATE_ID`
-/// above. Must match `PLUGIN_ID` in `plugins/slimphony_wumsgeber/
+/// above. Must match `PLUGIN_ID` in `plugins/slimphony_wummsgeber/
 /// src/lib.rs` exactly.
-const BUNDLED_WUMSGEBER_ID: &str = "com.slimphony.wumsgeber";
+const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphony.wummsgeber";
 /// Slimphony Saturation (`plugins/slimphony_saturation`,
 /// `plans/R.Saturation.md`) — same role as `BUNDLED_GATE_ID` above.
 /// Must match `PLUGIN_ID` in `plugins/slimphony_saturation/src/lib.rs`
@@ -3241,7 +3241,7 @@ impl SlimphonyApp {
                 // every other slot (LADSPA, third-party CLAP, no
                 // dedicated panel) has nothing to draw one on, so skip
                 // the (cheap but non-zero) tap for those.
-                let wants_spectrum_tap = matches!(source.plugin_id(), Some(BUNDLED_PARAMETRIC_EQ_ID | BUNDLED_GATE_ID | BUNDLED_COMPRESSOR_ID | BUNDLED_LIMITER_ID | BUNDLED_WUMSGEBER_ID | BUNDLED_SATURATION_ID));
+                let wants_spectrum_tap = matches!(source.plugin_id(), Some(BUNDLED_PARAMETRIC_EQ_ID | BUNDLED_GATE_ID | BUNDLED_COMPRESSOR_ID | BUNDLED_LIMITER_ID | BUNDLED_WUMMSGEBER_ID | BUNDLED_SATURATION_ID));
                 let spectrum_tap = if wants_spectrum_tap { Some(effects::SpectrumTap::new()) } else { None };
                 slots.push(effects::EffectSlot::new(Self::strip_slimphony_prefix(plugin.name()).to_string(), source, controls, processor, spectrum_tap));
             }

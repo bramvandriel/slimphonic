@@ -757,7 +757,7 @@ fn draw_effect_editor_window(
     let is_gate = slot.source.plugin_id() == Some(crate::BUNDLED_GATE_ID);
     let is_compressor = slot.source.plugin_id() == Some(crate::BUNDLED_COMPRESSOR_ID);
     let is_limiter = slot.source.plugin_id() == Some(crate::BUNDLED_LIMITER_ID);
-    let is_wumsgeber = slot.source.plugin_id() == Some(crate::BUNDLED_WUMSGEBER_ID);
+    let is_wummsgeber = slot.source.plugin_id() == Some(crate::BUNDLED_WUMMSGEBER_ID);
     let is_saturation = slot.source.plugin_id() == Some(crate::BUNDLED_SATURATION_ID);
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front (cheap — see `ClapGui::supported`'s own doc
@@ -837,8 +837,8 @@ fn draw_effect_editor_window(
     } else if is_limiter {
         let content = super::limiter_ui::measure_panel_size();
         [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
-    } else if is_wumsgeber {
-        let content = super::wumsgeber_ui::measure_panel_size();
+    } else if is_wummsgeber {
+        let content = super::wummsgeber_ui::measure_panel_size();
         [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
     } else if is_saturation {
         let content = super::saturation_ui::measure_panel_size();
@@ -954,8 +954,8 @@ fn draw_effect_editor_window(
                         super::compressor_ui::draw_panel(ui, slot);
                     } else if is_limiter {
                         super::limiter_ui::draw_panel(ui, slot, sample_rate);
-                    } else if is_wumsgeber {
-                        super::wumsgeber_ui::draw_panel(ui, slot);
+                    } else if is_wummsgeber {
+                        super::wummsgeber_ui::draw_panel(ui, slot);
                     } else if is_saturation {
                         super::saturation_ui::draw_panel(ui, slot);
                     } else if slot.controls.is_empty() {

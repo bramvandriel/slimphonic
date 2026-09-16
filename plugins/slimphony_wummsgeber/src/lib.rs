@@ -1,10 +1,10 @@
-//! Slimphony Wumsgeber — a real CLAP plugin (`plans/Q.EnvelopeShaper.md`),
+//! Slimphony Wummsgeber — a real CLAP plugin (`plans/Q.EnvelopeShaper.md`),
 //! hosted the same way every other bundled effect is. A sync-locked,
 //! repeating gain-ducking envelope — the same category as Nicky
 //! Romero/Cableguys' Kickstart 2, Cableguys VolumeShaper, and
 //! Vengeance Multiband Sidechain (see the plan doc's own research
 //! section for what each of those does well/badly). Built on
-//! `crates/wumsgeber_core`'s shared envelope-shape/phase-clock math,
+//! `crates/wummsgeber_core`'s shared envelope-shape/phase-clock math,
 //! itself built on `crates/curve`'s shared point+tension curve model
 //! (the same one `src/automation.rs` uses for its own automation
 //! clips).
@@ -12,14 +12,14 @@
 //! Hand-rolled `#[repr(C)]` CLAP structs live in `crates/clap_abi`, not
 //! here — see that crate's own doc comment. Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphony_wumsgeber.so wumsgeber.clap
+//!   cp target/release/libslimphony_wummsgeber.so wummsgeber.clap
 //!
 //! Implements `clap.state` (params only, same magic/version/f64-array
 //! shape `plugins/slimphony_gate` already established) and
 //! `com.slimphony.dynamics.meter` (reused as-is — a ducking envelope's
 //! own "how much reduction is active right now" reading is exactly the
 //! same shape a compressor's gain-reduction meter already reports), so
-//! this plugin's own dedicated GUI panel (`ui/wumsgeber_ui.rs`) can
+//! this plugin's own dedicated GUI panel (`ui/wummsgeber_ui.rs`) can
 //! draw a live meter/curve the same way the Dynamics plugins already
 //! do.
 //!
@@ -35,7 +35,7 @@
 
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
-use wumsgeber_core::{cycle_beats_for_rate_index, WumsgeberEngine};
+use wummsgeber_core::{cycle_beats_for_rate_index, WummsgeberEngine};
 
 // ============================================================
 // Parameters
@@ -56,7 +56,7 @@ const PARAM_TRIGGER_MODE: u32 = 7;
 /// envelope must cross to fire a new trigger.
 const PARAM_SENSITIVITY: u32 = 8;
 /// Audio mode only — the detector's own level-follower smoothing time;
-/// see `wumsgeber_core::TransientTrigger`'s own doc comment for why
+/// see `wummsgeber_core::TransientTrigger`'s own doc comment for why
 /// this is exposed as a knob (Cableguys VolumeShaper's own named
 /// "detector feels slow" complaint).
 const PARAM_SMOOTH: u32 = 9;
@@ -107,10 +107,10 @@ struct PluginInstance {
     host: *const ClapHost,
     params: [AtomicF32; PARAM_COUNT as usize],
     sample_rate: f32,
-    engine: WumsgeberEngine,
+    engine: WummsgeberEngine,
     /// The most recently computed reduction (dB, always `<= 0.0`) —
-    /// see `PluginInstance::engine`'s own field on `wumsgeber_core::
-    /// WumsgeberEngine::reduction_db_at_phase`. An atomic for the same
+    /// see `PluginInstance::engine`'s own field on `wummsgeber_core::
+    /// WummsgeberEngine::reduction_db_at_phase`. An atomic for the same
     /// reason `plugins/slimphony_gate`'s own identically-named field
     /// is: written every sample from the audio thread, read from the
     /// main thread by `com.slimphony.dynamics.meter`.
@@ -122,7 +122,7 @@ impl PluginInstance {
     fn new(host: *const ClapHost) -> Self {
         let sample_rate = 48_000.0;
         let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
-        Self { host, params, sample_rate, engine: WumsgeberEngine::new(), last_gain_reduction_db: AtomicF32::new(0.0), was_playing: false }
+        Self { host, params, sample_rate, engine: WummsgeberEngine::new(), last_gain_reduction_db: AtomicF32::new(0.0), was_playing: false }
     }
 
     fn param_value(&self, id: u32) -> Option<f64> {
@@ -236,7 +236,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // The instant playback starts (or restarts after a seek), lock the
     // envelope to the real song position rather than wherever the
     // free-running preview clock happened to drift to — see `engine`'s
-    // own field doc comment on `WumsgeberEngine::sync_free_running_to`.
+    // own field doc comment on `WummsgeberEngine::sync_free_running_to`.
     if is_playing && !inst.was_playing {
         inst.engine.sync_free_running_to(song_pos_beats);
     }
@@ -582,8 +582,8 @@ static PARAMS_EXT: ClapPluginParams =
 // Descriptor, factory, entry point
 // ============================================================
 
-const PLUGIN_ID: &CStr = c"com.slimphony.wumsgeber";
-const PLUGIN_NAME: &CStr = c"Slimphony Wumsgeber";
+const PLUGIN_ID: &CStr = c"com.slimphony.wummsgeber";
+const PLUGIN_NAME: &CStr = c"Slimphony Wummsgeber";
 const PLUGIN_VENDOR: &CStr = c"Slimphony";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr = c"A sync-locked ducking/pumping envelope shaper";

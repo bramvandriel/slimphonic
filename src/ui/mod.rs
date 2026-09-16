@@ -27,7 +27,7 @@ mod drumkit_ui;
 mod gate_ui;
 mod compressor_ui;
 mod limiter_ui;
-mod wumsgeber_ui;
+mod wummsgeber_ui;
 mod saturation_ui;
 
 pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
