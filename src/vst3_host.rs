@@ -108,6 +108,35 @@ impl std::ops::Deref for LeakedLibrary {
     }
 }
 
+/// Serializes every call into a loaded VST3 module's own `ModuleEntry`/
+/// `GetPluginFactory`/`createInstance` across the whole process — the
+/// VST3-side counterpart to `clap_host.rs`'s own `CLAP_ENTRY_LOCK`,
+/// same reasoning. Unlike CLAP, the public VST3 SDK docs don't spell
+/// out an explicit "never call this concurrently" rule the way `clap/
+/// entry.h` does for `entry.init()`/`deinit()` — but this host doesn't
+/// share a single cached library handle per path the way `clap_host.rs`
+/// does either (`plugins_in_file`/`instantiate`/`instantiate_
+/// instrument` each open their own), so two of those racing on the
+/// *same* underlying `.so`'s module-level init code (real, complex
+/// third-party plugins routinely build process-wide static state —
+/// factory singletons, logging, a JUCE runtime — the first time their
+/// own `ModuleEntry` runs) is the identical hazard in spirit to the
+/// one `CLAP_ENTRY_LOCK` exists for, just without a citable spec
+/// sentence to point at. `plans/U.ThreadingAudioFindings.md` finding 4:
+/// added as a structural fix for a gap that was real in principle
+/// (a genuine third-party VST3 synth — Surge XT — is exactly the kind
+/// of module this would matter for) even though it wasn't reproducing
+/// on its own yet. Never taken in either `Drop` impl's own teardown for
+/// the same reason `CLAP_ENTRY_LOCK` isn't: `Drop` can run on the real
+/// audio callback thread, and this is a genuine blocking `Mutex` —
+/// CLAUDE.md's real-time-safety rule (the audio thread only ever
+/// `try_lock()`s) still has to hold. Neither `Vst3Effect`'s nor
+/// `Vst3Instrument`'s own `Drop` touches `ModuleEntry`/`GetPluginFactory`/
+/// `createInstance` at all (only per-instance vtable calls — `set_
+/// processing`/`set_active`/`terminate`/`release`), so this was never
+/// needed there in the first place.
+static VST3_ENTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Where installed VST3 plugins usually live — `~/.vst3` (user) and
 /// `/usr/lib/vst3` (system), the same "user, then system" convention
 /// `clap_host.rs`/`ladspa.rs` already follow for their own formats. No
@@ -213,6 +242,10 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
 /// concurrent work.
 pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     let mut found = Vec::new();
+    // See `VST3_ENTRY_LOCK`'s own doc comment — held for this whole
+    // scan, same as `instantiate`/`instantiate_instrument`'s own hold
+    // for a real load.
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
     unsafe {
         let Ok(lib) = libloading::os::unix::Library::new(so_path) else { return found };
         let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else { return found };
@@ -589,6 +622,10 @@ static EVENT_LIST_VTBL: IEventListVtbl =
 /// the spec's own required call sequence (`initialize` -> `activateBus`
 /// x2 -> `setActive` -> `setupProcessing` -> `setProcessing`).
 pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
+    // load, dropped automatically on every return path (including the
+    // early `?`s below).
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
     unsafe {
         let lib = Arc::new(LeakedLibrary::new(libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?));
         let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
@@ -938,6 +975,9 @@ impl Effect for Vst3Effect {
 /// returns a `Box<dyn Instrument>` (`Vst3Instrument`, below) instead of
 /// a `Box<dyn Effect>`.
 pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
+    // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
+    // load, same as `instantiate`'s own hold.
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
     unsafe {
         let lib = Arc::new(LeakedLibrary::new(libloading::os::unix::Library::new(&info.so_path).map_err(|e| e.to_string())?));
         let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
