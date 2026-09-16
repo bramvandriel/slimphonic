@@ -1243,10 +1243,9 @@ impl SlimphonyApp {
 
                     LeftTab::Clips => {
                         // Grouped by clip type — MIDI first, then
-                        // Automation, each its own library list plus a
-                        // "Browse for more" sub-section where one exists
-                        // (MIDI only — there's no on-disk automation
-                        // format to browse into).
+                        // Automation, then a single "Browse for more"
+                        // section at the very bottom (MIDI only — there's
+                        // no on-disk automation format to browse into).
                         ui.strong("MIDI");
 
                         // No "+ New MIDI" button here on purpose — MIDI is
@@ -1270,13 +1269,14 @@ impl SlimphonyApp {
                         let mut delete_id: Option<u64> = None;
                         // Flattened, top-to-bottom keyboard-nav order for
                         // the *whole* Clips tab — MIDI library rows, then
-                        // MIDI's own "Browse for more" folders/files,
-                        // then Automation library rows — so Up/Down (and
-                        // Enter/Right/Left, see the combined handling at
-                        // the bottom of this arm) walk across every
-                        // separator in one continuous sequence, the same
-                        // way the Insts/Effects tabs already do for
-                        // "Discovered" + "Browse for more".
+                        // Automation library rows, then MIDI's own
+                        // "Browse for more" folders/files at the very
+                        // bottom — so Up/Down (and Enter/Right/Left, see
+                        // the combined handling at the bottom of this
+                        // arm) walk across every separator in one
+                        // continuous sequence, the same way the Insts/
+                        // Effects tabs already do for "Discovered" +
+                        // "Browse for more".
                         let mut order: Vec<ClipsNavItem> = Vec::new();
 
                         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1385,17 +1385,6 @@ impl SlimphonyApp {
                             self.delete_midi_clip(id);
                         }
 
-                        ui.separator();
-                        ui.label(egui::RichText::new("Browse for more").weak());
-                        let mut browse_select: Option<PathBuf> = None;
-                        let browse_selected = self.browser_selected_midi_browse.clone();
-                        self.draw_midi_file_browser(ui, browse_selected.as_deref(), &mut order, &mut browse_select);
-                        if browse_select.is_some() {
-                            self.browser_selected_midi_browse = browse_select;
-                            self.browser_selected_midi_clip = None;
-                            self.browser_selected_automation_clip = None;
-                        }
-
                         ui.add_space(8.0);
                         ui.separator();
                         ui.strong("Automation");
@@ -1502,13 +1491,26 @@ impl SlimphonyApp {
                             });
                         }
 
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(egui::RichText::new("Browse for more").weak());
+                        let mut browse_select: Option<PathBuf> = None;
+                        let browse_selected = self.browser_selected_midi_browse.clone();
+                        self.draw_midi_file_browser(ui, browse_selected.as_deref(), &mut order, &mut browse_select);
+                        if browse_select.is_some() {
+                            self.browser_selected_midi_browse = browse_select;
+                            self.browser_selected_midi_clip = None;
+                            self.browser_selected_automation_clip = None;
+                        }
+
                         // One combined Up/Down/Enter/Right/Left pass over
                         // the whole flattened `order` built above — MIDI
-                        // library rows, MIDI's own "Browse for more"
-                        // folders/files, then Automation library rows —
-                        // so the keyboard cursor crosses every separator
-                        // in this tab exactly the way Insts/Effects'
-                        // "Discovered" -> "Browse for more" already does.
+                        // library rows, then Automation library rows,
+                        // then MIDI's own "Browse for more" folders/files
+                        // at the very bottom — so the keyboard cursor
+                        // crosses every separator in this tab exactly the
+                        // way Insts/Effects' "Discovered" -> "Browse for
+                        // more" already does.
                         let mut combined: Option<ClipsNavItem> = self
                             .browser_selected_midi_clip
                             .map(ClipsNavItem::Midi)
