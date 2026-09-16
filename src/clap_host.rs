@@ -41,6 +41,7 @@ use std::sync::Arc;
 use crate::audio;
 use crate::effects::{Effect, EffectControl};
 use crate::atomic_value::AtomicF32;
+use eframe::egui;
 
 // Raw FFI struct/vtable layout lives in `crates/clap_abi` — see that
 // crate's own doc comment for why it's a separate crate rather than
@@ -193,6 +194,19 @@ struct ClapHostData {
     /// are always allocated together, before `create_plugin` is ever
     /// called.
     gui: *mut ClapGuiHostState,
+    /// A clone of the app's own `egui::Context`, if the caller supplied
+    /// one (every real caller does — `None` only in tests that have no
+    /// GUI to wake at all) — so `host_latency_changed`/`host_request_
+    /// restart` can wake this app's next frame directly the moment a
+    /// plugin tells the host something changed, rather than the change
+    /// silently waiting for whatever unrelated reason the GUI next
+    /// happens to repaint on its own. `egui::Context::request_repaint`
+    /// is documented `Send`/`Sync`-safe to call from any thread, so this
+    /// needs no coordination with `thread_check` above even though
+    /// these two specific callbacks aren't spec'd `[main-thread]`-only
+    /// the way the rest of `ClapGuiHostState`'s own callbacks are. See
+    /// `plans/V.LatencyTempoMidStreamChanges.md` part 1.
+    ctx: Option<egui::Context>,
 }
 
 /// Reaches the gui-side half of whichever plugin instance `host` belongs
@@ -304,16 +318,32 @@ unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
 static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck { is_main_thread: host_is_main_thread, is_audio_thread: host_is_audio_thread };
 
 // ============================================================
-// clap.latency / clap.tail — `ClapEffect::latency_samples`/`tail_
-// samples` (and their `ClapInstrument` twins) just re-query `clap.
-// latency.get()`/`clap.tail.get()` fresh every time they're asked
-// (cheap, and explicitly allowed from either thread per spec), so
-// there's no dirty-flag bookkeeping to do here — these two callbacks
-// exist purely because a well-behaved plugin is allowed to call them,
-// not because this host needs the notification to stay correct.
+// clap.latency / clap.tail — asymmetric, despite being grouped under
+// one extension pair here. `clap.tail.get()` is genuinely safe to call
+// fresh from either thread per spec, so `ClapEffect::tail_samples`/its
+// `ClapInstrument` twin just re-query it every time they're asked — no
+// bookkeeping needed. `clap.latency.get()` is not: it's `[main-thread]`
+// only, but `latency_samples()` is read from the audio thread every
+// block (`audio.rs::mix_callback`'s own PDC pass), so `ClapEffect`/
+// `ClapInstrument` instead cache it (`latency_cache`, refreshed once
+// per GUI frame by `SlimphonyApp::refresh_latency_caches` — see
+// `refresh_latency_cache`'s own doc comment). That cache *does* need
+// this callback to stay reliably fresh: without it, a plugin that
+// changes its own latency asynchronously (not in direct response to
+// something the user just clicked in that plugin's own open editor —
+// see `ui/effects_ui.rs`'s own `request_repaint_after` for why the
+// common case is already covered another way) while the transport is
+// stopped and its editor closed could sit on a stale compensation
+// value until the GUI next happens to repaint for an unrelated reason.
+// `request_restart` gets the identical treatment for the same reason —
+// see `plans/V.LatencyTempoMidStreamChanges.md` part 1.
 // ============================================================
 
-unsafe extern "C" fn host_latency_changed(_host: *const ClapHost) {}
+unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
+    if let Some(ctx) = (*((*host).host_data as *const ClapHostData)).ctx.as_ref() {
+        ctx.request_repaint();
+    }
+}
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency { changed: host_latency_changed };
 
 unsafe extern "C" fn host_tail_changed(_host: *const ClapHost) {}
@@ -683,6 +713,30 @@ unsafe extern "C" fn clap_host_get_extension(_host: *const ClapHost, id: *const 
     }
 }
 unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
+
+/// `host.request_restart()` — a plugin's general-purpose "please
+/// deactivate then reactivate me, something changed that needs it" ask
+/// (a latency change that needs the deactivate/setupProcessing/activate
+/// bracket to actually finish applying internally is the canonical
+/// example, but the spec allows it for any reason). This host doesn't
+/// actually perform that cycle — doing so safely needs to happen from
+/// the main thread, outside of a plugin's own callback, the same
+/// "post a flag, act on it next frame" shape `ClapGuiHostState`'s
+/// `pending_resize`/`gui_closed` already use for other plugin-initiated
+/// requests, and no such flag/consumer exists yet. What this *does* do:
+/// wake the GUI's own next frame (same mechanism as `host_latency_
+/// changed`, same reasoning), so a plugin whose latency changed for a
+/// reason that doesn't need the full bracket — the common case, since
+/// `latency_samples()` itself is re-queried fresh every GUI frame
+/// regardless — gets its compensation corrected promptly rather than
+/// only on whatever unrelated repaint happens to come next. See `plans/
+/// V.LatencyTempoMidStreamChanges.md` part 1 and part 3 for why this
+/// narrower fix was the one actually built, not the full restart cycle.
+unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
+    if let Some(ctx) = (*((*host).host_data as *const ClapHostData)).ctx.as_ref() {
+        ctx.request_repaint();
+    }
+}
 
 /// Owns the C strings `ClapHost` points to — must outlive every use of
 /// the host struct, so it's kept alongside it in `ClapEffect` rather than
@@ -1536,7 +1590,7 @@ unsafe fn load_library_cached(path: &std::path::Path) -> Result<Arc<LeakedLibrar
     Ok(lib)
 }
 
-unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str, sample_rate: u32, max_block: usize) -> Result<LoadedClapPlugin, String> {
+unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str, sample_rate: u32, max_block: usize, ctx: Option<egui::Context>) -> Result<LoadedClapPlugin, String> {
     // See `CLAP_ENTRY_LOCK`'s own doc comment — held for the whole load,
     // dropped automatically on every return path (including the early
     // `?`s below).
@@ -1586,7 +1640,7 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
     // comment for why this is two separate allocations rather than one.
     let mut gui_host_state = Box::new(ClapGuiHostState::new());
     let gui_host_state_ptr: *mut ClapGuiHostState = &mut *gui_host_state;
-    let mut host_data = Box::new(ClapHostData { thread_check: ClapThreadCheckState::new(), gui: gui_host_state_ptr });
+    let mut host_data = Box::new(ClapHostData { thread_check: ClapThreadCheckState::new(), gui: gui_host_state_ptr, ctx });
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
     // Boxed so its heap address stays stable for the plugin's whole
@@ -1600,7 +1654,7 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
         url: host_strings.url.as_ptr(),
         version: host_strings.version.as_ptr(),
         get_extension: clap_host_get_extension,
-        request_restart: clap_host_noop,
+        request_restart: host_request_restart,
         request_process: clap_host_noop,
         request_callback: clap_host_noop,
     });
@@ -1669,13 +1723,13 @@ unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<
 /// plugin by id, activates and starts processing it, reads its main
 /// audio ports' channel counts and its `params` extension (if any) for
 /// the GUI-facing control list.
-pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ctx: Option<egui::Context>) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     // Eager, off-audio-thread `clap.thread-pool` init — see `global_
     // thread_pool`'s own doc comment for why this must happen here
     // rather than being left lazy.
     let _ = global_thread_pool();
     unsafe {
-        let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block)?;
+        let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block, ctx)?;
         let plugin_ptr = loaded.plugin_ptr;
         let plugin = &*plugin_ptr;
 
@@ -2818,13 +2872,13 @@ unsafe extern "C" fn slice_istream_read(stream: *const ClapIStream, buffer: *mut
 /// `instantiate`, but with no audio input, note events instead of any
 /// audio-in deinterleaving, and a cached `clap.state` pointer for sample
 /// loading.
-pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn crate::instrument::Instrument>, Vec<EffectControl>), String> {
+pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ctx: Option<egui::Context>) -> Result<(Box<dyn crate::instrument::Instrument>, Vec<EffectControl>), String> {
     // Eager, off-audio-thread `clap.thread-pool` init — see `global_
     // thread_pool`'s own doc comment for why this must happen here
     // rather than being left lazy.
     let _ = global_thread_pool();
     unsafe {
-        let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block)?;
+        let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block, ctx)?;
         let plugin_ptr = loaded.plugin_ptr;
         let plugin = &*plugin_ptr;
 
@@ -2969,7 +3023,7 @@ mod thread_pool_hosting_tests {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("Vital should instantiate cleanly");
         let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
 
         instrument.note_on(60, 100);
@@ -3004,7 +3058,7 @@ mod thread_pool_hosting_tests {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("Vital should instantiate cleanly");
         let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("instantiate_instrument returns a real ClapInstrument");
         let gui_state = clap_instrument.take_gui_state();
         assert!(gui_state.is_some(), "a freshly instantiated CLAP instrument should always have a gui_state to take");
@@ -3040,7 +3094,7 @@ mod parametric_eq_hosting_tests {
         };
         assert!(!info.is_instrument, "a 7-band EQ is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
 
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         // 7 bands x (Type, Freq, Gain, Q, Slope) + Input Gain + Output
         // Gain + Mode + Precision (phase 6).
         assert_eq!(controls.len(), 39, "expected 39 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
@@ -3080,7 +3134,7 @@ mod parametric_eq_hosting_tests {
             eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         // FILTER_KIND_ORDER (plugin's own file): LowPass=1, HighPass=2,
         // BandPass=3, Notch=4, Peaking=5, LowShelf=6, HighShelf=7 — see
         // BandType::to_param_value.
@@ -3100,7 +3154,7 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
 
         // Band 1 defaults to High Pass at 40Hz — retarget it to a Low
         // Shelf with its own corner raised to 1kHz, so a 100Hz test
@@ -3170,7 +3224,7 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32; // fs/4 = 12kHz
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
 
         // Band 7 ("Air") defaults to Low Pass at 10kHz — below the
         // threshold. Retarget it to a High Shelf with its own corner
@@ -3237,7 +3291,7 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
 
         controls.iter().find(|c| c.name == "Mode").expect("Mode must exist").value.set(1.0); // Linear Phase
         if let Some(c) = controls.iter().find(|c| c.name == "Band 1 Type") {
@@ -3312,7 +3366,7 @@ mod gate_hosting_tests {
             return;
         };
         assert!(!info.is_instrument, "a gate is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(controls.len(), 12, "expected 12 parameters, got {}: {:?}", controls.len(), names);
         for name in ["Threshold", "Range", "Attack", "Hold", "Release", "Hysteresis", "Ratio", "Knee", "Lookahead", "Sidechain HP", "Sidechain LP", "External Sidechain"] {
@@ -3327,7 +3381,7 @@ mod gate_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Threshold", -30.0);
         set("Attack", 0.1);
@@ -3387,7 +3441,7 @@ mod gate_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Gate declares a second input port — the host must see it");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Threshold", -30.0);
@@ -3446,7 +3500,7 @@ mod compressor_hosting_tests {
             return;
         };
         assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(controls.len(), 13, "expected 13 parameters, got {}: {:?}", controls.len(), names);
         for name in ["Threshold", "Ratio", "Knee", "Attack", "Release", "Auto Release", "Makeup Gain", "Auto Makeup", "Mix", "Sidechain HP", "Sidechain LP", "External Sidechain", "Stereo Link"] {
@@ -3461,7 +3515,7 @@ mod compressor_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Threshold", -20.0);
         set("Ratio", 4.0);
@@ -3493,7 +3547,7 @@ mod compressor_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Threshold", -40.0);
         set("Ratio", 20.0);
@@ -3524,7 +3578,7 @@ mod limiter_hosting_tests {
             return;
         };
         assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(controls.len(), 10, "expected 10 parameters, got {}: {:?}", controls.len(), names);
         for name in ["Ceiling", "Release", "Auto Release", "Lookahead", "True Peak", "Stereo Link", "Knee", "Delta Monitor", "Dither", "Dither Bit Depth"] {
@@ -3539,7 +3593,7 @@ mod limiter_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Ceiling", -1.0);
         set("Release", 5.0);
@@ -3573,7 +3627,7 @@ mod limiter_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Ceiling", -6.0);
         set("Release", 5.0);
@@ -3623,7 +3677,7 @@ mod drumkit_hosting_tests {
         };
         assert!(info.is_instrument, "a drum kit is an instrument — it must offer to load onto a track's instrument slot");
 
-        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample) + Glue + Warmth.
         assert_eq!(controls.len(), 82, "expected 82 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
         assert!(controls.iter().any(|c| c.name == "Pad 1 Volume"));
@@ -3638,7 +3692,7 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
         let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
         let names = clap_instrument.note_names();
         assert_eq!(names.len(), 16);
@@ -3653,7 +3707,7 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
         let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
 
         let wav = temp_wav("note_name", 48_000, 4800);
@@ -3671,7 +3725,7 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
 
         // A long, sustained, always-audible tone on pad 1 only — pad 2
         // stays empty. Both pads share choke group 1.
@@ -3704,7 +3758,7 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
         let wav = temp_wav("note_off", 48_000, 48_000);
         {
             let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
@@ -3766,7 +3820,7 @@ mod drumkit_hosting_tests {
         // together, which is exactly what produced this test's own
         // first, wrong failure (a "quiet" reading louder than "loud").
         let peak_at_velocity = |velocity: u8| -> f32 {
-            let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+            let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
             let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
             assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
             instrument.note_on(36, velocity);
@@ -3790,7 +3844,7 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
         let wav = temp_wav("glue_warmth", 48_000, 4800);
         {
             let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
@@ -3831,7 +3885,7 @@ mod wummsgeber_hosting_tests {
             return;
         };
         assert!(!info.is_instrument, "Wummsgeber is an effect, not an instrument");
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(controls.len(), 11, "expected 11 parameters, got {}: {:?}", controls.len(), names);
         for name in ["Rate", "Depth", "Attack", "Hold", "Release", "Curve", "Output Gain", "Trigger Mode", "Sensitivity", "Smooth", "Retrigger Guard"] {
@@ -3854,7 +3908,7 @@ mod wummsgeber_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Rate", 2.0); // 1/4 note -> 1 beat per cycle
         set("Depth", -12.0);
@@ -3922,7 +3976,7 @@ mod wummsgeber_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Wummsgeber declares a second input port — the host must see it");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Trigger Mode", 1.0); // Audio
@@ -3987,7 +4041,7 @@ mod saturation_hosting_tests {
             return;
         };
         assert!(!info.is_instrument, "Saturation is an effect, not an instrument");
-        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(controls.len(), 22, "expected 22 parameters, got {}: {:?}", controls.len(), names);
         for name in ["Character", "Drive", "Tone", "Mix", "Output", "Auto-Gain", "Punish", "Oversampling", "Custom Curve", "Curve Tension"] {
@@ -4015,7 +4069,7 @@ mod saturation_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
         set("Character", 4.0); // Digital Clip
         set("Drive", 20.0);
@@ -4048,7 +4102,7 @@ mod saturation_hosting_tests {
         let sample_rate = 48_000u32;
 
         let latency_for = |oversampling_value: f32| -> u32 {
-            let (mut effect, controls) = instantiate(&info, sample_rate, 512).expect("hosting our own plugin through our own host must succeed");
+            let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
             controls.iter().find(|c| c.name == "Oversampling").unwrap().value.set(oversampling_value);
             let mut dummy = vec![0.0f32; 256];
             effect.process(&mut dummy, 2, sample_rate);

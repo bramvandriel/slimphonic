@@ -90,7 +90,7 @@ impl SlimphonyApp {
             vendor: "Slimphony".to_string(),
             is_instrument: true,
         };
-        match clap_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
+        match clap_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES, Some(self.egui_ctx.clone())) {
             Ok((mut instrument, controls)) => {
                 for (name, value) in params {
                     if let Some(control) = controls.iter().find(|c| &c.name == name) {
@@ -282,7 +282,7 @@ impl SlimphonyApp {
         }
         let result = match plugin {
             AnyPluginInfo::Ladspa(info) => ladspa::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES),
-            AnyPluginInfo::Clap(info) => clap_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES),
+            AnyPluginInfo::Clap(info) => clap_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES, Some(self.egui_ctx.clone())),
             AnyPluginInfo::Vst3(info) => vst3_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES),
         };
         match result {

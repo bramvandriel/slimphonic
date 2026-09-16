@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -210,6 +210,27 @@ pub struct TrackHandle {
     /// piano roll to light up the note that's playing. Lock-free so any of
     /// those callers, including the audio thread itself, can update it.
     active_notes: [AtomicBool; 128],
+    /// Per-pitch: the absolute playhead sample piano-roll/sample-clip
+    /// *playback scheduling* (never live MIDI input or the test-note
+    /// button — neither of those has a "due at" concept, they release
+    /// on their own explicit note-off instead) considers this pitch's
+    /// own currently-sounding note due to receive its `note_off` —
+    /// frozen the moment that note's own onset actually fires, from
+    /// whichever tempo was live *then*, rather than recomputed from
+    /// whatever tempo happens to be live on some later block. Without
+    /// this, a tempo change (or, in principle, a seek) landing between
+    /// a note's onset and its originally-computed offset could
+    /// retroactively move that offset *behind* the current block,
+    /// which the plain "does end_sample fall in this exact block"
+    /// check happening fresh every block could then simply never
+    /// match again — a note stuck on for the rest of the session
+    /// (confirmed live; see `plans/V.LatencyTempoMidStreamChanges.md`
+    /// part 2). `i64::MAX` ("no note-off scheduled for this pitch")
+    /// otherwise. `mix_callback`'s own note-off sweep is what reads
+    /// this; see that function's own doc comment for the full
+    /// mechanism. Parallel array to `active_notes`, same lock-free
+    /// reasoning.
+    scheduled_off_sample: [AtomicI64; 128],
     /// This channel's insert-effect chain, run on its own rendered signal
     /// combined with anything routed in (see `received_input`), before
     /// it's forwarded onward — see `effects::EffectChain`.
@@ -360,6 +381,7 @@ impl TrackHandle {
             sample_notes: Mutex::new(Vec::new()),
             instrument: Mutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
+            scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
             effects: EffectChain::new(),
             route_targets: Mutex::new(Vec::new()),
             routes_to_master: AtomicBool::new(true),
@@ -387,6 +409,28 @@ impl TrackHandle {
     }
     pub fn is_note_active(&self, note: u8) -> bool {
         self.active_notes.get(note as usize).map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+    }
+
+    /// `mix_callback`'s own note-scheduling loop only — see `scheduled_
+    /// off_sample`'s own doc comment. Freezes `due_at_sample` as the
+    /// sample this pitch's currently-triggered note should receive its
+    /// `note_off` at, regardless of what tempo is live on any later
+    /// block.
+    fn schedule_note_off(&self, note: u8, due_at_sample: i64) {
+        if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
+            cell.store(due_at_sample, Ordering::Relaxed);
+        }
+    }
+    /// Clears a pitch's own scheduled-off deadline once it's actually
+    /// fired (or the pitch was never scheduled by playback at all,
+    /// where this is just a no-op read/store of the same sentinel).
+    fn clear_scheduled_note_off(&self, note: u8) {
+        if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
+            cell.store(i64::MAX, Ordering::Relaxed);
+        }
+    }
+    fn scheduled_note_off_sample(&self, note: u8) -> i64 {
+        self.scheduled_off_sample.get(note as usize).map(|c| c.load(Ordering::Relaxed)).unwrap_or(i64::MAX)
     }
 
     /// This track's own instrument's most recent block's CPU load, as a
@@ -1486,7 +1530,6 @@ fn build_stream(
     // on/off) is still there for whoever wants deliberate control over
     // this right before a final bit-depth-reducing export.
     let mut master_dither: Vec<dither::TpdfDither> = (0..out_channels).map(|ch| dither::TpdfDither::new(0x9E37_79B9_u32.wrapping_add(ch as u32))).collect();
-    let mut last_base_sample: Option<i64> = None;
     let mut priority_tid_sent = false;
     // The housekeeping thread does the actual (potentially slow, D-Bus-
     // involving) escalation work — see `raise_audio_thread_priority_
@@ -1548,7 +1591,6 @@ fn build_stream(
                         &mut oversamplers,
                         &mut master_dither,
                         &cpu_load_bits,
-                        &mut last_base_sample,
                         &automation_tracks,
                         &midi_automation,
                         &pending_seek,
@@ -1833,7 +1875,6 @@ fn mix_callback(
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
     master_dither: &mut [dither::TpdfDither],
     cpu_load_bits: &AtomicU32,
-    last_base_sample: &mut Option<i64>,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
@@ -1886,18 +1927,6 @@ fn mix_callback(
     }
     let is_playing = playing.load(Ordering::Relaxed);
     let base_sample = playhead_samples.load(Ordering::Relaxed);
-    // Whether this block picks up where the last one naturally left off
-    // (ordinary forward playback) or is a discontinuity — the transport
-    // just started, or the playhead was seeked elsewhere (a ruler click,
-    // Ctrl+Space in a piano roll, ...). Only meaningful while playing;
-    // stopped always resets it, so starting again always counts as one.
-    // On a discontinuity, the note-scheduling below also catches up any
-    // note that's already mid-flight at the new position — otherwise a
-    // note whose *start* now lies in the past is never triggered at all,
-    // since the ordinary scan below only fires on a note's exact onset
-    // block.
-    let discontinuity = if is_playing { last_base_sample.is_none_or(|prev| (base_sample as i64 - prev).abs() > 1) } else { true };
-    *last_base_sample = if is_playing { Some(base_sample as i64 + frame_count as i64) } else { None };
     let tempo = load_f32(tempo_bpm_bits).max(1.0);
     let master = load_f32(master_volume_bits) / 100.0;
     let sr = sample_rate as f32;
@@ -2207,36 +2236,67 @@ fn mix_callback(
             // down, after anything routed in has been folded in too.
             if let Ok(mut instrument) = track.instrument.try_lock() {
                 if let Some(instrument) = instrument.as_mut() {
-                    // Piano-roll playback: trigger any note whose start or
-                    // end sample falls within this block. Block-granular,
-                    // not sample-accurate — same precision the clip
-                    // playback above already uses.
+                    // Piano-roll/sample-clip playback: trigger any note
+                    // whose start falls within this block, and release
+                    // any note whose own scheduled deadline does.
+                    // Block-granular, not sample-accurate.
                     if is_playing {
+                        let block_start = base_sample as i64;
+                        let block_end = block_start + frame_count as i64;
+
+                        // Note-off sweep, across every pitch — must run
+                        // *before* either onset scan below, not after: a
+                        // back-to-back same-pitch pair (one clip note
+                        // ending exactly where another of the same pitch
+                        // begins) needs the first one's own note-off to
+                        // land, and its deadline slot cleared, before the
+                        // second one's own onset can safely claim that
+                        // slot for itself. `< block_end`, not "falls
+                        // exactly in this block": a deadline that's
+                        // already fallen *behind* `block_start` (a tempo
+                        // change, mid-note, moved it there — see `plans/
+                        // V.LatencyTempoMidStreamChanges.md` part 2, and
+                        // `TrackHandle::scheduled_off_sample`'s own doc
+                        // comment) is exactly as overdue as one landing
+                        // inside this block, and both fire the same way,
+                        // once, here.
+                        for pitch in 0u8..128 {
+                            let due_at = track.scheduled_note_off_sample(pitch);
+                            if due_at < i64::MAX && due_at < block_end {
+                                track.mark_note_off(pitch);
+                                track.clear_scheduled_note_off(pitch);
+                                instrument.note_off(pitch);
+                            }
+                        }
+
                         if let Ok(notes) = track.midi_notes.try_lock() {
-                            let block_start = base_sample as i64;
-                            let block_end = block_start + frame_count as i64;
                             for note in notes.iter() {
                                 let start_sample = (note.start_beat / tempo * 60.0 * sr) as i64;
                                 let end_sample = ((note.start_beat + note.length_beats) / tempo * 60.0 * sr) as i64;
                                 let ordinary_onset = start_sample >= block_start && start_sample < block_end;
-                                // Playback just started (or jumped) with
-                                // this note already partway through —
-                                // its own onset block is in the past, so
-                                // the check above alone would silently
-                                // never trigger it at all.
-                                let catch_up_onset = discontinuity && start_sample < block_start && end_sample > block_start;
+                                // This note's own start has already
+                                // passed without it having fired yet —
+                                // playback just started/jumped past it
+                                // (a real discontinuity), or a tempo
+                                // change retroactively moved it there.
+                                // `!is_note_active`, not a `discontinuity`
+                                // flag: that's the only thing that
+                                // actually needs to be true for this to
+                                // be correct (and it's also what lets two
+                                // genuinely overlapping same-pitch notes
+                                // both retrigger normally via `ordinary_
+                                // onset`, left unguarded, rather than
+                                // this suppressing the second one).
+                                let catch_up_onset = start_sample < block_start && end_sample > block_start && !track.is_note_active(note.note);
                                 if ordinary_onset || catch_up_onset {
                                     track.mark_note_on(note.note);
+                                    track.schedule_note_off(note.note, end_sample);
                                     instrument.note_on(note.note, note.velocity);
-                                }
-                                if end_sample >= block_start && end_sample < block_end {
-                                    track.mark_note_off(note.note);
-                                    instrument.note_off(note.note);
                                 }
                             }
                         }
-                        // Sample-clip playback: same onset/offset scan as
-                        // the piano-roll notes just above, triggering a
+                        // Sample-clip playback: same onset scan as the
+                        // piano-roll notes just above, triggering a
                         // fixed unpitched note/velocity instead of
                         // whatever a MIDI note specifies (see
                         // `PlacedSampleNote`'s own doc comment) — a
@@ -2245,13 +2305,11 @@ fn mix_callback(
                         // this is a genuine no-op, zero-cost pass over an
                         // always-empty `Vec` for every other track kind.
                         if let Ok(notes) = track.sample_notes.try_lock() {
-                            let block_start = base_sample as i64;
-                            let block_end = block_start + frame_count as i64;
                             for note in notes.iter() {
                                 let start_sample = (note.start_beat / tempo * 60.0 * sr) as i64;
                                 let end_sample = ((note.start_beat + note.length_beats) / tempo * 60.0 * sr) as i64;
                                 let ordinary_onset = start_sample >= block_start && start_sample < block_end;
-                                let catch_up_onset = discontinuity && start_sample < block_start && end_sample > block_start;
+                                let catch_up_onset = start_sample < block_start && end_sample > block_start && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
                                 if ordinary_onset || catch_up_onset {
                                     // How far into the sample's own content
                                     // this particular trigger actually
@@ -2275,11 +2333,8 @@ fn mix_callback(
                                         clap_instrument.set_param_by_name("Start Offset", offset_fraction);
                                     }
                                     track.mark_note_on(SAMPLE_CLIP_TRIGGER_NOTE);
+                                    track.schedule_note_off(SAMPLE_CLIP_TRIGGER_NOTE, end_sample);
                                     instrument.note_on(SAMPLE_CLIP_TRIGGER_NOTE, 127);
-                                }
-                                if end_sample >= block_start && end_sample < block_end {
-                                    track.mark_note_off(SAMPLE_CLIP_TRIGGER_NOTE);
-                                    instrument.note_off(SAMPLE_CLIP_TRIGGER_NOTE);
                                 }
                             }
                         }
@@ -2803,17 +2858,29 @@ mod bus_routing_tests {
         }
     }
 
-    /// Records every `note_on` pitch it receives — used to verify
-    /// `mix_callback`'s onset scheduling (including the mid-note
-    /// catch-up path) without needing a real CLAP plugin.
+    /// Records every `note_on`/`note_off` pitch it receives — used to
+    /// verify `mix_callback`'s onset/offset scheduling (including the
+    /// mid-note catch-up path, and a note-off deadline surviving a
+    /// mid-note tempo change) without needing a real CLAP plugin. `off`
+    /// defaults to a fresh, unshared recorder for tests that only care
+    /// about onsets (the existing majority) — `with_off_tracking`
+    /// swaps in a caller-kept clone for the ones that also need it.
     struct NoteTrackingInstrument {
         on: Arc<Mutex<Vec<u8>>>,
+        off: Arc<Mutex<Vec<u8>>>,
+    }
+    impl NoteTrackingInstrument {
+        fn with_off_tracking(on: Arc<Mutex<Vec<u8>>>, off: Arc<Mutex<Vec<u8>>>) -> Self {
+            Self { on, off }
+        }
     }
     impl Instrument for NoteTrackingInstrument {
         fn note_on(&mut self, note: u8, _velocity: u8) {
             self.on.lock().unwrap().push(note);
         }
-        fn note_off(&mut self, _note: u8) {}
+        fn note_off(&mut self, note: u8) {
+            self.off.lock().unwrap().push(note);
+        }
         fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
         fn reset(&mut self) {}
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -2839,7 +2906,6 @@ mod bus_routing_tests {
         master_level_lufs_bits: AtomicU32,
         master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
-        last_base_sample: Mutex<Option<i64>>,
         automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
         midi_automation: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
         pending_seek: Mutex<Option<u64>>,
@@ -2876,7 +2942,6 @@ mod bus_routing_tests {
                 master_level_lufs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_level_dba_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_effects: EffectChain::new(),
-                last_base_sample: Mutex::new(None),
                 automation_tracks: Mutex::new(Vec::new()),
                 midi_automation: Mutex::new(Vec::new()),
                 pending_seek: Mutex::new(None),
@@ -2929,7 +2994,6 @@ mod bus_routing_tests {
                 &mut oversamplers,
                 &mut master_dither,
                 &self.cpu_load_bits,
-                &mut self.last_base_sample.lock().unwrap(),
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
@@ -2980,7 +3044,6 @@ mod bus_routing_tests {
                 &mut oversamplers,
                 &mut master_dither,
                 &self.cpu_load_bits,
-                &mut self.last_base_sample.lock().unwrap(),
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
@@ -3066,13 +3129,16 @@ mod bus_routing_tests {
     /// through a placed note used to leave it silent — the schedule only
     /// ever checked whether a note's *start* fell inside the block being
     /// rendered, so a start in the past (relative to a fresh/jumped
-    /// playhead) was never caught by anything. `mix_callback`'s
-    /// discontinuity check exists specifically to catch this.
+    /// playhead) was never caught by anything. `mix_callback`'s own
+    /// `catch_up_onset` (gated on `!is_note_active`, not a since-removed
+    /// `discontinuity` flag — see `plans/
+    /// V.LatencyTempoMidStreamChanges.md` part 2) exists specifically to
+    /// catch this.
     #[test]
     fn starting_playback_mid_note_still_triggers_it() {
         let on = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(0);
-        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone() })));
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone(), off: Arc::new(Mutex::new(Vec::new())) })));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
         track.set_pan(50.0);
@@ -3096,7 +3162,7 @@ mod bus_routing_tests {
     fn mid_note_catch_up_does_not_repeat_on_later_blocks() {
         let on = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(0);
-        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone() })));
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone(), off: Arc::new(Mutex::new(Vec::new())) })));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
         track.set_pan(50.0);
@@ -3411,7 +3477,6 @@ mod bus_routing_tests {
                 &mut oversamplers,
                 &mut master_dither,
                 &harness.cpu_load_bits,
-                &mut harness.last_base_sample.lock().unwrap(),
                 &harness.automation_tracks,
                 &harness.midi_automation,
                 &harness.pending_seek,
@@ -3426,6 +3491,74 @@ mod bus_routing_tests {
         run_one_block();
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
+    }
+
+    /// A tempo change mid-note used to leave the note stuck on forever:
+    /// `end_sample` was recomputed fresh every block from whatever
+    /// tempo happened to be live, so a big-enough tempo *increase*
+    /// mid-note could retroactively move a note's own end behind the
+    /// current playhead, and the plain "does end_sample fall in this
+    /// exact block" check could then never match it again. See `plans/
+    /// V.LatencyTempoMidStreamChanges.md` part 2 (confirmed live before
+    /// the fix, via this exact scenario).
+    ///
+    /// The fix (`TrackHandle::schedule_note_off`/`scheduled_off_sample`)
+    /// freezes a note's own due-at sample the moment its onset actually
+    /// fires, from whichever tempo was live *then* — deliberately
+    /// **not** re-derived from a later tempo change, the same way a
+    /// note that's already sounding doesn't retroactively change length
+    /// just because the metronome sped up. This test checks both
+    /// directions of that: the note must *not* release early right
+    /// after the tempo change (that would mean the fix went the other,
+    /// continuously-re-tracking way instead), and it must still
+    /// eventually release once the playhead actually reaches its own
+    /// original, frozen deadline — not stay stuck on forever either.
+    #[test]
+    fn tempo_change_mid_note_does_not_leave_it_stuck_on() {
+        let on = Arc::new(Mutex::new(Vec::new()));
+        let off = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(0);
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(on.clone(), off.clone()))));
+        track.set_input_gain(100.0);
+        track.set_output_gain(100.0);
+        track.set_pan(50.0);
+        track.set_routes_to_master(true);
+        // At 20bpm, 1 beat = 3s = 144_000 samples @ 48kHz -- this
+        // note's own due-at, frozen the moment it triggers below.
+        track.set_midi_notes(vec![PlacedMidiNote { note: 60, velocity: 100, start_beat: 0.0, length_beats: 1.0 }]);
+
+        let harness = MixHarness::new(vec![track]);
+        harness.tempo_bpm_bits.store(20f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+
+        // Advance to sample ~99_840 (still short of the 144_000-sample
+        // due-at) -- the note should already be sounding.
+        for _ in 0..390 {
+            harness.render_block();
+        }
+        assert_eq!(*on.lock().unwrap(), vec![60], "note should have started");
+        assert!(off.lock().unwrap().is_empty(), "note should still be sounding at this point, under the original tempo");
+
+        // The user drags the tempo control mid-playback: 20bpm ->
+        // 300bpm. Under the old, buggy per-block recompute this note's
+        // own end would now land at sample 1.0/300*60*48000 = 9_600 --
+        // already *behind* the current playhead (~99_840) -- which is
+        // exactly what used to leave it stuck. The frozen deadline
+        // (144_000) is unaffected by this.
+        harness.tempo_bpm_bits.store(300f32.to_bits(), Ordering::Relaxed);
+
+        // A few more blocks, still well short of the frozen 144_000
+        // deadline: the note must *not* have released yet.
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert!(off.lock().unwrap().is_empty(), "note should not release early just because tempo changed -- its own due-at was frozen at trigger time, not re-derived from the new tempo");
+
+        // Advance well past the original 144_000-sample deadline.
+        for _ in 0..200 {
+            harness.render_block();
+        }
+        assert_eq!(*off.lock().unwrap(), vec![60], "note should still release once the playhead actually reaches its own original, frozen deadline -- not stay stuck on forever");
     }
 }
 

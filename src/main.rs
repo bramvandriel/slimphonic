@@ -1048,6 +1048,19 @@ impl MasterChartMode {
 }
 
 struct SlimphonyApp {
+    /// A clone of the `egui::Context` this app itself was constructed
+    /// with — kept around specifically so CLAP plugin-loading code
+    /// (`app_tracks.rs`'s own `clap_host::instantiate`/`instantiate_
+    /// instrument` call sites) can hand it down into `clap_host.rs`,
+    /// which stores it in `ClapHostData` so a plugin's own `host.
+    /// latency.changed()`/`host.request_restart()` callback can wake
+    /// this app's own next frame directly (`egui::Context::request_
+    /// repaint` is `Send`/`Sync`, safe to call from any thread) instead
+    /// of the change silently waiting for whatever unrelated reason the
+    /// GUI next happens to repaint on its own — see `plans/
+    /// V.LatencyTempoMidStreamChanges.md` part 1. Cheap to clone
+    /// (`egui::Context` is `Arc`-backed).
+    egui_ctx: egui::Context,
     project_name: String,
     tempo_bpm: f32,
     time_sig_num: u32,
@@ -1466,6 +1479,7 @@ struct SlimphonyApp {
 impl SlimphonyApp {
     fn new(ctx: egui::Context, audio: Option<audio::AudioEngine>, audio_error: Option<String>) -> Self {
         let preferred_midi_port = settings::load_last_midi_port();
+        let egui_ctx = ctx.clone();
         #[cfg_attr(test, allow(unused_mut))]
         let mut midi = midi::MidiManager::new(ctx);
         // Skipped in tests: `SlimphonyApp::new` is the constructor
@@ -1482,6 +1496,7 @@ impl SlimphonyApp {
         #[cfg(not(test))]
         midi.auto_connect(preferred_midi_port.as_deref());
         Self {
+            egui_ctx,
             project_name: "Untitled Project".to_string(),
             tempo_bpm: 120.0,
             time_sig_num: 4,
