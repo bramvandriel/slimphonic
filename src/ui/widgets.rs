@@ -68,6 +68,20 @@ pub(crate) enum KnobFormat {
     Percent { hundred_percent_at: f32 },
     SecondsFromMs,
     Raw { decimals: usize, suffix: &'static str },
+    /// A stepped knob whose whole-number positions each name a musical
+    /// note division ("1/8", "1/4.", "1/16T", ...) rather than reading
+    /// as a bare step index — pulled out as its own `KnobFormat`
+    /// variant (not special-cased in one call site) since a tempo-
+    /// synced knob showing raw index numbers while dragging is common
+    /// enough across plugins (the Delay's own Sync-mode Time knob is
+    /// the first user — see `delay_ui::time_knob` — but an LFO rate or
+    /// a reverb pre-delay could easily want the same thing later)
+    /// that it's worth being generic over the label table rather than
+    /// hand-rolled once more elsewhere. `display` looks the rounded
+    /// value up in the given table (clamped to its bounds); `editable`/
+    /// `parse` fall back to a plain step number — typing an exact
+    /// division name back in isn't supported, only dragging shows one.
+    NoteDivision(&'static [&'static str]),
 }
 
 /// Shorthand for every host-native volume/pan-style knob (track input,
@@ -83,6 +97,7 @@ impl KnobFormat {
             KnobFormat::Percent { hundred_percent_at } => format!("{:.0}%", percent_of(value, hundred_percent_at)),
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
             KnobFormat::Raw { decimals, suffix } => format!("{value:.decimals$}{suffix}"),
+            KnobFormat::NoteDivision(labels) => note_division_label(labels, value).to_string(),
         }
     }
 
@@ -93,6 +108,9 @@ impl KnobFormat {
             KnobFormat::Percent { hundred_percent_at } => format!("{:.0}", percent_of(value, hundred_percent_at)),
             KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
             KnobFormat::Raw { decimals, .. } => format!("{value:.decimals$}"),
+            // Typing an exact division name back in isn't supported —
+            // manual entry falls back to the plain step number.
+            KnobFormat::NoteDivision(_) => format!("{value:.0}"),
         }
     }
 
@@ -107,10 +125,22 @@ impl KnobFormat {
         let raw = match self {
             KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
             KnobFormat::SecondsFromMs => typed * 1000.0,
-            KnobFormat::Raw { .. } => typed,
+            KnobFormat::Raw { .. } | KnobFormat::NoteDivision(_) => typed,
         };
         Some(raw.clamp(min, max))
     }
+}
+
+/// Rounds `value` to the nearest whole step and looks it up in `labels`,
+/// clamped to the table's own bounds (an out-of-range value — shouldn't
+/// happen if the knob's own `min`/`max` already match the table, but a
+/// drag can briefly overshoot mid-frame — lands on the nearest real
+/// entry instead of panicking). Pulled out of `KnobFormat::display` so
+/// it has its own direct unit test, same reasoning as this module's
+/// other pure-logic-extracted-from-drawing helpers.
+fn note_division_label(labels: &[&'static str], value: f32) -> &'static str {
+    let idx = (value.round() as isize).clamp(0, labels.len() as isize - 1) as usize;
+    labels[idx]
 }
 
 #[cfg(test)]
@@ -135,6 +165,22 @@ mod knob_format_tests {
         let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
         assert_eq!(format.display(0.7), "70%");
         assert_eq!(format.display(1.0), "100%");
+    }
+
+    #[test]
+    fn note_division_shows_the_label_not_the_raw_index() {
+        const LABELS: [&str; 13] = ["1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T"];
+        let format = KnobFormat::NoteDivision(&LABELS);
+        assert_eq!(format.display(0.0), "1/1");
+        assert_eq!(format.display(8.0), "1/8");
+        assert_eq!(format.display(12.0), "1/16T");
+        // Dragging can hand this a fractional in-between value (the
+        // knob's own raw position, before Sync-mode snapping) — rounds
+        // to the nearest real entry rather than panicking on an
+        // out-of-bounds index.
+        assert_eq!(format.display(7.6), "1/8");
+        assert_eq!(format.display(-3.0), "1/1", "clamps below the table's own start");
+        assert_eq!(format.display(99.0), "1/16T", "clamps past the table's own end");
     }
 
     #[test]

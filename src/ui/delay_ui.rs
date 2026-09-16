@@ -156,13 +156,20 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // technique `triadic_synth_ui::draw_triadic_synth_panel` already uses for its
     // own row-height matching; see this module's own doc comment for
     // why every probe here salts with `PROBE_SALT`.
-    let time_width = {
+    let time_rect = {
         let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_time_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT)).width()
+        draw_time_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT))
     };
+    let time_width = time_rect.width();
+    // Feedback forced to Time's own height (per the user's own "Feedback
+    // and Filter panes must be exactly as high as the Time pane" call —
+    // Time's own `time_knob` has a third row, the value readout under
+    // each knob, that Feedback's `labeled_knob_control_sized` doesn't,
+    // which is what was actually making them uneven) — same probe-then-
+    // force technique Filter below already uses against Feedback.
     let feedback_rect = {
         let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_feedback_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT))
+        draw_feedback_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), time_rect.height())
     };
     // Filter's own width is measured *with* `min_height` already forced
     // to Feedback's height, so this is the exact same call the real
@@ -184,7 +191,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
                 draw_time_pane(ui, c, salt);
-                draw_feedback_pane(ui, c, salt);
+                draw_feedback_pane(ui, c, salt, time_rect.height());
                 draw_filter_pane(ui, c, salt, feedback_rect.height());
             });
             ui.horizontal(|ui| {
@@ -253,12 +260,11 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
 /// scope of the user's own report, which was about drag smoothness, not
 /// external-write sync.
 ///
-/// One known rough edge: `knob_at_rect`'s own live drag popup still
-/// shows a raw index number while actually dragging in Sync mode
-/// (`KnobFormat` has no "look this index up in a name table" variant
-/// yet) — only the persistent label below is the friendly division
-/// name. Left as a smaller follow-up rather than extending `KnobFormat`
-/// itself for this one call site.
+/// The live drag popup shows the division's own name ("1/8", "1/4.",
+/// "1/16T", ...) rather than a raw step index, via `KnobFormat::
+/// NoteDivision(&DIVISION_LABELS)` — used to fall back to a bare index
+/// number while actually dragging (only the persistent label below was
+/// the friendly name), reported directly.
 fn time_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, time_control: &effects::EffectControl, division_control: &effects::EffectControl, is_synced: bool) {
     let desired = egui::vec2(KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -267,7 +273,7 @@ fn time_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, time_co
         let value_text = if is_synced {
             let raw_id = id.with("raw_division");
             let mut v = ui.memory(|m| m.data.get_temp(raw_id)).unwrap_or_else(|| division_control.value.get());
-            knob_ui(ui, id, &mut v, division_control.min, division_control.max, KnobSize::L, division_control.default, KnobFormat::Raw { decimals: 0, suffix: "" });
+            knob_ui(ui, id, &mut v, division_control.min, division_control.max, KnobSize::L, division_control.default, KnobFormat::NoteDivision(&DIVISION_LABELS));
             ui.memory_mut(|m| m.data.insert_temp(raw_id, v));
             let snapped = v.round().clamp(division_control.min, division_control.max);
             division_control.value.set(snapped);
@@ -297,8 +303,11 @@ fn time_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, time_co
 /// painting code.
 const PING_PONG_PILL_WIDTH: f32 = 64.0;
 
-fn draw_feedback_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
-    styled_pane(ui, 0.0, None, |ui| {
+/// `min_height` — see `draw_panel_contents`'s own doc comment: forced to
+/// the Time pane's own height, per the user's own "Feedback pane gets
+/// as high as the Time pane" call.
+fn draw_feedback_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32) -> egui::Rect {
+    styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
             ui.strong("Feedback");
             if let Some(ctrl) = find(c, "Ping-Pong") {
@@ -501,16 +510,21 @@ mod width_ballooning_regression_probe {
     #[test]
     fn no_pane_balloons_in_an_ultra_wide_row() {
         let controls = delay_controls();
-        let panes: [(&str, PaneFn); 2] = [("Time", draw_time_pane), ("Feedback", draw_feedback_pane)];
+        let panes: [(&str, PaneFn); 1] = [("Time", draw_time_pane)];
         for (name, draw) in panes {
             let width = width_in_ultra_wide_row(|ui| {
                 draw(ui, &controls, 1);
             });
             assert!(width < 300.0, "{name} pane ballooned to {width}px in an ultra-wide row instead of sizing to its own content");
         }
-        // Filter now takes an extra `min_height` (forced to match the
-        // Feedback pane's own height), so it no longer fits `PaneFn`'s
-        // shape — tested separately with an arbitrary min_height.
+        // Feedback and Filter now each take an extra `min_height`
+        // (Feedback forced to match the Time pane's own height, Filter
+        // forced to match Feedback's), so neither fits `PaneFn`'s shape
+        // any more — tested separately with an arbitrary min_height.
+        let feedback_width = width_in_ultra_wide_row(|ui| {
+            draw_feedback_pane(ui, &controls, 1, 0.0);
+        });
+        assert!(feedback_width < 300.0, "Feedback pane ballooned to {feedback_width}px in an ultra-wide row instead of sizing to its own content");
         let filter_width = width_in_ultra_wide_row(|ui| {
             draw_filter_pane(ui, &controls, 1, 0.0);
         });
@@ -531,6 +545,28 @@ mod width_ballooning_regression_probe {
             });
             assert!(width < 300.0, "{name} pane ballooned to {width}px in an ultra-wide row instead of sizing to its given fixed width");
         }
+    }
+
+    /// Regression guard for the user's own "Feedback and Filter panes
+    /// must be exactly as high as the Time pane" call — reproduces the
+    /// exact probe-then-force sequence `draw_panel_contents` runs.
+    #[test]
+    fn feedback_and_filter_panes_are_forced_to_times_own_height() {
+        let controls = delay_controls();
+        let ctx = egui::Context::default();
+        let (mut time_h, mut feedback_h, mut filter_h) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let time_rect = draw_time_pane(ui, &controls, 1);
+                let feedback_rect = draw_feedback_pane(ui, &controls, 2, time_rect.height());
+                let filter_rect = draw_filter_pane(ui, &controls, 3, feedback_rect.height());
+                time_h = time_rect.height();
+                feedback_h = feedback_rect.height();
+                filter_h = filter_rect.height();
+            });
+        });
+        assert_eq!(feedback_h, time_h, "Feedback pane should be forced to exactly Time's own height");
+        assert_eq!(filter_h, time_h, "Filter pane should be forced to exactly Time's own height (via Feedback)");
     }
 
     /// Regression guard for the two column-alignment calls ("Character
