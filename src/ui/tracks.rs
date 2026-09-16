@@ -241,16 +241,43 @@ fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], 
     }
 }
 
+/// The neutral, hue-less track color for anything that doesn't hold its
+/// own instrument to be colored by — a Bus, Samples, or Automation
+/// track (none of which ever have an instrument the way an Instrument
+/// track does), and an Instrument track that hasn't had one loaded into
+/// it yet. Matches egui's own dark-theme `widgets.inactive.bg_fill`
+/// exactly (`Color32::from_gray(60)`), so it reads as "not (yet) a real
+/// colored thing" the same way an inactive button already does
+/// elsewhere in the app.
+const NEUTRAL_TRACK_COLOR: egui::Color32 = egui::Color32::from_gray(60);
+
+/// Whether `track` has its own real, name-derived color (`track_color`)
+/// rather than `NEUTRAL_TRACK_COLOR` — only ever true for an Instrument
+/// track that actually has an instrument loaded. Per the user's own
+/// color-coding spec: a Bus/Samples/Automation track never holds an
+/// audio source or instrument of its own, and an empty Instrument slot
+/// isn't "the active one" yet either — both read as grey until there's
+/// a real instrument backing the color.
+fn track_has_own_color(track: &Track) -> bool {
+    track.kind == crate::TrackKind::Instrument && !matches!(track.slot, InstrumentSlot::Empty)
+}
+
 /// The track's own color — driven by its name (which, for an
-/// instrument track, reads as the instrument's name; a Bus's own
-/// user-given name works the same way) via the same `color_for_name`
-/// hash a MIDI clip's color comes from. Deliberately independent of what
-/// clips happen to be placed on the track: two tracks both named
-/// "Vital" (or a track and a clip named alike) converge on the same
-/// color, but a track's color no longer drifts based on which clip it
-/// happens to play most.
+/// instrument track, reads as the instrument's name) via the same
+/// `color_for_name` hash a MIDI clip's color comes from, *only* once
+/// `track_has_own_color` is true; every other track (Bus/Samples/
+/// Automation, or an Instrument track still empty) gets
+/// `NEUTRAL_TRACK_COLOR` instead. Deliberately independent of what
+/// clips happen to be placed on the track: two instrument tracks both
+/// named "Vital" (or a track and a clip named alike) converge on the
+/// same color, but a track's color no longer drifts based on which
+/// clip it happens to play most.
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
-    name_color::color_for_name(&track.name)
+    if track_has_own_color(track) {
+        name_color::color_for_name(&track.name)
+    } else {
+        NEUTRAL_TRACK_COLOR
+    }
 }
 
 /// Whether this kind's row draws a real input-gain knob (an Instrument
@@ -269,21 +296,6 @@ fn track_shows_input_knob(kind: crate::TrackKind) -> bool {
 /// of its own to mute or solo.
 fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
     kind != crate::TrackKind::Automation
-}
-
-/// The color `draw_track_name_button` fills with once this track is the
-/// selected one — every kind's own per-name hue (`track_color`) *except*
-/// an empty Instrument slot, which has no instrument yet to actually be
-/// "the active one lit up in its own color": a plain neutral grey (the
-/// same one the Mute button sits at by default) instead, so it doesn't
-/// look like a loaded, nameable instrument until it actually is one.
-fn track_name_highlight_color(ui: &egui::Ui, track: &Track) -> egui::Color32 {
-    let is_empty_instrument = track.kind == crate::TrackKind::Instrument && matches!(track.slot, InstrumentSlot::Empty);
-    if is_empty_instrument {
-        ui.visuals().widgets.inactive.bg_fill
-    } else {
-        track_color(track)
-    }
 }
 
 /// The generic track-row "name" primitive every `TrackKind` renders
@@ -358,11 +370,36 @@ fn draw_lane(
     // color a MIDI clip's box uses, so the box's *border* can carry that
     // name color instead (see the sample-instance loop below).
     track_bg_color: egui::Color32,
+    // Whether this track currently has its own real color (`track_
+    // has_own_color`) — an Instrument track with an instrument loaded.
+    // Per the user's own color-coding spec: once that's true, the
+    // lane's own background is left fully transparent instead of the
+    // usual opaque `extreme_bg_color`, so the row's own background tint
+    // (painted behind the whole row when selected — see the `track_
+    // color`/`blend_color` call at this function's own call site) shows
+    // through the grid instead of being covered by a flat black box.
+    // Every other track (Bus/Samples/Automation, or an empty Instrument
+    // slot) keeps the solid black background exactly as before.
+    lane_background_transparent: bool,
+    // `Some(prefix)` — the Instrument track's own name, trimmed to its
+    // first two characters — when this lane belongs to an Instrument
+    // track (loaded or not; per the user's own spec this is about the
+    // *kind*, not whether it's currently loaded). A placed MIDI clip's
+    // own fill color is then derived from `prefix` + the clip's own
+    // name (via `name_color::color_for_name`) instead of the clip's
+    // name alone, so it reads as "this instrument's own take on this
+    // melody" rather than carrying an unrelated, clip-only hue. `None`
+    // on every other track kind, where a MIDI clip (in practice only
+    // ever placed there via drag, not a normal flow) keeps its own
+    // plain name-derived color.
+    midi_color_prefix: Option<&str>,
     visuals: &egui::Visuals,
 ) {
     let painter = painter.with_clip_rect(rect);
     let beats_per_bar = time_sig_num.max(1);
-    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    if !lane_background_transparent {
+        painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    }
     let total_lines = total_bars * beats_per_bar;
 
     // Fine snap-grid subdivisions, drawn first (and fainter) so the beat
@@ -397,7 +434,10 @@ fn draw_lane(
         }
         let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
         let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
-        let fill = name_color::color_for_name(name);
+        let fill = match midi_color_prefix {
+            Some(prefix) => name_color::color_for_name(&format!("{prefix}{name}")),
+            None => name_color::color_for_name(name),
+        };
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
         painter.rect_filled(clip_rect, 2.0, fill);
         // A looping clip stretched past one cycle: mark each repeat
@@ -1202,7 +1242,7 @@ impl SlimphonyApp {
                                     None => "Not connected".to_string(),
                                 };
                                 let popup_id = egui::Id::new(("automation_connect_popup", track.id));
-                                let highlight = track_name_highlight_color(ui, track);
+                                let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 if name_response.clicked() {
                                     ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -1248,7 +1288,7 @@ impl SlimphonyApp {
                                 // Bus and Sample always get their real
                                 // per-name hue, same as a loaded
                                 // Instrument track, once selected.
-                                let highlight = track_name_highlight_color(ui, track);
+                                let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 // An Instrument track with nothing loaded
                                 // yet has no editor to open and nothing
@@ -1966,6 +2006,14 @@ impl SlimphonyApp {
                                 Some(hide_id) => std::borrow::Cow::Owned(track.automation_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
                                 None => std::borrow::Cow::Borrowed(&track.automation_instances),
                             };
+                            // Per the user's own color-coding spec: a
+                            // MIDI clip placed on an Instrument track
+                            // (loaded or not — this is about the track's
+                            // *kind*) derives its own color from that
+                            // track's own name instead of carrying its
+                            // own plain name-derived hue.
+                            let midi_color_prefix: Option<String> =
+                                (track.kind == crate::TrackKind::Instrument).then(|| track.name.chars().take(2).collect());
                             draw_lane(
                                 ui.painter(),
                                 lane_rect,
@@ -1982,6 +2030,8 @@ impl SlimphonyApp {
                                 &lane_automation_instances,
                                 &self.automation_library,
                                 track_color(track),
+                                track_has_own_color(track),
+                                midi_color_prefix.as_deref(),
                                 &visuals,
                             );
 
@@ -2756,5 +2806,50 @@ mod mute_solo_vertical_centering_tests {
         // entirely below it (top_gap == 0).
         assert!((top_gap - bottom_gap).abs() <= 3.0, "expected the Mute/Solo block roughly centered in the row, got top_gap={top_gap} bottom_gap={bottom_gap}");
         assert!(top_gap > 1.0, "expected some slack above the block in a 38px row for a ~28-30px block, got top_gap={top_gap} (block flush against the row's top edge — the original bug)");
+    }
+}
+
+#[cfg(test)]
+mod track_color_coding_tests {
+    use super::*;
+    use crate::InstrumentKind;
+
+    /// Regression guard for the user's own color-coding spec: only an
+    /// Instrument track with a real instrument loaded gets its own
+    /// name-derived hue — everything else (an empty Instrument slot, a
+    /// Bus, a Samples track, an Automation track) is the same neutral
+    /// grey, regardless of what it's named.
+    #[test]
+    fn only_a_loaded_instrument_track_gets_its_own_color() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+
+        let loaded_idx = app.add_track(InstrumentKind::TriadicSynth);
+        let empty_idx = app.add_empty_instrument_track();
+        let bus_idx = app.add_track(InstrumentKind::Bus);
+        let sample_idx = app.add_track(InstrumentKind::Sample);
+        let automation_idx = app.add_automation_track();
+
+        assert!(track_has_own_color(&app.tracks[loaded_idx]));
+        assert_ne!(track_color(&app.tracks[loaded_idx]), NEUTRAL_TRACK_COLOR);
+
+        for idx in [empty_idx, bus_idx, sample_idx, automation_idx] {
+            assert!(!track_has_own_color(&app.tracks[idx]), "track {idx} (kind {:?}) should not have its own color", app.tracks[idx].kind);
+            assert_eq!(track_color(&app.tracks[idx]), NEUTRAL_TRACK_COLOR, "track {idx} (kind {:?}) should be the neutral grey", app.tracks[idx].kind);
+        }
+    }
+
+    /// Two loaded Instrument tracks sharing a name still converge on the
+    /// same color (unaffected by this change — `track_color` was always
+    /// purely name-driven for the kinds that have one).
+    #[test]
+    fn two_loaded_instrument_tracks_with_the_same_name_share_a_color() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::TriadicSynth);
+        let b = app.add_track(InstrumentKind::TriadicSynth);
+        app.tracks[a].name = "Vital".to_string();
+        app.tracks[b].name = "Vital".to_string();
+        assert_eq!(track_color(&app.tracks[a]), track_color(&app.tracks[b]));
     }
 }
