@@ -165,11 +165,30 @@ mod linux {
             // from not-shown to shown" transition, not every ordinary
             // per-frame resync.
             let just_shown = self.rect.is_none();
-            let _ = self.conn.configure_window(
-                self.win_id,
-                &ConfigureWindowAux::new().x(x).y(y).width(width).height(height).stack_mode(StackMode::ABOVE),
-            );
-            let _ = self.conn.map_window(self.win_id);
+            // `stack_mode(ABOVE)` and `map_window` only on a genuine
+            // show, not every ordinary per-frame resync — reported
+            // directly: dragging the wrapper window by its titlebar
+            // made the embedded synth GUI flicker/go black for the
+            // whole drag. Root cause: a drag changes `(x, y)` every
+            // single frame (that's what dragging *is*), so unconditionally
+            // reissuing "raise to top of the stack" on every one of
+            // those frames fights the window manager's own move
+            // handling for the entire drag — two separate things both
+            // trying to assert this window's stacking position at up
+            // to 60Hz. Neither call is actually needed on an ordinary
+            // resync: `override_redirect` windows already float above
+            // the WM's normal stack by X11's own definition (raising
+            // was only ever needed once, right after becoming visible,
+            // not to *stay* on top), and `map_window` on an
+            // already-mapped window is specified as a no-op, so
+            // skipping it here doesn't change anything except how much
+            // X11 protocol traffic gets sent during a drag.
+            let aux = ConfigureWindowAux::new().x(x).y(y).width(width).height(height);
+            let aux = if just_shown { aux.stack_mode(StackMode::ABOVE) } else { aux };
+            let _ = self.conn.configure_window(self.win_id, &aux);
+            if just_shown {
+                let _ = self.conn.map_window(self.win_id);
+            }
             if just_shown && !self.suppress_next_focus_steal {
                 // Being `override_redirect` (so the window manager
                 // leaves it alone entirely — see `new()`'s own doc
