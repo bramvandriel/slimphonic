@@ -1347,6 +1347,24 @@ struct SlimphonyApp {
     /// in scope (`start_clip_preview`, `step_clip_preview`) can still
     /// timestamp against "now" without threading it through everywhere.
     ui_time: f64,
+    /// Whether the *main* window currently has OS-level input focus —
+    /// `ctx.input(|i| i.focused)` on the root viewport, refreshed once
+    /// at the very top of `update`, one frame behind by the same
+    /// "cached, not threaded through everywhere" reasoning as `ui_time`
+    /// above. Read by `draw_native_gui_or_fallback` (`ui/effects_ui.rs`)
+    /// to decide whether a hosted plugin's own embedded companion
+    /// window should still assert itself above other applications: that
+    /// window is X11 `override_redirect` (see `embedded_gui.rs`'s own
+    /// doc comment for why), which floats above every *normal* window
+    /// regardless of focus — including some completely unrelated
+    /// application's, once the user has actually switched away from
+    /// this app entirely. Treating "the main window has focus" as
+    /// equivalent to "this specific wrapper viewport has focus" (rather
+    /// than requiring the exact wrapper to be focused) covers the
+    /// common case of working in the Tracks/Mixer view while a plugin
+    /// editor sits visibly alongside it, without needing to track every
+    /// other open wrapper viewport's own focus state too.
+    main_window_focused: bool,
     /// A piano roll's Space bar, toggled on/off — "audition just this
     /// clip, alone, through its own resolved instrument" (see
     /// `resolved_preview_track_id`), looping at the clip's length,
@@ -1728,6 +1746,7 @@ impl SlimphonyApp {
             next_automation_clip_id: 0,
             pending_track_removal: None,
             ui_time: 0.0,
+            main_window_focused: true,
             clip_preview: None,
             any_gui_destroyed_at: None,
             cached_master_effect_slots: Vec::new(),
@@ -4856,6 +4875,7 @@ impl eframe::App for SlimphonyApp {
             }
         }
         self.ui_time = ctx.input(|i| i.time);
+        self.main_window_focused = ctx.input(|i| i.focused);
         self.step_clip_preview(ctx);
         self.midi.poll_hotplug(self.ui_time);
         self.destroy_long_hidden_editors(self.ui_time);

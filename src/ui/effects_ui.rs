@@ -278,11 +278,19 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
 /// `libnvidia-gpucomp.so`, a *driver* library, not anything scoped to one
 /// instance), so a create on one instance can just as plausibly race a
 /// destroy on a completely different one.
+/// `main_window_focused` — `SlimphonyApp::main_window_focused`, one
+/// frame stale by the same "cached at the top of `update`" reasoning as
+/// that field's own doc comment — combined with this specific wrapper
+/// viewport's own `ctx.input(|i| i.focused)` to decide whether the
+/// embedded companion window should currently assert itself above other
+/// windows at all; see the `win.hide()` call below for why that decision
+/// exists.
 #[allow(clippy::too_many_arguments)]
 fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     active_tab_is_native: bool,
+    main_window_focused: bool,
     gui: &dyn PluginGuiAccess,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
     gui_hidden_since: &mut Option<f64>,
@@ -369,72 +377,99 @@ fn draw_native_gui_or_fallback(
         gui.gui_show();
         *gui_hidden_since = None;
 
-        // Drain a plugin-initiated resize (e.g. a size preset picked
-        // inside its own GUI) *before* computing this frame's target
-        // size below — sending the wrapper-resize command first means
-        // `content_rect` (read fresh at the top of this call, once per
-        // frame) reflects it as soon as the OS applies it, rather than
-        // this frame's still-stale `content_rect` immediately fighting
-        // the plugin's own request.
-        if let Some((w, h)) = gui.gui_take_pending_resize() {
-            let ppp = ctx.pixels_per_point();
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
-        }
+        let own_app_focused = main_window_focused || ctx.input(|i| i.focused);
+        if !own_app_focused {
+            // The companion window is X11 `override_redirect` (see
+            // `embedded_gui.rs`'s own doc comment for why) — which
+            // floats above every *normal* window regardless of focus,
+            // including a completely unrelated application's once the
+            // user has switched away from this app entirely (reported
+            // directly: Vital's own GUI stayed on top of whatever the
+            // user clicked into next). X11 has no way to ask an
+            // override-redirect window to merely stop floating above
+            // the normal stacking order while staying mapped, so
+            // unmapping it here is the only reliable fix. Deliberately
+            // *not* the same as `gui_hide`'s heavier "the editor closed/
+            // switched tabs" treatment above — the plugin itself is
+            // never told it's hidden, and `gui_hidden_since`'s reclaim
+            // timer never starts, since this is expected to reverse the
+            // instant focus comes back. `win`'s own `rect` resets to
+            // `None`, so the next frame this app (or this specific
+            // wrapper) regains focus, the `sync_rect` call below
+            // naturally remaps and repositions it — the same "just
+            // shown" path a fresh embed takes.
+            win.hide();
+        } else {
+            // Drain a plugin-initiated resize (e.g. a size preset
+            // picked inside its own GUI) *before* computing this
+            // frame's target size below — sending the wrapper-resize
+            // command first means `content_rect` (read fresh at the top
+            // of this call, once per frame) reflects it as soon as the
+            // OS applies it, rather than this frame's still-stale
+            // `content_rect` immediately fighting the plugin's own
+            // request.
+            if let Some((w, h)) = gui.gui_take_pending_resize() {
+                let ppp = ctx.pixels_per_point();
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
+            }
 
-        // Always *try* to follow the wrapper's own reserved content
-        // rect, regardless of what the plugin claims about its own
-        // resizability — the CLAP spec doesn't gate `set_size()` on it,
-        // and in practice Vital honors a `set_size()` call and shrinks
-        // its own content to fit even though it reports itself as
-        // non-resizable. `gui_set_size()` returns the size the plugin
-        // actually applied (after its own `adjust_size()` rounding —
-        // see `ClapGui::set_size`'s own doc comment for why that,
-        // rather than the size we asked for, is load-bearing here: a
-        // plugin with size constraints — fixed aspect ratio, integer
-        // scale steps — silently applies its own adjusted size
-        // regardless of what we requested, and syncing the companion
-        // window to our *requested* size instead of what was actually
-        // applied left it fighting the plugin's own layout every frame,
-        // which is what the visible "plugin keeps resizing"/flicker
-        // symptom traced back to). A plugin that genuinely refuses
-        // falls back to its native size — either way, still clamped to
-        // never exceed the *current* content rect: the companion window
-        // is a separate top-level X11 window (see `embedded_gui.rs`),
-        // not a true child, so nothing else would clip an oversized
-        // one, and without this clamp a plugin that refused to shrink
-        // would leave a stray black rectangle hanging past the
-        // wrapper's edges instead of shrinking with it.
-        let native_size = gui.gui_create();
-        if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
-            let ppp = ctx.pixels_per_point();
-            let content_w = (content_rect.width() * ppp).round() as u32;
-            let content_h = (content_rect.height() * ppp).round() as u32;
-            let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
-            let (mut target_w, mut target_h) = applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
-            target_w = target_w.min(content_w.max(1));
-            target_h = target_h.min(content_h.max(1));
-            let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
-            let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
-            win.sync_rect(x, y, target_w, target_h);
-            // The plugin didn't honor the resize and its own native
-            // size overflows what's currently available — a clear,
-            // visible signal rather than just missing controls with no
-            // explanation. See `embedded_gui.rs`'s own doc comment for
-            // why a real scrollable viewport isn't implemented here
-            // (the companion window has no true child-window clipping
-            // to pan within safely).
-            if applied_size.is_none() {
-                if let Some(native) = native_size {
-                    if native.0 > content_w || native.1 > content_h {
-                        let msg = format!("{slot_label} needs at least {}x{} — enlarge this window to see all of it", native.0, native.1);
-                        egui::Area::new(egui::Id::new(("gui_overflow_hint", overflow_hint_salt)))
-                            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
-                            .order(egui::Order::Foreground)
-                            .show(ctx, |ui| {
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.colored_label(theme::palette().status_error, msg);
+            // Always *try* to follow the wrapper's own reserved content
+            // rect, regardless of what the plugin claims about its own
+            // resizability — the CLAP spec doesn't gate `set_size()` on
+            // it, and in practice Vital honors a `set_size()` call and
+            // shrinks its own content to fit even though it reports
+            // itself as non-resizable. `gui_set_size()` returns the
+            // size the plugin actually applied (after its own `adjust_
+            // size()` rounding — see `ClapGui::set_size`'s own doc
+            // comment for why that, rather than the size we asked for,
+            // is load-bearing here: a plugin with size constraints
+            // (fixed aspect ratio, integer scale steps) silently
+            // applies its own adjusted size regardless of what we
+            // requested, and syncing the companion window to our
+            // *requested* size instead of what was actually applied
+            // left it fighting the plugin's own layout every frame,
+            // which is what the visible "plugin keeps resizing"/
+            // flicker symptom traced back to). A plugin that genuinely
+            // refuses falls back to its native size — either way, still
+            // clamped to never exceed the *current* content rect: the
+            // companion window is a separate top-level X11 window (see
+            // `embedded_gui.rs`), not a true child, so nothing else
+            // would clip an oversized one, and without this clamp a
+            // plugin that refused to shrink would leave a stray black
+            // rectangle hanging past the wrapper's edges instead of
+            // shrinking with it.
+            let native_size = gui.gui_create();
+            if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
+                let ppp = ctx.pixels_per_point();
+                let content_w = (content_rect.width() * ppp).round() as u32;
+                let content_h = (content_rect.height() * ppp).round() as u32;
+                let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
+                let (mut target_w, mut target_h) = applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
+                target_w = target_w.min(content_w.max(1));
+                target_h = target_h.min(content_h.max(1));
+                let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
+                let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
+                win.sync_rect(x, y, target_w, target_h);
+                // The plugin didn't honor the resize and its own native
+                // size overflows what's currently available — a clear,
+                // visible signal rather than just missing controls with
+                // no explanation. See `embedded_gui.rs`'s own doc
+                // comment for why a real scrollable viewport isn't
+                // implemented here (the companion window has no true
+                // child-window clipping to pan within safely).
+                if applied_size.is_none() {
+                    if let Some(native) = native_size {
+                        if native.0 > content_w || native.1 > content_h {
+                            let msg = format!("{slot_label} needs at least {}x{} — enlarge this window to see all of it", native.0, native.1);
+                            egui::Area::new(egui::Id::new(("gui_overflow_hint", overflow_hint_salt)))
+                                .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
+                                .order(egui::Order::Foreground)
+                                .show(ctx, |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.colored_label(theme::palette().status_error, msg);
+                                    });
                                 });
-                            });
+                        }
                     }
                 }
             }
@@ -701,6 +736,7 @@ fn draw_effect_editor_window(
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
+    main_window_focused: bool,
     // `None` for a slot on Master's own chain — the Routing tab never
     // offers itself there (`audio::mix_callback`'s own master-effects
     // call site doc comment has the reasoning); `Some(id)` excludes
@@ -892,6 +928,7 @@ fn draw_effect_editor_window(
                 ctx,
                 ui,
                 effective_tab == crate::WrapperTab::Native && gui_supported,
+                main_window_focused,
                 &access,
                 &mut embedded_gui,
                 &mut gui_hidden_since,
@@ -1442,7 +1479,7 @@ impl SlimphonyApp {
             let slots = &track.cached_effect_slots;
             for slot in slots {
                 let (toggled, action) =
-                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, Some(track.id), &track_picker);
+                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, self.main_window_focused, Some(track.id), &track_picker);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
                 // `try_with_clap_effect_mut` — same reasoning as `try_
@@ -1463,7 +1500,7 @@ impl SlimphonyApp {
             let slots = self.cached_master_effect_slots.clone();
             for slot in &slots {
                 let (toggled, action) =
-                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, None, &track_picker);
+                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, self.main_window_focused, None, &track_picker);
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
                 if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
@@ -1666,6 +1703,7 @@ impl SlimphonyApp {
                 builder = builder.with_position(top_left);
             }
 
+            let main_window_focused = self.main_window_focused;
             let slot = &track.slot;
             let test_note_held = &mut track.test_note_held;
             let sampler_waveform_cache = &mut track.sampler_waveform_cache;
@@ -1762,6 +1800,7 @@ impl SlimphonyApp {
                             ctx,
                             ui,
                             effective_tab == crate::WrapperTab::Native && gui_supported,
+                            main_window_focused,
                             &access,
                             embedded_gui,
                             gui_hidden_since,
