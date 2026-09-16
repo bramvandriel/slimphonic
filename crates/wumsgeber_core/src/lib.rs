@@ -54,11 +54,14 @@ pub fn build_shape_points(attack_frac: f32, hold_frac: f32, release_frac: f32, t
     let attack_frac = attack_frac.clamp(0.0, 0.9);
     let hold_end = (attack_frac + hold_frac.max(0.0)).min(0.95);
     let release_end = (hold_end + release_frac.max(0.001)).clamp(hold_end + 0.001, 0.99);
+    // No corner-point concept here (yet) — every point stays `Smooth`,
+    // preserving the exact envelope shape this always produced before
+    // `curve::PointKind` existed.
     [
-        curve::CurvePoint { id: 0, time: 0.0, value: 100.0, tension: 0.0 },
-        curve::CurvePoint { id: 1, time: attack_frac, value: 100.0, tension: 0.0 },
-        curve::CurvePoint { id: 2, time: hold_end, value: 100.0, tension: tension.clamp(-1.0, 1.0) },
-        curve::CurvePoint { id: 3, time: release_end, value: 0.0, tension: 0.0 },
+        curve::CurvePoint { id: 0, time: 0.0, value: 100.0, tension: 0.0, kind: curve::PointKind::Smooth },
+        curve::CurvePoint { id: 1, time: attack_frac, value: 100.0, tension: 0.0, kind: curve::PointKind::Smooth },
+        curve::CurvePoint { id: 2, time: hold_end, value: 100.0, tension: tension.clamp(-1.0, 1.0), kind: curve::PointKind::Smooth },
+        curve::CurvePoint { id: 3, time: release_end, value: 0.0, tension: 0.0, kind: curve::PointKind::Smooth },
     ]
 }
 

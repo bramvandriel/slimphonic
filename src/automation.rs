@@ -76,7 +76,10 @@ pub(crate) struct AutomationPoint {
 
 impl AutomationPoint {
     fn to_curve(self) -> curve::CurvePoint {
-        curve::CurvePoint { id: self.id, time: self.time_beats, value: self.value, tension: self.tension }
+        // Automation has no corner-point concept of its own (yet) — every
+        // point stays `Smooth`, preserving the exact curve shape this
+        // always produced before `curve::PointKind` existed.
+        curve::CurvePoint { id: self.id, time: self.time_beats, value: self.value, tension: self.tension, kind: curve::PointKind::Smooth }
     }
 }
 
