@@ -394,7 +394,20 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
         ui.vertical(|ui| {
             ui.strong("Output");
             if let Some(ctrl) = find(c, "Mix") {
-                labeled_knob_control_sized(ui, "Mix", (salt, "mix"), ctrl, KnobSize::L, percent_format(), 1.0);
+                // `labeled_knob_control_sized` only centers the knob
+                // within its own narrow column (`KnobSize::L.px()`
+                // wide) — that column itself still sits left-aligned
+                // inside the pane's own, wider `width`, unlike
+                // Character's own 2-per-row knobs (which naturally fill
+                // their pane with no leftover space to misalign
+                // within). Centering that column here too, in its own
+                // `Layout::top_down(Align::Center)` (matching every
+                // other centering in this module), fixes that — the
+                // "Output" title above stays left-aligned, same as
+                // every other pane's own title.
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    labeled_knob_control_sized(ui, "Mix", (salt, "mix"), ctrl, KnobSize::L, percent_format(), 1.0);
+                });
             }
         });
     });

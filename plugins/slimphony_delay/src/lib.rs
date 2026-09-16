@@ -170,6 +170,24 @@ const MAX_FEEDBACK: f32 = 0.98;
 const TIME_SMOOTH_MS: f32 = 35.0;
 const FEEDBACK_SMOOTH_MS: f32 = 20.0;
 const MIX_SMOOTH_MS: f32 = 10.0;
+/// Caps `time_smoother`'s own per-sample step (`OnePoleSmoother::
+/// tick_rate_limited`) — plain exponential smoothing's step is
+/// *proportional to how far the target just jumped*, which is fine for
+/// Free mode's continuously-dragged ms knob (each frame's retarget is a
+/// small nudge) but not for Sync mode: a division change can jump the
+/// target by a *huge* distance in one go (whole musical ratios, not a
+/// small increment), and since this step doubles as the delay-line
+/// read position's own instantaneous playback speed for that sample
+/// (see `TIME_SMOOTH_MS`'s own doc comment on the intentional "tape-
+/// style repitch" glide), an uncapped jump manifested as a sharp,
+/// broadband pitch-shift "zip" — reported directly as "ticks and high
+/// pitched harmonics", specifically while turning the Sync knob (not
+/// at rest). `2.0` bounds the worst case to roughly a 3x/still
+/// playback-speed swing (a couple of octaves) — noticeable as a quick
+/// pitch-bend on a big jump, same character `TIME_SMOOTH_MS` was
+/// already going for, but never the raw, uncapped spike a huge jump
+/// used to produce.
+const MAX_TIME_SLEW_PER_SAMPLE: f32 = 2.0;
 
 /// One channel's own delay-line + tone-filter + diffuser chain — L and
 /// R each own a full instance so independent per-channel time/feedback
@@ -394,8 +412,8 @@ impl PluginInstance {
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
-            let base_delay_l = self.left.time_smoother.tick();
-            let base_delay_r = self.right.time_smoother.tick();
+            let base_delay_l = self.left.time_smoother.tick_rate_limited(MAX_TIME_SLEW_PER_SAMPLE);
+            let base_delay_r = self.right.time_smoother.tick_rate_limited(MAX_TIME_SLEW_PER_SAMPLE);
             let lfo_l = self.left.lfo.tick(mod_rate_hz, sr);
             let lfo_r = self.right.lfo.tick(mod_rate_hz, sr);
             // A minimum floor well above 0 — both for interpolation

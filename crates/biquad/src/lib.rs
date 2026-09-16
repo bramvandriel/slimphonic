@@ -425,6 +425,30 @@ impl OnePoleSmoother {
         self.current
     }
 
+    /// Same as [`Self::tick`], but the per-sample step toward `target`
+    /// is capped at `max_step`. Plain exponential smoothing's own
+    /// per-sample step is *proportional to how far the target just
+    /// jumped* — fine for a continuously-dragged knob (each frame's
+    /// retarget is a small nudge), but a target that can jump a *long*
+    /// distance in one go (a tempo-synced delay time snapping between
+    /// musical divisions, say, rather than gliding through a
+    /// continuous ms range) makes that same smoother take a huge
+    /// step right after the jump — for something driving a delay-line
+    /// read position, that step *is* the read position's own playback
+    /// speed for that sample, so an uncapped jump audibly manifests as
+    /// a sharp, broadband pitch-shift "zip" (reported directly as
+    /// "ticks and high pitched harmonics" specifically while turning
+    /// the Sync knob). Capping the step bounds that worst-case rate to
+    /// a known, chosen maximum regardless of how big the jump was — a
+    /// bigger jump then just takes proportionally longer to settle,
+    /// rather than moving proportionally faster.
+    #[inline]
+    pub fn tick_rate_limited(&mut self, max_step: f32) -> f32 {
+        let step = (self.target - self.current) * (1.0 - self.coeff);
+        self.current += step.clamp(-max_step, max_step);
+        self.current
+    }
+
     pub fn value(&self) -> f32 {
         self.current
     }
@@ -878,6 +902,43 @@ mod tests {
         smoother.snap(5.0);
         assert_eq!(smoother.value(), 5.0);
         assert_eq!(smoother.tick(), 5.0, "a snapped smoother must not glide away from the value it was just snapped to");
+    }
+
+    #[test]
+    fn rate_limited_tick_never_steps_more_than_max_step_per_sample() {
+        // A huge, sudden jump (the exact scenario a tempo-synced
+        // parameter snapping between musical divisions produces) —
+        // plain `tick()` would take a step proportional to this whole
+        // distance on the very first sample; `tick_rate_limited` must
+        // never exceed `max_step`, no matter how big the jump was.
+        let mut smoother = OnePoleSmoother::new(0.0, 10.0, SR);
+        smoother.set_target(10_000.0);
+        let max_step = 2.0_f32;
+        let mut prev = smoother.value();
+        for _ in 0..20_000 {
+            let v = smoother.tick_rate_limited(max_step);
+            let step = (v - prev).abs();
+            assert!(step <= max_step + 1e-4, "step {step} exceeded max_step {max_step}");
+            prev = v;
+        }
+        assert!((prev - 10_000.0).abs() < 1.0, "expected the rate-limited smoother to still reach essentially its target eventually, got {prev}");
+    }
+
+    #[test]
+    fn rate_limited_tick_matches_plain_tick_for_small_steps() {
+        // Once the natural exponential step already falls under
+        // `max_step`, rate limiting should be a no-op — this only ever
+        // kicks in right after a big jump, not for ordinary small
+        // moves (a continuously-dragged Free-mode knob, say).
+        let mut a = OnePoleSmoother::new(0.0, 10.0, SR);
+        let mut b = OnePoleSmoother::new(0.0, 10.0, SR);
+        a.set_target(0.01);
+        b.set_target(0.01);
+        for _ in 0..100 {
+            let va = a.tick();
+            let vb = b.tick_rate_limited(1000.0); // a cap far above any step this tiny target could ever produce
+            assert!((va - vb).abs() < 1e-6, "expected rate limiting to be a no-op for a step already under max_step, got {va} vs {vb}");
+        }
     }
 
     #[test]

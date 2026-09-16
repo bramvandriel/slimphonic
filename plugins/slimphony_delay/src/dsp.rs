@@ -97,32 +97,42 @@ impl Diffuser {
 const MAX_DRIVE_PRE_GAIN: f32 = 6.0;
 
 /// Feedback-path saturation: a `tanh` soft clip, pre-gained by `drive`
-/// (`0.0..=1.0`, this plugin's own Drive param normalized). Deliberately
-/// **not** normalized back down by `tanh(pre_gain)` — an earlier version
-/// of this function did that (to keep a full-scale input peaking at
-/// unity regardless of drive), but that division is exactly what broke
-/// the hard ceiling: at low-but-nonzero `pre_gain`, `1/tanh(pre_gain)`
-/// itself runs well above 1.0 (e.g. ~1.31 for `pre_gain` just above
-/// 1.0), so the "normalized" output could exceed unity for an
-/// already-hot input — caught by this module's own tests, not
-/// discovered live. Plain `tanh(x * pre_gain)` has no such reintroduced
-/// gain: its range is exactly `[-1, 1]` for every `pre_gain > 0`,
-/// full stop, which is what actually keeps a feedback loop built on
-/// this self-limiting rather than able to run away, even before
-/// `feedback` itself (always `< 1.0` — see `MAX_FEEDBACK`) does its own
-/// part. The tradeoff is that even a "just barely driven" signal is
-/// audibly compressed now rather than passed through near-unchanged —
-/// correct, expected saturator behavior (real analog saturation isn't
-/// loudness-matched across its own drive range either), not a
-/// regression. Exactly `drive <= 0.0` is still a literal bypass, so a
-/// user who wants zero coloring at all still gets it.
+/// (`0.0..=1.0`, this plugin's own Drive param normalized), then
+/// **makeup-gained back down by `1 / pre_gain`** — reported directly:
+/// without this, a typical (not-yet-hot) signal level runs through the
+/// *linear* part of `tanh` almost unchanged in shape but scaled up by
+/// the full `pre_gain` (up to 6x/~15.6dB at `drive == 1.0`, since
+/// `tanh(y) ≈ y` for small `y`), which reads as "Drive just makes
+/// everything way louder," not as added harmonic warmth — the actual
+/// complaint. Dividing by `pre_gain` restores unity gain for that same
+/// small-signal region (`tanh(x*pre_gain)/pre_gain ≈ x` for small `x`),
+/// so only genuinely loud material that actually reaches the curve's
+/// bend gets audibly saturated/compressed, the way a real analog
+/// saturator's drive control behaves.
+///
+/// This is a **different** divisor from an earlier, reverted attempt
+/// at this same idea, which divided by `tanh(pre_gain)` instead and
+/// broke the hard ceiling: at low-but-nonzero `pre_gain`, `1/
+/// tanh(pre_gain)` itself runs well above 1.0 (e.g. ~1.31 for `pre_
+/// gain` just above 1.0), so that "normalized" output could exceed
+/// unity for an already-hot input — caught by this module's own tests,
+/// not discovered live. Dividing by the *raw* `pre_gain` instead (never
+/// `tanh(pre_gain)`, which is always `< pre_gain` for any `pre_gain >
+/// 0`) can't reintroduce that: `tanh(x*pre_gain)` is bounded to exactly
+/// `[-1, 1]` for every `pre_gain`, so dividing by anything `>= 1.0`
+/// (which `pre_gain` always is here) can only ever *shrink* that range,
+/// never grow past it — still guaranteed self-limiting for the
+/// feedback loop this feeds, same as before, even before `feedback`
+/// itself (always `< 1.0` — see `MAX_FEEDBACK`) does its own part.
+/// Exactly `drive <= 0.0` is still a literal bypass, so a user who
+/// wants zero coloring at all still gets it.
 #[inline]
 pub fn soft_clip(x: f32, drive: f32) -> f32 {
     if drive <= 0.0 {
         return x;
     }
     let pre_gain = 1.0 + drive.clamp(0.0, 1.0) * (MAX_DRIVE_PRE_GAIN - 1.0);
-    (x * pre_gain).tanh()
+    (x * pre_gain).tanh() / pre_gain
 }
 
 #[cfg(test)]
@@ -183,17 +193,33 @@ mod tests {
         // `drive == 0.0` is a deliberate, literal passthrough (see
         // `soft_clip_is_a_passthrough_at_zero_drive`) — genuinely
         // unbounded by design, so it's excluded here. Any *positive*
-        // drive routes through plain `tanh`, whose range is exactly
-        // [-1, 1] with no renormalization to reintroduce gain past
-        // that — this is the regression test for the bug caught while
-        // building this: an earlier version normalized by
-        // `tanh(pre_gain)`, which could push output up to ~1.3x at low
-        // drive.
+        // drive routes through `tanh(x*pre_gain) / pre_gain`, whose
+        // range is `[-1/pre_gain, 1/pre_gain]` — always inside [-1, 1]
+        // since `pre_gain >= 1.0` here — this is the regression test
+        // for the bug caught while building the earlier version of
+        // this makeup-gain idea: dividing by `tanh(pre_gain)` instead
+        // of `pre_gain` itself could push output up to ~1.3x at low
+        // drive, since `tanh(pre_gain) < pre_gain`.
         for drive in [0.001f32, 0.25, 0.5, 0.75, 1.0] {
             for x in [-4.0f32, -1.0, 1.0, 4.0, 100.0] {
                 let y = soft_clip(x, drive);
                 assert!(y.abs() <= 1.0, "drive={drive} x={x} produced {y}, expected a hard [-1,1] ceiling");
             }
+        }
+    }
+
+    #[test]
+    fn soft_clip_keeps_a_quiet_signal_near_unity_gain_even_at_max_drive() {
+        // The actual bug reported: a typical, not-yet-hot signal level
+        // used to get boosted by the full pre_gain (up to 6x/~15.6dB at
+        // drive=1.0, since tanh(y) ≈ y for small y) — "Drive just makes
+        // everything way louder," not warmer. The makeup gain
+        // (dividing by pre_gain) should keep a quiet signal's level
+        // essentially unchanged regardless of drive.
+        let quiet = 0.05f32;
+        for drive in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let y = soft_clip(quiet, drive);
+            assert!((y - quiet).abs() < 0.01, "drive={drive}: expected a quiet signal ({quiet}) to stay close to unity gain, got {y}");
         }
     }
 
