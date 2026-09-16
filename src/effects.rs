@@ -206,6 +206,13 @@ pub struct EffectSlot {
     /// a while unused" timer `Track::gui_hidden_since` does on the
     /// instrument side. GUI-thread-only.
     pub gui_hidden_since: Mutex<Option<f64>>,
+    /// The wrapper window's own screen position as of the last frame —
+    /// see `ui/effects_ui.rs::draw_native_gui_or_fallback`'s own doc
+    /// comment on its `last_wrapper_pos` parameter for why (detects an
+    /// active window drag so it isn't mistaken for "switched away from
+    /// the app entirely"). GUI-thread-only, same reasoning as
+    /// `wrapper_tab`.
+    pub last_wrapper_pos: Mutex<Option<(f32, f32)>>,
     /// This slot's own most recent block's CPU load — the same "wall-
     /// clock time this call actually took, against the block's own
     /// real-time budget" percentage `audio::AudioEngine::cpu_load_
@@ -269,6 +276,7 @@ impl EffectSlot {
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
             gui_hidden_since: Mutex::new(None),
+            last_wrapper_pos: Mutex::new(None),
             cpu_load: AtomicF32::new(0.0),
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
             sidechain_source_cleared: AtomicBool::new(false),

@@ -1103,6 +1103,12 @@ struct Track {
     /// editors`, which actually destroys a GUI that's stayed hidden long
     /// enough to reclaim its resources — see that method's own doc.
     gui_hidden_since: Option<f64>,
+    /// The wrapper window's own screen position as of the last frame —
+    /// see `ui/effects_ui.rs::draw_native_gui_or_fallback`'s own doc
+    /// comment on its `last_wrapper_pos` parameter for why (detects an
+    /// active window drag so it isn't mistaken for "switched away from
+    /// the app entirely").
+    last_wrapper_pos: Option<(f32, f32)>,
     /// The last effect-slot list actually read from `track.effects.slots`
     /// — reused whenever that `Mutex::try_lock()` (`ui::effects_ui::
     /// draw_effect_windows`) loses a race against the audio thread's own
@@ -1176,6 +1182,7 @@ impl Track {
             wrapper_tab: None,
             embedded_gui: None,
             gui_hidden_since: None,
+            last_wrapper_pos: None,
             cached_effect_slots: Vec::new(),
             vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
             midi_instances: Vec::new(),

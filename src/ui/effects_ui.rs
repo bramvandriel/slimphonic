@@ -285,6 +285,19 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
 /// embedded companion window should currently assert itself above other
 /// windows at all; see the `win.hide()` call below for why that decision
 /// exists.
+///
+/// `last_wrapper_pos` — the caller's own per-slot storage (same shape
+/// as `embedded_gui`/`gui_hidden_since`) for the wrapper's own screen
+/// position as of the last frame. Used to detect "the wrapper window is
+/// currently being dragged" — many window managers report a window as
+/// *not* OS-focused for the duration of an interactive move/resize grab
+/// (the WM itself owns the pointer grab), which `own_app_focused` below
+/// would otherwise read as "switched away entirely" and unmap the
+/// companion window for the whole drag, turning the plugin's own GUI
+/// solid black until the drag ends. A window's own screen position
+/// changing frame-to-frame is a reliable, focus-independent signal that
+/// *this* window is what's actively being interacted with, regardless
+/// of what the raw focus flag says.
 #[allow(clippy::too_many_arguments)]
 fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
@@ -294,6 +307,7 @@ fn draw_native_gui_or_fallback(
     gui: &dyn PluginGuiAccess,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
     gui_hidden_since: &mut Option<f64>,
+    last_wrapper_pos: &mut Option<(f32, f32)>,
     any_gui_destroyed_at: Option<f64>,
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
@@ -377,7 +391,17 @@ fn draw_native_gui_or_fallback(
         gui.gui_show();
         *gui_hidden_since = None;
 
-        let own_app_focused = main_window_focused || ctx.input(|i| i.focused);
+        // See `last_wrapper_pos`'s own doc comment: a window that's
+        // currently moving is unambiguously still "in use" by this app,
+        // regardless of what the OS focus flag reports during the WM's
+        // own move/resize grab.
+        let current_pos = ctx.input(|i| i.viewport().inner_rect).map(|r| (r.min.x, r.min.y));
+        let window_is_moving = matches!((last_wrapper_pos.as_ref(), current_pos.as_ref()), (Some(last), Some(current)) if last != current);
+        if let Some(pos) = current_pos {
+            *last_wrapper_pos = Some(pos);
+        }
+
+        let own_app_focused = main_window_focused || ctx.input(|i| i.focused) || window_is_moving;
         if !own_app_focused {
             // The companion window is X11 `override_redirect` (see
             // `embedded_gui.rs`'s own doc comment for why) — which
@@ -931,6 +955,7 @@ fn draw_effect_editor_window(
             }
             let mut embedded_gui = slot.embedded_gui.lock().unwrap();
             let mut gui_hidden_since = slot.gui_hidden_since.lock().unwrap();
+            let mut last_wrapper_pos = slot.last_wrapper_pos.lock().unwrap();
             draw_native_gui_or_fallback(
                 ctx,
                 ui,
@@ -939,6 +964,7 @@ fn draw_effect_editor_window(
                 &access,
                 &mut embedded_gui,
                 &mut gui_hidden_since,
+                &mut last_wrapper_pos,
                 any_gui_destroyed_at,
                 viewport_id,
                 &slot.display_name,
@@ -1719,6 +1745,7 @@ impl SlimphonyApp {
             let wrapper_tab = &mut track.wrapper_tab;
             let embedded_gui = &mut track.embedded_gui;
             let gui_hidden_since = &mut track.gui_hidden_since;
+            let last_wrapper_pos = &mut track.last_wrapper_pos;
             // The audio engine's own handle for this track — named
             // distinctly from `track` itself (the GUI-side struct, whose
             // own `hide_editor` is still needed after this closure runs,
@@ -1813,6 +1840,7 @@ impl SlimphonyApp {
                             &access,
                             embedded_gui,
                             gui_hidden_since,
+                            last_wrapper_pos,
                             any_gui_destroyed_at,
                             viewport_id,
                             &slot_label,
