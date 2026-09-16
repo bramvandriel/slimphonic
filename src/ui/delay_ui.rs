@@ -145,6 +145,31 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Vec2 {
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
 
+    // Every probe pass below measures against `probe_controls()` — a
+    // fresh, throwaway fixture (same one `measure_panel_size` already
+    // uses) — never the real, audio-thread-shared `c`. This used to
+    // pass `c` straight through, which silently broke Sync mode: each
+    // pane function (`draw_time_pane`, via `time_knob`) *writes* its
+    // own controls as a side effect of drawing (Sync's own division
+    // knob snaps and writes back every call, not just while dragging —
+    // see `time_knob`'s own doc comment), and since the probe UI's own
+    // "raw" knob position lives in `ui.memory()` under a *different*
+    // id (`PROBE_SALT`) than the real draw's, it never re-syncs to the
+    // real value after its first frame — a division change made via
+    // the real knob got silently overwritten by this frozen, stale
+    // probe value every single subsequent frame, then corrected back
+    // moments later by the real draw right after. The audio thread,
+    // reading the shared atomic asynchronously, could catch that
+    // momentary stale value on some blocks — a continuous, rapid
+    // flicker between the real and stale division for as long as the
+    // panel stayed open, reported directly as "small spring effect
+    // distortions", audible only while the GUI was shown. A pure
+    // measurement pass has no business writing to *anything* real in
+    // the first place; probing against an isolated fixture instead
+    // makes that structurally impossible, not just less likely.
+    let probe_c = probe_controls();
+    let c_probe = probe_c.as_slice();
+
     // Row 1's own pane rects (Time's own width isn't needed on its own,
     // but Feedback's real *height* now matters too — Filter is forced
     // to match it, per the user's own "Filter pane gets as high as the
@@ -158,7 +183,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // why every probe here salts with `PROBE_SALT`.
     let time_rect = {
         let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_time_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT))
+        draw_time_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT))
     };
     let time_width = time_rect.width();
     // Feedback forced to Time's own height (per the user's own "Feedback
@@ -169,7 +194,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // force technique Filter below already uses against Feedback.
     let feedback_rect = {
         let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_feedback_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), time_rect.height())
+        draw_feedback_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT), time_rect.height())
     };
     // Filter's own width is measured *with* `min_height` already forced
     // to Feedback's height, so this is the exact same call the real
@@ -177,11 +202,11 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // drifting from what's actually drawn.
     let filter_width = {
         let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_filter_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), feedback_rect.height()).width()
+        draw_filter_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT), feedback_rect.height()).width()
     };
     let character_height = {
         let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| character_contents(ui, c, salt.wrapping_add(PROBE_SALT)));
+        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| character_contents(ui, c_probe, salt.wrapping_add(PROBE_SALT)));
         rect.height()
     };
     let (character_width, output_width) = row_two_widths(time_width, feedback_rect.width(), filter_width);
