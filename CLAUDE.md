@@ -111,10 +111,56 @@ Three layers, cleanly separated:
      oversampled hard-clip on the master bus (`oversampling.rs` — clips
      at a higher rate than the output, then filters back down, so the
      clip's own harmonics don't fold back as aliasing).
-2. **Session model** (mostly `main.rs`, plus `piano_roll.rs`,
-   `automation.rs`) — tracks, clips, routing, undo/redo, all GUI-thread-
-   owned. See "Core data-model patterns" below for the two shapes almost
-   everything here is built from.
+2. **Session model** — tracks, clips, routing, undo/redo, all GUI-
+   thread-owned. See "Core data-model patterns" below for the two
+   shapes almost everything here is built from. `main.rs` itself now
+   holds only type *definitions* (`Track`/`TrackKind`, `SlimphonyApp`,
+   `InstrumentSlot`, `RouteEdge`/`RouteTarget`, `ClipRef`,
+   `DragPayload`, the per-kind clip/instance structs, ...) plus
+   `SlimphonyApp`'s own top-level `eframe::App::update`/generic glue —
+   the actual *behavior*, split by domain into `app_*.rs` (`plans/
+   S.MainRsRefactor.md`, a pure file move with no behavior change):
+   - `app_tracks.rs` — track/instrument/effect lifecycle: add/remove/
+     reorder a track, load a CLAP/VST3 instrument or effect onto one,
+     change an existing track's instrument, and the instrument-editor
+     GUI lifecycle (exclusive-open, long-hidden-editor teardown,
+     latency-cache refresh).
+   - `app_midi.rs` — the MIDI clip/instance lifecycle (create, import,
+     rename, clone, delete, place, move, remove) for `piano_roll::
+     MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
+     `tracks_placing` (re-exported from `main.rs` so `ui/tracks.rs`'s
+     existing imports keep working) and `make_unique_name`.
+   - `app_samples.rs` — the same library/instance lifecycle for Sample-
+     track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
+     Sampler/Recorder loading paths that create or reload one.
+   - `app_automation.rs` — both automation binding mechanisms' own
+     session-model glue (track-bound clips, and a MIDI clip's own
+     clip-bound lanes), plus resolving both into the audio thread's
+     flattened `PlacedAutomationTrack`/`PlacedMidiAutomation` shapes
+     every frame.
+   - `app_project_io.rs` — project file I/O (new/open/save) plus the
+     sample-folder housekeeping (`cleanup_unused_samples`/`rename_
+     sample_file`) that only ever runs as part of saving.
+   - `app_transport.rs` — the main song transport: play/stop, the
+     audio-callback watchdog, song/loop-length helpers.
+   - `app_clip_preview.rs` — the standalone clip-audition transport
+     (previewing a MIDI clip from the library/piano-roll independent
+     of the song's own transport) — not to be confused with
+     `app_transport.rs`'s own, separate main transport.
+   - `app_undo.rs` — undo/redo: the snapshot types and the
+     snapshot/push/restore/undo/redo machinery itself.
+   - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator, so
+     one specific test (`effects::sidechain_tests`) can prove a hot
+     path doesn't allocate; never compiled into a real build.
+   - `piano_roll.rs`/`automation.rs` hold the underlying *data* these
+     lean on (`MidiClip`, `AutomationPoint`/curve evaluation, ...), as
+     before — unaffected by this split.
+   When a request only touches one of these domains (e.g. "fix MIDI
+   clip renaming," "the Sample track loader," "undo isn't restoring
+   X"), go straight to the matching `app_*.rs` file rather than
+   `main.rs` itself — `main.rs` is now the place to look only for a
+   type's own *shape*, or genuinely cross-cutting `SlimphonyApp`
+   glue that doesn't belong to one domain.
 3. **GUI** (`ui/`, one file per panel — see "UI layout" below) — reads/
    writes the session model, drives playback commands, never touches
    audio buffers directly.
