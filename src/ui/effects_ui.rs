@@ -1859,13 +1859,13 @@ impl SlimphonyApp {
                     [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
                 } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
                     // The Drum Kit's own dedicated panel (`drumkit_ui`)
-                    // — hand-typed, same as the Sampler's own entry
-                    // just above (not every bundled panel goes through
-                    // `measure_panel_size`'s full treatment): wide/tall
-                    // enough for the Glue/Warmth knob row, the Import
-                    // SFZ row, and a 4x4 pad grid without a fresh
-                    // window opening pre-scrolled.
-                    [340.0, 420.0 + WRAPPER_BAR_HEIGHT]
+                    // — computed from that panel's own layout constants
+                    // (`drumkit_ui::measure_panel_size`; see its own doc
+                    // comment for why this isn't a real measured layout
+                    // pass the way `triadic_synth_ui`'s own equivalent
+                    // is).
+                    let content = super::drumkit_ui::measure_panel_size();
+                    [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
                 } else {
                     generic_default
                 }

@@ -139,6 +139,10 @@ pub(crate) fn choke_group_color(group: u8) -> Color32 {
 /// swatch so a group reads as both a color and a name. `group == 0`
 /// ("no group") has no letter; callers handle that case themselves (a
 /// plain "None" option).
+// Not yet called — `drumkit_ui`'s Pad Settings pane is a bare skeleton
+// right now while its 3-column layout gets verified piece by piece;
+// this comes back once the Choke Group picker does.
+#[allow(dead_code)]
 pub(crate) fn choke_group_label(group: u8) -> String {
     debug_assert!((1..=MAX_CHOKE_GROUPS).contains(&group));
     format!("Choke Group {}", (b'A' + (group.saturating_sub(1) % 26)) as char)

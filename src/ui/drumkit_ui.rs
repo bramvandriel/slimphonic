@@ -11,22 +11,27 @@
 //! for its own settings (Volume/Pan/Tune/Choke Group, and loading a
 //! sample onto it).
 //!
-//! Below the grid: **Glue** (a parallel bus compressor summing all 16
-//! pads, `crates/compressor`) and **Warmth** (tape-style saturation,
-//! `crates/saturation`) — applied in that order inside the plugin's own
+//! Three columns, left to right (the user's own explicit redesign — the
+//! panel used to be a wide top knob row plus a grid-and-one-options-pane
+//! row, together far wider than any of this app's other panels): the
+//! 4x4 pad grid itself (untouched — dark per-group coloring, no frame of
+//! its own); a `styled_pane` box holding the *selected* pad's own
+//! settings (`draw_pad_options_pane`); and a second, narrower
+//! `styled_pane` box holding the kit's own output-bus effects, **Glue**
+//! (a parallel bus compressor summing all 16 pads, `crates/compressor`)
+//! and **Warmth** (tape-style saturation, `crates/saturation`) —
+//! `draw_output_pane`, applied in that order inside the plugin's own
 //! `process()` (saturate first, then glue-compress the now-textured
 //! result — the order real drum-bus mixing guidance uses, see
-//! `plugins/slimphony_drumkit`'s own doc comment). Glue gets the larger,
-//! more prominent knob; it's the one control this feature was built
-//! around.
+//! `plugins/slimphony_drumkit`'s own doc comment). Every knob in both
+//! side panes is the same size and the same "label left, knob right"
+//! row shape (`widgets::right_aligned_knob`) — no more Glue-gets-the-
+//! big-knob special-casing — reading as one consistent settings list
+//! down each pane rather than a mix of row/grid shapes.
 //!
 //! Click a pad to select it (and preview its sample) — its own settings
 //! (sample path, Volume/Pan/Tune, Choke Group, note-off behavior) show
-//! in the gradient options pane to the right of the grid
-//! (`draw_pad_options_pane`, `ui/widgets.rs::styled_pane` — the same
-//! "boxes with a barely-visible top-left-lit gradient" language
-//! `triadic_synth_ui`/`delay_ui` already use, per `plans/J.
-//! StyleGuideAndTips.md`), not a right-click popup — the 4x4 grid's own
+//! in the middle pane, not a right-click popup — the 4x4 grid's own
 //! look (size, dark per-group coloring) stays untouched by this.
 //!
 //! **Drag-and-drop** a sample file from your OS file manager directly
@@ -45,7 +50,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{labeled_knob_control_sized, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{right_aligned_knob, styled_pane, KnobFormat, KnobSize};
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
@@ -61,12 +66,18 @@ const PAD_SPACING: f32 = 6.0;
 /// id`), so this host-side panel needs the same arithmetic to know
 /// which control is which.
 const SLOTS_PER_PAD: usize = 4;
+// Not yet read again — the Pad Settings pane is a bare skeleton right
+// now (see `draw_pad_settings_pane`) while the 3-column layout itself
+// gets verified piece by piece; this comes back once per-pad content
+// (Choke Group, note-off behavior) does.
+#[allow(dead_code)]
 const CHOKE_ON_RELEASE_BASE_ID: usize = PAD_COUNT * SLOTS_PER_PAD + 2;
 
 fn choke_group_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> u8 {
     handle.controls[pad * SLOTS_PER_PAD + 3].value.get().round().clamp(0.0, 255.0) as u8
 }
 
+#[allow(dead_code)]
 fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
     handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.get() >= 0.5
 }
@@ -211,15 +222,16 @@ impl DragState {
     }
 }
 
+/// Rebuilt from the ground up (bare skeleton, verified visually one
+/// piece at a time) after the previous version's Pad Settings pane hit
+/// a real, unresolved egui rendering bug. Current shape: a top row with
+/// just the "Browse for a Drum Kit…" button, then 3 columns — the pad
+/// grid (unchanged), a "Pad settings" pane (title + separator only, no
+/// content yet), and an "Output" pane (title + separator + Glue/Warmth
+/// as label-left/knob-right rows).
 pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) {
-    ui.horizontal(|ui| {
-        labeled_knob_control_sized(ui, "Glue", "drumkit_glue", &handle.controls[64], KnobSize::L, KnobFormat::Percent { hundred_percent_at: 100.0 }, 50.0);
-        labeled_knob_control_sized(ui, "Warmth", "drumkit_warmth", &handle.controls[65], KnobSize::M, KnobFormat::Percent { hundred_percent_at: 100.0 }, 60.0);
-    });
-    ui.separator();
-
     draw_kit_browser_button(ui, track);
-    ui.separator();
+    ui.add_space(4.0);
 
     let drag = DragState::capture(ui.ctx());
     // Fetched once for the whole grid (not once per pad) — a real
@@ -228,10 +240,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     // is the same data every pad's own hover tooltip below reads.
     let names = track.with_clap_instrument_mut(|inst| inst.note_names()).unwrap_or_default();
 
-    // Which pad the options pane on the right shows — `ui.memory()`
-    // continuous state (`plans/J.StyleGuideAndTips.md` section 4),
-    // same as every other per-panel flag in this file. Defaults to pad
-    // 1 rather than "none" so the pane is never empty on first open.
+    // Which pad is selected — kept for the pad grid's own selection
+    // ring; the middle pane doesn't show per-pad content yet.
     let selected_id = ui.id().with("drumkit_selected_pad");
     let mut selected_pad = ui.memory(|m| m.data.get_temp::<usize>(selected_id)).unwrap_or(0);
 
@@ -247,9 +257,47 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
                 ui.end_row();
             }
         });
-        draw_pad_options_pane(ui, handle, track, selected_pad);
+        draw_pad_settings_pane(ui);
+        draw_output_pane(ui, handle);
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
+}
+
+/// Bare skeleton for now — title and separator only, no per-pad content
+/// yet (that comes back once the layout itself is verified working).
+fn draw_pad_settings_pane(ui: &mut egui::Ui) {
+    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OPTIONS_PANE_WIDTH), |ui| {
+        // `ui.vertical` is load-bearing, not decorative: `styled_pane`'s
+        // content `Ui` inherits its *layout direction* from whichever
+        // `Ui` called it (`UiBuilder::layout`'s own doc comment — it's
+        // only ever overridden explicitly, otherwise inherited), and
+        // this pane is built from inside `draw_panel`'s `ui.horizontal
+        // (|ui| { grid; pane; pane })`. Without forcing it back to
+        // top-down here, every widget below stacks left-to-right
+        // instead of top-to-bottom — same convention `triadic_synth_
+        // ui.rs`'s own `styled_pane` calls all already follow (e.g.
+        // `unison_contents` wraps itself in `ui.vertical` for the
+        // identical reason), just missing here until now.
+        ui.vertical(|ui| {
+            ui.strong("Pad settings");
+            ui.separator();
+        });
+    });
+}
+
+/// The wrapper window's own default size (`effects_ui.rs`) — computed
+/// directly from this panel's own layout constants (see `draw_panel`'s
+/// own doc comment for why this isn't measured via a real layout pass
+/// the way `triadic_synth_ui::measure_panel_size` does it), plus a
+/// generous margin for the browse-kit row, item spacing between the 3
+/// columns, and `styled_pane`'s own border/margin — comfortably enough
+/// rather than pixel-tight, same spirit as the Sampler's own hand-typed
+/// entry in `effects_ui.rs`.
+pub(crate) fn measure_panel_size() -> egui::Vec2 {
+    let grid_size = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
+    let width = grid_size + OPTIONS_PANE_WIDTH + OUTPUT_PANE_WIDTH + 40.0;
+    let height = grid_size + 50.0;
+    egui::vec2(width, height)
 }
 
 /// The "Browse for a Drum Kit…" button and the in-app directory
@@ -402,72 +450,33 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     response.clicked() || response.secondary_clicked()
 }
 
-const OPTIONS_PANE_WIDTH: f32 = 230.0;
+/// Shared by both side panes (`draw_pad_options_pane`/`draw_output_pane`)
+/// so they read as one consistent-height row down the panel regardless
+/// of which is actually tallest — same "measure the grid, match every
+/// pane to it" reasoning `triadic_synth_ui`'s own panes use, just off a
+/// fixed constant here rather than a probed height, since the pad grid's
+/// own size never varies.
+const SIDE_PANE_HEIGHT: f32 = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
+const OPTIONS_PANE_WIDTH: f32 = 190.0;
 
-/// The gradient options pane to the right of the pad grid (`ui/
-/// widgets.rs::styled_pane`, the same look `triadic_synth_ui`/`delay_ui`
-/// already use) — everything about whichever pad is currently
-/// selected: its sample path, Volume/Pan/Tune, Choke Group, and
-/// note-off behavior. Replaces what used to be a per-pad right-click
-/// popup; the grid itself (`draw_pad`) no longer owns any of this.
-fn draw_pad_options_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize) {
-    let grid_height = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
-    styled_pane(ui, grid_height, Some(OPTIONS_PANE_WIDTH), |ui| {
-        ui.strong(format!("Pad {}", pad + 1));
-        ui.separator();
+const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
-        let path_id = ui.id().with(("drumkit_pad_path", pad));
-        let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut path).desired_width(130.0).hint_text("/path/to/sample.wav"));
-            if ui.button("Load").clicked() && !path.is_empty() {
-                load_pad(track, pad, &path);
-            }
+/// The third column: the kit's own output-bus effects, Glue and Warmth
+/// (see this file's own top doc comment for what each does and why
+/// that order) — a `right_aligned_knob` row each, label left, knob
+/// right, no size distinction between the two.
+fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
+    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OUTPUT_PANE_WIDTH), |ui| {
+        // `ui.vertical` here is load-bearing — see `draw_pad_settings_
+        // pane`'s own doc comment for why (this pane's content `Ui`
+        // would otherwise inherit `draw_panel`'s ambient horizontal
+        // layout and lay Glue/Warmth out left-to-right on one line
+        // instead of stacking them as two rows).
+        ui.vertical(|ui| {
+            ui.strong("Output");
+            ui.separator();
+            right_aligned_knob(ui, "Glue", "drumkit_glue", &handle.controls[64], KnobSize::M, KnobFormat::Percent { hundred_percent_at: 100.0 });
+            right_aligned_knob(ui, "Warmth", "drumkit_warmth", &handle.controls[65], KnobSize::M, KnobFormat::Percent { hundred_percent_at: 100.0 });
         });
-        ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-        ui.separator();
-
-        ui.horizontal(|ui| {
-            labeled_knob_control_sized(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::S, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 40.0);
-            labeled_knob_control_sized(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::S, KnobFormat::Raw { decimals: 2, suffix: "" }, 40.0);
-            labeled_knob_control_sized(ui, "Tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::S, KnobFormat::Raw { decimals: 0, suffix: " st" }, 40.0);
-        });
-        ui.separator();
-
-        let choke_group = choke_group_of(handle, pad);
-        ui.label("Choke Group");
-        // Existing groups first (each shown as its own color swatch +
-        // letter name — `name_color::choke_group_label` — so picking a
-        // group reads the same way the pad grid itself already does),
-        // then "New Choke Group" to mint the next unused letter. Not a
-        // flat 0..=N scan of every possible group: with `MAX_CHOKE_
-        // GROUPS` now 16, listing every slot regardless of use would be
-        // sixteen buttons deep for a kit that's actually only using two.
-        let mut used: Vec<u8> = (0..PAD_COUNT).map(|p| choke_group_of(handle, p)).filter(|&g| g > 0).collect();
-        used.sort_unstable();
-        used.dedup();
-        ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(choke_group == 0, "None").clicked() {
-                handle.controls[pad * SLOTS_PER_PAD + 3].value.set(0.0);
-            }
-            for g in &used {
-                let (swatch_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter().rect_filled(swatch_rect, 2.0, name_color::choke_group_color(*g));
-                if ui.selectable_label(choke_group == *g, name_color::choke_group_label(*g)).clicked() {
-                    handle.controls[pad * SLOTS_PER_PAD + 3].value.set(*g as f32);
-                }
-            }
-            if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
-                if ui.button(format!("+ New ({})", name_color::choke_group_label(next))).clicked() {
-                    handle.controls[pad * SLOTS_PER_PAD + 3].value.set(next as f32);
-                }
-            }
-        });
-        ui.separator();
-
-        let choke_on_release = choke_on_release_of(handle, pad);
-        if ui.checkbox(&mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
-            handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.set(if choke_on_release { 0.0 } else { 1.0 });
-        }
     });
 }
