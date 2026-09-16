@@ -18,6 +18,13 @@ wummsgeber_core = { path = "../../crates/wummsgeber_core" }
 # The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
 # `src/clap_host.rs` and every other Rust-authored bundled plugin.
 clap_abi = { path = "../../crates/clap_abi" }
+# `OnePoleSmoother` — smooths the final gain multiplier actually
+# applied to audio (see `plugin_process`'s own `gain_smoother` doc
+# comment for why: the envelope's own curve is *deliberately* an
+# instant step at the cycle boundary, a real sample-to-sample
+# discontinuity that clicks/adds broadband harmonics if multiplied
+# straight into the signal).
+biquad = { path = "../../crates/biquad" }
 
 [profile.release]
 # Matches the main `slimphony` binary's own choice — no reason for a

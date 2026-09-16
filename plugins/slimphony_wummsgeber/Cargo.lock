@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+
+[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -14,6 +18,7 @@ version = "0.1.0"
 name = "slimphony_wummsgeber"
 version = "0.1.0"
 dependencies = [
+ "biquad",
  "clap_abi",
  "wummsgeber_core",
 ]

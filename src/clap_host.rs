@@ -3864,12 +3864,22 @@ mod wummsgeber_hosting_tests {
         set("Curve", 0.0);
         set("Output Gain", 0.0);
 
+        // Reads frame 350 (~7.3ms in at 48kHz), not frame 0 — the
+        // plugin's own gain_smoother (~1ms time constant) needs a few
+        // milliseconds to actually reach whatever the engine's raw
+        // curve jumps straight to, by design, at a cycle boundary (see
+        // that field's own doc comment for why the jump itself is
+        // deliberate but must never reach the output raw). 350 samples
+        // is comfortably past 5 time constants (>99.9% settled) while
+        // still inside the 2%-of-a-beat (480-sample) attack plateau
+        // Attack=2.0 sets up below, so it's still reading the *true*
+        // held value, not a moving target.
         let gain_at = |effect: &mut Box<dyn Effect>, song_pos_beats: f64| -> f32 {
             let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: true, song_pos_beats };
             effect.set_transport(&transport, 0);
-            let mut block = vec![1.0f32; 64 * 2]; // constant, loud input — output IS the applied gain
+            let mut block = vec![1.0f32; 512 * 2]; // constant, loud input — output IS the applied gain
             effect.process(&mut block, 2, sample_rate);
-            block[0]
+            block[350 * 2]
         };
 
         // Cycle start (the trigger moment): full -12dB reduction.

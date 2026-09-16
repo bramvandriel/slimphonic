@@ -33,9 +33,19 @@
 //! on `plans/P.Sidechain.md`'s own Routing tab once it lands here, not
 //! duplicate that plumbing.
 
+use biquad::OnePoleSmoother;
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{cycle_beats_for_rate_index, WummsgeberEngine};
+
+/// How fast `PluginInstance::gain_smoother` chases the engine's own
+/// (deliberately stepped) gain curve — see that field's own doc
+/// comment. Short enough that the duck still reads as "instant" (the
+/// whole design point of this shape, per `wummsgeber_core::build_
+/// shape_points`'s own doc comment), long enough to fully remove the
+/// sample-to-sample discontinuity that was clicking — reported
+/// directly as "ticks and high pitched harmonics".
+const GAIN_SMOOTH_MS: f32 = 1.0;
 
 // ============================================================
 // Parameters
@@ -116,13 +126,37 @@ struct PluginInstance {
     /// main thread by `com.slimphony.dynamics.meter`.
     last_gain_reduction_db: AtomicF32,
     was_playing: bool,
+    /// Chases `engine.gain_linear_at_phase(...)`'s own raw value one
+    /// sample at a time (`GAIN_SMOOTH_MS`) before it's actually
+    /// multiplied into the audio — the *engine*'s own curve deliberately
+    /// jumps to full reduction instantly at each cycle's start (`build_
+    /// shape_points`'s own doc comment: "not a ramp up to reduction the
+    /// way a compressor's attack is"), which is exactly the sound this
+    /// plugin is for, but a genuine sample-to-sample amplitude
+    /// discontinuity injects broadband energy into the signal when
+    /// applied raw — audible as a click, and (since it happens once
+    /// every cycle, a periodic click train) as high-pitched harmonics on
+    /// top. This smoother is audio-thread-only state, deliberately kept
+    /// out of `wummsgeber_core::WummsgeberEngine` itself: the GUI reads
+    /// that engine's own raw curve to draw the *ideal*, unsmoothed shape
+    /// the user is editing, which must stay exactly as sharp as the
+    /// knobs say.
+    gain_smoother: OnePoleSmoother,
 }
 
 impl PluginInstance {
     fn new(host: *const ClapHost) -> Self {
         let sample_rate = 48_000.0;
         let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
-        Self { host, params, sample_rate, engine: WummsgeberEngine::new(), last_gain_reduction_db: AtomicF32::new(0.0), was_playing: false }
+        Self {
+            host,
+            params,
+            sample_rate,
+            engine: WummsgeberEngine::new(),
+            last_gain_reduction_db: AtomicF32::new(0.0),
+            was_playing: false,
+            gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
+        }
     }
 
     fn param_value(&self, id: u32) -> Option<f64> {
@@ -181,6 +215,11 @@ unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as f32;
     inst.apply_derived_state();
+    // Rebuilt at the real sample rate (the `PluginInstance::new` one is
+    // just a 48kHz placeholder) and snapped to unity rather than left
+    // wherever a previous activation's own last value was — a fresh
+    // activation has no continuous audio stream to glide from anyway.
+    inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
     true
 }
 
@@ -283,7 +322,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             for i in 0..frame_count {
                 inst.engine.feed_trigger_sample((detector_l[i] + detector_r[i]) * 0.5);
                 let phase = inst.engine.audio_triggered_phase();
-                let gain = inst.engine.gain_linear_at_phase(phase);
+                inst.gain_smoother.set_target(inst.engine.gain_linear_at_phase(phase));
+                let gain = inst.gain_smoother.tick();
                 inst.last_gain_reduction_db.set(inst.engine.reduction_db_at_phase(phase));
                 out_l[i] = in_l[i] * gain;
                 out_r[i] = in_r[i] * gain;
@@ -293,7 +333,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             for i in 0..frame_count {
                 let song_pos = block_start_beats + i as f64 * beats_per_sample;
                 let phase = inst.engine.phase_at(song_pos);
-                let gain = inst.engine.gain_linear_at_phase(phase);
+                inst.gain_smoother.set_target(inst.engine.gain_linear_at_phase(phase));
+                let gain = inst.gain_smoother.tick();
                 inst.last_gain_reduction_db.set(inst.engine.reduction_db_at_phase(phase));
                 out_l[i] = in_l[i] * gain;
                 out_r[i] = in_r[i] * gain;
