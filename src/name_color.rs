@@ -133,19 +133,23 @@ pub(crate) fn choke_group_color(group: u8) -> Color32 {
     oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
 }
 
-/// `"Choke Group A"`/`"B"`/... for `group` (`1..=MAX_CHOKE_GROUPS`) —
-/// the pad options pane's own human label (`ui/drumkit_ui.rs::
-/// draw_pad_options_pane`), paired with `choke_group_color(group)`'s
-/// swatch so a group reads as both a color and a name. `group == 0`
-/// ("no group") has no letter; callers handle that case themselves (a
-/// plain "None" option).
-// Not yet called — `drumkit_ui`'s Pad Settings pane is a bare skeleton
-// right now while its 3-column layout gets verified piece by piece;
-// this comes back once the Choke Group picker does.
-#[allow(dead_code)]
-pub(crate) fn choke_group_label(group: u8) -> String {
+/// Just the bare letter (`A`/`B`/.../`P`) for `group`
+/// (`1..=MAX_CHOKE_GROUPS`) — what the small choke-group square buttons
+/// (`ui/drumkit_ui.rs::choke_group_button`) show; `choke_group_label`
+/// spells the same letter out in full for hover text.
+pub(crate) fn choke_group_letter(group: u8) -> char {
     debug_assert!((1..=MAX_CHOKE_GROUPS).contains(&group));
-    format!("Choke Group {}", (b'A' + (group.saturating_sub(1) % 26)) as char)
+    (b'A' + (group.saturating_sub(1) % 26)) as char
+}
+
+/// `"Choke Group A"`/`"B"`/... for `group` — the full-word form of
+/// [`choke_group_letter`], used as hover text next to the button's own
+/// bare-letter square (paired with `choke_group_color(group)`'s color
+/// so a group reads as both a color and a name). `group == 0` ("no
+/// group") has no letter; callers handle that case themselves (a plain
+/// "None" option).
+pub(crate) fn choke_group_label(group: u8) -> String {
+    format!("Choke Group {}", choke_group_letter(group))
 }
 
 /// Scales `base_color`'s OKLCH lightness by `t` (`0.0` = black, `1.0` =

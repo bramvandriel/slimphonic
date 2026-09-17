@@ -1,0 +1,709 @@
+# Style guide & tips/tricks: egui panels + CLAP host work in Slimphony
+
+Not a feature plan — a reference doc for *how* to build/fix things in
+this codebase, distilled from the TriWave/Sampler/Delay/Reverb panel
+work, the Parametric EQ, and (section 11) the CLAP-host extension pass
+(`plans/L.ClapExtensionsReview.md`). Read this before touching
+`ui/*.rs` or `clap_host.rs`/`crates/clap_abi`. Update it when a new
+class of mistake gets made and fixed — that's the whole point of the
+file.
+
+## 1. The recurring bug: unbounded-width layout frames
+
+This is the single most repeated mistake across three different panels
+(TriWave's Osc cards, the generic ADSR cluster, and — worst — Delay's
+entire panel on a first pass). Know it by name so it's recognized
+immediately next time.
+
+**The mechanism:** an egui layout that centers or right-aligns content
+within a reference frame (`Layout::right_to_left`, `Layout::top_down(
+Align::Center)`, or any layout using `Align::Center`/`Align::Max` on the
+cross axis) "pretends" to fill whatever frame it's given if that frame
+itself has no explicit width bound. If the *parent* `Ui` is itself
+content-sized (`styled_pane`'s `fixed_width: None`, or any container
+that just wraps its children), the "frame" ends up being the whole
+window's available width — so the layout centers/right-aligns against
+the *window edge*, not against its own content. The knob then visibly
+drifts further right/center as the window is resized, and the
+surrounding pane balloons to fill the row.
+
+**Where this bit us:**
+- `triwave_ui`'s Osc cards, using the generic ADSR knob helper with a
+  bare `ui.with_layout(Align::Center, ...)` — screenshots showed
+  "Step"/"Fine" labels wrapping ("Ste"/"p") because the frame was far
+  wider than intended, not because of an unrelated wrapping bug.
+- Delay's very first panel version: every pane used `widgets::
+  right_aligned_knob` (label beside knob, `Layout::right_to_left`)
+  inside a content-sized (`fixed_width: None`) `styled_pane`. The user's
+  report was exact and diagnostic: *"much, much too wide / even beyond
+  window boundaries... some elements move further to the right with the
+  window."* That sentence alone should trigger this diagnosis
+  immediately in the future — it's the signature of this bug class.
+
+**The fix, and the rule going forward:**
+- `right_aligned_knob` (and anything else using `right_to_left`/
+  `Align::Center` without its own bound) is **only safe inside a
+  `styled_pane` given an explicit `fixed_width`** (e.g. TriWave's Mod/
+  Unison column, `MOD_COLUMN_WIDTH`). Never pair it with `fixed_width:
+  None`.
+- The general-purpose fix is `labeled_knob_control_sized`
+  (`ui/widgets.rs`): it allocates its own **exact-size child `Ui` up
+  front** — `let desired = vec2(size.px() * width_factor,
+  ui.available_height()); ui.allocate_ui_with_layout(desired, ...)` —
+  so it self-bounds regardless of how wide a row it sits in. A
+  content-sized pane wrapping several of these correctly measures the
+  *sum* of self-bounded columns instead of one unbounded guess.
+- When writing a new self-bounding widget, follow this exact shape:
+  compute a `desired: Vec2` from real content needs, then
+  `ui.allocate_ui_with_layout(desired, layout, |ui| { ... })`. Never
+  `ui.with_layout(...)` directly on an unbounded `ui` when the layout
+  uses centering/right-alignment.
+- **Diagnostic shortcut**: if a user reports a pane/knob "too wide",
+  "beyond the window", or "drifts right as the window resizes", check
+  every `right_to_left`/`Align::Center` layout in that panel for a
+  missing width bound before looking anywhere else.
+
+## 2. Measure, don't guess
+
+Every width/height constant in this codebase that matters for legibility
+was, at some point, wrong when hand-typed and right after being
+measured. Constants like `TIME_KNOB_WIDTH_FACTOR`, `FILTER_KNOB_WIDTH_
+FACTOR`, `BAND_KNOB_WIDTH_FACTOR`, `SAMPLER_KNOB_WIDTH_FACTOR` all exist
+because someone measured a real label's rendered width first.
+
+**The probe pattern** (used repeatedly, safe to reuse verbatim):
+
+```rust
+let ctx = egui::Context::default();
+let mut width = 0.0;
+let _ = ctx.run(Default::default(), |ctx| {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        width = ui.painter().layout_no_wrap(text.into(), egui::FontId::default(), egui::Color32::WHITE).size().x;
+    });
+});
+```
+
+Use this to pick a `width_factor` constant, then leave a comment citing
+the *measured* number ("~55px measured") next to the constant — every
+existing width-factor constant in this codebase does this; it's what
+lets a future reader trust the number instead of re-measuring.
+
+**Don't default a shared helper's width factor to "generously wide".**
+An earlier version of `labeled_knob_control_sized` tried a single shared
+constant "wide enough for everything" — this grew TriWave's own
+headless-measured wrapper window out from under it, because TriWave's
+`measure_panel_size` sizes the window to the *exact* layout pass, so any
+slack anywhere shows up as visible extra window space. Every caller
+picks its own factor from its own measured labels.
+
+## 3. Probes in the same frame need their own salt
+
+**The bug, freshly re-discovered this session:** any invisible
+measurement probe (`ui.new_child(...).invisible()`, real layout, zero
+paint) that runs in the *same frame* as the real draw pass must use a
+different widget-id salt than the real draw. If it reuses the real
+salt, the widget ids collide — same id allocated twice in one frame —
+and egui's own debug painter draws a warning ("first use of widget
+id", flame-graph-style squiggles) directly over the widget. This reads
+to a user as a leftover debug overlay, not a duplicate-id bug: *"There
+is something over the widget: flames and 'first use of widget id' -
+seems like something for debug to me, remove."* It's not a stray debug
+flag to strip out — it's a real signal that two widgets in the frame
+share an id, and the actual fix is giving the probe pass its own salt.
+
+**`triwave_ui.rs` already had the right convention** —
+`HEIGHT_PROBE_SALT`/`WIDTH_PROBE_SALT` constants added to the panel's
+own `salt` before every probe call — but `delay_ui.rs`'s own Character-
+height probe was written without it, reusing the bare `salt`, which is
+exactly what produced this bug. Fixed by adding one `PROBE_SALT`
+constant and applying `salt.wrapping_add(PROBE_SALT)` to *every* probe
+in the file (height and width alike) — one offset is enough, since
+different probes within the same pass already use different internal
+suffix keys (`"time_l"` vs `"fb_l"` vs `"highcut"`).
+
+**Rule going forward: any `ui.new_child(...).invisible()` measurement
+probe inside a real (non-headless) frame must salt its ids differently
+from the real draw.** A *fully separate* headless `egui::Context::
+default()` (used by `measure_panel_size` and by tests) doesn't need
+this — a different `Context` has its own id-collision tracking, so
+reusing the same salt there is fine.
+
+## 4. Continuous UI state vs. quantized model state
+
+A knob that must visually turn smoothly while the value it *writes* is
+quantized (Delay's Time knob in Sync mode: smooth drag, but the plugin
+param snaps to one of 13 note divisions) needs **two separate values**,
+not one:
+
+- the knob's own **raw, continuous, never-rounded** position — this is
+  what `knob_ui`/`knob_at_rect` reads and writes every frame
+- a **derived, rounded** value computed *from* the raw one, written
+  into the actual model/plugin param, never fed back into the knob
+
+**Why this matters mechanically:** `knob_at_rect`'s drag math adds a
+*per-frame* mouse delta onto whatever value it's handed — it's not
+tracking an absolute cursor-to-value mapping. If you round that value
+and feed the rounded result back in as next frame's starting point, the
+knob's own position jumps between quantized steps instead of gliding,
+because each frame's "start" is itself already snapped. This is subtle
+because it *looks* plausible in isolation and only shows up as visibly
+wrong once you actually drag it — the earlier `time_knob` version passed
+`cargo test`/`clippy` cleanly and still had this bug; it took the user
+actually dragging the knob to catch it. **A round-trip through a model
+value is not enough validation for a drag widget — actually drag it, or
+write a test that simulates two frames in the same `egui::Context` and
+checks the raw value didn't move.**
+
+**The fix pattern** (now used in `delay_ui::time_knob`, reuse
+elsewhere):
+
+```rust
+let raw_id = id.with("raw_<name>");
+let mut v = ui.memory(|m| m.data.get_temp(raw_id)).unwrap_or_else(|| model_value.get());
+knob_ui(ui, id, &mut v, min, max, size, default, format); // v never rounded
+ui.memory_mut(|m| m.data.insert_temp(raw_id, v));
+let snapped = v.round().clamp(min, max);
+model_value.set(snapped); // only the derived value is rounded
+```
+
+`ui.memory()` (`data.get_temp`/`insert_temp`) is this codebase's
+established mechanism for per-widget continuous UI-only state —
+`parametric_eq_ui.rs` already used it for display-mode/monitor-mode
+toggles before this pattern needed it for a drag value. Known,
+accepted limitation: once seeded, the raw memory value doesn't
+resync from an externally-changed model value (e.g. loading a project)
+— acceptable when the ask was specifically about drag smoothness, not
+external-write sync; call this out explicitly in a doc comment if you
+reuse the pattern so it isn't mistaken for an oversight later.
+
+## 5. Sizing a panel/window from its own real layout
+
+Two related patterns, both established by `triwave_ui.rs` first and
+reused since:
+
+**A. Height/width-matching between panes** (e.g. "make the Output pane
+just as tall as the Character pane" or "align Output directly under
+Filter"): run an invisible probe pass of the *reference* pane(s) first,
+read the real `Rect` back, then pass that as a `fixed_width`/`min_height`
+into the pane(s) that need to match. Don't hand-type a number — it will
+drift the moment the reference pane's own content changes. If a real
+draw and a probe need to share the exact same content function (not
+just the same size), extract that content into its own `_contents`
+function so both call sites run identically instead of risking two
+copies drifting apart (`triwave_ui`'s `unison_contents`/`envelope_
+contents`, `delay_ui`'s `character_contents`).
+
+**B. Sizing the wrapper window itself**: don't hand-type a window size
+guess in `effects_ui.rs`'s `draw_effect_editor_window` — it drifts the
+moment the panel's own content changes (this happened twice: TriWave's
+window used to be a guess before `measure_panel_size` existed, and
+Delay's `[560.0, 330.0 + WRAPPER_BAR_HEIGHT]` guess drifted wide once
+the panel's own knobs were tuned narrower). Instead:
+1. Have the panel's draw function return its own real, measured
+   `egui::Vec2` size (the union of everything drawn — usually
+   `ScrollArea::both().show(...).content_size`, not `ui`'s available
+   space, which is normally larger than the panel's natural footprint).
+2. Add a `measure_panel_size()` function that lays the panel out once
+   inside a throwaway headless `egui::Context::default()` — against a
+   synthetic/probe control set if the panel doesn't strictly need a real
+   plugin instance to lay out (`delay_ui::probe_controls`) — and caches
+   the result in a `static OnceLock`, since the layout only depends on
+   which named controls exist, not their values.
+3. Add a small safety margin (`MEASURED_SIZE_SAFETY_MARGIN`, `4.0px` in
+   both `triwave_ui` and `delay_ui`) — egui's layout has a little
+   float-rounding slack frame to frame, and a window sized to the
+   *exact* measured content can come up a fraction of a pixel short
+   later and trigger `ScrollArea::both()`'s own scrollbars.
+4. Call this from `effects_ui.rs`'s size-decision `if`/`else` chain
+   instead of a literal array.
+5. **Add `2.0 * CENTRAL_PANEL_MARGIN` to both axes of the result before
+   handing it to `with_inner_size`.** `measure_panel_size`'s own probe
+   lays the panel out *inside* an `egui::CentralPanel::default()`, same
+   as the real window's own central panel — so the measured size is
+   already net of that panel's default inner margin, not gross of it.
+   Passing it straight through lets the real window's own `CentralPanel`
+   inset the content a *second* time, silently shrinking the usable area
+   by `2 * CENTRAL_PANEL_MARGIN` per axis versus what was measured. This
+   is a genuinely easy step to forget — it was missed once for TriWave
+   (symptom: *"still missing a dozen-odd pixels, in both directions, no
+   matter how much margin I add inside the panel itself"*) and then
+   missed *again* for Delay's own first `measure_panel_size` pass
+   (symptom: *"roughly 12 pixels too small and too low on opening"*) —
+   worth double-checking explicitly any time a new panel gets this
+   treatment, not just trusting that copying `measure_panel_size`'s
+   shape also copied this part. `wrapper_size_for_native` (the sibling
+   path for a plugin's own native `clap.gui` size) needs the identical
+   add-back, for the identical reason — check both when adding a third.
+
+## 6. Specific egui gotchas worth remembering
+
+- **`egui::Grid`'s default `min_col_width`** is `ui.spacing().interact_
+  size.x` (~40px in this app's style), not the cell's own content
+  width. A 24px icon button in a `Grid` cell silently gets padded out
+  well past the `spacing()` gap you actually configured. Fix: pin
+  `min_col_width` explicitly to the real content width
+  (`Grid::new(...).min_col_width(24.0)`).
+- **`Layout::bottom_up` measurably over-reports its own height** in
+  this egui version — confirmed via a headless probe: a 20px budget
+  came back reporting 30px used, a 48px budget came back as 58px (a
+  fixed ~10px overshoot). This is what made `triwave_ui`'s Mod/Envelope
+  panes grow taller than the Osc card they were meant to match. Don't
+  use `bottom_up` to bottom-align a single child; use `push_to_floor`
+  (`ui/widgets.rs`) instead — a plain `ui.add_space(gap)` ahead of an
+  ordinary top-down child, which only ever reports space actually used.
+- **`bottom_up` flips add order.** If you do need it, the *last* thing
+  added ends up visually lowest — write child rows in reverse of how
+  you want them to read top-to-bottom (`triwave_ui::draw_osc_card`'s
+  own comment on this).
+- **Child `Ui`s inherit the parent's `Style` (including
+  `spacing_mut().item_spacing`)** at the point `new_child`/`allocate_ui_
+  with_layout` is called — set spacing on the parent *before* creating
+  children that should inherit it, not after.
+- **`styled_pane` returns `(egui::Rect, R)`** — the pane's own real
+  outer bounding rect (background + margin) plus whatever its content
+  closure returned. Read the rect back directly for measurement rather
+  than re-deriving pane bounds a second way.
+- **A `styled_pane`'s content `Ui` inherits the *layout direction* of
+  whichever `Ui` built it — never resets to a fresh top-down default.**
+  `styled_pane` builds its content via `ui.new_child(UiBuilder::new().
+  max_rect(inner_rect))`, and `UiBuilder::layout`'s own doc comment says
+  it plainly: "Will otherwise be inherited from the parent." Call
+  `styled_pane` from inside a `ui.horizontal(|ui| { pane_a; pane_b; })`
+  row (`drumkit_ui.rs`'s 3-column layout: pad grid + two side panes) and
+  every widget inside that pane's own closure — title, separator, knob
+  rows — silently lays out left-to-right instead of stacking, unless
+  you wrap the whole closure body in `ui.vertical(|ui| { ... })` first
+  to force it back. The visible symptom is distinctive: a title reads
+  vertically centered next to what looks like a stray *vertical* rule
+  (that's `ui.separator()` drawing itself sideways, since a horizontal-
+  layout `Ui` makes a separator draw as a vertical line, not the
+  horizontal one you'd expect), and multiple label+knob rows land side
+  by side on one line instead of stacking as a list. `triadic_synth_
+  ui.rs`'s own `styled_pane` calls already wrap every one of their
+  closures in `ui.vertical` for exactly this reason (e.g. `unison_
+  contents` starts with `ui.vertical(|ui| { ui.strong("Unison"); ... })`)
+  — copy that shape for any new pane built from inside a horizontal row,
+  don't assume a fresh child `Ui` defaults to vertical stacking.
+
+## 7. Reuse before building — the standing rule
+
+Per the user's own explicit instruction pattern this session ("first
+check what you can reuse, make that part of our library or
+functionality, and then start building") and the saved memory rule
+"grep the modeled-after panel + `widgets.rs`/`timeline.rs` first;
+extract, don't reimplement":
+
+- Before writing a new panel (a new plugin's GUI, a new effect), grep
+  the panel it's visually modeled after (usually `triwave_ui.rs`, the
+  most mature one) and `ui/widgets.rs` for anything already built —
+  `styled_pane`, `pill_button`/`pill_row`, `knob_ui`/`labeled_knob_
+  control_sized`, `push_to_floor`, `KnobSize`/`KnobFormat`. Don't
+  hand-roll a second gradient box, a second pill toggle, a second knob
+  painter.
+- If a widget/behavior is genuinely needed by a *second* panel and
+  currently lives private inside the first panel's own file, that's the
+  trigger to **extract it into `widgets.rs`** (as `pub(crate)`), not
+  copy-paste it. This happened concretely: `styled_pane`/`pill_button`/
+  `pill_row`/`right_aligned_knob`/`push_to_floor` and their spacing
+  constants were pulled out of `triwave_ui.rs` into `widgets.rs`
+  specifically so `delay_ui.rs` could reuse them instead of duplicating.
+- Same principle one level up: a genuinely reusable *DSP* building
+  block (not just UI) gets its own small crate under `crates/`, not a
+  module living inside one plugin. `crates/mix_law` (the dry/wet
+  "spillover" blend law) exists as its own crate specifically so *the
+  next* effect's Mix knob reuses the identical curve instead of a
+  second hand-rolled crossfade — same shape as `crates/biquad`/
+  `crates/resampling`/`crates/clap_abi`.
+- A widget/behavior shared by more than one panel belongs in a shared
+  function — this is also stated directly in `CLAUDE.md`'s own
+  "Established conventions" section; it isn't new guidance, just
+  repeatedly the actual mistake to avoid.
+
+## 8. Testing discipline for UI/layout code
+
+- **Prefer a pure-function extraction over a pixel-integration test**
+  when the thing being verified is really arithmetic (e.g. "Character's
+  width = Time+Feedback+gap"). `delay_ui::row_two_widths` exists
+  specifically so the column-alignment math has a direct, deterministic
+  unit test instead of a brittle test that re-lays-out the whole panel
+  and measures pixels — and so a future change to that arithmetic can't
+  accidentally test against its own (possibly wrong) re-derivation
+  inside the test.
+- **A regression test that simulates dragging should reuse the *same*
+  `egui::Context` across multiple `ctx.run` calls** if it needs to prove
+  state survives between frames (e.g. the continuous-position memory
+  test) — a fresh `Context::default()` per iteration has empty memory
+  each time and can't catch a frame-to-frame regression.
+- **When you change a parameter's default value, immediately re-run the
+  full test suite, not just the file you touched.** Changing `PARAM_
+  SYNC`'s default from `0.0` to `1.0` silently broke four *existing*
+  tests that set `PARAM_TIME_L_MS` without also setting `PARAM_SYNC`,
+  because they'd been implicitly relying on the old default to mean
+  Free mode. This class of bug is invisible from reading the diff of
+  the file you actually changed.
+- **Distinguish a wrong test from a wrong product** before "fixing"
+  either. `mix_at_50_percent_...` initially asserted an absolute
+  `wet_peak > 0.9` and measured `0.68803144` — this looked like a
+  mix-law bug but was actually correct, physically-real filter smearing
+  of a broadband impulse through the (wide-open, but still real)
+  Low Cut/High Cut chain. The fix was comparing the 50% peak
+  *relative to* the 0%/100% extremes (which share the identical filter
+  chain), not lowering the threshold or "fixing" the DSP. When a test
+  fails, ask whether the *expectation* or the *implementation* is wrong
+  before changing either.
+- **`cargo build --quiet && cargo test --quiet && cargo clippy --quiet
+  --all-targets` clean, plus a runtime smoke test, is the actual
+  definition of "done"** for any change in this codebase (`CLAUDE.md`'s
+  own stated convention) — not "it compiles" and not "the specific test
+  I was thinking about passes." A layout bug, an id-collision bug, and
+  a stale-default bug were all things that passed a narrow check and
+  failed a broad one.
+
+## 9. Working in this repo generally
+
+- **Verify isolation when working alongside a concurrent agent**: run
+  `git status --short` periodically and confirm the file list matches
+  what *you* intended to touch — files outside that list are the other
+  agent's own concurrent work, not yours to read into or worry about.
+- **Never `git add -A`**; stage files by name. `CLAUDE.md` calls this
+  out explicitly, and it's the only way to avoid accidentally sweeping
+  up another agent's in-progress, unrelated changes in a shared
+  working copy.
+- **A background job's `DISPLAY` may be the user's real, live desktop**,
+  not an isolated sandbox — confirmed once this session via `wmctrl -l`
+  showing the user's actual browser/Signal windows. Launching `cargo
+  run` (not `--release`, or without redirecting output) can pop a real
+  window on the user's actual screen. Prefer non-interactive,
+  redirected smoke tests (`timeout 20 cargo run --release --quiet >
+  logfile 2>&1`) over anything that assumes an isolated X server, and
+  don't reach for screenshot/interaction tooling (`xdotool`, `scrot`)
+  without first confirming the display is actually isolated.
+- **Piping `cargo run` through `timeout` and another command can
+  silently drop buffered stdout** — redirect to a file instead of
+  piping when smoke-testing.
+
+## 10. Quick checklist for a new plugin's dedicated GUI panel
+
+1. Grep the most similar existing panel (usually `triwave_ui.rs`) and
+   `ui/widgets.rs` first — reuse `styled_pane`, `pill_row`, `knob_ui`/
+   `labeled_knob_control_sized`, `KnobSize`/`KnobFormat` rather than
+   reinventing them.
+2. For every knob/label width, measure the real text first (headless
+   `layout_no_wrap` probe) before picking a `width_factor` constant;
+   leave the measured number in a comment.
+3. Never pair `right_to_left`/`Align::Center` layouts with a content-
+   sized (`fixed_width: None`) parent — use `labeled_knob_control_sized`
+   or an equivalent self-bounding `allocate_ui_with_layout` pattern.
+4. Any invisible same-frame measurement probe gets its own salt offset
+   (`PROBE_SALT`-style), never the real draw's own salt.
+5. If a knob needs to look continuous but write a quantized value, keep
+   the continuous position in `ui.memory()` and only round the
+   *derived* value written to the model — never round the value fed
+   back into the knob itself.
+6. Size the wrapper window from the panel's own real, measured layout
+   (`measure_panel_size`, `OnceLock`-cached, `+4px` safety margin) —
+   not a hand-typed guess — wired into `effects_ui.rs`'s size `if`/
+   `else` chain.
+7. Before calling it done: `cargo build --quiet`, `cargo test --quiet`,
+   `cargo clippy --quiet --all-targets`, and a redirected `timeout 20
+   cargo run --release --quiet` smoke test, all clean.
+
+## 11. Hosting third-party CLAP plugins / real-time audio engine work
+
+From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
+`clap.thread-pool`, `clap.context-menu`, `clap.preset-load`, and
+`clap.undo` in one pass (`plans/L.ClapExtensionsReview.md`).
+
+- **Fetch the actual C header before writing an FFI struct, every
+  time — never write one from memory.** A wrong field order/type here
+  is a memory-safety bug, not a logic bug (this module's own top-of-file
+  doc comment already says this; it's worth repeating because it's easy
+  to feel confident about a "simple" extension's shape and skip the
+  fetch). This pass fetched `latency.h`/`tail.h`/`note-ports.h`/
+  `thread-pool.h`/`context-menu.h`/`preset-load.h`/`state-context.h`/
+  draft `undo.h` from `github.com/free-audio/clap` directly rather than
+  relying on recalled shapes, and it mattered: `clap.undo`'s own real
+  ABI (`clap_plugin_undo_delta`/`clap_plugin_undo_context`/`clap_host_
+  undo`, no plain `clap_plugin_undo_t`) doesn't match what a plausible-
+  sounding guess would produce.
+- **A real-time audio callback must never log unconditionally, even
+  for a genuine error.** `process()`'s own `CLAP_PROCESS_ERROR` return
+  is tracked (`last_process_status`, a plain `AtomicI32` written every
+  block) rather than `eprintln!`'d from inside the callback — stdio can
+  block/syscall with unpredictable latency, and a plugin returning
+  `_ERROR` every block would turn that into a real, audible glitch
+  source, not just a log spam annoyance. Track state for a *later*,
+  non-real-time consumer to read instead of reacting from the hot path
+  itself.
+- **Extract graph/topology arithmetic into a pure, directly-testable
+  function, same rule as section 8's UI-layout example — it generalizes
+  past layout math.** Plugin-delay-compensation's own "propagate each
+  track's cumulative latency along the routing graph's topological
+  order, then compute per-track compensation from the global max" logic
+  (`audio::compute_latency_compensation`) is exactly this: pulled out of
+  `mix_callback` (which needs real `TrackHandle`s and can't be unit-
+  tested directly) into a plain `fn(&[u32], &[usize], &[Vec<usize>]) ->
+  Vec<u32>`, so the graph-propagation logic itself has a fast, direct
+  test instead of only being reachable through a full mixer integration
+  test.
+- **A bug in a primitive can hide until something exercises it at a
+  new scale.** `delay_line::DelayLine::read`'s `rem_euclid`-based index
+  computation had a real, pre-existing float-precision edge case
+  (rounding up to exactly the buffer length at large capacities over a
+  long continuous run) that no *delay-effect* test ever ran long/large
+  enough to hit — it took the Reverb's own tank (thousands-of-samples
+  capacities, whole-second-plus test runs) to surface it. When a shared
+  primitive gets a new, larger-scale consumer, don't assume its
+  existing test coverage already proves it out at the new scale.
+- **A CLAP extension that's bidirectional (a plugin-side struct the
+  host queries *and* a host-side struct the host exposes) doesn't
+  always need both halves implemented.** `clap.context-menu`'s host-
+  side (`clap_host_context_menu`, for a plugin's own native GUI to ask
+  the host to pop up something) was deliberately skipped — this host
+  only ever needs the plugin-side `populate`/`perform` (building a menu
+  *for* the plugin from *our* UI). Implement the direction the actual
+  feature needs; naming the skipped half explicitly (in code, not just
+  a mental note) is what keeps it from reading as an oversight later.
+- **A private (`&self`) function that later needs to call an app-level
+  `&mut self` method must collect first, apply after — never restructure
+  the loop itself into two-phase busywork.** `draw_effect_windows`/`draw_
+  instrument_windows` both changed shape only slightly for `clap.undo`
+  wiring: drain each plugin's own pending events into a `Vec` *while*
+  iterating (that borrow is narrow and ends with the loop), then apply
+  them all in one pass *after* the loop, once the borrow of `self.
+  tracks`/`self.audio` has actually ended. Trying to call the `&mut
+  self` apply function *inside* the loop is a borrow-checker conflict by
+  construction, not a bug to work around some other way.
+- **A generously-sized, fixed-capacity buffer beats a dynamically-
+  resized one on the audio thread.** Plugin-delay-compensation's own
+  per-track delay lines are sized once, generously (`MAX_COMPENSATION_
+  SAMPLES`), at `TrackHandle::new` — never resized live, since resizing
+  on the audio thread would allocate. A request that exceeds the bound
+  gets a stale-but-valid read (`DelayLine::read`'s own clamp) rather
+  than a crash or a real-time-unsafe grow.
+
+## 12. Hand-rolling a COM/vtable ABI (VST3) — from `src/vst3_host.rs`
+
+A genuinely different class of FFI risk from CLAP's plain C structs
+(section 11 above), from building and validating a first-pass VST3
+host against a real, independently-compiled third-party plugin (Surge
+XT Effects).
+
+- **A wrong vtable *method order* is a silent memory-safety bug, not a
+  compile error or an obvious crash.** Every interface struct in
+  `crates/vst3_abi` had to be transcribed field-for-field, in exact
+  declaration order (base-class methods first), from the real headers —
+  never recalled from memory. This mattered in practice: `IAudioProcessor`
+  inherits `FUnknown` *directly* (no `initialize`/`terminate` slots),
+  while `IComponent`/`IEditController` both inherit `IPluginBase`
+  first — mixing those two shapes up would have been a wrong-vtable-
+  slot call that might not even crash immediately, just quietly invoke
+  the wrong method.
+- **A GUID/UID construction macro can have more than one byte layout,
+  and picking the wrong one fails *silently*, not loudly.** VST3's own
+  `INLINE_UID` macro byte-swaps its first 8 bytes on Windows (`COM_
+  COMPATIBLE == 1`) but not anywhere else (confirmed by reading `
+  fplatform.h` itself, not assumed) — using the wrong one doesn't crash,
+  it just makes every single `queryInterface` call return "not
+  supported" for an interface that's actually right there. When a
+  spec defines its own ID/hash construction with a platform-conditional
+  macro, fetch the *actual conditional*, not just one branch of it.
+- **Verify against a real, independently-built binary the moment one's
+  available, not just your own test fixtures.** `crates/clap_abi` was
+  originally verified against Vital/Surge XT too, but this session's
+  VST3 pass leaned on it from the very first line of code — checking
+  `/usr/lib/vst3` for an installed plugin *before* writing any FFI
+  code, specifically so the ABI transcription had something to fail
+  loudly against immediately rather than accumulating untested surface
+  area. It found a real thing no header-reading alone would have: Surge
+  XT Effects genuinely splits `IComponent`/`IEditController` into two
+  separate classes (`getControllerClassId` returns a real, distinct,
+  non-null id) — a case this project's own *planning* doc (`plans/M.
+  VST3Review.md`) had flagged as "probably rare, scope out for v1," but
+  which the very first real plugin tested against turned out to need.
+  Don't defer real-plugin testing until "the implementation feels
+  done" — run it as soon as there's enough to instantiate anything.
+- **When a real plugin returns an unexpected value, keep pulling the
+  thread with cheap diagnostics before assuming the host is wrong.**
+  Surge XT Effects initially reported zero parameters even after the
+  split-controller fix. Rather than guess, temporary `eprintln!`
+  diagnostics (removed once the question was answered — see the next
+  point) traced it step by step: `getControllerClassId` succeeds ->
+  `createInstance` on that class succeeds -> `initialize` succeeds ->
+  `getParameterCount` is *still* 0 -> after wiring `IComponent::
+  getState`/`IEditController::setComponentState` (a real, spec'd
+  activation step some plugins need before their own parameter list
+  populates), `setComponentState` itself returns `kNotImplemented` for
+  this specific plugin. That's a plugin-specific quirk, not a host bug
+  — but the only way to *know* that, rather than assume the ABI
+  transcription was wrong, was to keep instrumenting one layer deeper
+  each time instead of stopping at the first unexplained zero.
+- **Debug `eprintln!` added during a live investigation gets removed
+  once it's answered its own question — but only from a non-real-time
+  path.** All the diagnostics above lived in `instantiate()` (a one-
+  time, main-thread setup call, not `process()`) — real-time-safety
+  (section 11's own "never log unconditionally from the audio
+  callback" rule) didn't apply to them, but ordinary code-cleanliness
+  still did once they'd done their job.
+- **A COM object's `queryInterface` already returns a correctly-
+  adjusted pointer — the host never needs to reason about how the
+  plugin's own class combined multiple interfaces internally.** This
+  is *why* one plain `#[repr(C)]` struct per interface is enough here,
+  without needing real C++ multiple-inheritance/vtable-thunk modeling:
+  each interface the plugin implements is queried independently and
+  handed back already-adjusted. The reverse (interfaces *this host*
+  implements — `IBStream`/`IParameterChanges`/`IParamValueQueue`) is
+  even simpler: authored fresh in Rust, so there's no reason to ever
+  give one Rust object more than one vtable in the first place.
+- **A host-implemented "helper" object passed transiently into one
+  plugin call (never retained past it, per spec convention) doesn't
+  need real COM reference counting.** `IBStream`/`IParameterChanges`/
+  `IParamValueQueue` all stub `add_ref`/`release` to a constant `1` —
+  their lifetime is owned directly by ordinary Rust ownership
+  (`Box`/local variables) for the duration of one call, not by the
+  refcount protocol real long-lived interface pointers need.
+
+## 13. Diagnosing a live-reported plugin-hosting segfault
+
+From a real, live "Segmentation fault (core dumped)" report (adding
+Wummsgeber to a track mid-playback) that static code reading alone
+didn't explain — the fix only became clear once a *real* crash was
+captured and inspected.
+
+- **The moment a segfault is actually reproducible, get a real stack
+  trace before doing anything else — don't reason about it from code
+  alone.** `coredumpctl list` then `coredumpctl info <PID>` on Linux
+  turns "the app crashed" into an exact frame, thread, and (with debug
+  symbols) function name. This found the real mechanism in minutes
+  after an earlier round of pure code-reading hadn't.
+- **A core dump stays recoverable only until it's overwritten/rotated,
+  and rebuilding the binary after the crash makes the *original*
+  binary's own debug symbols permanently unrecoverable for that
+  specific core** (shows as a function name against `(deleted)` in the
+  trace once the old binary is gone). Pull the trace *before* the next
+  `cargo build` — not after "just to be safe."
+- **`libloading`'s default `dlopen` flags (`RTLD_LAZY | RTLD_LOCAL`,
+  used by both `libloading::Library::new()` and
+  `libloading::os::unix::Library::new()`) are not safe for a host that
+  loads plugin libraries from more than one thread.** Lazy binding
+  defers each external symbol's resolution to its *first call*, which
+  runs through the dynamic linker's own runtime resolver
+  (`_dl_runtime_resolve`) — and that resolver takes the *same*
+  process-wide lock an explicit `dlopen`/`dlsym` call uses. If the
+  audio thread's own first call into a plugin's code happens to land at
+  the same moment the GUI thread is `dlopen`/`dlsym`-ing a *different*,
+  newly-added plugin, that's a real, confirmed segfault — not a rare
+  theoretical race. Fix: bind everything eagerly at load time
+  (`libloading::os::unix::Library::open(Some(path), RTLD_NOW |
+  RTLD_LOCAL)`, converted to the cross-platform `libloading::Library`
+  via `.map(libloading::Library::from)`), never the lazy default.
+- **A plugin format's own spec doc is authoritative on thread-safety —
+  read it, don't assume.** CLAP's `entry.h` says outright that
+  `entry.init()`/`deinit()` are "forbidden to call simultaneously from
+  multiple threads" *and* "forbidden to call simultaneously with any
+  other CLAP-related symbol from the DSO," while `get_factory()` and
+  the factory's own `create_plugin()` are explicitly `[thread-safe]`.
+  Serialize only the genuinely non-thread-safe surface (one narrow
+  `Mutex` around the init/deinit-adjacent path), not the whole plugin
+  API — over-locking a real-time host risks blocking the audio thread
+  for no reason, which section 11's own "audio thread only ever
+  `try_lock()`s" rule exists to prevent. Never take that lock from a
+  `Drop` impl that might run on the real-time audio thread.
+- **Never `dlclose` a plugin once it's been loaded and used.** A
+  plugin whose GUI toolkit pulled in a GPU-accelerated driver mid-
+  process (confirmed real crash with Vital) can crash on `dlclose`
+  long after the plugin itself looks inert. Leak the library handle
+  (`ManuallyDrop<Library>`) instead — the memory cost of never
+  unloading a `.so`/`.clap` file is trivial next to a hard crash.
+
+## 14. When a fix is "still broken" — the next report is new evidence, not a restatement
+
+From the Delay Sync-mode "spring effect" distortion — two real,
+independently-valid fixes landed and were *kept*, and neither was the
+actual bug.
+
+- Rate-limiting the Sync-mode time smoother's slew and compensating
+  Drive's makeup gain were both genuine, correct fixes for real,
+  separate issues — but the user's very next report ("Sorry, still
+  broken... it seems to be only there if the GUI is shown; then small
+  'spring effect' distortions become audible") proved neither was the
+  root cause of the distortion they'd originally reported. **Don't
+  read a "still broken" after a real fix as proof the fix was wrong —
+  read the user's new, more specific wording as new diagnostic
+  evidence and keep investigating.** The precise phrases here — "only
+  if I move the knobs," later refined to "only if the GUI is shown" —
+  were what actually pinned the bug down; a vaguer restatement would
+  have been much harder to act on.
+- **The actual bug**: `delay_ui.rs`'s invisible size-measurement probe
+  (see section 5's own "measure, don't guess" pattern) was handed the
+  *real*, audio-thread-shared `EffectControl` slice instead of the
+  existing `probe_controls()` synthetic fixture. Because the Sync-mode
+  Time knob keeps a persistent, `ui.memory()`-cached "raw" position
+  (section 4's continuous-vs-quantized pattern, deliberately never
+  re-synced after its first seed), the probe's own *separately-salted*
+  copy of that cache froze at whatever value existed on the panel's
+  very first draw — and then wrote that stale value back into the
+  *real* shared atomic on every single subsequent frame, immediately
+  before the real draw pass (later in the same frame) corrected it
+  back. Net effect: a continuous, sub-frame flicker on a real,
+  audio-thread-read parameter — audible as periodic zipper noise, only
+  while the panel was actually open, invisible to any single-frame
+  screenshot or synchronous test. This matches the user's report
+  exactly once you already know the mechanism, and not remotely
+  obviously beforehand.
+- **Rule going forward: a measurement probe must never be handed real,
+  live model/shared state — always a throwaway/synthetic fixture
+  (`probe_controls()`-style), even when the probe "only measures
+  size" and looks read-only.** A probe can still mutate real state as
+  a side effect of drawing widgets that happen to cache something in
+  `ui.memory()`, purely because it was handed the real data to draw in
+  the first place. Any panel using the section-5 probe pattern is
+  worth a quick grep for this specifically: does the probe call site
+  pass `c` (real controls) or a fixture?
+- **This class of bug is real but not worth chasing with a new
+  regression test.** It's only observable via GUI-open, timing-
+  dependent behavior between two draw passes in one frame — no
+  single-frame unit test can see it. Once the fix makes the probe
+  provably have *zero* access to the real shared state (no
+  `Arc<AtomicF32>` in scope at all, not just "currently unused"), that
+  is the correctness proof; don't invent a fragile timing-based test
+  to "cover" it.
+
+## 15. DSP gain-staging and smoothing gotchas that read as "distortion"
+
+Two more real, user-reported "it sounds bad" issues this session, both
+in a plugin's own signal path rather than the GUI layer above.
+
+- **An exponential one-pole smoother's per-sample step is
+  *proportional to how far the target just moved*.** That's correct
+  for continuous small nudges (a Free-mode ms knob being dragged), but
+  a discrete, large jump (a Sync-mode division snapping between whole
+  musical ratios) produces a much faster *initial* slew than intended
+  — and if that smoothed value doubles as a delay line's own
+  instantaneous read-playback-speed, an uncapped jump is audible as a
+  sharp pitch-shift "zip," not a click. Fix: a rate-limited tick
+  variant that clamps the *absolute* per-sample step
+  (`current += step.clamp(-max_step, max_step)`) regardless of how far
+  the target moved — a bigger jump just takes proportionally longer to
+  settle, instead of slewing faster.
+- **`tanh`-based soft-clip saturation needs makeup gain divided by the
+  *pre-gain*, not by `tanh(pre_gain)`.** `tanh(x) ≈ x` for small `x`,
+  so pre-gaining a typically-quiet signal before `tanh()` boosts it by
+  nearly the *full* pre-gain factor before any real nonlinearity even
+  engages — this is the actual mechanism behind a Drive knob making
+  everything louder instead of warmer. Confirmed via researching
+  standard saturator design (not guessed): divide the saturated output
+  by `pre_gain` itself. Dividing by `tanh(pre_gain)` instead (an
+  earlier, reverted attempt) is *unsafe* — `tanh(pre_gain) < pre_gain`
+  always, so that divisor is smaller, and can push output back over
+  unity; `1/pre_gain` is the strictly safer bound.
+- **Any instantaneous, discontinuous gain jump inside a plugin's own
+  process path — not just a UI-exposed knob — needs smoothing across
+  the transition, or it aliases into audible high-frequency harmonics
+  and ticks.** Wummsgeber's per-cycle volume envelope applying a sudden
+  gain drop raw, sample-to-sample, was exactly this: correct in
+  average/RMS terms, but the sharp discontinuity itself is a broadband
+  click. The general fix is the same in spirit as the time-smoother
+  point above — smooth the *applied* gain value itself (not just the
+  knob that sets its target), so the signal the plugin actually
+  multiplies by never has a same-sample step discontinuity.
