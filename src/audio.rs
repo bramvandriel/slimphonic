@@ -2601,6 +2601,36 @@ fn mix_callback(
     report_load(frame_count);
 }
 
+/// Source samples considered on each side of every output sample by
+/// `resample_stereo_sinc` — 64 taps total. Offline, so the cost is
+/// irrelevant; the width buys a sharp cutoff (well under -80dB stopband
+/// with the Blackman window) so a 96kHz file downsampled to 48kHz
+/// doesn't alias, and a 44.1kHz one upsampled to 48kHz keeps its top
+/// octave.
+const IMPORT_SINC_HALF_WIDTH: usize = 32;
+
+/// Band-limited sample-rate conversion of an interleaved stereo buffer,
+/// via `resampling::sinc_interpolate` — the same windowed-sinc kernel
+/// the Sampler plays back with. When downsampling, the kernel's cutoff
+/// is scaled to the *target* Nyquist so content above it is removed
+/// rather than folded back (plain linear interpolation, which this
+/// replaced, did no filtering at all).
+pub(crate) fn resample_stereo_sinc(stereo_src: &[f32], src_rate: u32, target_rate: u32) -> Vec<f32> {
+    let frame_count_src = stereo_src.len() / 2;
+    let ratio = target_rate as f64 / src_rate as f64;
+    let out_frames = ((frame_count_src as f64) * ratio).round() as usize;
+    let left: Vec<f32> = stereo_src.iter().step_by(2).copied().collect();
+    let right: Vec<f32> = stereo_src.iter().skip(1).step_by(2).copied().collect();
+    let cutoff_scale = (ratio as f32).min(1.0);
+    let mut out = Vec::with_capacity(out_frames * 2);
+    for i in 0..out_frames {
+        let pos = i as f64 / ratio;
+        out.push(resampling::sinc_interpolate(&left[..], pos, cutoff_scale, IMPORT_SINC_HALF_WIDTH, None));
+        out.push(resampling::sinc_interpolate(&right[..], pos, cutoff_scale, IMPORT_SINC_HALF_WIDTH, None));
+    }
+    out
+}
+
 /// Decodes any audio file `symphonia` supports (WAV, AIFF, FLAC, MP3,
 /// AAC, OGG/Vorbis — see the `symphonia` feature list in `Cargo.toml`),
 /// downmixed to interleaved stereo, plus its native sample rate. Split out
@@ -2688,21 +2718,7 @@ pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result
     let resampled = if src_rate == target_sample_rate || frame_count_src == 0 {
         stereo_src
     } else {
-        let ratio = target_sample_rate as f64 / src_rate as f64;
-        let out_frames = ((frame_count_src as f64) * ratio).round() as usize;
-        let mut out = Vec::with_capacity(out_frames * 2);
-        let last = frame_count_src.saturating_sub(1);
-        for i in 0..out_frames {
-            let src_pos = i as f64 / ratio;
-            let idx0 = (src_pos.floor() as usize).min(last);
-            let idx1 = (idx0 + 1).min(last);
-            let frac = (src_pos - idx0 as f64) as f32;
-            let l = stereo_src[idx0 * 2] * (1.0 - frac) + stereo_src[idx1 * 2] * frac;
-            let r = stereo_src[idx0 * 2 + 1] * (1.0 - frac) + stereo_src[idx1 * 2 + 1] * frac;
-            out.push(l);
-            out.push(r);
-        }
-        out
+        resample_stereo_sinc(&stereo_src, src_rate, target_sample_rate)
     };
 
     let frames = resampled.len() / 2;
@@ -2833,6 +2849,38 @@ mod multi_format_decode_tests {
     /// file` (same sample rate, same frame count, same sample values),
     /// since that's the only thing that matters for a Recorder take's
     /// selection to end up correctly registered in the sample library.
+    fn stereo_tone(freq_hz: f64, sample_rate: u32, frames: usize) -> Vec<f32> {
+        (0..frames).flat_map(|i| {
+            let s = (2.0 * std::f64::consts::PI * freq_hz * i as f64 / sample_rate as f64).sin() as f32;
+            [s, s]
+        }).collect()
+    }
+
+    fn rms(buf: &[f32]) -> f32 {
+        (buf.iter().map(|s| s * s).sum::<f32>() / buf.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn downsampling_removes_content_above_the_target_nyquist_instead_of_aliasing() {
+        // A 30kHz tone at 96kHz is inaudible; naively decimated to 48kHz
+        // it would fold back to an audible 18kHz alias at full level.
+        let above = stereo_tone(30_000.0, 96_000, 9600);
+        let out = resample_stereo_sinc(&above, 96_000, 48_000);
+        assert_eq!(out.len(), 4800 * 2);
+        let interior = &out[1000..out.len() - 1000];
+        assert!(rms(interior) < 0.02, "30kHz content should be removed, got rms {}", rms(interior));
+    }
+
+    #[test]
+    fn resampling_preserves_an_in_band_tone_at_unity_gain() {
+        let tone = stereo_tone(1_000.0, 44_100, 8820);
+        let out = resample_stereo_sinc(&tone, 44_100, 48_000);
+        assert_eq!(out.len(), 9600 * 2);
+        let interior = &out[1000..out.len() - 1000];
+        let expected = 1.0 / 2f32.sqrt();
+        assert!((rms(interior) - expected).abs() < 0.01, "1kHz tone should pass at unity, got rms {}", rms(interior));
+    }
+
     #[test]
     fn write_wav_stereo_f32_round_trips_through_decode_audio_file() {
         let path = std::env::temp_dir().join(format!("slimphony_test_write_wav_{}.wav", std::process::id()));
