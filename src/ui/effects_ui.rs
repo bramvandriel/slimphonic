@@ -846,7 +846,7 @@ fn draw_effect_editor_window(
     // Master's own chain never offers this (`owner_track_id` is `None`
     // there) — see `audio::mix_callback`'s master-effects call site for
     // why. `plans/P.Sidechain.md`.
-    let has_sidechain_port = owner_track_id.is_some() && slot.with_clap_effect_mut(|e| e.has_sidechain_port()) == Some(true);
+    let has_sidechain_port = owner_track_id.is_some() && slot.has_sidechain_port;
     let effective_tab = slot.wrapper_tab.lock_ignore_poison().unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
     // Dedicated panels (Parametric EQ, Recorder) each already have a
@@ -969,7 +969,7 @@ fn draw_effect_editor_window(
                 // own preset files, the plugin loads it via `from_
                 // location`, and the outcome (success or the plugin's
                 // own error message) shows next to the button.
-                if slot.with_clap_effect_mut(|e| e.preset_load_supported()) == Some(true) {
+                if slot.preset_load_supported {
                     ui.separator();
                     let path_id = egui::Id::new(("preset_load_path", slot.id));
                     let status_id = egui::Id::new(("preset_load_status", slot.id));
@@ -1072,7 +1072,7 @@ fn draw_effect_editor_window(
                                 // id via `param_id_at_index` (never
                                 // assumed to just *be* the id — see that
                                 // method's own doc comment).
-                                if slot.with_clap_effect_mut(|e| e.context_menu_supported()) == Some(true) {
+                                if slot.context_menu_supported {
                                     row.response.context_menu(|ui| {
                                         let Some(Some(param_id)) = slot.with_clap_effect_mut(|e| e.param_id_at_index(index)) else { return };
                                         let items = slot.with_clap_effect_mut(|e| e.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id)).unwrap_or_default();
@@ -1998,7 +1998,7 @@ impl SlimphonyApp {
                         // Load button as `draw_effect_editor_window`'s
                         // own identical wrapper-bar addition; see that
                         // call site's own doc comment.
-                        if track_handle.with_clap_instrument_mut(|inst| inst.preset_load_supported()) == Some(true) {
+                        if track_handle.instrument_preset_load_supported() {
                             ui.separator();
                             let path_id = egui::Id::new(("preset_load_path", track.id));
                             let status_id = egui::Id::new(("preset_load_status", track.id));

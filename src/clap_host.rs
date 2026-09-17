@@ -918,6 +918,9 @@ pub struct ClapEffect {
     /// haven't shown the audio/GUI-thread lock-contention symptom that
     /// split was built to fix.
     gui_host_state: Box<ClapGuiHostState>,
+    /// Meter/recorder values polled after every `process()` for the GUI
+    /// to read without this instance's mutex — see `plugin_readouts`.
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
 }
 
 // The raw pointers here (the plugin instance, the boxed host vtable, the
@@ -1137,6 +1140,7 @@ impl Effect for ClapEffect {
             let plugin = &*self.plugin_ptr;
             self.last_process_status.store((plugin.process)(self.plugin_ptr, &process), Ordering::Relaxed);
         }
+        self.publish_readouts();
 
         let n_out = self.out_bufs.len();
         if n_out == 0 {
@@ -1183,6 +1187,7 @@ pub(crate) enum ClapMenuItem {
 /// independently `-1` for "every port/key/channel" (the same wildcard
 /// convention `clap.note-ports` uses for ports), so a plugin can name
 /// one specific key or a whole range with a single entry.
+#[derive(Clone)]
 pub struct ClapNoteNameEntry {
     pub name: String,
     #[allow(dead_code)] // faithfully kept from the raw extension entry even though this host's own single-port/single-channel piano roll has no use for it yet — see `piano_roll::draw_panel`'s own note on ignoring these
@@ -1367,6 +1372,30 @@ impl ClapEffect {
     /// called once per frame from `ui/recorder_ui.rs` to draw its own
     /// arm/record state and level meter, same cost class as
     /// `ClapInstrument::sampler_playhead`.
+    /// The GUI's lock-free view of this instance's meter/recorder values.
+    pub fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
+        self.readouts.clone()
+    }
+
+    /// Polls this plugin's own meter/recorder extensions (cheap plugin-
+    /// side reads) and stores the values for the GUI — called on the
+    /// audio thread right after `process()`, so the GUI never needs the
+    /// instance mutex for them.
+    fn publish_readouts(&self) {
+        if self.dynamics_meter_ext.is_some() {
+            self.readouts.set_gain_reduction_db(self.dynamics_meter().map(|m| m.gain_reduction_db));
+        }
+        if self.recorder_status_ext.is_some() {
+            self.readouts.set_recorder(self.recorder_status().map(|s| crate::plugin_readouts::RecorderReadout {
+                state: s.state,
+                frames_captured: s.frames_captured,
+                peak_level: s.peak_level,
+                overrun_count: s.overrun_count,
+                pre_roll_seconds: s.pre_roll_seconds,
+            }));
+        }
+    }
+
     pub fn recorder_status(&self) -> Option<ClapRecorderStatus> {
         let ext = self.recorder_status_ext?;
         let mut status = ClapRecorderStatus::default();
@@ -1850,6 +1879,7 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
             preset_load_ext,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             gui: ClapGui::lookup(plugin_ptr),
+            readouts: Arc::new(Default::default()),
         };
 
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
@@ -2385,6 +2415,9 @@ pub struct ClapInstrument {
     pending_choke: bool,
     steady_time: i64,
     max_block: usize,
+    /// The Sampler playhead, polled after every `process()` for the GUI
+    /// to read without this instance's mutex — see `plugin_readouts`.
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
 }
 
 /// One entry of `ClapInstrument::pending`.
@@ -2664,6 +2697,10 @@ impl crate::instrument::Instrument for ClapInstrument {
             let plugin = &*self.plugin_ptr;
             self.last_process_status.store((plugin.process)(self.plugin_ptr, &process), Ordering::Relaxed);
         }
+        if self.sampler_playhead_ext.is_some() {
+            let playhead = self.sampler_playhead();
+            self.readouts.set_sampler_playhead(playhead);
+        }
 
         let n_out = self.out_bufs.len();
         if n_out == 0 {
@@ -2873,6 +2910,11 @@ impl ClapInstrument {
     /// per frame from `ui/sampler_ui.rs` to animate its waveform's
     /// playhead marker, same cost class as `gui_supported`'s own
     /// per-frame extension-pointer check.
+    /// The GUI's lock-free view of this instance's Sampler playhead.
+    pub fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
+        self.readouts.clone()
+    }
+
     pub fn sampler_playhead(&mut self) -> Option<f32> {
         let ext = self.sampler_playhead_ext?;
         let mut position = 0.0f32;
@@ -3056,6 +3098,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             pending_choke: false,
             steady_time: 0,
             max_block,
+            readouts: Arc::new(Default::default()),
         };
 
         Ok((Box::new(instrument) as Box<dyn crate::instrument::Instrument>, controls))

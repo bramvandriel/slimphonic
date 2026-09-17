@@ -315,6 +315,24 @@ pub struct TrackHandle {
     /// either ever gets replaced — see that method's own doc comment.
     /// `None` for any non-CLAP instrument (or no instrument at all).
     clap_gui: Mutex<Option<Box<crate::clap_host::ClapGuiState>>>,
+    /// Live note/controller events from the MIDI thread and the GUI,
+    /// drained by the audio thread while it holds `instrument` — see
+    /// `live_events`. Nothing outside the callback locks `instrument`
+    /// for a live event any more.
+    live_events: crate::live_events::LiveEventQueue,
+    /// The current instrument's lock-free GUI readouts (Sampler
+    /// playhead). Replaced only by `set_instrument`; the audio thread
+    /// never touches this mutex.
+    readouts: Mutex<Arc<crate::plugin_readouts::PluginReadouts>>,
+    /// GUI-side cache of the instrument's `clap.note-name` list, which
+    /// only changes when the GUI itself loads a pad or renames one
+    /// (`invalidate_note_names`). Filled via `try_lock` so a miss on a
+    /// busy frame just retries next frame.
+    note_names_cache: Mutex<Option<Vec<crate::clap_host::ClapNoteNameEntry>>>,
+    /// Whether the current instrument implements `clap.preset-load`;
+    /// read once in `set_instrument` so the editor doesn't lock
+    /// `instrument` every frame to ask.
+    instrument_preset_load_supported: AtomicBool,
 }
 
 /// Tears down (but doesn't yet deallocate) `clap_gui`'s own `clap.gui`
@@ -381,6 +399,10 @@ impl TrackHandle {
             instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
             gui_supported_cache: std::sync::OnceLock::new(),
             clap_gui: Mutex::new(None),
+            live_events: crate::live_events::LiveEventQueue::new(),
+            readouts: Mutex::new(Arc::new(Default::default())),
+            note_names_cache: Mutex::new(None),
+            instrument_preset_load_supported: AtomicBool::new(false),
         })
     }
 
@@ -536,22 +558,76 @@ impl TrackHandle {
         drop(old_instrument);
         self.clap_gui.lock_ignore_poison().take();
         let mut guard = self.instrument.lock_ignore_poison();
-        if let Some(clap_instrument) = guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) {
-            *self.clap_gui.lock_ignore_poison() = clap_instrument.take_gui_state();
+        // Holding `instrument`, this thread is the queue's consumer —
+        // stale live events must not reach the new instrument.
+        self.live_events.discard_all();
+        *self.note_names_cache.lock_ignore_poison() = None;
+        match guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) {
+            Some(clap_instrument) => {
+                *self.clap_gui.lock_ignore_poison() = clap_instrument.take_gui_state();
+                *self.readouts.lock_ignore_poison() = clap_instrument.readouts();
+                self.instrument_preset_load_supported.store(clap_instrument.preset_load_supported(), Ordering::Relaxed);
+            }
+            None => {
+                *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
+                self.instrument_preset_load_supported.store(false, Ordering::Relaxed);
+            }
         }
     }
 
+    /// The Sampler's playhead as of the last rendered block, `None` when
+    /// no voice is active — lock-free (see `plugin_readouts`).
+    pub fn sampler_playhead(&self) -> Option<f32> {
+        self.readouts.lock_ignore_poison().sampler_playhead()
+    }
+
+    /// See `instrument_preset_load_supported`.
+    pub fn instrument_preset_load_supported(&self) -> bool {
+        self.instrument_preset_load_supported.load(Ordering::Relaxed)
+    }
+
+    /// The instrument's `clap.note-name` entries, cached — see
+    /// `note_names_cache`. Empty (and not cached) if the instrument is
+    /// busy rendering this frame.
+    pub fn note_names_cached(&self) -> Vec<crate::clap_host::ClapNoteNameEntry> {
+        let mut cache = self.note_names_cache.lock_ignore_poison();
+        if let Some(names) = cache.as_ref() {
+            return names.clone();
+        }
+        let Ok(mut guard) = self.instrument.try_lock_ignore_poison() else { return Vec::new() };
+        let Some(clap_instrument) = guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) else { return Vec::new() };
+        let names = clap_instrument.note_names();
+        *cache = Some(names.clone());
+        names
+    }
+
+    /// Call after loading a pad or renaming one — see `note_names_cache`.
+    pub fn invalidate_note_names(&self) {
+        *self.note_names_cache.lock_ignore_poison() = None;
+    }
+
+    /// Live (MIDI-thread or GUI) note-on: lights the note immediately
+    /// and queues it for the audio thread — never locks `instrument`.
     pub fn note_on(&self, note: u8, velocity: u8) {
         self.mark_note_on(note);
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            instrument.note_on(note, velocity);
-        }
+        self.live_events.push(crate::live_events::LiveEvent::NoteOn { note, velocity });
     }
 
     pub fn note_off(&self, note: u8) {
         self.mark_note_off(note);
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            instrument.note_off(note);
+        self.live_events.push(crate::live_events::LiveEvent::NoteOff { note });
+    }
+
+    /// Hands every queued live event to `instrument` — the audio
+    /// thread's own per-block step, also used by `render_for_test`.
+    fn drain_live_events(&self, instrument: &mut dyn Instrument) {
+        while let Some(event) = self.live_events.pop() {
+            match event {
+                crate::live_events::LiveEvent::NoteOn { note, velocity } => instrument.note_on(note, velocity),
+                crate::live_events::LiveEvent::NoteOff { note } => instrument.note_off(note),
+                crate::live_events::LiveEvent::PitchBend(value) => instrument.pitch_bend(value),
+                crate::live_events::LiveEvent::ControlChange { cc, value } => instrument.control_change(cc, value),
+            }
         }
     }
 
@@ -562,9 +638,12 @@ impl TrackHandle {
     /// caller, from `midi::handle_midi_message` on the MIDI input
     /// callback thread, for a real hardware pitch wheel.
     pub fn pitch_bend(&self, value_14bit: u16) {
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            instrument.pitch_bend(value_14bit);
-        }
+        self.live_events.push(crate::live_events::LiveEvent::PitchBend(value_14bit));
+    }
+
+    /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
+    pub fn control_change(&self, cc: u8, value: u8) {
+        self.live_events.push(crate::live_events::LiveEvent::ControlChange { cc, value });
     }
 
     /// Hard-silences this track's instrument (every voice, release tails
@@ -589,6 +668,8 @@ impl TrackHandle {
     /// `SlimphonyApp::on_exit`).
     pub fn reset_instrument(&self) {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
+            // Holding `instrument`, this thread is the queue's consumer.
+            self.live_events.discard_all();
             instrument.reset();
             for (note, cell) in self.active_notes.iter().enumerate() {
                 if cell.load(Ordering::Relaxed) {
@@ -621,6 +702,7 @@ impl TrackHandle {
     /// behavior.
     pub fn stop_all_notes(&self) {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
+            self.live_events.discard_all();
             for (note, cell) in self.active_notes.iter().enumerate() {
                 if cell.load(Ordering::Relaxed) {
                     instrument.note_off(note as u8);
@@ -715,6 +797,7 @@ impl TrackHandle {
     #[cfg(test)]
     pub fn render_for_test(&self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32) {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
+            self.drain_live_events(instrument.as_mut());
             let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
             instrument.render(output, out_channels, sample_rate, gain_l, gain_r, &transport);
         }
@@ -2173,11 +2256,11 @@ fn mix_callback(
         // edges` below purely for the topological sort; `out_edges`
         // itself stays exactly what it was.
         for (i, track) in tracks.iter().enumerate() {
-            for source_id in track.effects.sidechain_source_track_ids() {
+            track.effects.for_each_sidechain_source(|source_id| {
                 if let Some(j) = tracks.iter().position(|t| t.id() == source_id) {
                     sidechain_order_edges[j].push(i);
                 }
-            }
+            });
         }
         for i in 0..n {
             combined_edges[i].extend_from_slice(&out_edges[i]);
@@ -2303,6 +2386,9 @@ fn mix_callback(
             // down, after anything routed in has been folded in too.
             if let Ok(mut instrument) = track.instrument.try_lock_ignore_poison() {
                 if let Some(instrument) = instrument.as_mut() {
+                    // Live input first (a held key, the test-note
+                    // button, a clip preview), regardless of transport.
+                    track.drain_live_events(instrument.as_mut());
                     // Piano-roll/sample-clip playback, sample-accurate:
                     // every onset and note-off inside this block reaches
                     // the instrument with its own frame offset

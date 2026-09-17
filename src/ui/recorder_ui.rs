@@ -473,9 +473,11 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
         Some(dir) => dir.join("samples"),
         None => std::env::temp_dir().join("slimphony_recordings"),
     };
-    slot.with_clap_effect_mut(|effect| effect.set_recorder_output_dir(&output_dir));
+    // `try_`: a frame where the audio thread holds the plugin just
+    // re-sends the (unchanged) directory next frame.
+    let _ = slot.try_with_clap_effect_mut(|effect| effect.set_recorder_output_dir(&output_dir));
 
-    let status = slot.with_clap_effect_mut(|effect| effect.recorder_status()).flatten();
+    let status = slot.readouts.recorder();
     let colors = theme::palette();
     let mut action = None;
 
@@ -613,7 +615,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
         // vertical space, take or no take — an empty frame with a
         // placeholder before the first recording, not a panel that only
         // grows into this shape once something's been captured.
-        let last_take = slot.with_clap_effect_mut(|effect| effect.recorder_last_take_path()).flatten();
+        let last_take = slot.try_with_clap_effect_mut(|effect| effect.recorder_last_take_path()).flatten();
         ui.horizontal(|ui| {
             ui.label("Last take:");
             match &last_take {

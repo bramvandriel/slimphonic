@@ -78,13 +78,21 @@ fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphony.
 /// drumkit.pad` extension (`clap_host::ClapInstrument::load_drum_pad`).
 fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
-    track.with_clap_instrument_mut(|inst| inst.load_drum_pad(pad as u32, path)).unwrap_or(false)
+    let ok = track.with_clap_instrument_mut(|inst| inst.load_drum_pad(pad as u32, path)).unwrap_or(false);
+    if ok {
+        track.invalidate_note_names();
+    }
+    ok
 }
 
 /// Overrides `pad`'s own display name — see `crates/clap_abi`'s own
 /// `set_pad_name` doc comment.
 fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) -> bool {
-    track.with_clap_instrument_mut(|inst| inst.set_drum_pad_name(pad as u32, name)).unwrap_or(false)
+    let ok = track.with_clap_instrument_mut(|inst| inst.set_drum_pad_name(pad as u32, name)).unwrap_or(false);
+    if ok {
+        track.invalidate_note_names();
+    }
+    ok
 }
 
 /// The default starting folder for "Browse for a Drum Kit…" — this
@@ -227,7 +235,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     // `clap.note-name` FFI round trip, but cheap enough to call every
     // frame (`ClapInstrument::note_names`'s own doc comment), and this
     // is the same data every pad's own hover tooltip below reads.
-    let names = track.with_clap_instrument_mut(|inst| inst.note_names()).unwrap_or_default();
+    let names = track.note_names_cached();
 
     // Which pad the middle pane shows — `ui.memory()` continuous state
     // (`plans/J.StyleGuideAndTips.md` section 4), same as every other

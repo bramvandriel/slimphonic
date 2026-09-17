@@ -1,0 +1,128 @@
+//! Lock-free "readouts" a hosted plugin publishes for the GUI.
+//!
+//! The Sampler's playhead, the dynamics plugins' gain-reduction meter and
+//! the Recorder's status are Slimphony's own CLAP extensions, and their
+//! panels used to query them every frame through the instrument/effect
+//! mutex — the same mutex the audio callback `try_lock`s to render, so a
+//! GUI read landing at the wrong instant dropped that track's block. The
+//! host now polls the extension itself right after `process()`, on the
+//! audio thread, and stores the values here; the GUI reads plain atomics.
+//!
+//! One `Arc<PluginReadouts>` is created per hosted CLAP instance and
+//! shared with the `EffectSlot`/`TrackHandle` that owns it.
+
+use crate::atomic_value::AtomicF32;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+#[derive(Default)]
+pub struct PluginReadouts {
+    /// `None` until a voice is active (stored as NaN).
+    sampler_playhead: AtomicF32Opt,
+    /// `None` when the plugin has no meter extension (stored as NaN).
+    gain_reduction_db: AtomicF32Opt,
+    recorder_present: AtomicBool,
+    recorder_state: AtomicU32,
+    recorder_frames_captured: AtomicU64,
+    recorder_peak_level: AtomicF32,
+    recorder_overrun_count: AtomicU32,
+    recorder_pre_roll_seconds: AtomicF32,
+}
+
+/// An `AtomicF32` whose NaN means "no value".
+struct AtomicF32Opt(AtomicF32);
+
+impl Default for AtomicF32Opt {
+    fn default() -> Self {
+        Self(AtomicF32::new(f32::NAN))
+    }
+}
+
+impl AtomicF32Opt {
+    fn get(&self) -> Option<f32> {
+        let v = self.0.get();
+        (!v.is_nan()).then_some(v)
+    }
+    fn set(&self, v: Option<f32>) {
+        self.0.set(v.unwrap_or(f32::NAN));
+    }
+}
+
+/// The Recorder's status as the GUI reads it — mirrors
+/// `clap_abi::ClapRecorderStatus`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecorderReadout {
+    pub state: u32,
+    pub frames_captured: u64,
+    pub peak_level: f32,
+    pub overrun_count: u32,
+    pub pre_roll_seconds: f32,
+}
+
+impl PluginReadouts {
+    pub fn sampler_playhead(&self) -> Option<f32> {
+        self.sampler_playhead.get()
+    }
+
+    pub fn set_sampler_playhead(&self, v: Option<f32>) {
+        self.sampler_playhead.set(v);
+    }
+
+    pub fn gain_reduction_db(&self) -> Option<f32> {
+        self.gain_reduction_db.get()
+    }
+
+    pub fn set_gain_reduction_db(&self, v: Option<f32>) {
+        self.gain_reduction_db.set(v);
+    }
+
+    pub fn recorder(&self) -> Option<RecorderReadout> {
+        if !self.recorder_present.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(RecorderReadout {
+            state: self.recorder_state.load(Ordering::Relaxed),
+            frames_captured: self.recorder_frames_captured.load(Ordering::Relaxed),
+            peak_level: self.recorder_peak_level.get(),
+            overrun_count: self.recorder_overrun_count.load(Ordering::Relaxed),
+            pre_roll_seconds: self.recorder_pre_roll_seconds.get(),
+        })
+    }
+
+    pub fn set_recorder(&self, r: Option<RecorderReadout>) {
+        match r {
+            Some(r) => {
+                self.recorder_state.store(r.state, Ordering::Relaxed);
+                self.recorder_frames_captured.store(r.frames_captured, Ordering::Relaxed);
+                self.recorder_peak_level.set(r.peak_level);
+                self.recorder_overrun_count.store(r.overrun_count, Ordering::Relaxed);
+                self.recorder_pre_roll_seconds.set(r.pre_roll_seconds);
+                self.recorder_present.store(true, Ordering::Release);
+            }
+            None => self.recorder_present.store(false, Ordering::Release),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_floats_round_trip_through_nan() {
+        let r = PluginReadouts::default();
+        assert_eq!(r.sampler_playhead(), None);
+        r.set_sampler_playhead(Some(0.25));
+        assert_eq!(r.sampler_playhead(), Some(0.25));
+        r.set_sampler_playhead(None);
+        assert_eq!(r.sampler_playhead(), None);
+    }
+
+    #[test]
+    fn recorder_readout_round_trips() {
+        let r = PluginReadouts::default();
+        assert_eq!(r.recorder(), None);
+        let status = RecorderReadout { state: 2, frames_captured: 4800, peak_level: 0.5, overrun_count: 1, pre_roll_seconds: 1.5 };
+        r.set_recorder(Some(status));
+        assert_eq!(r.recorder(), Some(status));
+    }
+}

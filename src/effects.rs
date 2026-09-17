@@ -343,12 +343,26 @@ pub struct EffectSlot {
     /// a plain `Mutex`-guarded bool specifically so every read *after*
     /// the first is lock-free.
     pub gui_supported_cache: std::sync::OnceLock<bool>,
+    /// Meter/recorder values the audio thread publishes after each
+    /// `process()` — the GUI reads these instead of locking `processor`
+    /// every frame (see `plugin_readouts`).
+    pub readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    /// Fixed capabilities of the hosted plugin, read once at
+    /// construction so per-frame GUI code never locks `processor` for
+    /// them. All `false` for a non-CLAP processor.
+    pub has_sidechain_port: bool,
+    pub preset_load_supported: bool,
+    pub context_menu_supported: bool,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl EffectSlot {
-    pub fn new(display_name: String, source: EffectSource, controls: Vec<EffectControl>, processor: Box<dyn Effect>, spectrum_tap: Option<Arc<SpectrumTap>>) -> Arc<Self> {
+    pub fn new(display_name: String, source: EffectSource, controls: Vec<EffectControl>, mut processor: Box<dyn Effect>, spectrum_tap: Option<Arc<SpectrumTap>>) -> Arc<Self> {
+        let (readouts, has_sidechain_port, preset_load_supported, context_menu_supported) = match processor.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>() {
+            Some(clap) => (clap.readouts(), clap.has_sidechain_port(), clap.preset_load_supported(), clap.context_menu_supported()),
+            None => (Arc::new(Default::default()), false, false, false),
+        };
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
@@ -367,6 +381,10 @@ impl EffectSlot {
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
             sidechain_source_cleared: AtomicBool::new(false),
             gui_supported_cache: std::sync::OnceLock::new(),
+            readouts,
+            has_sidechain_port,
+            preset_load_supported,
+            context_menu_supported,
         })
     }
 
@@ -557,9 +575,11 @@ impl EffectChain {
     /// does; a contended lock just contributes no edges for this block
     /// rather than blocking the audio thread, same staleness the
     /// routing graph itself already accepts.
-    pub fn sidechain_source_track_ids(&self) -> Vec<u64> {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else { return Vec::new() };
-        slots.iter().filter_map(|slot| slot.sidechain_source()).collect()
+    pub fn for_each_sidechain_source(&self, mut f: impl FnMut(u64)) {
+        let Ok(slots) = self.slots.try_lock_ignore_poison() else { return };
+        for id in slots.iter().filter_map(|slot| slot.sidechain_source()) {
+            f(id);
+        }
     }
 
     /// `sidechain_lookup(source_track_id, scratch)` resolves a slot's

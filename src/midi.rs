@@ -259,6 +259,9 @@ fn handle_midi_message(
         // use — `note`/`velocity` above are just this message's own
         // first two data bytes under their note-on/off names.
         0xE0 => track.pitch_bend(((velocity as u16) << 7) | note as u16),
+        // A hardware controller's CC (mod wheel, expression, ...) —
+        // forwarded raw, same as a clip-bound automation lane's own CC.
+        0xB0 => track.control_change(note, velocity),
         _ => {}
     }
 }
@@ -311,6 +314,10 @@ mod tests {
         // host doesn't filter by MIDI channel for any message kind.
         handle_midi_message(&[0xE3, 0x7F, 0x7F], &active_track, &last_event, &ctx);
 
+        // Live events are queued for the audio thread, not applied
+        // synchronously — a render drains them.
+        let track = active_track.lock_ignore_poison().clone().unwrap();
+        track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
         assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);
     }
 

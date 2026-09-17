@@ -770,7 +770,7 @@ impl SlimphonyApp {
                     // instrument here, or one with no note names) just
                     // means the piano roll's own default pitch labels
                     // (C4, D#3, ...) show unchanged.
-                    let note_name_overrides = preview_track.as_ref().and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names())).unwrap_or_default();
+                    let note_name_overrides = preview_track.as_ref().map(|t| t.note_names_cached()).unwrap_or_default();
                     let panel_result = piano_roll::draw_panel(
                         ui,
                         clip,

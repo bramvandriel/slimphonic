@@ -99,7 +99,7 @@ fn draw_graph_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot: &
     }
 
     let dt = ui.input(|i| i.stable_dt);
-    let reduction_db = slot.with_clap_effect_mut(|e| e.dynamics_meter()).flatten().map(|m| m.gain_reduction_db).unwrap_or(0.0);
+    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
     gain_reduction_meter(ui, egui::Id::new((salt, "meter")), METER_SIZE, reduction_db, METER_MAX_DB, dt);
 }
 

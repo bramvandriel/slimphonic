@@ -6,6 +6,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// side ever blocks the other.
 pub struct AtomicF32(AtomicU32);
 
+impl Default for AtomicF32 {
+    fn default() -> Self {
+        Self::new(0.0)
+    }
+}
+
 impl AtomicF32 {
     pub fn new(value: f32) -> Self {
         Self(AtomicU32::new(value.to_bits()))

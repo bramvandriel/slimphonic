@@ -11,7 +11,9 @@ mod embedded_gui;
 // Linear Phase mode, same reasoning as `biquad`).
 mod instrument;
 mod ladspa;
+mod live_events;
 mod lock;
+mod plugin_readouts;
 mod metering;
 mod midi;
 mod midi_file;

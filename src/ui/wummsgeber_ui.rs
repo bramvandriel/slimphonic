@@ -79,7 +79,7 @@ fn draw_preview_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot:
     draw_shape_preview(ui, egui::Id::new((salt, "preview")), PREVIEW_SIZE, &points, depth.value.get());
 
     let dt = ui.input(|i| i.stable_dt);
-    let reduction_db = slot.with_clap_effect_mut(|e| e.dynamics_meter()).flatten().map(|m| m.gain_reduction_db).unwrap_or(0.0);
+    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
     gain_reduction_meter(ui, egui::Id::new((salt, "meter")), METER_SIZE, reduction_db, depth.value.get().abs().max(1.0), dt);
 }
 

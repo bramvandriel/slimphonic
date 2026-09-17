@@ -1,0 +1,177 @@
+//! Wait-free delivery of live note/controller events to the audio thread.
+//!
+//! `TrackHandle::note_on`/`note_off`/`pitch_bend`/`control_change` used
+//! to take the instrument mutex blockingly from the MIDI input thread and
+//! the GUI. The audio callback only ever `try_lock`s that mutex, so a key
+//! press landing at the wrong instant made the callback skip the track for
+//! one block — a dropout. Now those callers push into this ring and the
+//! callback drains it while it already holds the instrument for
+//! rendering; no caller outside the audio thread touches the instrument
+//! for a live event any more.
+//!
+//! Single consumer, multiple producers: the consumer side (`pop`) is
+//! wait-free and touches only atomics — the audio thread's requirement.
+//! Producers (MIDI thread, GUI) are serialized among themselves by a
+//! small mutex that the audio thread never takes. The consumer role
+//! belongs to whoever holds `TrackHandle::instrument`: the callback
+//! normally, or a GUI-side `reset_instrument`/`stop_all_notes` that
+//! discards stale events under that same lock.
+
+use crate::lock::LockIgnorePoison;
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveEvent {
+    NoteOn { note: u8, velocity: u8 },
+    NoteOff { note: u8 },
+    PitchBend(u16),
+    ControlChange { cc: u8, value: u8 },
+}
+
+/// Ring capacity; a burst larger than this between two audio blocks
+/// drops the excess (counted in `dropped`) rather than blocking anyone.
+const CAPACITY: usize = 1024;
+
+pub struct LiveEventQueue {
+    slots: Box<[UnsafeCell<LiveEvent>]>,
+    /// Next slot to read; written by the consumer only.
+    head: AtomicUsize,
+    /// Next slot to write; written by producers only, under `producer`.
+    tail: AtomicUsize,
+    producer: Mutex<()>,
+    dropped: AtomicU32,
+}
+
+// The consumer reads slots strictly below `tail` and producers write
+// slots at or above `tail` (mod CAPACITY, never wrapping onto `head`), so
+// no slot is ever accessed from two threads at once.
+unsafe impl Sync for LiveEventQueue {}
+unsafe impl Send for LiveEventQueue {}
+
+impl Default for LiveEventQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveEventQueue {
+    pub fn new() -> Self {
+        let slots: Vec<UnsafeCell<LiveEvent>> = (0..CAPACITY).map(|_| UnsafeCell::new(LiveEvent::NoteOff { note: 0 })).collect();
+        Self { slots: slots.into_boxed_slice(), head: AtomicUsize::new(0), tail: AtomicUsize::new(0), producer: Mutex::new(()), dropped: AtomicU32::new(0) }
+    }
+
+    /// Producer side (MIDI thread, GUI). Never blocks the audio thread;
+    /// producers only wait on each other.
+    pub fn push(&self, event: LiveEvent) {
+        let _guard = self.producer.lock_ignore_poison();
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail.wrapping_sub(head) >= CAPACITY {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        unsafe { *self.slots[tail % CAPACITY].get() = event };
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Consumer side — see the module doc for who may call this.
+    pub fn pop(&self) -> Option<LiveEvent> {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if head == tail {
+            return None;
+        }
+        let event = unsafe { *self.slots[head % CAPACITY].get() };
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        Some(event)
+    }
+
+    /// Consumer side: throws away everything queued so far.
+    pub fn discard_all(&self) {
+        while self.pop().is_some() {}
+    }
+
+    /// Events dropped because the ring was full, since construction.
+    #[cfg(test)]
+    pub fn dropped(&self) -> u32 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn events_come_out_in_the_order_they_went_in() {
+        let q = LiveEventQueue::new();
+        q.push(LiveEvent::NoteOn { note: 60, velocity: 100 });
+        q.push(LiveEvent::PitchBend(8192));
+        q.push(LiveEvent::NoteOff { note: 60 });
+        assert_eq!(q.pop(), Some(LiveEvent::NoteOn { note: 60, velocity: 100 }));
+        assert_eq!(q.pop(), Some(LiveEvent::PitchBend(8192)));
+        assert_eq!(q.pop(), Some(LiveEvent::NoteOff { note: 60 }));
+        assert_eq!(q.pop(), None);
+    }
+
+    #[test]
+    fn a_full_ring_drops_instead_of_blocking_and_counts_it() {
+        let q = LiveEventQueue::new();
+        for i in 0..(CAPACITY + 5) {
+            q.push(LiveEvent::NoteOn { note: (i % 128) as u8, velocity: 1 });
+        }
+        assert_eq!(q.dropped(), 5);
+        let mut n = 0;
+        while q.pop().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, CAPACITY);
+    }
+
+    #[test]
+    fn wraps_around_many_times_without_losing_or_duplicating() {
+        let q = LiveEventQueue::new();
+        for round in 0..10u32 {
+            for i in 0..(CAPACITY / 3) {
+                q.push(LiveEvent::ControlChange { cc: (round % 128) as u8, value: (i % 128) as u8 });
+            }
+            for i in 0..(CAPACITY / 3) {
+                assert_eq!(q.pop(), Some(LiveEvent::ControlChange { cc: (round % 128) as u8, value: (i % 128) as u8 }));
+            }
+        }
+        assert_eq!(q.pop(), None);
+    }
+
+    #[test]
+    fn two_producers_and_one_consumer_across_threads_deliver_everything_once() {
+        let q = Arc::new(LiveEventQueue::new());
+        let per_producer = 300usize;
+        let producers: Vec<_> = (0..2u8)
+            .map(|p| {
+                let q = q.clone();
+                std::thread::spawn(move || {
+                    for i in 0..per_producer {
+                        q.push(LiveEvent::NoteOn { note: p, velocity: (i % 128) as u8 });
+                    }
+                })
+            })
+            .collect();
+        let mut seen = [0usize; 2];
+        let mut spins = 0;
+        while seen[0] + seen[1] < per_producer * 2 && spins < 10_000_000 {
+            match q.pop() {
+                Some(LiveEvent::NoteOn { note, .. }) => seen[note as usize] += 1,
+                Some(_) => panic!("unexpected event"),
+                None => spins += 1,
+            }
+        }
+        for p in producers {
+            p.join().unwrap();
+        }
+        assert_eq!(seen, [per_producer, per_producer]);
+        assert_eq!(q.dropped(), 0);
+    }
+}

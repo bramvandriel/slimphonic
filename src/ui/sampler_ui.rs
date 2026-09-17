@@ -543,7 +543,7 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     // continuously while a voice IS active so the marker actually
     // animates, same idea as the native-GUI-embedding code's own
     // "keep repainting while something is animating off-screen" timer.
-    if let Some(position) = track.with_clap_instrument_mut(|inst| inst.sampler_playhead()).flatten() {
+    if let Some(position) = track.sampler_playhead() {
         let position_visible = whole_frac_to_visible_frac(position, total_secs, scroll_secs, visible_secs);
         if marker_is_visible(position_visible) {
             waveform_playhead_ui(ui, plot_rect, position_visible, colors.playhead);
