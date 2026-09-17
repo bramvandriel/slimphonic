@@ -57,7 +57,19 @@ enum ClipsNavItem {
 /// sequence is made of (`PathBuf` for Samples, `AnyPluginInfo` for
 /// Insts/Effects, `u64` for Clips' MIDI clip ids) — one keyboard-
 /// navigation rule for the whole Browser, not four hand-rolled copies.
-fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T], selected: &mut Option<T>) -> (bool, bool) {
+///
+/// `active` gates the whole thing (`SlimphonyApp::browser_active`'s own
+/// doc comment) — `false` returns `(false, false)` without touching
+/// `*selected` or even reading the keyboard, same as if this call
+/// wasn't made at all. This is what stops a stray Enter (confirming an
+/// unrelated rename elsewhere in the app, say) from also activating
+/// whatever the Browser still has selected from earlier browsing — this
+/// function's own raw `key_pressed` reads were never otherwise scoped
+/// to whether the Browser actually had focus.
+fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T], selected: &mut Option<T>, active: bool) -> (bool, bool) {
+    if !active {
+        return (false, false);
+    }
     let (up, down, enter) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter)));
     let mut moved = false;
     if (up || down) && !order.is_empty() {
@@ -71,6 +83,23 @@ fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T]
         moved = true;
     }
     (enter, moved)
+}
+
+/// The row-highlight fill for a Browser row that's currently selected —
+/// the normal theme "selection" tint while the Browser is active
+/// (`SlimphonyApp::browser_active`'s own doc comment), a plain neutral
+/// grey once the user has clicked/focused elsewhere. The selection
+/// itself never goes away either way — only how it reads visually
+/// changes, so it's still obvious at a glance where Up/Down will
+/// resume from once the user clicks back into the Browser, without it
+/// looking like "the thing Enter/a click would act on right now" while
+/// it isn't.
+fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
+    if active {
+        ui.visuals().selection.bg_fill.gamma_multiply(0.5)
+    } else {
+        ui.visuals().widgets.inactive.bg_fill
+    }
 }
 
 /// A query only starts actually filtering once it's at least this many
@@ -168,6 +197,55 @@ mod filter_and_rank_tests {
 
         let ranked: Vec<&str> = filter_and_rank(&items, "Ki", |s| s).into_iter().copied().collect();
         assert_eq!(ranked, vec!["Kick"], "two characters should start filtering as usual");
+    }
+}
+
+#[cfg(test)]
+mod handle_list_navigation_tests {
+    use super::*;
+
+    /// Regression guard for a real, reported bug: `active: false` must
+    /// be a genuine no-op — not read the keyboard, not touch `selected`
+    /// at all — so a stray Enter meant for something else entirely (the
+    /// user's own report: confirming a track/MIDI rename) can never
+    /// also activate whatever the Browser still remembers as selected
+    /// from earlier browsing.
+    #[test]
+    fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
+        let ctx = egui::Context::default();
+        let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+        let mut selected = Some(PathBuf::from("a"));
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        raw.events.push(egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        let mut result = (false, false);
+        let _ = ctx.run(raw, |ctx| {
+            result = handle_list_navigation(ctx, &order, &mut selected, false);
+        });
+        assert_eq!(result, (false, false), "an inactive Browser must report neither Enter nor a move, regardless of what was actually pressed");
+        assert_eq!(selected, Some(PathBuf::from("a")), "the selection itself must stay exactly where it was");
+    }
+
+    /// Same input, `active: true` — the normal, still-supported case
+    /// (this is the exact same key event `inactive_ignores_enter_and_
+    /// arrows_and_leaves_selection_untouched` sends), confirming the
+    /// `active` gate only suppresses input, never changes what a real
+    /// Enter/Down does once the Browser is genuinely the thing being
+    /// used.
+    #[test]
+    fn active_still_reports_enter_and_moves_the_selection() {
+        let ctx = egui::Context::default();
+        let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+        let mut selected = Some(PathBuf::from("a"));
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        raw.events.push(egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        let mut result = (false, false);
+        let _ = ctx.run(raw, |ctx| {
+            result = handle_list_navigation(ctx, &order, &mut selected, true);
+        });
+        assert_eq!(result, (true, true));
+        assert_eq!(selected, Some(PathBuf::from("b")));
     }
 }
 
@@ -378,14 +456,15 @@ pub(crate) enum LeftTab {
 /// One draggable, selectable plugin row — shared by the Insts/Effects
 /// tabs' "Discovered" list and their own "Browse for more" on-disk
 /// browser, so both look and behave identically regardless of format or
-/// where it came from. Draws a highlight background when `selected`.
+/// where it came from. Draws a highlight background when `selected`
+/// (`selected_row_fill`'s own doc comment on the `active`-gated color).
 /// A single click only ever selects (the caller updates its own
 /// selection state from `response.clicked()`); double-click is what
 /// performs each tab's own action (add a track for an instrument, add
 /// to the current chain for an effect) — the one thing that differs
 /// between them, so the caller checks `response.double_clicked()`
 /// itself rather than this function deciding.
-fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, dragging: &mut Option<DragPayload>) -> egui::Response {
+fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, active: bool, dragging: &mut Option<DragPayload>) -> egui::Response {
     let icon = if plugin.is_instrument() { "🎛" } else { "🔌" };
     let label = truncate_label(plugin.name(), 24);
     let bg_idx = ui.painter().add(egui::Shape::Noop);
@@ -393,7 +472,7 @@ fn plugin_row_ui(ui: &mut egui::Ui, plugin: &AnyPluginInfo, selected: bool, drag
         .add(egui::Label::new(format!("{icon} {label}")).sense(egui::Sense::click_and_drag()).selectable(false))
         .on_hover_text(plugin.hover_text());
     if selected {
-        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, active)));
     }
     if response.drag_started() {
         *dragging = Some(DragPayload::Plugin(plugin.clone()));
@@ -418,6 +497,7 @@ fn draw_plugin_list_section(
     filter: &str,
     draw_empty: impl FnOnce(&mut egui::Ui),
     selected: Option<&AnyPluginInfo>,
+    active: bool,
     dragging: &mut Option<DragPayload>,
     order: &mut Vec<NavItem<AnyPluginInfo>>,
     select: &mut Option<AnyPluginInfo>,
@@ -439,7 +519,7 @@ fn draw_plugin_list_section(
         for plugin in filtered {
             order.push(NavItem::Item(plugin.clone()));
             let is_selected = selected == Some(&plugin);
-            let response = plugin_row_ui(ui, &plugin, is_selected, dragging);
+            let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging);
             if response.double_clicked() {
                 *activate = Some(plugin);
             } else if response.clicked() {
@@ -566,6 +646,7 @@ impl SlimphonyApp {
         const INDENT_PX: f32 = 14.0;
         let indent = depth as f32 * INDENT_PX;
         let (dirs, wavs) = dir_audio_entries(dir);
+        let active = self.browser_active;
         for child in &dirs {
             order.push(child.clone());
             let is_expanded = expanded.contains(child);
@@ -575,7 +656,11 @@ impl SlimphonyApp {
                 ui.add_space(indent);
                 let arrow = if is_expanded { "▼" } else { "▶" };
                 let label = format!("{arrow} 📁 {}", truncate_label(&name, 22));
-                let response = ui.selectable_label(is_selected, label).on_hover_text(&name);
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let response = ui.selectable_label(false, label).on_hover_text(&name);
+                if is_selected {
+                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, active)));
+                }
                 if response.clicked() {
                     self.browser_selected_sample = Some(child.clone());
                     if is_expanded {
@@ -640,7 +725,7 @@ impl SlimphonyApp {
             let bg_idx = ui.painter().add(egui::Shape::Noop);
             let response = ui.add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false)).on_hover_text(hover_text);
             if is_selected {
-                ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
                 // Keyboard Up/Down (never a click — see `browser_scroll_
                 // to_selection`'s own doc comment) pulls the newly-
                 // selected row into view.
@@ -782,7 +867,12 @@ impl SlimphonyApp {
                 let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let label = format!("📁 {}", truncate_label(&name, 22));
                 let is_selected = selected_dir == Some(dir.as_path());
-                if ui.selectable_label(is_selected, label).on_hover_text(name).clicked() {
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let response = ui.selectable_label(false, label).on_hover_text(name);
+                if is_selected {
+                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
+                }
+                if response.clicked() {
                     self.plugin_browser.current_dir = dir.clone();
                     *select_dir = Some(dir.clone());
                 }
@@ -793,7 +883,7 @@ impl SlimphonyApp {
             for plugin in matching {
                 order.push(NavItem::Item(plugin.clone()));
                 let is_selected = selected == Some(&plugin);
-                let response = plugin_row_ui(ui, &plugin, is_selected, &mut self.dragging);
+                let response = plugin_row_ui(ui, &plugin, is_selected, self.browser_active, &mut self.dragging);
                 if response.double_clicked() {
                     *activate = Some(plugin);
                 } else if response.clicked() {
@@ -834,7 +924,12 @@ impl SlimphonyApp {
                 let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let label = format!("📁 {}", truncate_label(&name, 22));
                 let is_selected = selected == Some(dir.as_path());
-                if ui.selectable_label(is_selected, label).on_hover_text(name).clicked() {
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let response = ui.selectable_label(false, label).on_hover_text(name);
+                if is_selected {
+                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
+                }
+                if response.clicked() {
                     self.midi_browser.current_dir = dir.clone();
                     *select = Some(dir.clone());
                 }
@@ -847,7 +942,12 @@ impl SlimphonyApp {
                 let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let label = format!("🎼 {}", truncate_label(&name, 22));
                 let is_selected = selected == Some(file.as_path());
-                if ui.selectable_label(is_selected, label).on_hover_text("Click to import into the MIDI library and open its piano roll").clicked() {
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let response = ui.selectable_label(false, label).on_hover_text("Click to import into the MIDI library and open its piano roll");
+                if is_selected {
+                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
+                }
+                if response.clicked() {
                     *select = Some(file.clone());
                     if let Err(e) = self.import_midi_file(file) {
                         self.status_message = Some(e);
@@ -998,11 +1098,21 @@ impl SlimphonyApp {
                             // global handler like everywhere else in the
                             // app.
                             let had_selection = self.browser_selected_sample.clone();
-                            let (enter_pressed, moved) = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample);
+                            let (enter_pressed, moved) = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample, self.browser_active);
                             if moved {
                                 self.browser_scroll_to_selection = true;
                             }
-                            let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                            // Gated on `browser_active` too — same reason
+                            // `handle_list_navigation` itself is (see its
+                            // own doc comment): a stray Left/Right meant
+                            // for something else must not silently expand/
+                            // collapse a folder the Browser only still
+                            // "remembers" as selected from earlier.
+                            let (left_pressed, right_pressed) = if self.browser_active {
+                                ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
+                            } else {
+                                (false, false)
+                            };
                             if let Some(path) = self.browser_selected_sample.clone() {
                                 if path.is_dir() {
                                     if enter_pressed || right_pressed {
@@ -1011,12 +1121,13 @@ impl SlimphonyApp {
                                 } else if enter_pressed {
                                     self.add_instrument_track_with_sample(&path);
                                     // Otherwise this same Enter press stays
-                                    // "pending" — the next Enter anywhere
-                                    // in the app (this list's own key
-                                    // check isn't scoped to whether the
-                                    // Browser actually has focus) would
+                                    // "pending" — the next Enter while the
+                                    // Browser is still active would
                                     // silently re-add it — reported
-                                    // directly.
+                                    // directly (this is also exactly what
+                                    // `browser_active` now guards against
+                                    // for an Enter that wasn't even meant
+                                    // for the Browser in the first place).
                                     self.browser_selected_sample = None;
                                 } else if self.browser_selected_sample != had_selection {
                                     self.preview_sample(&path);
@@ -1074,6 +1185,7 @@ impl SlimphonyApp {
                             &self.browser_filter,
                             |_ui| {},
                             self.browser_selected_instrument.as_ref(),
+                            self.browser_active,
                             &mut self.dragging,
                             &mut order,
                             &mut select,
@@ -1090,6 +1202,7 @@ impl SlimphonyApp {
                                 ui.weak(if self.browser_filter.is_empty() { "No instrument plugins found." } else { "No matches." });
                             },
                             self.browser_selected_instrument.as_ref(),
+                            self.browser_active,
                             &mut self.dragging,
                             &mut order,
                             &mut select,
@@ -1113,8 +1226,12 @@ impl SlimphonyApp {
 
                         let mut combined: Option<NavItem<AnyPluginInfo>> =
                             self.browser_selected_instrument_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_instrument.clone().map(NavItem::Item));
-                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined);
-                        let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
+                        let (left_pressed, right_pressed) = if self.browser_active {
+                            ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
+                        } else {
+                            (false, false)
+                        };
                         match combined {
                             Some(NavItem::Dir(dir)) => {
                                 self.browser_selected_instrument_dir = Some(dir.clone());
@@ -1202,6 +1319,7 @@ impl SlimphonyApp {
                             &self.browser_filter,
                             |_ui| {},
                             self.browser_selected_effect.as_ref(),
+                            self.browser_active,
                             &mut self.dragging,
                             &mut order,
                             &mut select,
@@ -1223,6 +1341,7 @@ impl SlimphonyApp {
                                 }
                             },
                             self.browser_selected_effect.as_ref(),
+                            self.browser_active,
                             &mut self.dragging,
                             &mut order,
                             &mut select,
@@ -1246,8 +1365,12 @@ impl SlimphonyApp {
 
                         let mut combined: Option<NavItem<AnyPluginInfo>> =
                             self.browser_selected_effect_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_effect.clone().map(NavItem::Item));
-                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined);
-                        let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
+                        let (left_pressed, right_pressed) = if self.browser_active {
+                            ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
+                        } else {
+                            (false, false)
+                        };
                         match combined {
                             Some(NavItem::Dir(dir)) => {
                                 self.browser_selected_effect_dir = Some(dir.clone());
@@ -1375,7 +1498,7 @@ impl SlimphonyApp {
                                         .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
                                         .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
                                     if is_selected {
-                                        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                                        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
                                     }
 
                                     if response.drag_started() {
@@ -1503,7 +1626,7 @@ impl SlimphonyApp {
                                     .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
                                     .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Long-press, shift-click, or right-click: rename.");
                                 if is_selected {
-                                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
                                 }
 
                                 if response.drag_started() {
@@ -1575,8 +1698,12 @@ impl SlimphonyApp {
                             .map(ClipsNavItem::Midi)
                             .or_else(|| self.browser_selected_midi_browse.clone().map(|p| if p.is_dir() { ClipsNavItem::Dir(p) } else { ClipsNavItem::File(p) }))
                             .or_else(|| self.browser_selected_automation_clip.map(ClipsNavItem::Automation));
-                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined);
-                        let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
+                        let (left_pressed, right_pressed) = if self.browser_active {
+                            ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
+                        } else {
+                            (false, false)
+                        };
                         match combined {
                             Some(ClipsNavItem::Midi(id)) => {
                                 self.browser_selected_midi_clip = Some(id);
@@ -1674,6 +1801,19 @@ impl SlimphonyApp {
         // doesn't register as a click here at all.
         if browser_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click()) {
             self.loaded_clip = None;
+        }
+
+        // `browser_active`'s own doc comment: a click landing inside the
+        // Browser (re)activates it, a click anywhere else deactivates
+        // it — read by every tab's own row draw (this same frame's own
+        // reads reflect *last* frame's click, one frame behind, same as
+        // `browser_scroll_to_selection`'s own hand-off; the click that
+        // actually matters — e.g. double-clicking a track name to start
+        // renaming it — always happens several frames before the Enter
+        // that later confirms it, so this lag is never actually visible
+        // for the bug this exists to fix).
+        if ctx.input(|i| i.pointer.any_click()) {
+            self.browser_active = browser_panel_response.response.contains_pointer();
         }
     }
 

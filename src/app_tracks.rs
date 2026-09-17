@@ -1431,6 +1431,63 @@ mod track_kind_tests {
         assert!(app.renaming_track.is_none(), "committing the rename should exit rename mode");
     }
 
+    /// Regression guard for the real, reported bug that actually led to
+    /// `browser_active` existing: renaming a track (or a MIDI clip) and
+    /// pressing Enter to confirm it *also* activated whatever the
+    /// Browser's Samples tab still had selected from earlier browsing
+    /// — since that Enter press reaches `ctx.input()` everywhere, not
+    /// just the rename `TextEdit`. Read verbatim as "pressing Enter
+    /// sometimes generates a new track," with no obvious connection to
+    /// the Browser at all until the user worked out the actual trigger
+    /// themselves. `browser_active` is set `false` here directly (the
+    /// same end state a prior frame's click outside the Browser leaves
+    /// — that click-detection itself is a two-line, low-risk check in
+    /// `draw_file_browser`, not worth re-deriving via a simulated
+    /// pointer click here) rather than left at its `true` default,
+    /// which is what actually exercises the fix.
+    #[test]
+    pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_browser_selection() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let idx_a = app.add_track(InstrumentKind::TriadicSynth);
+        assert_eq!(app.tracks.len(), 1);
+
+        // The Browser's own precondition for the bug: a sample selected
+        // (from earlier browsing) while the Browser is no longer active.
+        app.sample_libraries.push(ui::SampleLibrary::new("Test".to_string(), std::path::PathBuf::from("/nonexistent-test-library")));
+        app.browser_selected_sample = Some(std::path::PathBuf::from("/nonexistent-test-library/kick.wav"));
+        app.browser_active = false;
+
+        // Frame 1: start renaming track A, same as the collision test
+        // above.
+        app.renaming_track = Some(idx_a);
+        app.rename_buffer = "Triadic Synth".to_string();
+        app.rename_needs_focus = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.draw_file_browser(ctx);
+            app.draw_central_panel(ctx);
+        });
+
+        // Frame 2: confirm the rename with a real Enter keypress —
+        // drawing the Browser too, same as a real frame does, so its
+        // own (now correctly gated) Enter handling actually runs.
+        app.rename_buffer = "Lead".to_string();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        let _ = ctx.run(raw, |ctx| {
+            app.draw_file_browser(ctx);
+            app.draw_central_panel(ctx);
+        });
+
+        assert_eq!(app.tracks.len(), 1, "confirming a rename must never also add a track from a stale Browser selection");
+        assert_eq!(app.tracks[idx_a].name, "Lead", "the rename itself must still go through normally");
+        assert_eq!(
+            app.browser_selected_sample,
+            Some(std::path::PathBuf::from("/nonexistent-test-library/kick.wav")),
+            "the Browser's own selection must be left exactly where it was, ready to resume once the user clicks back into it"
+        );
+    }
+
     /// Same regression guard as `renaming_a_track_to_a_colliding_name_is_
     /// uniquified_not_left_duplicated`, for a Bus track — reported
     /// directly: the earlier fix was thought to only cover Instrument

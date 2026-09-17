@@ -1226,6 +1226,24 @@ struct SlimphonyApp {
     /// whatever the active tab is currently showing (see
     /// `filter_and_rank`), not a separate filter per tab.
     browser_filter: String,
+    /// Whether the Browser is the thing a keypress should act on right
+    /// now — `true` for as long as the user is actually browsing,
+    /// `false` from the moment they click anywhere else in the app
+    /// (a track/clip rename field, the Tracks pane, another window...).
+    /// Sighted directly: renaming a track or MIDI clip and pressing
+    /// Enter to confirm it *also* fired whichever Browser row was still
+    /// selected from earlier browsing (Enter's own `handle_list_
+    /// navigation` check was never scoped to whether the Browser
+    /// actually had focus) — reported as "pressing Enter sometimes
+    /// generates a new track" with no obvious connection to the
+    /// Browser at all. Set from `draw_file_browser`'s own click check
+    /// each frame: `true` when this frame's click landed inside the
+    /// Browser panel's own rect, `false` when it landed anywhere else.
+    /// The selection itself (`browser_selected_sample`/etc.) is never
+    /// touched by this flag — only Up/Down/Enter's own reaction to it,
+    /// so clicking back into the Browser resumes exactly where the user
+    /// left off, not from scratch.
+    browser_active: bool,
     status_message: Option<String>,
     /// The last `AudioEngine::heartbeat()` reading `check_audio_watchdog`
     /// saw, and `ui_time` at that moment — together let it notice the
@@ -1564,6 +1582,7 @@ impl SlimphonyApp {
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filter: String::new(),
+            browser_active: true,
             dragging: None,
             loaded_clip: None,
             app_undo_stack: Vec::new(),
