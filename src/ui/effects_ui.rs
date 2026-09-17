@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::clap_host::ClapMenuItem;
-use crate::{blend_color, effects, instrument_viewport_id, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget, Vst3InstrumentHandle};
+use crate::{blend_color, effects, instrument_viewport_id, parameters, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget, Vst3InstrumentHandle};
 use super::tracks::track_color;
 use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, right_aligned_knob, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES};
 
@@ -586,6 +586,7 @@ fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHand
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
                 if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                    parameters::record_control_touch(control);
                     control.value.set(value);
                 }
             });
@@ -655,6 +656,7 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
                 if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                    parameters::record_control_touch(control);
                     control.value.set(value);
                 }
             });
@@ -750,12 +752,17 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
         ui.horizontal(|ui| {
             for (name, val) in WAVEFORM_ICONS {
                 if waveform_icon_button(ui, val, current_wf == val).on_hover_text(name).clicked() {
+                    parameters::record_control_touch(waveform_control);
                     waveform_control.value.set(val as f32);
                 }
             }
         });
         let mut lvl = level_control.value.get();
-        knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KnobSize::L, level_control.default, percent_of_control(level_control)).on_hover_text("Level");
+        let level_resp = knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KnobSize::L, level_control.default, percent_of_control(level_control));
+        if level_resp.changed() {
+            parameters::record_control_touch(level_control);
+        }
+        level_resp.on_hover_text("Level");
         level_control.value.set(lvl);
     });
 }
@@ -1019,6 +1026,7 @@ fn draw_effect_editor_window(
                                     ui.add(egui::Label::new(&control.name).truncate());
                                     let mut value = control.value.get();
                                     if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                                        parameters::record_control_touch(control);
                                         control.value.set(value);
                                     }
                                 });

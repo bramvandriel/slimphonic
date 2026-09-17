@@ -528,6 +528,7 @@ impl SlimphonyApp {
                                 let mut pan_value = pan_param.get();
                                 let pan_response = knob_ui(ui, egui::Id::new(("mixer_pan", i)), &mut pan_value, pan_param.min, pan_param.max, KnobSize::L, pan_param.default, pan_param.format);
                                 if pan_response.changed() {
+                                    parameters::record_resolved_touch(pan_param.id, pan_param.display_name.clone());
                                     pan_param.set(pan_value);
                                 }
                                 // A manual drag wins over automation for
@@ -558,6 +559,7 @@ impl SlimphonyApp {
                                     vu_clipping,
                                 );
                                 if volume_response.changed() {
+                                    parameters::record_resolved_touch(volume_param.id, volume_param.display_name.clone());
                                     volume_param.set(volume_value);
                                 }
                                 if volume_response.drag_started() {

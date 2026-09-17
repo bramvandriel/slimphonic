@@ -1061,6 +1061,17 @@ struct SlimphonyApp {
     /// V.LatencyTempoMidStreamChanges.md` part 1. Cheap to clone
     /// (`egui::Context` is `Arc`-backed).
     egui_ctx: egui::Context,
+    /// The most recent automatable parameter the user actually tweaked
+    /// — this DAW's own track volume/pan, or a value inside any hosted
+    /// CLAP/VST3 plugin (instrument or effect, on any track or Master)
+    /// — resolved once per frame from whatever `parameters::take_
+    /// pending_control_touch`/the mixer's own direct writes captured;
+    /// see `parameters.rs`'s own "Last-touched-parameter tracking"
+    /// section for the full mechanism. `None` until the first tweak of
+    /// the session. Not yet surfaced anywhere in the UI, and not
+    /// persisted — purely the tracking half of `plans/D.Automation.md`'s
+    /// eventual "assign automation to whatever I just touched" step.
+    last_touched_parameter: Option<parameters::LastTouchedParameter>,
     project_name: String,
     tempo_bpm: f32,
     time_sig_num: u32,
@@ -1497,6 +1508,7 @@ impl SlimphonyApp {
         midi.auto_connect(preferred_midi_port.as_deref());
         Self {
             egui_ctx,
+            last_touched_parameter: None,
             project_name: "Untitled Project".to_string(),
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -1788,6 +1800,21 @@ impl eframe::App for SlimphonyApp {
         self.step_clip_preview(ctx);
         self.midi.poll_hotplug(self.ui_time);
         self.destroy_long_hidden_editors(self.ui_time);
+        // See `parameters.rs`'s own "Last-touched-parameter tracking"
+        // section — resolving a `PendingTouch::Control` needs `&self.
+        // tracks`/Master's own effect chain, which the widget layer that
+        // actually records one never has, so this is the once-per-frame
+        // "act on the signal" half of that mechanism.
+        if let Some(pending) = parameters::take_pending_touch() {
+            let (id, display_name) = match pending {
+                parameters::PendingTouch::Resolved(id, display_name) => (Some(id), display_name),
+                parameters::PendingTouch::Control(weak, fallback_name) => match &self.audio {
+                    Some(audio) => parameters::resolve_control_touch(&self.tracks, &audio.master_effects, &weak, &fallback_name),
+                    None => (None, fallback_name),
+                },
+            };
+            self.last_touched_parameter = Some(parameters::LastTouchedParameter { id, display_name, at: self.ui_time });
+        }
         self.refresh_latency_caches();
         if let Some(audio) = &self.audio {
             audio.set_tempo(self.tempo_bpm);
@@ -2231,7 +2258,140 @@ mod desired_sample_for_track_tests {
     }
 }
 
+/// `parameters::record_control_touch`/`resolve_control_touch` — see
+/// `parameters.rs`'s own "Last-touched-parameter tracking" section.
+/// Lives here (not `parameters.rs`'s own test module) because it needs
+/// to construct real `Track`/`ClapInstrumentHandle` fixtures, both
+/// private to this module.
+#[cfg(test)]
+mod last_touched_parameter_tests {
+    use super::*;
+    use crate::parameters::{self, ParameterId, ParameterOwner};
 
+    /// `process`/`as_any_mut` are `effects::Effect`'s only two required
+    /// methods — everything else defaults — so this is enough to build
+    /// a real `EffectSlot` without needing a real hosted plugin.
+    struct NoopEffect;
+    impl effects::Effect for NoopEffect {
+        fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn control(name: &str) -> effects::EffectControl {
+        effects::EffectControl { name: name.to_string(), value: Arc::new(atomic_value::AtomicF32::new(0.5)), min: 0.0, max: 1.0, default: 0.5 }
+    }
+
+    fn track_with_instrument_and_effect(track_id: u64) -> (Track, effects::EffectControl, effects::EffectControl) {
+        let mut track = Track::new("Synth", audio::TrackHandle::new(track_id), track_id);
+        let instrument_control = control("Cutoff");
+        track.slot = InstrumentSlot::Clap(Arc::new(ClapInstrumentHandle {
+            plugin_path: PathBuf::new(),
+            plugin_id: "test.instrument".to_string(),
+            display_name: "Test Synth".to_string(),
+            controls: vec![instrument_control.clone()],
+            sample_path: Mutex::new(None),
+        }));
+        let effect_control = control("Threshold");
+        let slot = effects::EffectSlot::new("Test Gate".to_string(), effects::EffectSource::Ladspa { path: PathBuf::new(), index: 0 }, vec![effect_control.clone()], Box::new(NoopEffect), None);
+        track.track.effects.slots.lock().unwrap().push(slot);
+        (track, instrument_control, effect_control)
+    }
+
+    #[test]
+    fn resolved_touch_round_trips_through_the_mailbox_unchanged() {
+        parameters::record_resolved_touch(ParameterId::TrackVolume(7), "Kick — Volume".to_string());
+        match parameters::take_pending_touch() {
+            Some(parameters::PendingTouch::Resolved(id, name)) => {
+                assert_eq!(id, ParameterId::TrackVolume(7));
+                assert_eq!(name, "Kick — Volume");
+            }
+            other => panic!("expected a Resolved touch, got {}", other.is_some()),
+        }
+        assert!(parameters::take_pending_touch().is_none(), "the mailbox should be empty once drained");
+    }
+
+    #[test]
+    fn control_touch_on_an_instrument_resolves_to_its_own_owning_track() {
+        let (track, instrument_control, _effect_control) = track_with_instrument_and_effect(1);
+        let master_effects = effects::EffectChain::new();
+
+        parameters::record_control_touch(&instrument_control);
+        let (weak, fallback) = match parameters::take_pending_touch() {
+            Some(parameters::PendingTouch::Control(weak, fallback)) => (weak, fallback),
+            other => panic!("expected a Control touch, got {}", other.is_some()),
+        };
+        let (id, name) = parameters::resolve_control_touch(std::slice::from_ref(&track), &master_effects, &weak, &fallback);
+        assert_eq!(id, Some(ParameterId::PluginParam(ParameterOwner::Instrument(1), 0)));
+        assert_eq!(name, "Synth — Cutoff");
+    }
+
+    #[test]
+    fn control_touch_on_a_track_effect_slot_resolves_with_the_slots_own_id() {
+        let (track, _instrument_control, effect_control) = track_with_instrument_and_effect(2);
+        let master_effects = effects::EffectChain::new();
+        let slot_id = track.track.effects.slots.lock().unwrap()[0].id;
+
+        parameters::record_control_touch(&effect_control);
+        let (weak, fallback) = match parameters::take_pending_touch() {
+            Some(parameters::PendingTouch::Control(weak, fallback)) => (weak, fallback),
+            other => panic!("expected a Control touch, got {}", other.is_some()),
+        };
+        let (id, name) = parameters::resolve_control_touch(std::slice::from_ref(&track), &master_effects, &weak, &fallback);
+        assert_eq!(id, Some(ParameterId::PluginParam(ParameterOwner::TrackEffect(2, slot_id), 0)));
+        assert_eq!(name, "Synth — Test Gate — Threshold");
+    }
+
+    #[test]
+    fn control_touch_on_a_master_effect_slot_resolves_with_no_track_id() {
+        let tracks: Vec<Track> = Vec::new();
+        let master_effects = effects::EffectChain::new();
+        let master_control = control("Ceiling");
+        let slot = effects::EffectSlot::new("Test Limiter".to_string(), effects::EffectSource::Ladspa { path: PathBuf::new(), index: 0 }, vec![master_control.clone()], Box::new(NoopEffect), None);
+        let slot_id = slot.id;
+        master_effects.slots.lock().unwrap().push(slot);
+
+        parameters::record_control_touch(&master_control);
+        let (weak, fallback) = match parameters::take_pending_touch() {
+            Some(parameters::PendingTouch::Control(weak, fallback)) => (weak, fallback),
+            other => panic!("expected a Control touch, got {}", other.is_some()),
+        };
+        let (id, name) = parameters::resolve_control_touch(&tracks, &master_effects, &weak, &fallback);
+        assert_eq!(id, Some(ParameterId::PluginParam(ParameterOwner::MasterEffect(slot_id), 0)));
+        assert_eq!(name, "Master — Test Limiter — Ceiling");
+        if let Some(ParameterId::PluginParam(owner, _)) = id {
+            assert_eq!(owner.track_id(), None, "a Master-effect parameter isn't scoped to any one track");
+        }
+    }
+
+    #[test]
+    fn a_control_that_matches_nothing_falls_back_to_its_own_captured_name() {
+        // The control's own plugin/slot isn't in `tracks`/`master_effects`
+        // at all — e.g. it was removed the same frame it was touched.
+        let orphan = control("Orphaned Param");
+        let weak = std::sync::Arc::downgrade(&orphan.value);
+        let tracks: Vec<Track> = Vec::new();
+        let master_effects = effects::EffectChain::new();
+        let (id, name) = parameters::resolve_control_touch(&tracks, &master_effects, &weak, "Orphaned Param");
+        assert_eq!(id, None);
+        assert_eq!(name, "Orphaned Param");
+    }
+
+    /// `SlimphonyApp::update`'s own drain step (not itself unit-tested
+    /// here — it needs a real `egui::Context`/audio engine, more than
+    /// this mechanism's own correctness needs) constructs exactly this
+    /// shape from whatever `resolve_control_touch`/`record_resolved_
+    /// touch` hand back; asserted directly here so the type itself is a
+    /// real, checked contract, not just a field list nothing reads yet.
+    #[test]
+    fn last_touched_parameter_carries_every_field_a_future_ui_would_need() {
+        let touch = parameters::LastTouchedParameter { id: Some(ParameterId::TrackPan(3)), display_name: "Kick — Pan".to_string(), at: 12.5 };
+        assert_eq!(touch.id, Some(ParameterId::TrackPan(3)));
+        assert_eq!(touch.display_name, "Kick — Pan");
+        assert_eq!(touch.at, 12.5);
+    }
+}
 
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {

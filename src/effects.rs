@@ -145,7 +145,10 @@ pub trait Effect: Send {
 /// One editable parameter on a loaded effect, shared lock-free between the
 /// GUI (which writes new values from a knob) and the plugin's own
 /// processor (which reads the latest one every block) — same pattern as
-/// every instrument module's params.
+/// every instrument module's params. `Clone` is cheap and meaningful
+/// (the same live `value` cell, not a detached copy) — every field here
+/// is either a plain `f32`/`String` or an `Arc`.
+#[derive(Clone)]
 pub struct EffectControl {
     pub name: String,
     pub value: Arc<AtomicF32>,

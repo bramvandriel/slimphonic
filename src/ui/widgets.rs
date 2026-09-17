@@ -15,6 +15,7 @@ use eframe::egui;
 
 use crate::effects;
 use crate::metering;
+use crate::parameters;
 use crate::name_color;
 use crate::theme;
 use crate::ClapInstrumentHandle;
@@ -956,7 +957,10 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
         let mut v = control.value.get();
-        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+        let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+        if resp.changed() {
+            parameters::record_control_touch(control);
+        }
         control.value.set(v);
     });
 }
@@ -1084,6 +1088,7 @@ pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labe
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         for (i, label) in labels.iter().enumerate() {
             if pill_button(ui, label, current == i as i32).clicked() {
+                parameters::record_control_touch(control);
                 control.value.set(i as f32);
             }
         }
@@ -1107,6 +1112,9 @@ pub(crate) fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std:
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut v = control.value.get();
             let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+            if resp.changed() {
+                parameters::record_control_touch(control);
+            }
             control.value.set(v);
             if label.is_empty() {
                 resp.on_hover_text("Amount");
@@ -1165,6 +1173,12 @@ fn nested_knob_control(
             inner_control.default,
             percent_of_control(inner_control),
         );
+        if outer_resp.changed() {
+            parameters::record_control_touch(outer_control);
+        }
+        if inner_resp.changed() {
+            parameters::record_control_touch(inner_control);
+        }
         outer_resp.on_hover_text(outer_label);
         inner_resp.on_hover_text(inner_label);
         outer_control.value.set(outer_v);

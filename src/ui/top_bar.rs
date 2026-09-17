@@ -190,6 +190,26 @@ impl SlimphonyApp {
         // only filters/routing for the selected track.
         egui::TopBottomPanel::top("feedback_row").exact_height(22.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
+                // Right-aligned so it never competes with the left-
+                // aligned messages below for the same space — claimed
+                // first (egui's `right_to_left` layouts allocate from
+                // the row's own right edge inward) so the left-aligned
+                // content afterward gets whatever's left over, same
+                // "claim the fixed side first" order the CPU popup's
+                // own per-row percentage uses just above. Temporary,
+                // dev-facing surface for `parameters.rs`'s own last-
+                // touched-parameter tracking (`plans/D.Automation.md`)
+                // — exists so it can actually be exercised against
+                // every panel (dedicated and the generic hosted-plugin
+                // fallback alike) before anything real is built on top
+                // of it, not a finished feature in its own right.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = match &self.last_touched_parameter {
+                        Some(touch) => format!("Last touched: {}", touch.display_name),
+                        None => "Last touched: —".to_string(),
+                    };
+                    ui.weak(text);
+                });
                 if let Some(msg) = &self.status_message {
                     ui.colored_label(theme::palette().status_error, msg);
                 } else if let Some(payload) = &self.dragging {

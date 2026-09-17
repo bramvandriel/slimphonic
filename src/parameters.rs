@@ -26,33 +26,53 @@
 //! - `ParameterId`'s track ids are plain `u64`, matching `Track::id`'s
 //!   own type exactly — this app has no separate `TrackId` newtype to
 //!   reuse.
-//! - `PluginParamId` only has a `Clap` variant so far (no VST3 host to
-//!   need a second one yet), and addresses a parameter by its *index*
-//!   into the owning instrument's own `controls` list rather than a
-//!   persistence-stable id — stable for the lifetime of a loaded plugin
-//!   instance (its parameter list never changes after load), but not yet
-//!   safe to round-trip through save/load; that's phase 6's concern
-//!   ("persistence"), not phase 1/2's.
-//! - Only a track's own *instrument* slot's parameters are exposed so
-//!   far, not its insert-effect chain's (`effects::EffectSlot`, of which
-//!   a track can have several) — both already share the exact same
-//!   `effects::EffectControl` representation, so extending
-//!   `ParameterId::PluginParam` to address a specific effect slot (not
-//!   just "the track's one instrument") is a small, natural follow-up
-//!   once automation actually needs to target an effect, not a reason to
-//!   build it speculatively now.
+//! - `PluginParam` addresses a parameter by its *index* into the owning
+//!   `controls` list rather than a persistence-stable id — stable for
+//!   the lifetime of a loaded plugin instance (its parameter list never
+//!   changes after load), but not yet safe to round-trip through
+//!   save/load; that's phase 6's concern ("persistence"), not phase
+//!   1/2's.
+//! - `ParameterOwner` (below) covers a track's own instrument slot
+//!   (CLAP or VST3 — the format itself doesn't matter for addressing,
+//!   since `EffectControl` is already the same shape either way), one
+//!   of a track's own insert-effect-chain slots, or one of Master's own
+//!   — added once "keep track of the last-tweaked parameter of any
+//!   plugin" (a first step back toward this plan) actually needed to
+//!   name one, not spelled out speculatively ahead of that need.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use crate::{atomic_value, audio, ui, InstrumentSlot, Track};
+use crate::{atomic_value, audio, effects, ui, InstrumentSlot, Track};
 
-/// Which hosting backend a `PluginParam` parameter's id space belongs to
-/// — see this module's own doc comment for why only `Clap` exists so far.
+/// Which specific plugin instance a `PluginParam` parameter lives on —
+/// see this module's own doc comment. Doesn't encode CLAP vs. VST3
+/// (or LADSPA): `effects::EffectControl` is already exactly the same
+/// shape regardless of hosting format, so nothing here needs to care
+/// which one backs a given control.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PluginParamId {
-    /// Index into the owning instrument's own `controls` list
-    /// (`ClapInstrumentHandle::controls`).
-    Clap(usize),
+pub(crate) enum ParameterOwner {
+    /// A track's own instrument slot.
+    Instrument(u64 /* track id */),
+    /// One of a track's own insert-effect-chain slots, named by the
+    /// slot's own stable `EffectSlot::id` (not position — reordering
+    /// effects must not silently repoint an existing reference).
+    TrackEffect(u64 /* track id */, u64 /* EffectSlot::id */),
+    /// One of Master's own insert-effect-chain slots.
+    MasterEffect(u64 /* EffectSlot::id */),
+}
+
+impl ParameterOwner {
+    /// The track this owner lives on, if any — `None` for `MasterEffect`,
+    /// which isn't track-scoped. Used wherever code needs to react to
+    /// "does this parameter belong to track X" without caring whether
+    /// it's the instrument or one of the effect slots (e.g. unbinding
+    /// automation when its target track is deleted).
+    pub(crate) fn track_id(&self) -> Option<u64> {
+        match self {
+            ParameterOwner::Instrument(id) | ParameterOwner::TrackEffect(id, _) => Some(*id),
+            ParameterOwner::MasterEffect(_) => None,
+        }
+    }
 }
 
 /// Uniquely identifies one automatable parameter anywhere in the current
@@ -63,7 +83,7 @@ pub(crate) enum ParameterId {
     TrackPan(u64),
     // Add other built-in per-track controls here as they exist in the
     // mixer (e.g. send levels), following the same pattern.
-    PluginParam(u64, PluginParamId),
+    PluginParam(ParameterOwner, usize),
 }
 
 /// How a `Parameter`'s live value is actually read/written. Not always
@@ -167,7 +187,7 @@ pub(crate) fn list_parameters(tracks: &[Track]) -> Vec<Parameter> {
         if let InstrumentSlot::Clap(handle) = &track.slot {
             for (index, ctl) in handle.controls.iter().enumerate() {
                 params.push(Parameter {
-                    id: ParameterId::PluginParam(track.id, PluginParamId::Clap(index)),
+                    id: ParameterId::PluginParam(ParameterOwner::Instrument(track.id), index),
                     display_name: format!("{} — {}", track.name, ctl.name),
                     min: ctl.min,
                     max: ctl.max,
@@ -179,4 +199,150 @@ pub(crate) fn list_parameters(tracks: &[Track]) -> Vec<Parameter> {
         }
     }
     params
+}
+
+/// `SlimphonyApp::last_touched_parameter`'s own value — everything
+/// needed to show "you last touched: X" without re-resolving anything,
+/// and (once something downstream wants it) to jump straight to `id`
+/// as an automation target. `id` is `None` when resolution failed (see
+/// `resolve_control_touch`'s own doc comment) — `display_name` is
+/// still always meaningful even then.
+///
+/// `#[allow(dead_code)]`: `display_name` is shown live (`ui/top_bar.rs`'s
+/// own "Last touched: ..." indicator, added specifically so this whole
+/// mechanism can actually be exercised against every panel — dedicated
+/// and the generic hosted-plugin fallback alike — while it's still
+/// being verified), but `id`/`at` aren't read by anything real yet —
+/// this is deliberately just the tracking half of "assign automation to
+/// whatever I just touched," not that feature itself. Same "built ahead
+/// of its own consumer" shape as `ClapEffect::tail_samples`'s own
+/// `#[allow(dead_code)]`.
+#[allow(dead_code)]
+pub(crate) struct LastTouchedParameter {
+    pub id: Option<ParameterId>,
+    pub display_name: String,
+    /// `ctx.input(|i| i.time)` as of the touch — `SlimphonyApp::ui_time`'s
+    /// own clock, so a future "recently touched" UI can fade/expire this
+    /// the same way other transient indicators in this app already do.
+    pub at: f64,
+}
+
+// ============================================================
+// Last-touched-parameter tracking — the first concrete step back
+// toward automation (`plans/D.Automation.md`): before anything can
+// offer "assign automation to whatever I just tweaked," the app needs
+// to actually know what that was, for *any* automatable parameter —
+// this DAW's own track volume/pan, or a value living inside a hosted
+// CLAP/VST3 plugin, instrument or effect, on any track or Master.
+//
+// One thread-local (this app has exactly one GUI thread) mailbox,
+// `PENDING_TOUCH`, drained once per frame by `SlimphonyApp::update` —
+// the same "post a signal, resolve it centrally next frame" shape
+// `ClapGuiHostState`'s own `pending_resize`/`gui_closed` already use
+// for an unrelated reason. Two shapes go into it (`PendingTouch`):
+// track volume/pan already resolve to a full `Parameter` (id + display
+// name) right at the knob widget itself (`ui/mixer.rs`), so `record_
+// resolved_touch` just carries that straight through. A plugin's own
+// `EffectControl`, though, is edited from deep inside one of ~15
+// different panel files (one per bundled plugin, plus the generic
+// fallback for a hosted third-party plugin) that only ever see the
+// bare `EffectControl` being edited — never which track/slot it's
+// mounted in, and reworking every one of those call sites to thread
+// that context down just for this would be a much bigger change than
+// "track the last touch" should need. So `record_control_touch` only
+// records the *minimal* signal the widget layer actually has, and
+// `resolve_control_touch` does the once-per-frame walk that turns it
+// into a real `ParameterId` by `Arc` identity.
+// ============================================================
+
+/// What `take_pending_touch` hands back — see this section's own doc
+/// comment for why there are two shapes.
+pub(crate) enum PendingTouch {
+    /// A plugin's own `EffectControl` changed — still needs `resolve_
+    /// control_touch`'s own by-`Arc`-identity walk to become a real
+    /// `ParameterId`, since the widget that recorded it never knows
+    /// which track/slot it's mounted in.
+    Control(Weak<atomic_value::AtomicF32>, String),
+    /// This DAW's own track volume/pan changed — already a real,
+    /// fully-known `Parameter`, recorded as-is with no further
+    /// resolution needed.
+    Resolved(ParameterId, String),
+}
+
+thread_local! {
+    static PENDING_TOUCH: std::cell::RefCell<Option<PendingTouch>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Called from a knob/slider/pill widget bound to an `EffectControl`
+/// the instant it detects the value actually changed this frame (never
+/// unconditionally — a widget that always writes back whatever it just
+/// read, changed or not, would make *every* frame with that panel open
+/// look like a fresh touch). Last write wins if more than one control
+/// somehow changes in the same frame — doesn't normally happen, a user
+/// only drives one widget at a time.
+pub(crate) fn record_control_touch(control: &effects::EffectControl) {
+    PENDING_TOUCH.with(|cell| *cell.borrow_mut() = Some(PendingTouch::Control(Arc::downgrade(&control.value), control.name.clone())));
+}
+
+/// Called directly from `ui/mixer.rs`'s own track volume/pan knobs the
+/// instant either one changes — unlike a plugin's own `EffectControl`,
+/// these already resolve to a full `Parameter` (`parameters::track_
+/// volume`/`track_pan`) right at the widget itself, so there's nothing
+/// left to resolve later; this just carries that straight through.
+/// Not called directly from inside `SlimphonyApp::draw_mixer`'s own
+/// `self.tracks.iter_mut()` loop despite `self` being reachable there
+/// in principle — going through the same thread-local mailbox `record_
+/// control_touch` uses keeps exactly one mechanism to reason about
+/// instead of two.
+pub(crate) fn record_resolved_touch(id: ParameterId, display_name: String) {
+    PENDING_TOUCH.with(|cell| *cell.borrow_mut() = Some(PendingTouch::Resolved(id, display_name)));
+}
+
+/// `SlimphonyApp::update`'s own once-per-frame drain — `None` on every
+/// ordinary frame (nothing changed), `Some` the one frame something
+/// did.
+pub(crate) fn take_pending_touch() -> Option<PendingTouch> {
+    PENDING_TOUCH.with(|cell| cell.borrow_mut().take())
+}
+
+/// Turns a `take_pending_control_touch` result into a real `ParameterId`
+/// by walking every plugin-hosted control currently in the session
+/// (every track's own instrument slot — CLAP or VST3 — and its own
+/// effect chain, plus Master's own effect chain) looking for the one
+/// whose `Arc<AtomicF32>` the touch actually points at. `None` for the
+/// id half if nothing matches (the control's own plugin/slot was
+/// removed the very same frame it was touched, or `weak` had already
+/// been the control's last reference and dropped) — `fallback_name`
+/// (the name `record_control_touch` captured directly off the control,
+/// before any of that could happen) is always returned regardless, so
+/// the caller still has *something* human-readable to show even then.
+pub(crate) fn resolve_control_touch(tracks: &[Track], master_effects: &effects::EffectChain, weak: &Weak<atomic_value::AtomicF32>, fallback_name: &str) -> (Option<ParameterId>, String) {
+    let Some(cell) = weak.upgrade() else { return (None, fallback_name.to_string()) };
+    for track in tracks {
+        let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
+            InstrumentSlot::Clap(handle) => Some(&handle.controls),
+            InstrumentSlot::Vst3(handle) => Some(&handle.controls),
+            InstrumentSlot::Empty => None,
+        };
+        if let Some(controls) = instrument_controls {
+            if let Some((index, ctl)) = controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
+                return (Some(ParameterId::PluginParam(ParameterOwner::Instrument(track.id), index)), format!("{} — {}", track.name, ctl.name));
+            }
+        }
+        if let Ok(slots) = track.track.effects.slots.lock() {
+            for slot in slots.iter() {
+                if let Some((index, ctl)) = slot.controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
+                    return (Some(ParameterId::PluginParam(ParameterOwner::TrackEffect(track.id, slot.id), index)), format!("{} — {} — {}", track.name, slot.display_name, ctl.name));
+                }
+            }
+        }
+    }
+    if let Ok(slots) = master_effects.slots.lock() {
+        for slot in slots.iter() {
+            if let Some((index, ctl)) = slot.controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
+                return (Some(ParameterId::PluginParam(ParameterOwner::MasterEffect(slot.id), index)), format!("Master — {} — {}", slot.display_name, ctl.name));
+            }
+        }
+    }
+    (None, fallback_name.to_string())
 }

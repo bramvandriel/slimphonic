@@ -657,8 +657,11 @@ impl SlimphonyApp {
         // at one of its parameters") — the clip placements themselves
         // are left untouched so re-connecting later doesn't lose them.
         for auto_track in self.tracks.iter_mut().filter(|t| t.kind == TrackKind::Automation) {
-            let bound_to_this_track =
-                matches!(auto_track.automation_target, Some(parameters::ParameterId::TrackVolume(id) | parameters::ParameterId::TrackPan(id) | parameters::ParameterId::PluginParam(id, _)) if id == track.id);
+            let bound_to_this_track = match auto_track.automation_target {
+                Some(parameters::ParameterId::TrackVolume(id) | parameters::ParameterId::TrackPan(id)) => id == track.id,
+                Some(parameters::ParameterId::PluginParam(owner, _)) => owner.track_id() == Some(track.id),
+                None => false,
+            };
             if bound_to_this_track {
                 auto_track.automation_target = None;
             }
