@@ -5,6 +5,7 @@
 //! instrument/effect editor pop-out window. The knob-cluster helpers those
 //! editors are built from live in `ui/widgets.rs`.
 
+use crate::lock::LockIgnorePoison;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -612,7 +613,7 @@ fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHand
 /// `ADSR_PARAM_NAMES`, and a plain slider for every other param.
 fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool) {
     ui.horizontal(|ui| {
-        if let Some(name) = handle.sample_path.lock().unwrap().as_ref().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())) {
+        if let Some(name) = handle.sample_path.lock_ignore_poison().as_ref().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())) {
             ui.label(format!("Sample: {name}"));
         }
         let test_btn = ui.button("Test Note (hold)");
@@ -846,7 +847,7 @@ fn draw_effect_editor_window(
     // there) — see `audio::mix_callback`'s master-effects call site for
     // why. `plans/P.Sidechain.md`.
     let has_sidechain_port = owner_track_id.is_some() && slot.with_clap_effect_mut(|e| e.has_sidechain_port()) == Some(true);
-    let effective_tab = slot.wrapper_tab.lock().unwrap().unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
+    let effective_tab = slot.wrapper_tab.lock_ignore_poison().unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
 
     // Dedicated panels (Parametric EQ, Recorder) each already have a
     // real, measured default size for their own generic-tab content;
@@ -932,7 +933,7 @@ fn draw_effect_editor_window(
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
                 {
-                    let mut wrapper_tab = slot.wrapper_tab.lock().unwrap();
+                    let mut wrapper_tab = slot.wrapper_tab.lock_ignore_poison();
                     if gui_supported {
                         if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
                             *wrapper_tab = Some(crate::WrapperTab::Native);
@@ -1007,9 +1008,9 @@ fn draw_effect_editor_window(
                 draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
                 return;
             }
-            let mut embedded_gui = slot.embedded_gui.lock().unwrap();
-            let mut gui_hidden_since = slot.gui_hidden_since.lock().unwrap();
-            let mut last_wrapper_pos = slot.last_wrapper_pos.lock().unwrap();
+            let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
+            let mut gui_hidden_since = slot.gui_hidden_since.lock_ignore_poison();
+            let mut last_wrapper_pos = slot.last_wrapper_pos.lock_ignore_poison();
             draw_native_gui_or_fallback(
                 ctx,
                 ui,
@@ -1116,7 +1117,7 @@ fn draw_effect_editor_window(
     // request on the opening frame isn't reliable enough on its own
     // (this is what fixes an already-open editor silently staying
     // behind the main window when its row is clicked again).
-    let mut focus_until = slot.focus_until.lock().unwrap();
+    let mut focus_until = slot.focus_until.lock_ignore_poison();
     if let Some(deadline) = *focus_until {
         let now = ctx.input(|i| i.time);
         if now < deadline {
@@ -1239,7 +1240,7 @@ fn draw_effect_chain_ui(
                 // alone repaints constantly), was directly capable of
                 // dropping audio blocks and producing exactly the
                 // crackle/jitter reported during effect GUI interaction.
-                let slots: Vec<Arc<effects::EffectSlot>> = chain.slots.lock().unwrap().clone();
+                let slots: Vec<Arc<effects::EffectSlot>> = chain.slots.lock_ignore_poison().clone();
                 for (i, slot) in slots.iter().enumerate() {
                     let bypassed = slot.bypassed.load(Ordering::Relaxed);
                     let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
@@ -1299,7 +1300,7 @@ fn draw_effect_chain_ui(
                                         // if it was already open — see
                                         // `EffectSlot::focus_until`'s own
                                         // doc comment.
-                                        *slot.focus_until.lock().unwrap() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
+                                        *slot.focus_until.lock_ignore_poison() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
                                     }
                                     // Bypass now sits top-right, level
                                     // with the name — Remove moved to the
@@ -1388,7 +1389,7 @@ fn draw_effect_chain_ui(
             }
             if let Some((from, to)) = reorder {
                 {
-                    let mut slots = chain.slots.lock().unwrap();
+                    let mut slots = chain.slots.lock_ignore_poison();
                     let moved = slots.remove(from);
                     slots.insert(to, moved);
                 }
@@ -1402,7 +1403,7 @@ fn draw_effect_chain_ui(
                 }
             }
             if let Some(idx) = remove_idx {
-                let mut slots = chain.slots.lock().unwrap();
+                let mut slots = chain.slots.lock_ignore_poison();
                 if let Some(slot) = slots.get(idx) {
                     // Torn down explicitly, *before* the `Vec::remove` below
                     // drops this slot's last `Arc` — not just relying on
@@ -1412,7 +1413,7 @@ fn draw_effect_chain_ui(
                     // otherwise both land in the very same tick, the same
                     // simultaneous-teardown race `main.rs`'s own
                     // `remove_track` guards against (see its doc comment).
-                    if slot.embedded_gui.lock().unwrap().is_some() {
+                    if slot.embedded_gui.lock_ignore_poison().is_some() {
                         gui_destroyed = true;
                     }
                     slot.close_editor();
@@ -1427,7 +1428,7 @@ fn draw_effect_chain_ui(
             // `< MAX_CHAIN_LEN`) on contention — self-corrects next
             // frame, and momentarily hiding the "+" zone for one frame
             // is harmless next to risking a dropped audio block.
-            let can_add = chain.slots.try_lock().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
+            let can_add = chain.slots.try_lock_ignore_poison().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
             if can_add {
                 // Same `Frame::group` (fill, stroke, padding) as a real slot
                 // box just above — a bare `allocate_exact_size` rect here
@@ -1464,7 +1465,7 @@ fn draw_effect_chain_ui(
 
     // `try_lock`, not a blocking `.lock()` — same reasoning as `can_add`
     // above.
-    let can_add_drop = chain.slots.try_lock().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
+    let can_add_drop = chain.slots.try_lock_ignore_poison().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
     if can_add_drop {
         if let Some(dragged) = dragging_effect {
             if let Some(pos) = pointer_pos {
@@ -1702,7 +1703,7 @@ impl SlimphonyApp {
         // harmless — the GUI simply keeps drawing what it drew last
         // frame instead of nothing at all.
         for track in &mut self.tracks {
-            if let Ok(slots) = track.track.effects.slots.try_lock() {
+            if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
                 track.cached_effect_slots = slots.clone();
             }
             let slots = &track.cached_effect_slots;
@@ -1721,7 +1722,7 @@ impl SlimphonyApp {
             }
         }
         if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock() {
+            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
                 self.cached_master_effect_slots = slots.clone();
             }
         }

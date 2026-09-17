@@ -5,6 +5,7 @@
 //! teardown, latency-cache refresh). Split out of `main.rs` (`plans/
 //! S.MainRsRefactor.md`) -- purely a file move, no behavior changed.
 
+use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -274,7 +275,7 @@ impl SlimphonyApp {
     /// usual status message instead of taking the app down.
     pub(crate) fn add_effect_to_chain(&mut self, chain: &effects::EffectChain, plugin: &AnyPluginInfo) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let mut slots = chain.slots.lock().unwrap();
+        let mut slots = chain.slots.lock_ignore_poison();
         if slots.len() >= effects::MAX_CHAIN_LEN {
             drop(slots);
             self.status_message = Some(format!("Effect chain is full (max {}).", effects::MAX_CHAIN_LEN));
@@ -369,7 +370,7 @@ impl SlimphonyApp {
         let (params, bypassed) = match data {
             project::EffectSlotData::Ladspa { params, bypassed, .. } | project::EffectSlotData::Clap { params, bypassed, .. } | project::EffectSlotData::Vst3 { params, bypassed, .. } => (params, *bypassed),
         };
-        let slot = chain.slots.lock().unwrap().last().cloned();
+        let slot = chain.slots.lock_ignore_poison().last().cloned();
         if let Some(slot) = &slot {
             for (name, value) in params {
                 if let Some(control) = slot.controls.iter().find(|c| &c.name == name) {
@@ -630,7 +631,7 @@ impl SlimphonyApp {
         // message, rather than clearing silently.
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for other in &self.tracks {
-            for slot in other.track.effects.slots.lock().unwrap().iter() {
+            for slot in other.track.effects.slots.lock_ignore_poison().iter() {
                 if slot.sidechain_source() == Some(track.id) {
                     slot.sidechain_source.store(effects::NO_SIDECHAIN_SOURCE, std::sync::atomic::Ordering::Relaxed);
                     slot.sidechain_source_cleared.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -639,7 +640,7 @@ impl SlimphonyApp {
             }
         }
         if let Some(audio) = &self.audio {
-            for slot in audio.master_effects.slots.lock().unwrap().iter() {
+            for slot in audio.master_effects.slots.lock_ignore_poison().iter() {
                 if slot.sidechain_source() == Some(track.id) {
                     slot.sidechain_source.store(effects::NO_SIDECHAIN_SOURCE, std::sync::atomic::Ordering::Relaxed);
                     slot.sidechain_source_cleared.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -744,7 +745,7 @@ impl SlimphonyApp {
             // drop" reasoning as `close_editor` right above. A hosted
             // effect's own native GUI is exactly as real a `clap.gui`
             // to close cleanly here as the track's own instrument.
-            for slot in track.track.effects.slots.lock().unwrap().iter() {
+            for slot in track.track.effects.slots.lock_ignore_poison().iter() {
                 slot.close_editor();
             }
             if let Some(audio) = &self.audio {
@@ -759,7 +760,7 @@ impl SlimphonyApp {
         // teardowns landing in the very same instant is exactly the
         // race `any_gui_destroyed_at`'s own doc comment describes).
         if let Some(audio) = &self.audio {
-            let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock().unwrap().clone();
+            let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.slots.lock_ignore_poison().clone();
             for slot in slots {
                 slot.close_editor();
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -806,7 +807,7 @@ impl SlimphonyApp {
         // instrument's. Still at most one per call, same self-pacing
         // reasoning as above, now spanning both instrument and effect
         // editors combined rather than just the former.
-        let is_overdue = |slot: &Arc<effects::EffectSlot>| slot.gui_hidden_since.lock().unwrap().is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS);
+        let is_overdue = |slot: &Arc<effects::EffectSlot>| slot.gui_hidden_since.lock_ignore_poison().is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS);
         // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
         // every frame, for every track, on the same `Mutex` `EffectChain::
         // process` itself `try_lock()`s every audio block. A reclaim
@@ -814,7 +815,7 @@ impl SlimphonyApp {
         // check on contention, so there's no reason to risk blocking the
         // audio thread out of its own read here.
         for track in &self.tracks {
-            let Ok(slots) = track.track.effects.slots.try_lock() else { continue };
+            let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() else { continue };
             if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
                 slot.close_editor();
                 self.any_gui_destroyed_at = Some(now);
@@ -822,7 +823,7 @@ impl SlimphonyApp {
             }
         }
         if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock() {
+            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
                 if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
                     slot.close_editor();
                     self.any_gui_destroyed_at = Some(now);
@@ -859,18 +860,18 @@ impl SlimphonyApp {
     pub(crate) fn refresh_latency_caches(&self) {
         for track in &self.tracks {
             track.track.refresh_instrument_latency_cache();
-            if let Ok(slots) = track.track.effects.slots.try_lock() {
+            if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
                 for slot in slots.iter() {
-                    if let Ok(processor) = slot.processor.try_lock() {
+                    if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
                         processor.refresh_latency_cache();
                     }
                 }
             }
         }
         if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock() {
+            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
                 for slot in slots.iter() {
-                    if let Ok(processor) = slot.processor.try_lock() {
+                    if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
                         processor.refresh_latency_cache();
                     }
                 }
@@ -1363,7 +1364,7 @@ mod track_kind_tests {
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
-        let slots = handle.effects.slots.lock().unwrap();
+        let slots = handle.effects.slots.lock_ignore_poison();
         let slot = slots.first().expect("the EQ should have loaded into a slot");
         assert_eq!(slot.display_name, "Parametric EQ", "the chain slot's own label should have the redundant 'Slimphony' prefix trimmed off");
     }

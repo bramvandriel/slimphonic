@@ -6,6 +6,7 @@
 //! plugs into the exact same `EffectSlot`/`EffectChain` shape LADSPA uses
 //! today, no rework needed here.
 
+use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -388,7 +389,7 @@ impl EffectSlot {
     /// extensions (arm status, output directory), which have no meaning
     /// for the generic `Effect` trait every other slot also implements.
     pub fn with_clap_effect_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R) -> Option<R> {
-        let mut guard = self.processor.lock().unwrap();
+        let mut guard = self.processor.lock_ignore_poison();
         let clap_effect = guard.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>()?;
         Some(f(clap_effect))
     }
@@ -401,7 +402,7 @@ impl EffectSlot {
     /// the audio thread's own `try_lock()` needs every block to run
     /// this slot's DSP.
     pub fn try_with_clap_effect_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R) -> Option<R> {
-        let mut guard = self.processor.try_lock().ok()?;
+        let mut guard = self.processor.try_lock_ignore_poison().ok()?;
         let clap_effect = guard.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>()?;
         Some(f(clap_effect))
     }
@@ -418,12 +419,12 @@ impl EffectSlot {
     /// method has no way to reach that (`EffectSlot` doesn't know about
     /// `SlimphonyApp`).
     pub fn close_editor(&self) {
-        if self.embedded_gui.lock().unwrap().is_some() {
+        if self.embedded_gui.lock_ignore_poison().is_some() {
             self.with_clap_effect_mut(|e| e.gui_destroy());
         }
-        *self.embedded_gui.lock().unwrap() = None;
+        *self.embedded_gui.lock_ignore_poison() = None;
         self.show_editor.store(false, Ordering::Relaxed);
-        *self.gui_hidden_since.lock().unwrap() = None;
+        *self.gui_hidden_since.lock_ignore_poison() = None;
     }
 
     /// Closes this slot's editor *window* without destroying the
@@ -433,13 +434,13 @@ impl EffectSlot {
     /// real, observed GPU-driver-teardown crash class, not just an
     /// optimization).
     pub fn hide_editor(&self, now: f64) {
-        if let Some(win) = self.embedded_gui.lock().unwrap().as_mut() {
+        if let Some(win) = self.embedded_gui.lock_ignore_poison().as_mut() {
             win.hide();
         }
         self.with_clap_effect_mut(|e| e.gui_hide());
         self.show_editor.store(false, Ordering::Relaxed);
-        if self.embedded_gui.lock().unwrap().is_some() {
-            *self.gui_hidden_since.lock().unwrap() = Some(now);
+        if self.embedded_gui.lock_ignore_poison().is_some() {
+            *self.gui_hidden_since.lock_ignore_poison() = Some(now);
         }
     }
 }
@@ -509,7 +510,7 @@ fn push_mono_downmix(ring: &Mutex<SpectrumRing>, buffer: &[f32], channels: usize
     if channels == 0 {
         return;
     }
-    if let Ok(mut ring) = ring.try_lock() {
+    if let Ok(mut ring) = ring.try_lock_ignore_poison() {
         for frame in buffer.chunks_exact(channels) {
             ring.push(frame.iter().sum::<f32>() / channels as f32);
         }
@@ -540,11 +541,11 @@ impl EffectChain {
     /// that same staleness for the routing graph it rebuilds every
     /// block.
     pub fn total_latency_samples(&self) -> u32 {
-        let Ok(slots) = self.slots.try_lock() else { return 0 };
+        let Ok(slots) = self.slots.try_lock_ignore_poison() else { return 0 };
         slots
             .iter()
             .filter(|slot| !slot.bypassed.load(Ordering::Relaxed))
-            .filter_map(|slot| slot.processor.try_lock().ok().map(|p| p.latency_samples()))
+            .filter_map(|slot| slot.processor.try_lock_ignore_poison().ok().map(|p| p.latency_samples()))
             .sum()
     }
 
@@ -557,7 +558,7 @@ impl EffectChain {
     /// rather than blocking the audio thread, same staleness the
     /// routing graph itself already accepts.
     pub fn sidechain_source_track_ids(&self) -> Vec<u64> {
-        let Ok(slots) = self.slots.try_lock() else { return Vec::new() };
+        let Ok(slots) = self.slots.try_lock_ignore_poison() else { return Vec::new() };
         slots.iter().filter_map(|slot| slot.sidechain_source()).collect()
     }
 
@@ -587,7 +588,7 @@ impl EffectChain {
         sidechain_scratch: &mut Vec<f32>,
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
     ) {
-        if let Ok(slots) = self.slots.try_lock() {
+        if let Ok(slots) = self.slots.try_lock_ignore_poison() {
             // This block's own real-time budget, shared by every slot's
             // own CPU-load reading below — same "wall-clock used against
             // wall-clock available" metric `audio::mix_callback`'s own
@@ -604,7 +605,7 @@ impl EffectChain {
                 if let Some(tap) = &slot.spectrum_tap {
                     push_mono_downmix(&tap.pre, buffer, channels);
                 }
-                if let Ok(mut processor) = slot.processor.try_lock() {
+                if let Ok(mut processor) = slot.processor.try_lock_ignore_poison() {
                     processor.set_transport(transport, playhead_samples);
                     let has_sidechain = slot.sidechain_source().is_some_and(|id| sidechain_lookup(id, sidechain_scratch));
                     let sidechain = has_sidechain.then_some(sidechain_scratch.as_slice());
@@ -639,7 +640,7 @@ mod sidechain_tests {
     impl Effect for RecordingEffect {
         fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
         fn process_with_sidechain(&mut self, _buffer: &mut [f32], sidechain: Option<&[f32]>, _channels: usize, _sample_rate: u32) {
-            *self.last_sidechain.lock().unwrap() = sidechain.map(|s| s.to_vec());
+            *self.last_sidechain.lock_ignore_poison() = sidechain.map(|s| s.to_vec());
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -667,7 +668,7 @@ mod sidechain_tests {
         let chain = EffectChain::new();
         let slot = EffectSlot::new("Test".to_string(), EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, Vec::new(), processor, None);
         slot.set_sidechain_source(Some(sidechain_source));
-        chain.slots.lock().unwrap().push(slot);
+        chain.slots.lock_ignore_poison().push(slot);
         chain
     }
 
@@ -689,8 +690,8 @@ mod sidechain_tests {
         };
         chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
 
-        let slots = chain.slots.lock().unwrap();
-        let captured = slots[0].processor.lock().unwrap().as_any_mut().downcast_mut::<RecordingEffect>().unwrap().last_sidechain.lock().unwrap().clone();
+        let slots = chain.slots.lock_ignore_poison();
+        let captured = slots[0].processor.lock_ignore_poison().as_any_mut().downcast_mut::<RecordingEffect>().unwrap().last_sidechain.lock_ignore_poison().clone();
         assert_eq!(captured, Some(vec![0.5f32; 8]), "expected the exact sidechain samples the lookup provided to reach the processor");
     }
 
@@ -700,7 +701,7 @@ mod sidechain_tests {
         let chain = EffectChain::new();
         let slot = EffectSlot::new("Test".to_string(), EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, Vec::new(), Box::new(effect), None);
         // No `set_sidechain_source` call — this slot never asks for one.
-        chain.slots.lock().unwrap().push(slot);
+        chain.slots.lock_ignore_poison().push(slot);
         let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();

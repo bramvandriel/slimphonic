@@ -11,6 +11,7 @@ mod embedded_gui;
 // Linear Phase mode, same reasoning as `biquad`).
 mod instrument;
 mod ladspa;
+mod lock;
 mod metering;
 mod midi;
 mod midi_file;
@@ -37,6 +38,8 @@ mod app_undo;
 mod alloc_tracking;
 
 
+#[cfg(test)]
+use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -2323,7 +2326,7 @@ mod last_touched_parameter_tests {
         }));
         let effect_control = control("Threshold");
         let slot = effects::EffectSlot::new("Test Gate".to_string(), effects::EffectSource::Ladspa { path: PathBuf::new(), index: 0 }, vec![effect_control.clone()], Box::new(NoopEffect), None);
-        track.track.effects.slots.lock().unwrap().push(slot);
+        track.track.effects.slots.lock_ignore_poison().push(slot);
         (track, instrument_control, effect_control)
     }
 
@@ -2359,7 +2362,7 @@ mod last_touched_parameter_tests {
     fn control_touch_on_a_track_effect_slot_resolves_with_the_slots_own_id() {
         let (track, _instrument_control, effect_control) = track_with_instrument_and_effect(2);
         let master_effects = effects::EffectChain::new();
-        let slot_id = track.track.effects.slots.lock().unwrap()[0].id;
+        let slot_id = track.track.effects.slots.lock_ignore_poison()[0].id;
 
         parameters::record_control_touch(&effect_control);
         let (weak, fallback) = match parameters::take_pending_touch() {
@@ -2378,7 +2381,7 @@ mod last_touched_parameter_tests {
         let master_control = control("Ceiling");
         let slot = effects::EffectSlot::new("Test Limiter".to_string(), effects::EffectSource::Ladspa { path: PathBuf::new(), index: 0 }, vec![master_control.clone()], Box::new(NoopEffect), None);
         let slot_id = slot.id;
-        master_effects.slots.lock().unwrap().push(slot);
+        master_effects.slots.lock_ignore_poison().push(slot);
 
         parameters::record_control_touch(&master_control);
         let (weak, fallback) = match parameters::take_pending_touch() {

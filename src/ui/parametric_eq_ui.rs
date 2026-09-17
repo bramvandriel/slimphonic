@@ -26,6 +26,7 @@
 //! agree on the wider CLAP ABI without sharing source. Never reorder
 //! `FILTER_KIND_ORDER` here without reordering it there too.
 
+use crate::lock::LockIgnorePoison;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -290,7 +291,7 @@ fn spectrum_window() -> &'static [f32] {
 /// possible in the first fraction of a second after the tap is created.
 fn update_smoothed_spectrum(ring: &std::sync::Mutex<SpectrumRing>, smoothed: &mut Vec<f32>, dt: f32) {
     let mut samples = vec![0.0_f32; SPECTRUM_FFT_SIZE];
-    let n = ring.lock().map(|r| r.copy_latest(&mut samples)).unwrap_or(0);
+    let n = ring.lock_ignore_poison().copy_latest(&mut samples);
     if n < SPECTRUM_FFT_SIZE {
         return;
     }
@@ -427,7 +428,7 @@ impl HeatmapHistory {
     /// ROWS`. Called once per redraw; harmless (just does nothing) on
     /// the frames in between two actual pushes.
     fn maybe_push_row(&self, buckets: [f32; DISPLAY_BUCKET_COUNT], dt: f32) {
-        let Ok(mut inner) = self.0.lock() else { return };
+        let mut inner = self.0.lock_ignore_poison();
         inner.seconds_since_last_row += dt;
         if inner.seconds_since_last_row < HEATMAP_ROW_INTERVAL_SECONDS {
             return;
@@ -710,7 +711,8 @@ fn draw_graph(
                 let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
                 bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
                 history.maybe_push_row(buckets, dt);
-                if let Ok(inner) = history.0.lock() {
+                {
+                    let inner = history.0.lock_ignore_poison();
                     draw_heatmap(&painter, rect, &inner);
                 }
             }

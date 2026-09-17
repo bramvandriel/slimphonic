@@ -25,6 +25,7 @@
 //! locking would serialize that correctly (one job live at a time) if
 //! it ever were.
 
+use crate::lock::LockIgnorePoison;
 use clap_abi::ClapPlugin;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -100,7 +101,7 @@ impl ThreadPool {
             return;
         }
         {
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.state.lock_ignore_poison();
             state.exec = Some(exec);
             state.plugin_ptr = plugin_ptr as usize;
             state.num_tasks = num_tasks;
@@ -113,7 +114,7 @@ impl ThreadPool {
         // rather than blocking idle the whole time.
         run_available_tasks(&self.shared);
 
-        let state = self.shared.state.lock().unwrap();
+        let state = self.shared.state.lock_ignore_poison();
         let _state = self.shared.cv.wait_while(state, |s| s.remaining > 0).unwrap();
     }
 }
@@ -121,7 +122,7 @@ impl ThreadPool {
 impl Drop for ThreadPool {
     fn drop(&mut self) {
         {
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.state.lock_ignore_poison();
             state.shutdown = true;
         }
         self.shared.cv.notify_all();
@@ -139,7 +140,7 @@ impl Drop for ThreadPool {
 fn run_available_tasks(shared: &Shared) {
     loop {
         let claimed = {
-            let mut state = shared.state.lock().unwrap();
+            let mut state = shared.state.lock_ignore_poison();
             if state.next_index < state.num_tasks {
                 let i = state.next_index;
                 state.next_index += 1;
@@ -152,7 +153,7 @@ fn run_available_tasks(shared: &Shared) {
         if let Some(exec) = exec {
             unsafe { exec(plugin_ptr as *const ClapPlugin, i) };
         }
-        let mut state = shared.state.lock().unwrap();
+        let mut state = shared.state.lock_ignore_poison();
         state.remaining -= 1;
         if state.remaining == 0 {
             shared.cv.notify_all();
@@ -163,7 +164,7 @@ fn run_available_tasks(shared: &Shared) {
 fn worker_loop(shared: &Arc<Shared>) {
     loop {
         {
-            let mut state = shared.state.lock().unwrap();
+            let mut state = shared.state.lock_ignore_poison();
             while state.next_index >= state.num_tasks && !state.shutdown {
                 state = shared.cv.wait(state).unwrap();
             }
@@ -197,7 +198,7 @@ mod tests {
 
     unsafe extern "C" fn counting_exec(_plugin: *const ClapPlugin, task_index: u32) {
         HITS.fetch_add(1, Ordering::SeqCst);
-        let mut seen = SEEN_MASK.lock().unwrap();
+        let mut seen = SEEN_MASK.lock_ignore_poison();
         if (task_index as usize) < seen.len() {
             seen[task_index as usize] = true;
         }
@@ -205,31 +206,31 @@ mod tests {
 
     #[test]
     fn every_task_index_runs_exactly_once() {
-        let _guard = TEST_SERIAL.lock().unwrap();
+        let _guard = TEST_SERIAL.lock_ignore_poison();
         HITS.store(0, Ordering::SeqCst);
-        *SEEN_MASK.lock().unwrap() = vec![false; 37];
+        *SEEN_MASK.lock_ignore_poison() = vec![false; 37];
         let pool = ThreadPool::new();
         pool.execute(std::ptr::null(), counting_exec, 37);
         assert_eq!(HITS.load(Ordering::SeqCst), 37, "every task should run exactly once");
-        assert!(SEEN_MASK.lock().unwrap().iter().all(|&seen| seen), "every task index 0..37 should have been seen");
+        assert!(SEEN_MASK.lock_ignore_poison().iter().all(|&seen| seen), "every task index 0..37 should have been seen");
     }
 
     #[test]
     fn zero_tasks_returns_immediately_without_panicking() {
-        let _guard = TEST_SERIAL.lock().unwrap();
+        let _guard = TEST_SERIAL.lock_ignore_poison();
         let pool = ThreadPool::new();
         pool.execute(std::ptr::null(), counting_exec, 0);
     }
 
     #[test]
     fn the_pool_can_run_several_jobs_in_a_row() {
-        let _guard = TEST_SERIAL.lock().unwrap();
+        let _guard = TEST_SERIAL.lock_ignore_poison();
         HITS.store(0, Ordering::SeqCst);
         let pool = ThreadPool::new();
         for _ in 0..5 {
-            *SEEN_MASK.lock().unwrap() = vec![false; 10];
+            *SEEN_MASK.lock_ignore_poison() = vec![false; 10];
             pool.execute(std::ptr::null(), counting_exec, 10);
-            assert!(SEEN_MASK.lock().unwrap().iter().all(|&seen| seen));
+            assert!(SEEN_MASK.lock_ignore_poison().iter().all(|&seen| seen));
         }
         assert_eq!(HITS.load(Ordering::SeqCst), 50);
     }

@@ -8,6 +8,8 @@
 
 
 
+#[cfg(test)]
+use crate::lock::LockIgnorePoison;
 use crate::{AutomationClipInstance, DragPayload, SlimphonyApp, TrackKind, automation, piano_roll, snap_beat};
 #[cfg(test)]
 use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, RouteEdge, RouteTarget, clap_host, ladspa, parameters, vst3_host};
@@ -513,7 +515,7 @@ mod automation_persistence_tests {
             let eq_available = eq_info.is_some();
             if let Some(info) = eq_info {
                 app.add_effect_to_chain(&synth_handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
-                let slots = synth_handle.effects.slots.lock().unwrap();
+                let slots = synth_handle.effects.slots.lock_ignore_poison();
                 let slot = slots.first().expect("EQ should have loaded into a slot");
                 slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param").value.set(3.0);
                 slot.bypassed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -595,7 +597,7 @@ mod automation_persistence_tests {
 
             // Effect chains.
             if eq_available {
-                let r_synth_slots = r_synth.track.effects.slots.lock().unwrap();
+                let r_synth_slots = r_synth.track.effects.slots.lock_ignore_poison();
                 assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriadicSynth track should survive reload");
                 let slot = r_synth_slots.first().expect("checked len == 1 above");
                 let gain = slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param should exist after reload");
@@ -603,11 +605,11 @@ mod automation_persistence_tests {
                 assert!(slot.bypassed.load(std::sync::atomic::Ordering::Relaxed), "the bypassed flag should survive reload");
             }
             if ladspa_info.is_some() {
-                let r_bus_slots = r_bus.track.effects.slots.lock().unwrap();
+                let r_bus_slots = r_bus.track.effects.slots.lock_ignore_poison();
                 assert_eq!(r_bus_slots.len(), 1, "the LADSPA effect slot on the Bus track should survive reload");
             }
             if vst3_info.is_some() {
-                let r_sample_slots = r_sample_track.track.effects.slots.lock().unwrap();
+                let r_sample_slots = r_sample_track.track.effects.slots.lock_ignore_poison();
                 assert_eq!(r_sample_slots.len(), 1, "the VST3 effect slot on the Sample track should survive reload");
             }
             if vst3_instrument_available {

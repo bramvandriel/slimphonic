@@ -3,6 +3,7 @@
 //! `main.rs` (`plans/S.MainRsRefactor.md`) -- purely a file move, no
 //! behavior changed.
 
+use crate::lock::LockIgnorePoison;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -116,7 +117,7 @@ impl SlimphonyApp {
                             plugin_id: handle.plugin_id.clone(),
                             display_name: handle.display_name.clone(),
                             params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
-                            sample_path: handle.sample_path.lock().unwrap().clone(),
+                            sample_path: handle.sample_path.lock_ignore_poison().clone(),
                         },
                         InstrumentSlot::Vst3(handle) => SlotSnap::Vst3 {
                             so_path: handle.so_path.clone(),
@@ -314,7 +315,7 @@ impl SlimphonyApp {
                         InstrumentSlot::Clap(handle) => InstrumentSnapshot::Clap {
                             plugin_id: handle.plugin_id.clone(),
                             params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
-                            sample_path: handle.sample_path.lock().unwrap().as_ref().map(|p| p.display().to_string()),
+                            sample_path: handle.sample_path.lock_ignore_poison().as_ref().map(|p| p.display().to_string()),
                         },
                         InstrumentSlot::Vst3(handle) => {
                             InstrumentSnapshot::Vst3 { class_id: handle.class_id, params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect() }

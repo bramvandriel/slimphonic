@@ -33,6 +33,7 @@
 //! plugins; one that needs more host cooperation than that is out of
 //! scope for now.
 
+use crate::lock::LockIgnorePoison;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
@@ -656,7 +657,7 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
     let mut found = Vec::new();
     // See `CLAP_ENTRY_LOCK`'s own doc comment — held for this whole
     // scan, same as `load_and_activate`'s own hold for a real load.
-    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock().unwrap();
+    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let Ok(lib) = load_library_cached(path) else { return found };
         let Ok(entry_sym) = lib.get::<*const ClapPluginEntry>(b"clap_entry\0") else { return found };
@@ -1606,7 +1607,7 @@ fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, Str
 /// `[main-thread]` — same as every other plugin-instantiation entry
 /// point that calls this.
 unsafe fn load_library_cached(path: &std::path::Path) -> Result<Arc<LeakedLibrary>, String> {
-    let mut cache = library_cache().lock().unwrap();
+    let mut cache = library_cache().lock_ignore_poison();
     if let Some(lib) = cache.get(path) {
         return Ok(lib.clone());
     }
@@ -1619,7 +1620,7 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
     // See `CLAP_ENTRY_LOCK`'s own doc comment — held for the whole load,
     // dropped automatically on every return path (including the early
     // `?`s below).
-    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock().unwrap();
+    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
     let lib = load_library_cached(path)?;
     let entry_ptr: *const ClapPluginEntry = {
         let sym: libloading::Symbol<*const ClapPluginEntry> = lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;

@@ -33,6 +33,7 @@
 //! immediately) round out `plans/G.BetterSampler.md` section 5's three
 //! previously-deferred items.
 
+use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -246,7 +247,7 @@ fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandl
 }
 
 pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, waveform_cache: &mut WaveformCache, tempo_bpm: f32, beats_per_bar: u32) {
-    let sample_path = handle.sample_path.lock().unwrap().clone();
+    let sample_path = handle.sample_path.lock_ignore_poison().clone();
     ensure_waveform_cache(waveform_cache, handle, &sample_path);
 
     let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES.iter().map(|want| handle.controls.iter().position(|c| c.name == *want)).collect();

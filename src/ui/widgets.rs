@@ -9,6 +9,7 @@
 //! rather than diluting the app struct/domain-model file they don't
 //! belong in.
 
+use crate::lock::LockIgnorePoison;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -1752,10 +1753,12 @@ const DYNAMICS_WAVEFORM_WINDOW_SAMPLES: usize = 8192;
 pub(crate) fn dynamics_waveform_overlay_ui(ui: &mut egui::Ui, height: f32, tap: &effects::SpectrumTap) {
     let mut pre = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
     let mut post = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
-    if let Ok(ring) = tap.pre.lock() {
+    {
+        let ring = tap.pre.lock_ignore_poison();
         ring.copy_latest(&mut pre);
     }
-    if let Ok(ring) = tap.post.lock() {
+    {
+        let ring = tap.post.lock_ignore_poison();
         ring.copy_latest(&mut post);
     }
 

@@ -4,6 +4,7 @@
 //! (`plans/S.MainRsRefactor.md`) -- purely a file move, no behavior
 //! changed.
 
+use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -272,11 +273,11 @@ impl SlimphonyApp {
                     project::ParameterOwnerData::Instrument { track_index } => self.tracks.get(track_index).map(|t| parameters::ParameterOwner::Instrument(t.id)),
                     project::ParameterOwnerData::TrackEffect { track_index, slot_index } => {
                         let track = self.tracks.get(track_index)?;
-                        let slot_id = track.track.effects.slots.lock().ok()?.get(slot_index)?.id;
+                        let slot_id = track.track.effects.slots.lock_ignore_poison().get(slot_index)?.id;
                         Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
                     }
                     project::ParameterOwnerData::MasterEffect { slot_index } => {
-                        let slot_id = self.audio.as_ref()?.master_effects.slots.lock().ok()?.get(slot_index)?.id;
+                        let slot_id = self.audio.as_ref()?.master_effects.slots.lock_ignore_poison().get(slot_index)?.id;
                         Some(parameters::ParameterOwner::MasterEffect(slot_id))
                     }
                 }
@@ -312,11 +313,11 @@ impl SlimphonyApp {
 
         for track in &mut self.tracks {
             if let InstrumentSlot::Clap(handle) = &track.slot {
-                let current = handle.sample_path.lock().unwrap().clone();
+                let current = handle.sample_path.lock_ignore_poison().clone();
                 if let Some(path) = current {
                     if !project::is_in_samples_dir(&dir, &path) {
                         let new_path = project::copy_into_samples(&dir, &path).map_err(|e| e.to_string())?;
-                        *handle.sample_path.lock().unwrap() = Some(new_path);
+                        *handle.sample_path.lock_ignore_poison() = Some(new_path);
                     }
                 }
             }
@@ -400,11 +401,11 @@ impl SlimphonyApp {
                 parameters::ParameterOwner::Instrument(track_id) => self.tracks.iter().position(|t| t.id == track_id).map(|track_index| project::ParameterOwnerData::Instrument { track_index }),
                 parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
                     let track_index = self.tracks.iter().position(|t| t.id == track_id)?;
-                    let slot_index = self.tracks[track_index].track.effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                    let slot_index = self.tracks[track_index].track.effects.slots.lock_ignore_poison().iter().position(|s| s.id == slot_id)?;
                     Some(project::ParameterOwnerData::TrackEffect { track_index, slot_index })
                 }
                 parameters::ParameterOwner::MasterEffect(slot_id) => {
-                    let slot_index = self.audio.as_ref()?.master_effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                    let slot_index = self.audio.as_ref()?.master_effects.slots.lock_ignore_poison().iter().position(|s| s.id == slot_id)?;
                     Some(project::ParameterOwnerData::MasterEffect { slot_index })
                 }
             };
@@ -430,8 +431,7 @@ impl SlimphonyApp {
         let effect_chain_data = |chain: &effects::EffectChain| -> Vec<project::EffectSlotData> {
             chain
                 .slots
-                .lock()
-                .unwrap()
+                .lock_ignore_poison()
                 .iter()
                 .map(|slot| {
                     let params: Vec<(String, f32)> = slot.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect();
@@ -477,7 +477,7 @@ impl SlimphonyApp {
                     plugin_id: handle.plugin_id.clone(),
                     display_name: handle.display_name.clone(),
                     params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
-                    sample_path: handle.sample_path.lock().unwrap().as_ref().map(|p| project::relative_to(&dir, p)),
+                    sample_path: handle.sample_path.lock_ignore_poison().as_ref().map(|p| project::relative_to(&dir, p)),
                 },
                 InstrumentSlot::Vst3(handle) => project::InstrumentData::Vst3 {
                     so_path: handle.so_path.display().to_string(),
@@ -536,7 +536,7 @@ impl SlimphonyApp {
         let mut keep = std::collections::HashSet::new();
         for track in &self.tracks {
             if let InstrumentSlot::Clap(handle) = &track.slot {
-                if let Some(p) = handle.sample_path.lock().unwrap().as_ref() {
+                if let Some(p) = handle.sample_path.lock_ignore_poison().as_ref() {
                     if let Ok(c) = p.canonicalize() {
                         keep.insert(c);
                     }
@@ -582,7 +582,7 @@ impl SlimphonyApp {
         std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
         for track in &mut self.tracks {
             if let InstrumentSlot::Clap(handle) = &track.slot {
-                let mut sample_path = handle.sample_path.lock().unwrap();
+                let mut sample_path = handle.sample_path.lock_ignore_poison();
                 if sample_path.as_deref() == Some(old_path) {
                     *sample_path = Some(new_path.clone());
                 }

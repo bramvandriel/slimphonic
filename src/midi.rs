@@ -1,3 +1,4 @@
+use crate::lock::LockIgnorePoison;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -52,7 +53,7 @@ impl MidiManager {
     }
 
     pub fn set_active_track(&self, track: Option<Arc<TrackHandle>>) {
-        *self.active_track.lock().unwrap() = track;
+        *self.active_track.lock_ignore_poison() = track;
     }
 
     pub fn connected_port_name(&self) -> Option<&str> {
@@ -166,8 +167,8 @@ impl MidiManager {
     /// always reads as "last thing that happened" instead of flickering
     /// blank between notes.
     pub fn last_event_text(&self) -> Option<String> {
-        self.last_event.lock().unwrap().map(|(note, is_on)| {
-            let overrides = self.active_track.lock().unwrap().as_ref().and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names())).unwrap_or_default();
+        self.last_event.lock_ignore_poison().map(|(note, is_on)| {
+            let overrides = self.active_track.lock_ignore_poison().as_ref().and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names())).unwrap_or_default();
             let label = crate::piano_roll::note_name_override(note, &overrides).map(str::to_string).unwrap_or_else(|| crate::piano_roll::note_name(note));
             format!("{label} {}", if is_on { "↓" } else { "↑" })
         })
@@ -243,11 +244,11 @@ fn handle_midi_message(
 
     if status == 0x90 || status == 0x80 {
         let is_on = status == 0x90 && velocity > 0;
-        *last_event.lock().unwrap() = Some((note, is_on));
+        *last_event.lock_ignore_poison() = Some((note, is_on));
         ctx.request_repaint();
     }
 
-    let Ok(guard) = active_track.lock() else { return };
+    let guard = active_track.lock_ignore_poison();
     let Some(track) = guard.as_ref() else { return };
     match status {
         0x90 if velocity > 0 => track.note_on(note, velocity),
@@ -280,7 +281,7 @@ mod tests {
         fn note_on(&mut self, _note: u8, _velocity: u8) {}
         fn note_off(&mut self, _note: u8) {}
         fn pitch_bend(&mut self, value_14bit: u16) {
-            self.bends.lock().unwrap().push(value_14bit);
+            self.bends.lock_ignore_poison().push(value_14bit);
         }
         fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
         fn reset(&mut self) {}
@@ -310,7 +311,7 @@ mod tests {
         // host doesn't filter by MIDI channel for any message kind.
         handle_midi_message(&[0xE3, 0x7F, 0x7F], &active_track, &last_event, &ctx);
 
-        assert_eq!(*bends.lock().unwrap(), vec![8192, 16383]);
+        assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);
     }
 
     #[test]

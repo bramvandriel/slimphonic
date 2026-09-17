@@ -40,6 +40,7 @@
 //! enum's own doc comment (including why this reuses "load into the
 //! cursor" rather than a real cross-window drag).
 
+use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -630,7 +631,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
         let mut has_undo = false;
         let mut is_dirty = false;
         {
-            let mut guard = TAKE_VIEW.lock().unwrap();
+            let mut guard = TAKE_VIEW.lock_ignore_poison();
             if let Some(path) = &last_take {
                 ensure_take_view(&mut guard, path);
             }
@@ -783,7 +784,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                     do_op = Some(EditOp::Reverse);
                 }
                 if let Some(op) = do_op {
-                    if let Some(tv) = TAKE_VIEW.lock().unwrap().as_mut() {
+                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
                         apply_edit(tv, op);
                     }
                 }
@@ -794,17 +795,17 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                 ui.add_enabled(has_narrowed_selection, egui::DragValue::new(&mut gain_db).speed(0.5).suffix(" dB"));
                 ui.data_mut(|d| d.insert_temp(gain_id, gain_db));
                 if ui.add_enabled(has_narrowed_selection, egui::Button::new("Apply Gain")).clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock().unwrap().as_mut() {
+                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
                         apply_edit(tv, EditOp::Gain(gain_db));
                     }
                 }
                 if ui.add_enabled(has_undo, egui::Button::new("Undo")).clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock().unwrap().as_mut() {
+                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
                         undo(tv);
                     }
                 }
                 if ui.add_enabled(is_dirty, egui::Button::new("Save Edited Take")).clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock().unwrap().as_mut() {
+                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
                         if let Err(e) = save_take(tv) {
                             action = Some(crate::RecorderPanelAction::ShowError(e));
                         }
@@ -812,7 +813,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                 }
                 if ui.add_enabled(is_dirty || has_undo, egui::Button::new("Revert")).on_hover_text("Discard all in-memory edits, reloading the take fresh from disk.").clicked() {
                     if let Some(path) = &last_take {
-                        let mut guard = TAKE_VIEW.lock().unwrap();
+                        let mut guard = TAKE_VIEW.lock_ignore_poison();
                         *guard = None;
                         ensure_take_view(&mut guard, path);
                     }
@@ -829,7 +830,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                 ui.add(egui::Slider::new(&mut threshold, 3.0..=30.0).suffix(" dB").text(""));
                 ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
                 if ui.add_enabled(has_take, egui::Button::new("Detect Hitpoints")).on_hover_text("Find transients (attack onsets) in the take, marked on the waveform.").clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock().unwrap().as_mut() {
+                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
                         tv.hitpoint_threshold_db = threshold;
                         tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
                         hitpoint_count = tv.hitpoints.len();
@@ -837,7 +838,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                 }
                 ui.label(format!("{hitpoint_count} found"));
                 if ui.add_enabled(hitpoint_count > 0, egui::Button::new("Slice at Hitpoints")).on_hover_text("Add every inter-hitpoint span to the sample library as its own slice.").clicked() {
-                    let mut guard = TAKE_VIEW.lock().unwrap();
+                    let mut guard = TAKE_VIEW.lock_ignore_poison();
                     if let Some(tv) = guard.as_mut() {
                         action = Some(match ensure_saved(tv).and_then(|_| slice_at_hitpoints(tv, &output_dir)) {
                             Ok(paths) => crate::RecorderPanelAction::SliceToLibrary(paths),
@@ -853,7 +854,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                 ui.label("Send to library:");
                 if ui.add_enabled(has_take, egui::Button::new("Sample")).on_hover_text("Add the whole last take to the sample library.").clicked() {
                     if let Some(path) = &last_take {
-                        let mut guard = TAKE_VIEW.lock().unwrap();
+                        let mut guard = TAKE_VIEW.lock_ignore_poison();
                         let result = guard.as_mut().map(ensure_saved).unwrap_or(Ok(()));
                         action = Some(match result {
                             Ok(()) => crate::RecorderPanelAction::AddToLibrary(path.clone()),
@@ -862,7 +863,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
                     }
                 }
                 if ui.add_enabled(has_narrowed_selection, egui::Button::new("Selection")).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
-                    let mut guard = TAKE_VIEW.lock().unwrap();
+                    let mut guard = TAKE_VIEW.lock_ignore_poison();
                     if let Some(tv) = guard.as_mut() {
                         action = Some(match export_selection(&tv.asset, current_selection, &output_dir, "Recording selection") {
                             Ok(new_path) => crate::RecorderPanelAction::AddToLibrary(new_path),
@@ -884,7 +885,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, pro
             if has_take {
                 let label = if has_narrowed_selection { "Load selection onto a Sample track" } else { "Load take onto a Sample track" };
                 if ui.button(label).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
-                    let mut guard = TAKE_VIEW.lock().unwrap();
+                    let mut guard = TAKE_VIEW.lock_ignore_poison();
                     if let Some(tv) = guard.as_mut() {
                         let result = if has_narrowed_selection { export_selection(&tv.asset, current_selection, &output_dir, "Recording selection") } else { ensure_saved(tv).map(|_| tv.path.clone()) };
                         action = Some(match result {

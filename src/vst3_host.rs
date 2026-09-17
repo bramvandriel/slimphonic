@@ -71,6 +71,7 @@
 //! this first pass's own deliberate scope, each one named so a future
 //! pass knows exactly what to extend rather than rediscovering the gap.
 
+use crate::lock::LockIgnorePoison;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -259,7 +260,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     // See `VST3_ENTRY_LOCK`'s own doc comment — held for this whole
     // scan, same as `instantiate`/`instantiate_instrument`'s own hold
     // for a real load.
-    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let Ok(lib) = open_library_eager(so_path) else { return found };
         let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else { return found };
@@ -639,7 +640,7 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
     // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
     // load, dropped automatically on every return path (including the
     // early `?`s below).
-    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let lib = Arc::new(LeakedLibrary::new(open_library_eager(&info.so_path).map_err(|e| e.to_string())?));
         let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
@@ -991,7 +992,7 @@ impl Effect for Vst3Effect {
 pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
     // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
     // load, same as `instantiate`'s own hold.
-    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock().unwrap();
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let lib = Arc::new(LeakedLibrary::new(open_library_eager(&info.so_path).map_err(|e| e.to_string())?));
         let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;

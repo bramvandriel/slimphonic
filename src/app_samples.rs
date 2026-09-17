@@ -4,6 +4,7 @@
 //! Split out of `main.rs` (`plans/S.MainRsRefactor.md`) -- purely a file
 //! move, no behavior changed.
 
+use crate::lock::LockIgnorePoison;
 use std::path::Path;
 
 use crate::{ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction, SampleClipInstance, SampleLibraryClip, SlimphonyApp, TrackKind, audio, snap_beat};
@@ -108,7 +109,7 @@ impl SlimphonyApp {
                     // know whether/what to show, would still say "No
                     // sample loaded" and draw an empty waveform.
                     if let InstrumentSlot::Clap(handle) = &track.slot {
-                        *handle.sample_path.lock().unwrap() = Some(path);
+                        *handle.sample_path.lock_ignore_poison() = Some(path);
                     }
                     true
                 } else {
@@ -398,7 +399,7 @@ impl SlimphonyApp {
         }
 
         if let Some(InstrumentSlot::Clap(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
-            *handle.sample_path.lock().unwrap() = Some(path.to_path_buf());
+            *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
         }
 
         // Renaming after a successful load (not before) means a rejected
@@ -513,7 +514,7 @@ mod sample_clip_instance_tests {
         app.set_sample_editor_target(idx, sample_id);
 
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else { panic!("expected a Sample track to have its own hidden Sampler loaded") };
-        let loaded_path = handle.sample_path.lock().unwrap().clone();
+        let loaded_path = handle.sample_path.lock_ignore_poison().clone();
         assert_eq!(loaded_path.and_then(|p| p.canonicalize().ok()), path.canonicalize().ok(), "opening a sample clip's editor should populate the hidden Sampler's own sample_path");
 
         std::fs::remove_file(&path).ok();

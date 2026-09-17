@@ -1,3 +1,4 @@
+use crate::lock::LockIgnorePoison;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,9 +58,7 @@ impl PreviewPlayer {
     /// whatever was previewing before (if anything) — the Samples tab's
     /// own "clicked a row, or arrow-keyed to a new one" behavior.
     fn play(&self, buffer: Arc<AudioBuffer>) {
-        if let Ok(mut slot) = self.buffer.lock() {
-            *slot = Some(buffer);
-        }
+        *self.buffer.lock_ignore_poison() = Some(buffer);
         self.position_frames.store(0, Ordering::Relaxed);
         self.playing.store(true, Ordering::Relaxed);
     }
@@ -74,7 +73,7 @@ impl PreviewPlayer {
         if channels == 0 || !self.playing.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(guard) = self.buffer.try_lock() else { return };
+        let Ok(guard) = self.buffer.try_lock_ignore_poison() else { return };
         let Some(buffer) = guard.as_ref() else { return };
         let frame_count = output.len() / channels;
         let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
@@ -342,7 +341,7 @@ pub struct TrackHandle {
 /// field-declaration order at all.
 impl Drop for TrackHandle {
     fn drop(&mut self) {
-        if let Some(gui_state) = self.clap_gui.lock().unwrap().as_mut() {
+        if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
             gui_state.destroy_if_created();
         }
     }
@@ -488,7 +487,7 @@ impl TrackHandle {
     /// with its own gain (0..100) — see the `route_targets` field doc
     /// comment.
     pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
-        *self.route_targets.lock().unwrap() = targets;
+        *self.route_targets.lock_ignore_poison() = targets;
     }
 
     pub fn set_routes_to_master(&self, v: bool) {
@@ -502,11 +501,11 @@ impl TrackHandle {
     }
 
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
-        *self.midi_notes.lock().unwrap() = notes;
+        *self.midi_notes.lock_ignore_poison() = notes;
     }
 
     pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
-        *self.sample_notes.lock().unwrap() = notes;
+        *self.sample_notes.lock_ignore_poison() = notes;
     }
 
     /// The sole place `instrument`/`clap_gui` ever get replaced — see
@@ -530,28 +529,28 @@ impl TrackHandle {
     /// 3. *Now* safe to actually deallocate the *old* `clap_gui`.
     /// 4. Populate `clap_gui` for the *new* instrument, if it's CLAP.
     pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
-        if let Some(gui_state) = self.clap_gui.lock().unwrap().as_mut() {
+        if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
             gui_state.destroy_if_created();
         }
-        let old_instrument = std::mem::replace(&mut *self.instrument.lock().unwrap(), instrument);
+        let old_instrument = std::mem::replace(&mut *self.instrument.lock_ignore_poison(), instrument);
         drop(old_instrument);
-        self.clap_gui.lock().unwrap().take();
-        let mut guard = self.instrument.lock().unwrap();
+        self.clap_gui.lock_ignore_poison().take();
+        let mut guard = self.instrument.lock_ignore_poison();
         if let Some(clap_instrument) = guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) {
-            *self.clap_gui.lock().unwrap() = clap_instrument.take_gui_state();
+            *self.clap_gui.lock_ignore_poison() = clap_instrument.take_gui_state();
         }
     }
 
     pub fn note_on(&self, note: u8, velocity: u8) {
         self.mark_note_on(note);
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             instrument.note_on(note, velocity);
         }
     }
 
     pub fn note_off(&self, note: u8) {
         self.mark_note_off(note);
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             instrument.note_off(note);
         }
     }
@@ -563,7 +562,7 @@ impl TrackHandle {
     /// caller, from `midi::handle_midi_message` on the MIDI input
     /// callback thread, for a real hardware pitch wheel.
     pub fn pitch_bend(&self, value_14bit: u16) {
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             instrument.pitch_bend(value_14bit);
         }
     }
@@ -589,7 +588,7 @@ impl TrackHandle {
     /// which might not come in time if the app is exiting (see
     /// `SlimphonyApp::on_exit`).
     pub fn reset_instrument(&self) {
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             instrument.reset();
             for (note, cell) in self.active_notes.iter().enumerate() {
                 if cell.load(Ordering::Relaxed) {
@@ -621,7 +620,7 @@ impl TrackHandle {
     /// uses, where an immediate hard silence is the expected DAW
     /// behavior.
     pub fn stop_all_notes(&self) {
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             for (note, cell) in self.active_notes.iter().enumerate() {
                 if cell.load(Ordering::Relaxed) {
                     instrument.note_off(note as u8);
@@ -644,7 +643,7 @@ impl TrackHandle {
     /// instance instead. Called from the GUI/main thread only (CLAP's
     /// `state.load()` is `[main-thread]`), same as `note_on`/`note_off`.
     pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
                 return clap_instrument.load_sample(&buffer);
             }
@@ -660,7 +659,7 @@ impl TrackHandle {
     /// `ui/effects_ui.rs`) — `[main-thread]` only, same as
     /// `instrument_load_sample`.
     pub fn with_clap_instrument_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R) -> Option<R> {
-        let mut guard = self.instrument.lock().unwrap();
+        let mut guard = self.instrument.lock_ignore_poison();
         let instrument = guard.as_mut()?;
         let clap_instrument = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()?;
         Some(f(clap_instrument))
@@ -681,7 +680,7 @@ impl TrackHandle {
     /// GUI upkeep on lock contention the way the old, `instrument`-
     /// sharing `try_with_clap_instrument_mut` sometimes did.
     pub fn with_clap_gui_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapGuiState) -> R) -> Option<R> {
-        let mut guard = self.clap_gui.lock().unwrap();
+        let mut guard = self.clap_gui.lock_ignore_poison();
         Some(f(guard.as_mut()?))
     }
 
@@ -701,7 +700,7 @@ impl TrackHandle {
     /// accepts everywhere else a GUI-side value is rebuilt from a
     /// `try_lock`'d read.
     pub fn refresh_instrument_latency_cache(&self) {
-        if let Ok(guard) = self.instrument.try_lock() {
+        if let Ok(guard) = self.instrument.try_lock_ignore_poison() {
             if let Some(instrument) = guard.as_ref() {
                 instrument.refresh_latency_cache();
             }
@@ -715,7 +714,7 @@ impl TrackHandle {
     /// type matches.
     #[cfg(test)]
     pub fn render_for_test(&self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32) {
-        if let Some(instrument) = self.instrument.lock().unwrap().as_mut() {
+        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
             instrument.render(output, out_channels, sample_rate, gain_l, gain_r, &transport);
         }
@@ -1046,13 +1045,13 @@ impl AudioEngine {
     /// (`add`/`remove`-single-entry methods can come once phase 4 of
     /// `plans/D.Automation.md` actually needs them).
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
-        *self.automation_tracks.lock().unwrap() = tracks;
+        *self.automation_tracks.lock_ignore_poison() = tracks;
     }
 
     /// Replaces the full set of clip-bound automation lanes — see
     /// `crate::automation::PlacedMidiAutomation`'s own doc comment.
     pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
-        *self.midi_automation.lock().unwrap() = lanes;
+        *self.midi_automation.lock_ignore_poison() = lanes;
     }
 
     /// This device's own advertised `[min, max]` sample-rate range — see
@@ -1158,14 +1157,14 @@ impl AudioEngine {
 
     pub fn add_track(&self, id: u64) -> Arc<TrackHandle> {
         let handle = TrackHandle::new(id);
-        self.tracks.lock().unwrap().push(handle.clone());
+        self.tracks.lock_ignore_poison().push(handle.clone());
         handle
     }
 
     /// Removes a track from the mix entirely (used when a channel/track is
     /// deleted). Cheap and rare enough to just lock and retain.
     pub fn remove_track(&self, track: &Arc<TrackHandle>) {
-        self.tracks.lock().unwrap().retain(|t| !Arc::ptr_eq(t, track));
+        self.tracks.lock_ignore_poison().retain(|t| !Arc::ptr_eq(t, track));
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -1182,7 +1181,7 @@ impl AudioEngine {
         // comment for why a direct store here used to race the callback's
         // own advance-and-store and could leave the playhead wherever
         // whichever write happened to land last.
-        *self.pending_seek.lock().unwrap() = Some(0);
+        *self.pending_seek.lock_ignore_poison() = Some(0);
         self.reset_all_instruments();
     }
 
@@ -1199,7 +1198,8 @@ impl AudioEngine {
     /// "everything stops cleanly" guarantee a manual Stop already has,
     /// without actually halting the transport.
     pub fn reset_all_instruments(&self) {
-        if let Ok(tracks) = self.tracks.lock() {
+        {
+            let tracks = self.tracks.lock_ignore_poison();
             for track in tracks.iter() {
                 track.reset_instrument();
             }
@@ -1215,7 +1215,8 @@ impl AudioEngine {
     /// instruments keep running rather than being forced back to their
     /// startup DSP state on every single pass.
     pub fn stop_all_notes(&self) {
-        if let Ok(tracks) = self.tracks.lock() {
+        {
+            let tracks = self.tracks.lock_ignore_poison();
             for track in tracks.iter() {
                 track.stop_all_notes();
             }
@@ -1225,7 +1226,7 @@ impl AudioEngine {
     pub fn seek(&self, beats: f32) {
         let tempo = load_f32(&self.tempo_bpm_bits);
         let samples = (beats.max(0.0) / tempo * 60.0 * self.sample_rate as f32) as u64;
-        *self.pending_seek.lock().unwrap() = Some(samples);
+        *self.pending_seek.lock_ignore_poison() = Some(samples);
     }
 
     pub fn set_tempo(&self, bpm: f32) {
@@ -1903,7 +1904,7 @@ fn mix_callback(
     // an already-in-flight callback that had captured `is_playing` as
     // still true a moment earlier would finish out its own advance-and-
     // store after `stop()`'s own zero-store already landed).
-    if let Ok(mut pending) = pending_seek.try_lock() {
+    if let Ok(mut pending) = pending_seek.try_lock_ignore_poison() {
         if let Some(target) = pending.take() {
             playhead_samples.store(target, Ordering::Relaxed);
         }
@@ -1926,7 +1927,7 @@ fn mix_callback(
         track_scratch.resize(output.len(), 0.0);
     }
 
-    if let Ok(tracks) = tracks.try_lock() {
+    if let Ok(tracks) = tracks.try_lock_ignore_poison() {
         // Track-bound automation (`automation::PlacedAutomationTrack`,
         // `plans/D.Automation.md` section 2): evaluated fresh every
         // block, only while actually playing (a stopped transport isn't
@@ -1946,7 +1947,7 @@ fn mix_callback(
         // `try_lock` (never blocks the audio thread) the same way every
         // other cross-thread state here is read; a GUI-side edit to the
         // automation list mid-block just waits for the next one.
-        if let Ok(automation_tracks) = automation_tracks.try_lock() {
+        if let Ok(automation_tracks) = automation_tracks.try_lock_ignore_poison() {
             if is_playing {
                 let writes = &mut routing_scratch.automation_writes;
                 writes.clear();
@@ -1999,7 +2000,7 @@ fn mix_callback(
                         // waits for the next block.
                         crate::parameters::ParameterOwner::Instrument(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                if let Ok(guard) = handle.instrument.try_lock() {
+                                if let Ok(guard) = handle.instrument.try_lock_ignore_poison() {
                                     if let Some(cell) = guard.as_ref().and_then(|inst| inst.param_cells().get(index)) {
                                         cell.apply_automated_percent(value_percent);
                                     }
@@ -2013,7 +2014,7 @@ fn mix_callback(
                         // in this same function.
                         crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                if let Ok(slots) = handle.effects.slots.try_lock() {
+                                if let Ok(slots) = handle.effects.slots.try_lock_ignore_poison() {
                                     if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
                                         ctl.apply_automated_percent(value_percent);
                                     }
@@ -2023,7 +2024,7 @@ fn mix_callback(
                         // One of Master's own insert-effect-chain
                         // slots.
                         crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
-                            if let Ok(slots) = master_effects.slots.try_lock() {
+                            if let Ok(slots) = master_effects.slots.try_lock_ignore_poison() {
                                 if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
                                     ctl.apply_automated_percent(value_percent);
                                 }
@@ -2048,13 +2049,13 @@ fn mix_callback(
         // created, still-flat automation clip (default value `0%`)
         // doesn't yank pitch down to its floor before the user has
         // drawn anything.
-        if let Ok(midi_automation) = midi_automation.try_lock() {
+        if let Ok(midi_automation) = midi_automation.try_lock_ignore_poison() {
             if is_playing {
                 for entry in midi_automation.iter() {
                     let Some(value_percent) = crate::automation::evaluate_track(&entry.track, song_pos_beats as f32) else { continue };
                     let value_percent = value_percent.clamp(0.0, 100.0);
                     let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else { continue };
-                    if let Ok(mut instrument) = handle.instrument.try_lock() {
+                    if let Ok(mut instrument) = handle.instrument.try_lock_ignore_poison() {
                         if let Some(instrument) = instrument.as_mut() {
                             match entry.target {
                                 crate::piano_roll::MidiAutomationTarget::Cc(cc) => {
@@ -2104,7 +2105,7 @@ fn mix_callback(
         // doc comment) rather than allocating fresh ones every block —
         // `ensure_len` above already sized/cleared everything to `n`.
         for (i, track) in tracks.iter().enumerate() {
-            if let Ok(targets) = track.route_targets.try_lock() {
+            if let Ok(targets) = track.route_targets.try_lock_ignore_poison() {
                 for (target, gain) in targets.iter() {
                     if let Some(j) = tracks.iter().position(|c| Arc::ptr_eq(c, target)) {
                         out_edges[i].push(j);
@@ -2196,7 +2197,7 @@ fn mix_callback(
         // every path into master ends up carrying the exact same total
         // latency, master itself included.
         for (i, track) in tracks.iter().enumerate() {
-            let instrument_latency = track.instrument.try_lock().ok().and_then(|g| g.as_ref().map(|inst| inst.latency_samples())).unwrap_or(0);
+            let instrument_latency = track.instrument.try_lock_ignore_poison().ok().and_then(|g| g.as_ref().map(|inst| inst.latency_samples())).unwrap_or(0);
             own_latency[i] = instrument_latency + track.effects.total_latency_samples();
         }
         compute_latency_compensation_into(own_latency, order, out_edges, incoming_max_latency, effective_latency, compensation);
@@ -2205,7 +2206,7 @@ fn mix_callback(
         // before anything sums into it this callback — several tracks
         // can target the same one.
         for track in tracks.iter() {
-            if let Ok(mut received) = track.received_input.try_lock() {
+            if let Ok(mut received) = track.received_input.try_lock_ignore_poison() {
                 if received.len() != output.len() {
                     received.resize(output.len(), 0.0);
                 } else {
@@ -2234,7 +2235,7 @@ fn mix_callback(
         // already treat an unconnected sidechain port.
         let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> bool {
             let Some(track) = tracks.iter().find(|t| t.id() == source_id) else { return false };
-            let Ok(tap) = track.sidechain_tap.try_lock() else { return false };
+            let Ok(tap) = track.sidechain_tap.try_lock_ignore_poison() else { return false };
             if scratch.len() != tap.len() {
                 scratch.resize(tap.len(), 0.0);
             }
@@ -2257,7 +2258,7 @@ fn mix_callback(
             // here is just `in_gain` (mono-equivalent, no pan split yet)
             // — pan and the output fader apply once, uniformly, further
             // down, after anything routed in has been folded in too.
-            if let Ok(mut instrument) = track.instrument.try_lock() {
+            if let Ok(mut instrument) = track.instrument.try_lock_ignore_poison() {
                 if let Some(instrument) = instrument.as_mut() {
                     // Piano-roll/sample-clip playback: trigger any note
                     // whose start falls within this block, and release
@@ -2292,7 +2293,7 @@ fn mix_callback(
                             }
                         }
 
-                        if let Ok(notes) = track.midi_notes.try_lock() {
+                        if let Ok(notes) = track.midi_notes.try_lock_ignore_poison() {
                             for note in notes.iter() {
                                 let start_sample = (note.start_beat / tempo * 60.0 * sr) as i64;
                                 let end_sample = ((note.start_beat + note.length_beats) / tempo * 60.0 * sr) as i64;
@@ -2327,7 +2328,7 @@ fn mix_callback(
                         // Sampler (see `SlimphonyApp::add_track`), so
                         // this is a genuine no-op, zero-cost pass over an
                         // always-empty `Vec` for every other track kind.
-                        if let Ok(notes) = track.sample_notes.try_lock() {
+                        if let Ok(notes) = track.sample_notes.try_lock_ignore_poison() {
                             for note in notes.iter() {
                                 let start_sample = (note.start_beat / tempo * 60.0 * sr) as i64;
                                 let end_sample = ((note.start_beat + note.length_beats) / tempo * 60.0 * sr) as i64;
@@ -2383,7 +2384,7 @@ fn mix_callback(
             // below), so this is a plain sum, not scaled again by
             // `in_gain` (that knob now only trims this track's own
             // instrument, above).
-            if let Ok(received) = track.received_input.try_lock() {
+            if let Ok(received) = track.received_input.try_lock_ignore_poison() {
                 if received.len() == track_scratch.len() {
                     for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
                         *d += *s;
@@ -2400,7 +2401,7 @@ fn mix_callback(
             // `sidechain_tap`'s own doc comment for why this happens
             // here specifically (after effects, before the fader/pan
             // stage just below).
-            if let Ok(mut tap) = track.sidechain_tap.try_lock() {
+            if let Ok(mut tap) = track.sidechain_tap.try_lock_ignore_poison() {
                 if tap.len() != track_scratch.len() {
                     tap.resize(track_scratch.len(), 0.0);
                 }
@@ -2441,7 +2442,7 @@ fn mix_callback(
             // whichever track turns out to be the slowest one and so
             // needs no real compensation at all.
             if out_channels >= 2 {
-                if let (Ok(mut delay_l), Ok(mut delay_r)) = (track.compensation_delay_l.try_lock(), track.compensation_delay_r.try_lock()) {
+                if let (Ok(mut delay_l), Ok(mut delay_r)) = (track.compensation_delay_l.try_lock_ignore_poison(), track.compensation_delay_r.try_lock_ignore_poison()) {
                     let comp = (compensation[i] as f32).max(1.0);
                     for frame in 0..(track_scratch.len() / out_channels) {
                         let base = frame * out_channels;
@@ -2466,7 +2467,7 @@ fn mix_callback(
             }
             for (k, &j) in out_edges[i].iter().enumerate() {
                 let g = out_gains[i][k];
-                if let Ok(mut received) = tracks[j].received_input.try_lock() {
+                if let Ok(mut received) = tracks[j].received_input.try_lock_ignore_poison() {
                     if received.len() == track_scratch.len() {
                         for (d, s) in received.iter_mut().zip(track_scratch.iter()) {
                             *d += *s * g;
@@ -2899,10 +2900,10 @@ mod bus_routing_tests {
     }
     impl Instrument for NoteTrackingInstrument {
         fn note_on(&mut self, note: u8, _velocity: u8) {
-            self.on.lock().unwrap().push(note);
+            self.on.lock_ignore_poison().push(note);
         }
         fn note_off(&mut self, note: u8) {
-            self.off.lock().unwrap().push(note);
+            self.off.lock_ignore_poison().push(note);
         }
         fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
         fn reset(&mut self) {}
@@ -2979,7 +2980,7 @@ mod bus_routing_tests {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
-            let mut routing_scratch = self.routing_scratch.lock().unwrap();
+            let mut routing_scratch = self.routing_scratch.lock_ignore_poison();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
@@ -3036,7 +3037,7 @@ mod bus_routing_tests {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
-            let mut routing_scratch = self.routing_scratch.lock().unwrap();
+            let mut routing_scratch = self.routing_scratch.lock_ignore_poison();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
@@ -3075,6 +3076,48 @@ mod bus_routing_tests {
             );
             output
         }
+    }
+
+    /// Panics inside `render` exactly once (its first call), then behaves
+    /// like `ConstantInstrument` — models a plugin bug that
+    /// `build_stream`'s `catch_unwind` is meant to survive.
+    struct PanicOnceInstrument {
+        panicked: bool,
+    }
+    impl Instrument for PanicOnceInstrument {
+        fn note_on(&mut self, _note: u8, _velocity: u8) {}
+        fn note_off(&mut self, _note: u8) {}
+        fn render(&mut self, output: &mut [f32], _out_channels: usize, _sample_rate: u32, gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {
+            if !self.panicked {
+                self.panicked = true;
+                panic!("simulated plugin crash inside render");
+            }
+            for s in output.iter_mut() {
+                *s += gain_l;
+            }
+        }
+        fn reset(&mut self) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// The panic unwinds through the callback's live guards on `tracks`
+    /// and the track's `instrument`, poisoning both. With plain
+    /// `try_lock()` every later block would see `Err(Poisoned)` and mix
+    /// nothing, forever — `lock::LockIgnorePoison` is what makes the
+    /// next block render normally instead.
+    #[test]
+    fn a_panic_caught_in_one_block_does_not_silence_every_later_block() {
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(PanicOnceInstrument { panicked: false })));
+        track.set_input_gain(100.0);
+        let harness = MixHarness::new(vec![track.clone()]);
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.render_block()));
+        assert!(first.is_err(), "the first block should have panicked");
+        assert!(harness.tracks.is_poisoned(), "the panic should have poisoned the track-list mutex");
+        let second = harness.render_block();
+        assert!(energy(&second) > 0.0, "the block after a caught panic must still carry the instrument's signal");
     }
 
     fn energy(buf: &[f32]) -> f32 {
@@ -3175,7 +3218,7 @@ mod bus_routing_tests {
         harness.playhead_samples.store(10_000, Ordering::Relaxed);
         harness.render_block();
 
-        assert_eq!(*on.lock().unwrap(), vec![60], "expected the in-progress note to be triggered on the first block after the playhead jumped into the middle of it");
+        assert_eq!(*on.lock_ignore_poison(), vec![60], "expected the in-progress note to be triggered on the first block after the playhead jumped into the middle of it");
     }
 
     /// The catch-up path must fire only on the block right after a jump —
@@ -3202,7 +3245,7 @@ mod bus_routing_tests {
         harness.playhead_samples.store(10_000 + 256, Ordering::Relaxed);
         harness.render_block();
 
-        assert_eq!(*on.lock().unwrap(), vec![60], "expected exactly one note_on total, not a retrigger on the following continuous block");
+        assert_eq!(*on.lock_ignore_poison(), vec![60], "expected exactly one note_on total, not a retrigger on the following continuous block");
     }
 
     #[test]
@@ -3387,7 +3430,7 @@ mod bus_routing_tests {
         harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
         harness.playhead_samples.store(0, Ordering::Relaxed);
-        *harness.automation_tracks.lock().unwrap() = vec![crate::automation::PlacedAutomationTrack {
+        *harness.automation_tracks.lock_ignore_poison() = vec![crate::automation::PlacedAutomationTrack {
             target: Some(crate::parameters::ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackStrip(1), 0)),
             clips: vec![crate::automation::PlacedAutomationClip {
                 start_beats: 0.0,
@@ -3559,8 +3602,8 @@ mod bus_routing_tests {
         for _ in 0..390 {
             harness.render_block();
         }
-        assert_eq!(*on.lock().unwrap(), vec![60], "note should have started");
-        assert!(off.lock().unwrap().is_empty(), "note should still be sounding at this point, under the original tempo");
+        assert_eq!(*on.lock_ignore_poison(), vec![60], "note should have started");
+        assert!(off.lock_ignore_poison().is_empty(), "note should still be sounding at this point, under the original tempo");
 
         // The user drags the tempo control mid-playback: 20bpm ->
         // 300bpm. Under the old, buggy per-block recompute this note's
@@ -3575,13 +3618,13 @@ mod bus_routing_tests {
         for _ in 0..5 {
             harness.render_block();
         }
-        assert!(off.lock().unwrap().is_empty(), "note should not release early just because tempo changed -- its own due-at was frozen at trigger time, not re-derived from the new tempo");
+        assert!(off.lock_ignore_poison().is_empty(), "note should not release early just because tempo changed -- its own due-at was frozen at trigger time, not re-derived from the new tempo");
 
         // Advance well past the original 144_000-sample deadline.
         for _ in 0..200 {
             harness.render_block();
         }
-        assert_eq!(*off.lock().unwrap(), vec![60], "note should still release once the playhead actually reaches its own original, frozen deadline -- not stay stuck on forever");
+        assert_eq!(*off.lock_ignore_poison(), vec![60], "note should still release once the playhead actually reaches its own original, frozen deadline -- not stay stuck on forever");
     }
 
     /// A no-op `Effect` just so an `EffectSlot` can be constructed —
@@ -3608,7 +3651,7 @@ mod bus_routing_tests {
         let control = crate::effects::EffectControl::new("Amount".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(0.0)), 0.0, 200.0, 0.0);
         let slot = crate::effects::EffectSlot::new("Test".to_string(), crate::effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, vec![control.clone()], Box::new(NoopEffect), None);
         let slot_id = slot.id;
-        track.effects.slots.lock().unwrap().push(slot);
+        track.effects.slots.lock_ignore_poison().push(slot);
 
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
@@ -3617,7 +3660,7 @@ mod bus_routing_tests {
         // still_triggers_it`'s own comment on why tests bump `playhead_
         // samples` by hand instead), so `song_pos_beats == 0.0` always
         // lands inside it.
-        harness.automation_tracks.lock().unwrap().push(crate::automation::PlacedAutomationTrack {
+        harness.automation_tracks.lock_ignore_poison().push(crate::automation::PlacedAutomationTrack {
             target: Some(crate::parameters::ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackEffect(1, slot_id), 0)),
             clips: vec![crate::automation::PlacedAutomationClip {
                 start_beats: 0.0,
@@ -3728,11 +3771,11 @@ mod stop_all_notes_tests {
     impl Instrument for SpyInstrument {
         fn note_on(&mut self, _note: u8, _velocity: u8) {}
         fn note_off(&mut self, note: u8) {
-            self.note_offs.lock().unwrap().push(note);
+            self.note_offs.lock_ignore_poison().push(note);
         }
         fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
         fn reset(&mut self) {
-            *self.reset_calls.lock().unwrap() += 1;
+            *self.reset_calls.lock_ignore_poison() += 1;
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -3750,8 +3793,8 @@ mod stop_all_notes_tests {
 
         track.stop_all_notes();
 
-        assert_eq!(*reset_calls.lock().unwrap(), 0, "stop_all_notes must never call Instrument::reset — that's reset_instrument's job, used only by an explicit Stop");
-        let mut offs = note_offs.lock().unwrap().clone();
+        assert_eq!(*reset_calls.lock_ignore_poison(), 0, "stop_all_notes must never call Instrument::reset — that's reset_instrument's job, used only by an explicit Stop");
+        let mut offs = note_offs.lock_ignore_poison().clone();
         offs.sort_unstable();
         assert_eq!(offs, vec![60, 64], "stop_all_notes must send a note_off for every note that was actually held");
     }
@@ -3766,7 +3809,7 @@ mod stop_all_notes_tests {
 
         track.reset_instrument();
 
-        assert_eq!(*reset_calls.lock().unwrap(), 1, "an explicit Stop must still get the harder full-DSP reset");
-        assert_eq!(*note_offs.lock().unwrap(), vec![60]);
+        assert_eq!(*reset_calls.lock_ignore_poison(), 1, "an explicit Stop must still get the harder full-DSP reset");
+        assert_eq!(*note_offs.lock_ignore_poison(), vec![60]);
     }
 }

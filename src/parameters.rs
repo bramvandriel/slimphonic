@@ -59,6 +59,7 @@
 //!   Y.DawNativeControlsAsClapPlugins.md`) — neither spelled out
 //!   speculatively ahead of that need.
 
+use crate::lock::LockIgnorePoison;
 use std::sync::{Arc, Weak};
 
 use crate::{atomic_value, effects, ui, InstrumentSlot, Track};
@@ -246,14 +247,16 @@ pub(crate) fn list_parameters(tracks: &[Track], master_effects: Option<&effects:
         if let Some(controls) = instrument_controls {
             push_plugin_params(&mut params, ParameterOwner::Instrument(track.id), &track.name, controls);
         }
-        if let Ok(slots) = track.track.effects.slots.lock() {
+        {
+            let slots = track.track.effects.slots.lock_ignore_poison();
             for slot in slots.iter() {
                 push_plugin_params(&mut params, ParameterOwner::TrackEffect(track.id, slot.id), &format!("{} — {}", track.name, slot.display_name), &slot.controls);
             }
         }
     }
     if let Some(master_effects) = master_effects {
-        if let Ok(slots) = master_effects.slots.lock() {
+        {
+            let slots = master_effects.slots.lock_ignore_poison();
             for slot in slots.iter() {
                 push_plugin_params(&mut params, ParameterOwner::MasterEffect(slot.id), &format!("Master — {}", slot.display_name), &slot.controls);
             }
@@ -390,7 +393,8 @@ pub(crate) fn resolve_control_touch(tracks: &[Track], master_effects: &effects::
                 return (Some(ParameterId::PluginParam(ParameterOwner::Instrument(track.id), index)), format!("{} — {}", track.name, ctl.name));
             }
         }
-        if let Ok(slots) = track.track.effects.slots.lock() {
+        {
+            let slots = track.track.effects.slots.lock_ignore_poison();
             for slot in slots.iter() {
                 if let Some((index, ctl)) = slot.controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
                     return (Some(ParameterId::PluginParam(ParameterOwner::TrackEffect(track.id, slot.id), index)), format!("{} — {} — {}", track.name, slot.display_name, ctl.name));
@@ -398,7 +402,8 @@ pub(crate) fn resolve_control_touch(tracks: &[Track], master_effects: &effects::
             }
         }
     }
-    if let Ok(slots) = master_effects.slots.lock() {
+    {
+        let slots = master_effects.slots.lock_ignore_poison();
         for slot in slots.iter() {
             if let Some((index, ctl)) = slot.controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
                 return (Some(ParameterId::PluginParam(ParameterOwner::MasterEffect(slot.id), index)), format!("Master — {} — {}", slot.display_name, ctl.name));

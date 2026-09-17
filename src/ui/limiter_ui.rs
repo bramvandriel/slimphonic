@@ -17,6 +17,7 @@
 //! section's own reuse note for why only the *rendering approach*, a
 //! scrolling chart, is shared, not the widget instance).
 
+use crate::lock::LockIgnorePoison;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -108,7 +109,7 @@ fn draw_graph_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot: &
 /// `measure_panel_size` uses has none) or nothing's been captured yet.
 fn current_lufs(tap: &effects::SpectrumTap, sample_rate: u32) -> Option<f32> {
     let mut post = vec![0.0f32; 8192];
-    let n = tap.post.lock().ok()?.copy_latest(&mut post);
+    let n = tap.post.lock_ignore_poison().copy_latest(&mut post);
     if n == 0 {
         return None;
     }
