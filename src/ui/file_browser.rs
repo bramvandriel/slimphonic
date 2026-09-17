@@ -40,19 +40,26 @@ enum ClipsNavItem {
 /// sequence, rebuilt fresh every frame) — clamped at each end, never
 /// wrapping around. No selection yet (or one that's fallen out of the
 /// current `order`, e.g. a filter query narrowed it away) picks the
-/// first item on either key. Returns whether Enter was pressed this
-/// frame, since Enter always means "activate whatever's now selected"
-/// (the same action a double-click performs) regardless of whether that
-/// selection was just made by this very call — the caller checks this
-/// after moving the selection, before deciding what to draw as
-/// highlighted.
+/// first item on either key. Returns `(enter_pressed, moved)`: `enter_
+/// pressed` is whether Enter was pressed this frame, since Enter always
+/// means "activate whatever's now selected" (the same action a double-
+/// click performs) regardless of whether that selection was just made
+/// by this very call — the caller checks this after moving the
+/// selection, before deciding what to draw as highlighted. `moved` is
+/// whether Up/Down actually changed `*selected` this frame — a row's
+/// own draw call happens *before* this function runs (`order` isn't
+/// known until every row has pushed onto it), so a caller wanting to
+/// scroll the new selection into view can't act on `moved` until the
+/// *next* frame; see `SlimphonyApp::browser_scroll_to_selection`'s own
+/// doc comment for that one-frame hand-off.
 ///
 /// Generic over every kind of item a Browser tab's own navigable
 /// sequence is made of (`PathBuf` for Samples, `AnyPluginInfo` for
 /// Insts/Effects, `u64` for Clips' MIDI clip ids) — one keyboard-
 /// navigation rule for the whole Browser, not four hand-rolled copies.
-fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T], selected: &mut Option<T>) -> bool {
+fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T], selected: &mut Option<T>) -> (bool, bool) {
     let (up, down, enter) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter)));
+    let mut moved = false;
     if (up || down) && !order.is_empty() {
         let current_index = selected.as_ref().and_then(|s| order.iter().position(|item| item == s));
         let next_index = match current_index {
@@ -61,8 +68,9 @@ fn handle_list_navigation<T: PartialEq + Clone>(ctx: &egui::Context, order: &[T]
             None => 0,
         };
         *selected = Some(order[next_index].clone());
+        moved = true;
     }
-    enter
+    (enter, moved)
 }
 
 /// A query only starts actually filtering once it's at least this many
@@ -323,8 +331,10 @@ fn collect_audio_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Whether `path`'s extension is an audio format `decode_audio_file`
 /// (via `symphonia`) can load — every extension here has a matching
 /// feature enabled in `Cargo.toml`, so this list and that one must be
-/// kept in sync.
-fn is_supported_audio_file(path: &Path) -> bool {
+/// kept in sync. `pub(crate)`: also the filter `ui/drumkit_ui.rs`'s own
+/// "Load Sample…" dialog reuses, rather than a second, possibly-
+/// drifting extension list.
+pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
         Some(ext) if ["wav", "aiff", "aif", "flac", "mp3", "m4a", "aac", "ogg"].iter().any(|s| ext.eq_ignore_ascii_case(s))
@@ -501,7 +511,7 @@ impl SlimphonyApp {
     /// are never search results, only the files under them are) or its
     /// real folder/file tree, expand state persisted per library (see
     /// `SampleLibrary::expanded`).
-    fn draw_sample_library_body(&mut self, ui: &mut egui::Ui, library_index: usize, order: &mut Vec<PathBuf>) {
+    fn draw_sample_library_body(&mut self, ui: &mut egui::Ui, library_index: usize, order: &mut Vec<PathBuf>, scroll_to_selection: bool) {
         let root = self.sample_libraries[library_index].root.clone();
         let searching = search_active(&self.browser_filter);
         egui::ScrollArea::vertical().id_salt(("sample_browser_body", library_index)).show(ui, |ui| {
@@ -527,7 +537,7 @@ impl SlimphonyApp {
                     // just the bare filename) to tell apart same-named
                     // files living in different folders.
                     let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
-                    self.draw_sample_file_row(ui, wav, order, 0.0, &display, &display);
+                    self.draw_sample_file_row(ui, wav, order, 0.0, &display, &display, scroll_to_selection);
                 }
             } else {
                 // Taken out of `self` for the duration of the (recursive,
@@ -535,7 +545,7 @@ impl SlimphonyApp {
                 // the per-library loop above already uses for `current_
                 // dir`, just for a `HashSet` instead of a `PathBuf`.
                 let mut expanded = std::mem::take(&mut self.sample_libraries[library_index].expanded);
-                self.draw_sample_tree_node(ui, &root, 0, &mut expanded, order);
+                self.draw_sample_tree_node(ui, &root, 0, &mut expanded, order, scroll_to_selection);
                 self.sample_libraries[library_index].expanded = expanded;
             }
         });
@@ -552,7 +562,7 @@ impl SlimphonyApp {
     /// drawn in, so Up/Down walks the whole visible tree in one
     /// continuous sequence regardless of how many folders happen to be
     /// expanded right now.
-    fn draw_sample_tree_node(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, expanded: &mut std::collections::HashSet<PathBuf>, order: &mut Vec<PathBuf>) {
+    fn draw_sample_tree_node(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, expanded: &mut std::collections::HashSet<PathBuf>, order: &mut Vec<PathBuf>, scroll_to_selection: bool) {
         const INDENT_PX: f32 = 14.0;
         let indent = depth as f32 * INDENT_PX;
         let (dirs, wavs) = dir_audio_entries(dir);
@@ -561,11 +571,12 @@ impl SlimphonyApp {
             let is_expanded = expanded.contains(child);
             let is_selected = self.browser_selected_sample.as_deref() == Some(child.as_path());
             let name = child.file_name().unwrap_or_default().to_string_lossy().to_string();
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 ui.add_space(indent);
                 let arrow = if is_expanded { "▼" } else { "▶" };
                 let label = format!("{arrow} 📁 {}", truncate_label(&name, 22));
-                if ui.selectable_label(is_selected, label).on_hover_text(&name).clicked() {
+                let response = ui.selectable_label(is_selected, label).on_hover_text(&name);
+                if response.clicked() {
                     self.browser_selected_sample = Some(child.clone());
                     if is_expanded {
                         expanded.remove(child.as_path());
@@ -573,9 +584,16 @@ impl SlimphonyApp {
                         expanded.insert(child.clone());
                     }
                 }
+                response
             });
+            // Keyboard Up/Down (never a click — see `browser_scroll_to_
+            // selection`'s own doc comment) pulls the newly-selected row
+            // into view, however deep it's nested.
+            if is_selected && scroll_to_selection {
+                row.inner.scroll_to_me(Some(egui::Align::Center));
+            }
             if is_expanded {
-                self.draw_sample_tree_node(ui, child, depth + 1, expanded, order);
+                self.draw_sample_tree_node(ui, child, depth + 1, expanded, order, scroll_to_selection);
             }
         }
         for wav in &wavs {
@@ -583,7 +601,7 @@ impl SlimphonyApp {
             let hover = format!(
                 "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename."
             );
-            self.draw_sample_file_row(ui, wav, order, indent, &name, &hover);
+            self.draw_sample_file_row(ui, wav, order, indent, &name, &hover, scroll_to_selection);
         }
     }
 
@@ -591,7 +609,8 @@ impl SlimphonyApp {
     /// are the bare filename, `indent` its tree depth) and search mode
     /// (`display`/`hover_text` are the path relative to the library
     /// root, `indent` always `0.0` — search results aren't nested).
-    fn draw_sample_file_row(&mut self, ui: &mut egui::Ui, wav: &Path, order: &mut Vec<PathBuf>, indent: f32, display: &str, hover_text: &str) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sample_file_row(&mut self, ui: &mut egui::Ui, wav: &Path, order: &mut Vec<PathBuf>, indent: f32, display: &str, hover_text: &str, scroll_to_selection: bool) {
         order.push(wav.to_path_buf());
         ui.horizontal(|ui| {
             ui.add_space(indent);
@@ -622,6 +641,12 @@ impl SlimphonyApp {
             let response = ui.add(egui::Label::new(&label).sense(egui::Sense::click_and_drag()).selectable(false)).on_hover_text(hover_text);
             if is_selected {
                 ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, ui.visuals().selection.bg_fill.gamma_multiply(0.5)));
+                // Keyboard Up/Down (never a click — see `browser_scroll_
+                // to_selection`'s own doc comment) pulls the newly-
+                // selected row into view.
+                if scroll_to_selection {
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
             }
             if response.drag_started() {
                 self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
@@ -889,6 +914,15 @@ impl SlimphonyApp {
 
                 match self.left_tab {
                     LeftTab::Samples => {
+                        // Consumed here, one frame after `handle_list_
+                        // navigation` (below) last set it — see
+                        // `browser_scroll_to_selection`'s own doc
+                        // comment for why this can't happen the same
+                        // frame Up/Down is actually pressed. Threaded
+                        // down through the tree walk so whichever row
+                        // turns out to be selected this frame can pull
+                        // itself into view.
+                        let scroll_to_selection = std::mem::take(&mut self.browser_scroll_to_selection);
                         // Always visible at the bottom of the tab,
                         // whether or not any libraries are configured
                         // yet — the one way (besides the "Samples" tab's
@@ -935,7 +969,7 @@ impl SlimphonyApp {
                                 for i in 0..self.sample_libraries.len() {
                                     let name = self.sample_libraries[i].name.clone();
                                     egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
-                                        self.draw_sample_library_body(ui, i, &mut order);
+                                        self.draw_sample_library_body(ui, i, &mut order, scroll_to_selection);
                                     });
                                 }
                             });
@@ -964,7 +998,10 @@ impl SlimphonyApp {
                             // global handler like everywhere else in the
                             // app.
                             let had_selection = self.browser_selected_sample.clone();
-                            let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample);
+                            let (enter_pressed, moved) = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample);
+                            if moved {
+                                self.browser_scroll_to_selection = true;
+                            }
                             let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
                             if let Some(path) = self.browser_selected_sample.clone() {
                                 if path.is_dir() {
@@ -1076,7 +1113,7 @@ impl SlimphonyApp {
 
                         let mut combined: Option<NavItem<AnyPluginInfo>> =
                             self.browser_selected_instrument_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_instrument.clone().map(NavItem::Item));
-                        let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut combined);
+                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined);
                         let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
                         match combined {
                             Some(NavItem::Dir(dir)) => {
@@ -1209,7 +1246,7 @@ impl SlimphonyApp {
 
                         let mut combined: Option<NavItem<AnyPluginInfo>> =
                             self.browser_selected_effect_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_effect.clone().map(NavItem::Item));
-                        let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut combined);
+                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined);
                         let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
                         match combined {
                             Some(NavItem::Dir(dir)) => {
@@ -1538,7 +1575,7 @@ impl SlimphonyApp {
                             .map(ClipsNavItem::Midi)
                             .or_else(|| self.browser_selected_midi_browse.clone().map(|p| if p.is_dir() { ClipsNavItem::Dir(p) } else { ClipsNavItem::File(p) }))
                             .or_else(|| self.browser_selected_automation_clip.map(ClipsNavItem::Automation));
-                        let enter_pressed = handle_list_navigation(ui.ctx(), &order, &mut combined);
+                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined);
                         let (left_pressed, right_pressed) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
                         match combined {
                             Some(ClipsNavItem::Midi(id)) => {

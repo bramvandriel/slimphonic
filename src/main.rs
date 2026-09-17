@@ -1363,6 +1363,19 @@ struct SlimphonyApp {
     /// (only one of the three is ever `Some`), same convention as
     /// `browser_selected_instrument_dir`.
     browser_selected_midi_browse: Option<PathBuf>,
+    /// Set for one frame after Up/Down actually moves `browser_selected_
+    /// sample` (`handle_list_navigation`'s own `moved` return, consumed
+    /// the *next* frame — see that function's own doc comment on why
+    /// this can't happen the same frame it's set): tells the Samples
+    /// tab's row draw to call `response.scroll_to_me` on whichever row
+    /// is now selected, so keyboard navigation never walks the
+    /// selection out of the visible scroll area (reported directly — a
+    /// large library made this easy to hit). Deliberately *not* set on
+    /// a mouse click/drag selection — the clicked row is already
+    /// visible by definition, and unconditionally scrolling on every
+    /// selected-row redraw would also fight a user manually scrolling
+    /// the list away from an already-made selection.
+    browser_scroll_to_selection: bool,
 
     /// Tracks the root window's OS focus so an instrument editor window
     /// can be hidden the moment the user clicks back onto the main window
@@ -1586,6 +1599,7 @@ impl SlimphonyApp {
             browser_selected_midi_clip: None,
             browser_selected_automation_clip: None,
             browser_selected_midi_browse: None,
+            browser_scroll_to_selection: false,
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
