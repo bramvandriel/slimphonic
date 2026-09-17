@@ -480,32 +480,33 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
         waveform_region_ui(ui, plot_rect, region_start, region_end, colors.waveform_selected.gamma_multiply(0.5));
     }
 
-    // The envelope curve, drawn relative to the loaded sample's own
-    // full length (treated as "held until the sample's natural end,
-    // then released") — `plans/G.BetterSampler.md` section 5's own
-    // "AHDSR-curve, incl. effect of tension, plotted accurately on the
-    // waveform." Only drawn while the Envelope toggle is on; a fixed
-    // gate envelope (the "off" state) has nothing meaningful to show.
-    // Still plotted across the sample's *whole* length regardless of
-    // zoom — same "convert then clip to the visible window" the peaks
-    // and markers use, just done implicitly by `envelope_curve_overlay_
-    // ui` drawing into `plot_rect` at whatever fraction each point
-    // lands at; points outside `0.0..=1.0` (zoomed in past the part of
-    // the curve that's currently in view) just fall outside the rect
-    // and don't paint, same as any other overflowed shape.
+    // The envelope curve, drawn at the envelope's own real, configured
+    // duration — Attack+Hold+Decay+Release, each already real seconds
+    // (`read_adsr_params`'s own doc comment on the ms -> seconds
+    // conversion) — rather than stretched to fit the sample's own
+    // length. Forcing Release to always land exactly at the sample's
+    // end (the old behavior) didn't reflect what the AHDSR knobs
+    // actually specify, and put the curve visibly out of sync with the
+    // tempo grid's own real-seconds x-axis (reported directly).
+    // Release begins immediately once Decay finishes — there's no real
+    // note-off for a static preview like this one, so Sustain is never
+    // shown holding for any length of its own — which means the
+    // envelope's own total duration can come out shorter *or* longer
+    // than the sample (`envelope_curve_overlay_ui`'s own clip to
+    // `plot_rect` handles the "longer" case: the curve just crops
+    // clean at the box's edge instead of bleeding past it). Anchored
+    // at the sample's own start (absolute time `0.0`, the same origin
+    // the waveform/grid/markers all share) and mapped through the
+    // exact same `(seconds - scroll_secs) / visible_secs` the tempo
+    // grid uses (`timeline::span_to_x`), so zooming/panning the
+    // waveform — and retuning the song, which only moves the grid,
+    // since these times are absolute, not tempo-relative — both move
+    // the curve exactly in step with everything else in the plot.
     let envelope_on = control_by_name(handle, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
-    if envelope_on {
+    if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(handle) {
-            if let Some(asset) = &cache.asset {
-                let asset_total_secs = asset.frame_count() as f32 / asset.sample_rate as f32;
-                let release_at = (asset_total_secs - params.release_secs).max(0.0);
-                let points = envelope_curve_points(params, asset_total_secs, release_at, WAVEFORM_BUCKET_COUNT);
-                let visible_points: Vec<_> = points
-                    .into_iter()
-                    .map(|p| super::widgets::EnvelopePoint { x: whole_frac_to_visible_frac(p.x, total_secs, scroll_secs, visible_secs), level: p.level })
-                    .collect();
-                envelope_curve_overlay_ui(ui, plot_rect, &visible_points, colors.playhead.gamma_multiply(0.8));
-            }
+            let visible_points = envelope_visible_points(params, scroll_secs, visible_secs, WAVEFORM_BUCKET_COUNT);
+            envelope_curve_overlay_ui(ui, plot_rect, &visible_points, colors.playhead.gamma_multiply(0.8));
         }
     }
 
@@ -616,6 +617,37 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     });
 }
 
+/// Converts an AHDSR envelope's own real, configured shape (already
+/// real seconds — see `read_adsr_params`'s own doc comment) into the
+/// waveform plot's visible-fraction coordinate space. Pulled out of
+/// `draw_waveform_and_loop_section` so this arithmetic — the
+/// envelope's own total duration, where Release actually starts, the
+/// absolute-seconds-to-visible-fraction conversion — has a direct,
+/// deterministic test instead of only being reachable through a full
+/// panel draw (same "extract a pure function" reasoning `StyleGuideAndTips.md`
+/// section 8 gives for layout arithmetic; this is the identical class
+/// of bug, just for a plot's time axis instead of pixel widths).
+///
+/// Release begins immediately once Decay finishes — there's no real
+/// note-off for a static preview like this one, so Sustain is never
+/// shown holding for any length of its own — which means the
+/// envelope's own total duration can come out shorter *or* longer than
+/// whatever `visible_secs` currently shows; the returned points' `x`
+/// is allowed to fall outside `0.0..=1.0` for exactly that reason (see
+/// `envelope_curve_overlay_ui`'s own doc comment on why that's safe to
+/// hand it directly).
+fn envelope_visible_points(params: resampling::AdsrParams, scroll_secs: f32, visible_secs: f32, bucket_count: usize) -> Vec<super::widgets::EnvelopePoint> {
+    let envelope_total_secs = (params.attack_secs + params.hold_secs + params.decay_secs + params.release_secs).max(0.001);
+    let release_at = params.attack_secs + params.hold_secs + params.decay_secs;
+    envelope_curve_points(params, envelope_total_secs, release_at, bucket_count)
+        .into_iter()
+        .map(|p| {
+            let abs_secs = p.x * envelope_total_secs;
+            super::widgets::EnvelopePoint { x: (abs_secs - scroll_secs) / visible_secs.max(0.0001), level: p.level }
+        })
+        .collect()
+}
+
 /// Reads the live Attack/Hold/Decay/Sustain/Release(+tensions) control
 /// values into a `resampling::AdsrParams`, converting the ms-stored
 /// Attack/Hold/Decay/Release to the seconds `AdsrParams`/
@@ -684,4 +716,62 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             });
         }
     });
+}
+
+#[cfg(test)]
+mod envelope_visible_points_tests {
+    use super::*;
+
+    fn params_with(attack_secs: f32, hold_secs: f32, decay_secs: f32, sustain_level: f32, release_secs: f32) -> resampling::AdsrParams {
+        resampling::AdsrParams { attack_secs, attack_tension: 0.0, hold_secs, decay_secs, decay_tension: 0.0, sustain_level, release_secs, release_tension: 0.0 }
+    }
+
+    #[test]
+    fn peak_lands_at_the_real_attack_time_not_stretched_to_fill_the_window() {
+        // 0.1s attack, shown against a 1.0s-wide window (e.g. a 1s
+        // sample) starting at scroll 0.0 — the peak (level ~1.0) must
+        // land near x = 0.1, not x = 1.0 (the old, "always stretch to
+        // fill the sample" behavior this replaces).
+        let params = params_with(0.1, 0.0, 0.05, 0.7, 0.05);
+        let points = envelope_visible_points(params, 0.0, 1.0, 200);
+        let peak = points.iter().max_by(|a, b| a.level.partial_cmp(&b.level).unwrap()).unwrap();
+        assert!((peak.x - 0.1).abs() < 0.02, "expected the peak near x=0.1 (the real attack time), got x={}", peak.x);
+    }
+
+    #[test]
+    fn a_fast_envelope_ends_well_before_a_long_visible_window() {
+        // A short, fast envelope (well under a second) against a much
+        // longer 10-second window — the curve must end near its own
+        // real total duration, not stretch out to x=1.0.
+        let params = params_with(0.01, 0.0, 0.01, 0.5, 0.01);
+        let points = envelope_visible_points(params, 0.0, 10.0, 200);
+        let last = points.last().unwrap();
+        assert!(last.x < 0.02, "a 0.03s-total envelope in a 10s window should end near x=0.003, got x={}", last.x);
+    }
+
+    #[test]
+    fn a_slow_envelope_runs_past_a_short_visible_window() {
+        // A slow envelope (several seconds) against a short 0.2-second
+        // window (e.g. a kick sample) — the curve must still *start*
+        // at the window's own origin, but its end is allowed past
+        // x=1.0 rather than being compressed to fit.
+        let params = params_with(2.0, 0.0, 2.0, 0.5, 2.0);
+        let points = envelope_visible_points(params, 0.0, 0.2, 200);
+        assert!((points.first().unwrap().x).abs() < 1e-4, "must still start at the window's own origin");
+        assert!(points.last().unwrap().x > 1.0, "a 6s envelope in a 0.2s window should run well past x=1.0, got x={}", points.last().unwrap().x);
+    }
+
+    #[test]
+    fn scrolling_the_window_shifts_the_curve_by_the_same_amount() {
+        // Panning the visible window by 0.5s should shift every point's
+        // own visible-fraction x by exactly -0.5 / visible_secs — the
+        // same rigid-shift behavior the waveform/grid/markers all get
+        // from `(seconds - scroll_secs) / visible_secs`.
+        let params = params_with(0.1, 0.0, 0.1, 0.5, 0.1);
+        let unscrolled = envelope_visible_points(params, 0.0, 1.0, 50);
+        let scrolled = envelope_visible_points(params, 0.5, 1.0, 50);
+        for (a, b) in unscrolled.iter().zip(scrolled.iter()) {
+            assert!((a.x - 0.5 - b.x).abs() < 1e-4, "expected a rigid -0.5 shift: unscrolled.x={} scrolled.x={}", a.x, b.x);
+        }
+    }
 }

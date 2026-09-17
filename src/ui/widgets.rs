@@ -1817,13 +1817,22 @@ pub(crate) fn envelope_curve_points(params: resampling::AdsrParams, total_secs: 
 }
 
 /// Draws an envelope curve (from [`envelope_curve_points`]) as a line
-/// overlay on top of a waveform (or any other) plot rect.
+/// overlay on top of a waveform (or any other) plot rect. `points`' own
+/// `x` is allowed to fall outside `0.0..=1.0` (the caller's envelope can
+/// be shorter *or* longer than whatever window `plot_rect` currently
+/// shows — the Sampler's own AHDSR curve, plotted at the envelope's
+/// real configured duration rather than stretched to fit the sample,
+/// routinely does this: a fast envelope on a long sample ends well
+/// inside the box, a slow one on a short sample runs past its edge).
+/// Clipped to `plot_rect` (same as `draw_tempo_grid`'s own painter) so
+/// an out-of-range portion is cropped clean at the box's own edge
+/// rather than bleeding into whatever UI sits alongside it.
 pub(crate) fn envelope_curve_overlay_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, points: &[EnvelopePoint], color: egui::Color32) {
     if points.len() < 2 {
         return;
     }
     let pts: Vec<egui::Pos2> = points.iter().map(|p| egui::pos2(plot_rect.left() + p.x * plot_rect.width(), plot_rect.bottom() - p.level.clamp(0.0, 1.0) * plot_rect.height())).collect();
-    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
+    ui.painter().with_clip_rect(plot_rect).add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
 }
 
 /// A slider over a MIDI note number, its drag handle only — no value
