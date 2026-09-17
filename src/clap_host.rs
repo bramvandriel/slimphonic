@@ -2368,25 +2368,42 @@ pub struct ClapInstrument {
     /// thread — see `set_param_by_name`'s own doc comment.
     param_names: Vec<String>,
     last_values: Vec<f32>,
-    /// Notes queued by `note_on`/`note_off` (called from whatever thread
-    /// drives live input) since the last `render` call (audio thread) —
-    /// safe as plain, unsynchronized state because both are only ever
-    /// reached through the same outer `Mutex` in `TrackHandle`, which
-    /// already serializes them.
-    pending_notes: Vec<(u8, u8, bool)>,
-    /// Raw 3-byte MIDI messages queued by `control_change`/`pitch_bend`
-    /// since the last `render` call — same reasoning/safety as
-    /// `pending_notes` (both only ever reached through the same outer
-    /// `TrackHandle` mutex).
-    pending_midi_bytes: Vec<[u8; 3]>,
+    /// Note and raw-MIDI events queued since the last `render` call,
+    /// each with the intra-block sample offset it should land on (see
+    /// `Instrument::note_on_at`). Plain unsynchronized state: every
+    /// caller reaches it through the same outer `TrackHandle` mutex.
+    /// Sorted by `(offset, seq)` at render time — CLAP requires the
+    /// input event list to be time-ordered, and `seq` keeps two events
+    /// at the same offset (a note-off then a retriggering note-on of the
+    /// same key) in the order they were queued.
+    pending: Vec<QueuedEvent>,
     /// Set by `reset` (transport Stop), consumed by the next `render` call
     /// — a `CLAP_EVENT_NOTE_CHOKE` delivered through the normal event
-    /// queue, same as `pending_notes`, rather than anything synchronous:
+    /// queue, same as `pending`, rather than anything synchronous:
     /// `reset` itself only clears buffers/DSP state per spec, it doesn't
     /// guarantee silence the way an actual choke event does.
     pending_choke: bool,
     steady_time: i64,
     max_block: usize,
+}
+
+/// One entry of `ClapInstrument::pending`.
+struct QueuedEvent {
+    offset: u32,
+    seq: u32,
+    kind: QueuedKind,
+}
+
+enum QueuedKind {
+    Note { key: u8, velocity: u8, on: bool },
+    Midi([u8; 3]),
+}
+
+impl ClapInstrument {
+    fn queue(&mut self, offset: u32, kind: QueuedKind) {
+        let seq = self.pending.len() as u32;
+        self.pending.push(QueuedEvent { offset, seq, kind });
+    }
 }
 
 unsafe impl Send for ClapInstrument {}
@@ -2440,23 +2457,31 @@ impl Drop for ClapInstrument {
 
 impl crate::instrument::Instrument for ClapInstrument {
     fn note_on(&mut self, note: u8, velocity: u8) {
-        self.pending_notes.push((note, velocity, true));
+        self.queue(0, QueuedKind::Note { key: note, velocity, on: true });
     }
 
     fn note_off(&mut self, note: u8) {
-        self.pending_notes.push((note, 0, false));
+        self.queue(0, QueuedKind::Note { key: note, velocity: 0, on: false });
+    }
+
+    fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
+        self.queue(offset_frames, QueuedKind::Note { key: note, velocity, on: true });
+    }
+
+    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
+        self.queue(offset_frames, QueuedKind::Note { key: note, velocity: 0, on: false });
     }
 
     fn control_change(&mut self, cc: u8, value: u8) {
         // 0xB0 = Control Change, channel 0.
-        self.pending_midi_bytes.push([0xB0, cc & 0x7F, value & 0x7F]);
+        self.queue(0, QueuedKind::Midi([0xB0, cc & 0x7F, value & 0x7F]));
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
         // 0xE0 = Pitch Bend, channel 0 — 14-bit value split LSB-first
         // per the MIDI spec.
         let v = value_14bit.min(0x3FFF);
-        self.pending_midi_bytes.push([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]);
+        self.queue(0, QueuedKind::Midi([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]));
     }
 
     fn latency_samples(&self) -> u32 {
@@ -2492,18 +2517,12 @@ impl crate::instrument::Instrument for ClapInstrument {
         };
 
         self.pending_events.clear();
-        // Params pushed *before* note on/off/choke below — deliberately:
-        // every event here still carries `time: 0` (this host is block-
-        // granular, not sample-accurate, throughout), so array order is
-        // all that decides which a plugin sees "first" within one block.
-        // A param change queued from the same call site as a note trigger
-        // (see the Sampler's "Start Offset" param, set right before
-        // `note_on` by the sample-clip playback scheduler in `audio.rs`)
-        // needs to already be applied by the time that note-on is
-        // processed, not the other way around — and for every other,
-        // ordinary param (a knob turned while a note happens to land in
-        // the same block) applying it slightly earlier is, if anything,
-        // more correct, never less.
+        // Params (and the choke) go out at `time: 0`, ahead of every
+        // note/MIDI event: a param change queued from the same call site
+        // as a note trigger (the Sampler's "Start Offset", set right
+        // before a sample-clip note-on in `audio.rs`) must already be
+        // applied when that note-on is processed. Notes/MIDI follow,
+        // sorted by their own sample offsets.
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
             if (current - self.last_values[i]).abs() > f32::EPSILON {
@@ -2533,40 +2552,8 @@ impl crate::instrument::Instrument for ClapInstrument {
         // ClapExtensionsReview.md`'s own finding. A plugin that declared
         // it only accepts plain MIDI on this port gets raw `CLAP_EVENT_
         // MIDI` note-on/off bytes instead of a `ClapEventNote`, the same
-        // wire shape `pending_midi_bytes`'s own CC/pitch-bend passthrough
+        // wire shape `QueuedKind::Midi`'s own CC/pitch-bend passthrough
         // already uses just below.
-        for (note, velocity, is_on) in self.pending_notes.drain(..) {
-            if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
-                let status = if is_on { 0x90 } else { 0x80 };
-                self.pending_events.push(ClapEventMidi {
-                    header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
-                    port_index: self.note_port_id as u16,
-                    data: [status, note, velocity],
-                });
-            } else {
-                self.pending_events.push(ClapEventNote {
-                    header: ClapEventHeader {
-                        size: std::mem::size_of::<ClapEventNote>() as u32,
-                        time: 0,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        event_type: if is_on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
-                        flags: 0,
-                    },
-                    note_id: -1,
-                    port_index: self.note_port_id as i16,
-                    channel: 0,
-                    key: note as i16,
-                    velocity: velocity as f64 / 127.0,
-                });
-            }
-        }
-        for data in self.pending_midi_bytes.drain(..) {
-            self.pending_events.push(ClapEventMidi {
-                header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
-                port_index: 0,
-                data,
-            });
-        }
         if self.pending_choke {
             self.pending_choke = false;
             // port/channel/key/note_id all -1: a wildcard per the spec's
@@ -2586,6 +2573,49 @@ impl crate::instrument::Instrument for ClapInstrument {
                 key: -1,
                 velocity: 0.0,
             });
+        }
+        // An offset past this block's end (the caller's frame count
+        // exceeded `max_block`, or a late event) lands on the last frame.
+        let last_frame = frame_count as u32 - 1;
+        // `sort_unstable`: no allocation on the audio thread; `seq` makes
+        // the order total, so instability can't reorder anything.
+        self.pending.sort_unstable_by_key(|e| (e.offset.min(last_frame), e.seq));
+        for event in self.pending.drain(..) {
+            let time = event.offset.min(last_frame);
+            match event.kind {
+                QueuedKind::Note { key, velocity, on } => {
+                    if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
+                        let status = if on { 0x90 } else { 0x80 };
+                        self.pending_events.push(ClapEventMidi {
+                            header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
+                            port_index: self.note_port_id as u16,
+                            data: [status, key, velocity],
+                        });
+                    } else {
+                        self.pending_events.push(ClapEventNote {
+                            header: ClapEventHeader {
+                                size: std::mem::size_of::<ClapEventNote>() as u32,
+                                time,
+                                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                                event_type: if on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
+                                flags: 0,
+                            },
+                            note_id: -1,
+                            port_index: self.note_port_id as i16,
+                            channel: 0,
+                            key: key as i16,
+                            velocity: velocity as f64 / 127.0,
+                        });
+                    }
+                }
+                QueuedKind::Midi(data) => {
+                    self.pending_events.push(ClapEventMidi {
+                        header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
+                        port_index: 0,
+                        data,
+                    });
+                }
+            }
         }
 
         let in_events = ClapInputEvents { ctx: &mut self.pending_events as *mut EventList as *mut c_void, size: events_size, get: events_get };
@@ -2676,7 +2706,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             (plugin.reset)(self.plugin_ptr);
             self.host_data.thread_check.pretend_audio_thread = false;
         }
-        self.pending_notes.clear();
+        self.pending.clear();
         // `reset` itself only guarantees clearing DSP/buffer state per
         // spec ("clears all buffers... kills all voices" is `reset`'s own
         // doc, but a plugin's *audible* silence is more reliably driven
@@ -3022,8 +3052,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             param_cells,
             param_names,
             last_values,
-            pending_notes: Vec::new(),
-            pending_midi_bytes: Vec::new(),
+            pending: Vec::new(),
             pending_choke: false,
             steady_time: 0,
             max_block,
@@ -3875,6 +3904,29 @@ mod drumkit_hosting_tests {
         assert!(loud_peak > 0.3, "expected a velocity-127 hit to be clearly audible, got peak {loud_peak}");
         assert!(quiet_peak < loud_peak * 0.5, "expected a soft (velocity 20) hit to be measurably quieter than a hard (velocity 127) one, got quiet={quiet_peak} loud={loud_peak}");
 
+        std::fs::remove_file(&wav).ok();
+    }
+
+    /// `note_on_at`'s offset must reach the plugin as the event's own
+    /// `time`: frames before it stay silent, frames after it sound.
+    #[test]
+    fn a_note_on_with_a_sample_offset_starts_sounding_at_that_offset() {
+        let Some(info) = find_drum_kit() else {
+            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            return;
+        };
+        let wav = temp_wav("offset", 48_000, 48_000);
+        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+        assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+        instrument.note_on_at(36, 127, 200);
+        let mut buf = vec![0.0f32; 512 * 2];
+        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+        let before = buf[..200 * 2].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let after = buf[200 * 2..].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(before == 0.0, "nothing should sound before the offset, got peak {before}");
+        assert!(after > 0.1, "the pad should sound from the offset on, got peak {after}");
         std::fs::remove_file(&wav).ok();
     }
 

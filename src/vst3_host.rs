@@ -566,10 +566,22 @@ static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl { query_interface: bs_query
 // moment the plugin actually asks for one.
 // ============================================================
 
+/// One queued note: `offset` is the intra-block sample offset (see
+/// `Instrument::note_on_at`), `seq` the queue order, which keeps two
+/// events at the same offset in the order they were queued.
+#[derive(Clone, Copy)]
+struct QueuedNote {
+    offset: u32,
+    seq: u32,
+    note: u8,
+    velocity: u8,
+    is_on: bool,
+}
+
 #[repr(C)]
 struct EventListObj {
     vtbl: *const IEventListVtbl,
-    notes: Vec<(u8, u8, bool)>,
+    notes: Vec<QueuedNote>,
 }
 
 unsafe extern "C" fn el_query_interface(_this: *mut c_void, _iid: *const TUid, obj: *mut *mut c_void) -> TResult {
@@ -590,13 +602,14 @@ unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event
         return K_INVALID_ARGUMENT;
     }
     let obj = &*(this as *mut EventListObj);
-    let Some(&(note, velocity, is_on)) = obj.notes.get(index as usize) else {
+    let Some(&QueuedNote { offset, note, velocity, is_on, .. }) = obj.notes.get(index as usize) else {
         return K_INVALID_ARGUMENT;
     };
+    let sample_offset = offset as i32;
     let event = if is_on {
         Event {
             bus_index: 0,
-            sample_offset: 0,
+            sample_offset,
             ppq_position: 0.0,
             flags: 0,
             event_type: K_NOTE_ON_EVENT,
@@ -605,7 +618,7 @@ unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event
     } else {
         Event {
             bus_index: 0,
-            sample_offset: 0,
+            sample_offset,
             ppq_position: 0.0,
             flags: 0,
             event_type: K_NOTE_OFF_EVENT,
@@ -1203,7 +1216,7 @@ pub struct Vst3Instrument {
     /// — same role, and same "only ever reached through the same outer
     /// `Mutex`" safety reasoning, as `clap_host::ClapInstrument`'s own
     /// identically-named field.
-    pending_notes: Vec<(u8, u8, bool)>,
+    pending_notes: Vec<QueuedNote>,
     /// Currently-sounding notes (a `note_on` queued with no matching
     /// `note_off` yet) — consulted only by `reset`, to queue a real
     /// note-off for everything still held rather than just silently
@@ -1249,15 +1262,33 @@ impl Drop for Vst3Instrument {
     }
 }
 
+impl Vst3Instrument {
+    fn queue_note(&mut self, offset: u32, note: u8, velocity: u8, is_on: bool) {
+        let seq = self.pending_notes.len() as u32;
+        self.pending_notes.push(QueuedNote { offset, seq, note, velocity, is_on });
+        if is_on {
+            self.held_notes.push(note);
+        } else {
+            self.held_notes.retain(|&n| n != note);
+        }
+    }
+}
+
 impl Instrument for Vst3Instrument {
     fn note_on(&mut self, note: u8, velocity: u8) {
-        self.pending_notes.push((note, velocity, true));
-        self.held_notes.push(note);
+        self.queue_note(0, note, velocity, true);
     }
 
     fn note_off(&mut self, note: u8) {
-        self.pending_notes.push((note, 0, false));
-        self.held_notes.retain(|&n| n != note);
+        self.queue_note(0, note, 0, false);
+    }
+
+    fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
+        self.queue_note(offset_frames, note, velocity, true);
+    }
+
+    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
+        self.queue_note(offset_frames, note, 0, false);
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
@@ -1298,6 +1329,13 @@ impl Instrument for Vst3Instrument {
             self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: id, value });
         }
 
+        // Time-ordered, offsets clamped into this block; `seq` keeps the
+        // order total so `sort_unstable` (no allocation) is safe.
+        let last_frame = frame_count as u32 - 1;
+        for n in self.pending_notes.iter_mut() {
+            n.offset = n.offset.min(last_frame);
+        }
+        self.pending_notes.sort_unstable_by_key(|n| (n.offset, n.seq));
         self.event_list.notes.clear();
         self.event_list.notes.append(&mut self.pending_notes);
 
@@ -1342,8 +1380,15 @@ impl Instrument for Vst3Instrument {
     }
 
     fn reset(&mut self) {
-        for note in self.held_notes.drain(..) {
-            self.pending_notes.push((note, 0, false));
+        // `held_notes` is rebuilt by `queue_note` itself, so it's taken
+        // (no new allocation) and reused as the loop source.
+        let mut held = std::mem::take(&mut self.held_notes);
+        for &note in held.iter() {
+            self.queue_note(0, note, 0, false);
+        }
+        held.clear();
+        if self.held_notes.capacity() < held.capacity() {
+            self.held_notes = held;
         }
     }
 

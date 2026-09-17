@@ -19,8 +19,25 @@ pub struct TransportInfo {
 /// TriadicSynth) or third-party, is a real CLAP plugin; there is no
 /// special-cased Rust DSP module left in this app.
 pub trait Instrument: Send {
+    /// A note-on to apply at the start of the next rendered block.
     fn note_on(&mut self, note: u8, velocity: u8);
     fn note_off(&mut self, note: u8);
+    /// Sample-accurate variants: `offset_frames` is where inside the
+    /// *next* rendered block the event lands (`0..frame_count`, clamped
+    /// by the implementor). `audio::mix_callback` uses these for
+    /// piano-roll/sample-clip scheduling so an onset isn't quantized to
+    /// the buffer size; live MIDI input goes through the plain versions
+    /// (offset `0`). The defaults forward to the plain versions, so a
+    /// test mock or an instrument without sub-block timing needs
+    /// nothing extra.
+    fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
+        let _ = offset_frames;
+        self.note_on(note, velocity);
+    }
+    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
+        let _ = offset_frames;
+        self.note_off(note);
+    }
     /// A MIDI CC message (0..127 controller number, 0..127 value) —
     /// clip-bound automation's own MIDI-native emission
     /// (plans/D.Automation.md section 4.2) rides in alongside notes
