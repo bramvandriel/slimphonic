@@ -1,16 +1,22 @@
 //! The parameter abstraction automation (`plans/D.Automation.md`) drives:
 //! one uniform way to *discover*, *address*, and *read/write* every
-//! automatable value in the session, whether it's a built-in mixer
-//! control or a value living inside a hosted CLAP/VST3 plugin —
-//! instrument or effect, on any track or Master. `list_parameters` is
-//! the "discover" half, consumed by an Automation track's own "connect"
-//! picker (`ui/tracks.rs`); `audio::mix_callback`'s own automation-
-//! evaluation pass is the real-time "write" half, for every
-//! `ParameterId` variant including `PluginParam` (see that pass's own
-//! doc comment for how it reaches a track's instrument vs. an effect-
-//! chain slot differently, and `effects::EffectControl::user_controlled`
-//! for how a manual edit still wins over automation while it's in
-//! progress, the same guarantee `TrackVolume`/`TrackPan` already give).
+//! automatable value in the session — this DAW's own built-in mixer
+//! controls and a value living inside a hosted CLAP/VST3 plugin
+//! (instrument or effect, on any track or Master) are all addressed the
+//! same way, through `ParameterOwner` (`plans/
+//! Y.DawNativeControlsAsClapPlugins.md` folded the two DAW-native
+//! controls — a track's own Volume/Pan — onto the exact same `effects::
+//! EffectControl` shape a hosted plugin's own parameter already uses,
+//! rather than a pair of dedicated `ParameterId`/`ParameterAccessor`
+//! variants pointing at dedicated `audio::TrackHandle` atomics, which is
+//! how this used to work). `list_parameters` is the "discover" half,
+//! consumed by an Automation track's own "connect" picker (`ui/
+//! tracks.rs`); `audio::mix_callback`'s own automation-evaluation pass
+//! is the real-time "write" half (see that pass's own doc comment for
+//! how it reaches each of `ParameterOwner`'s four shapes differently,
+//! and `effects::EffectControl::user_controlled` for how a manual edit
+//! still wins over automation while it's in progress, uniformly for all
+//! four now).
 //!
 //! Deliberate deviations from the plan document's own pseudocode, since
 //! it was written assuming a `clack`-based CLAP host and a `vst3-host`
@@ -27,29 +33,35 @@
 //!   display a value" abstraction, already used by every knob) rather
 //!   than the plan's bare `fn(f32) -> String` — same purpose, reusing
 //!   what's already there instead of inventing a second one.
-//! - `ParameterId`'s track ids are plain `u64`, matching `Track::id`'s
+//! - `ParameterOwner`'s track ids are plain `u64`, matching `Track::id`'s
 //!   own type exactly — this app has no separate `TrackId` newtype to
 //!   reuse.
 //! - `PluginParam` addresses a parameter by its *index* into the owning
-//!   `controls` list rather than a persistence-stable id — stable for
-//!   the lifetime of a loaded plugin instance (its parameter list never
-//!   changes after load). `project::AutomationTargetData::PluginParam`
-//!   round-trips it by *position* instead (which channel, which effect-
-//!   chain slot, which param index) — the same reasoning `channel_index`
-//!   already uses for `TrackVolume`/`TrackPan`, since a plugin's own
-//!   `EffectSlot::id` is freshly assigned on every load, not persisted
-//!   either.
-//! - `ParameterOwner` (below) covers a track's own instrument slot
-//!   (CLAP or VST3 — the format itself doesn't matter for addressing,
-//!   since `EffectControl` is already the same shape either way), one
-//!   of a track's own insert-effect-chain slots, or one of Master's own
-//!   — added once "keep track of the last-tweaked parameter of any
-//!   plugin" (a first step back toward this plan) actually needed to
-//!   name one, not spelled out speculatively ahead of that need.
+//!   `controls`-shaped list rather than a persistence-stable id — stable
+//!   for the lifetime of a loaded plugin instance (its parameter list
+//!   never changes after load), or, for `ParameterOwner::TrackStrip`, a
+//!   fixed convention (`0` = Volume, `1` = Pan — see that variant's own
+//!   doc comment). `project::AutomationTargetData` round-trips it by
+//!   *position* instead (which channel, which effect-chain slot, which
+//!   param index) — the same reasoning `channel_index` already uses
+//!   everywhere else in `project.rs`, since neither an `EffectSlot::id`
+//!   nor a `TrackStrip`'s own "index" is ever persisted itself.
+//! - `ParameterOwner` covers this DAW's own per-track Volume/Pan
+//!   (`TrackStrip`), a track's own instrument slot (`Instrument` — CLAP
+//!   or VST3, the format itself doesn't matter for addressing, since
+//!   `EffectControl` is already the same shape either way), one of a
+//!   track's own insert-effect-chain slots (`TrackEffect`), or one of
+//!   Master's own (`MasterEffect`) — the last three added once "keep
+//!   track of the last-tweaked parameter of any plugin" (a first step
+//!   back toward this plan) actually needed to name one, `TrackStrip`
+//!   added once folding the DAW's own native controls onto this same
+//!   model actually needed to (`plans/
+//!   Y.DawNativeControlsAsClapPlugins.md`) — neither spelled out
+//!   speculatively ahead of that need.
 
 use std::sync::{Arc, Weak};
 
-use crate::{atomic_value, audio, effects, ui, InstrumentSlot, Track};
+use crate::{atomic_value, effects, ui, InstrumentSlot, Track};
 
 /// Which specific plugin instance a `PluginParam` parameter lives on —
 /// see this module's own doc comment. Doesn't encode CLAP vs. VST3
@@ -58,6 +70,20 @@ use crate::{atomic_value, audio, effects, ui, InstrumentSlot, Track};
 /// which one backs a given control.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ParameterOwner {
+    /// A track's own *built-in* Volume/Pan knobs, `effects::EffectControl`
+    /// -shaped the same way a hosted plugin's own parameter already is
+    /// (`plans/Y.DawNativeControlsAsClapPlugins.md`) — index `0` is
+    /// always Volume, `1` is always Pan, a fixed convention (not derived
+    /// from any actual list — `audio::TrackHandle` has exactly two named
+    /// fields, `volume_control`/`pan_control`, not an indexable `Vec`)
+    /// mirrored everywhere this owner is resolved: `audio::mix_callback`'s
+    /// automation pass, `track_volume`/`track_pan` below, and
+    /// `app_project_io.rs`'s save/load mapping (which — deliberately —
+    /// still writes/reads the *old*, more readable `AutomationTargetData::
+    /// TrackVolume`/`TrackPan` on-disk shape for these two indices, not a
+    /// new `TrackStrip`-named one, so this refactor needed zero project-
+    /// file schema changes; see that type's own doc comment).
+    TrackStrip(u64 /* track id */),
     /// A track's own instrument slot.
     Instrument(u64 /* track id */),
     /// One of a track's own insert-effect-chain slots, named by the
@@ -76,52 +102,47 @@ impl ParameterOwner {
     /// automation when its target track is deleted).
     pub(crate) fn track_id(&self) -> Option<u64> {
         match self {
-            ParameterOwner::Instrument(id) | ParameterOwner::TrackEffect(id, _) => Some(*id),
+            ParameterOwner::TrackStrip(id) | ParameterOwner::Instrument(id) | ParameterOwner::TrackEffect(id, _) => Some(*id),
             ParameterOwner::MasterEffect(_) => None,
         }
     }
 }
 
 /// Uniquely identifies one automatable parameter anywhere in the current
-/// session.
+/// session. A single variant — every automatable value, whether it's this
+/// DAW's own built-in Volume/Pan knob or a value living inside a hosted
+/// CLAP/VST3 plugin, is addressed the same way, through `ParameterOwner`
+/// (`plans/Y.DawNativeControlsAsClapPlugins.md` folded the two DAW-native
+/// controls onto this same shape — `TrackVolume(u64)`/`TrackPan(u64)`
+/// used to be their own dedicated variants here, each pointing at a
+/// dedicated pair of `audio::TrackHandle` atomics; both are `ParameterOwner::
+/// TrackStrip` now, pointing at an `effects::EffectControl` the same way
+/// any other `PluginParam` target already does).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ParameterId {
-    TrackVolume(u64),
-    TrackPan(u64),
-    // Add other built-in per-track controls here as they exist in the
-    // mixer (e.g. send levels), following the same pattern.
     PluginParam(ParameterOwner, usize),
 }
 
-/// How a `Parameter`'s live value is actually read/written. Not always
-/// an `Arc<AtomicF32>` of its own: a track's built-in volume/pan already
-/// live in `audio::TrackHandle`'s own atomics (the very ones the audio
-/// thread itself reads every block), while a plugin's own parameter is
-/// already an `Arc<AtomicF32>` inside its `EffectControl` — this just
-/// addresses whichever one a given `Parameter` actually is, uniformly,
-/// rather than forcing every parameter to be copied into a second,
-/// redundant cell of its own.
+/// How a `Parameter`'s live value is actually read/written — always an
+/// `Arc<AtomicF32>` now that `ParameterOwner::TrackStrip` folded the
+/// DAW's own built-in Volume/Pan onto the same `effects::EffectControl`
+/// shape a hosted plugin's own parameter already uses; a thin wrapper
+/// (rather than reading `.get()`/`.set()` on the `Arc<AtomicF32>`
+/// directly wherever `Parameter` is used) purely so `Parameter` itself
+/// doesn't need to know that detail.
 enum ParameterAccessor {
-    TrackVolume(Arc<audio::TrackHandle>),
-    TrackPan(Arc<audio::TrackHandle>),
     PluginParam(Arc<atomic_value::AtomicF32>),
 }
 
 impl ParameterAccessor {
     fn get(&self) -> f32 {
-        match self {
-            ParameterAccessor::TrackVolume(track) => track.output_gain(),
-            ParameterAccessor::TrackPan(track) => track.pan(),
-            ParameterAccessor::PluginParam(value) => value.get(),
-        }
+        let ParameterAccessor::PluginParam(value) = self;
+        value.get()
     }
 
     fn set(&self, value: f32) {
-        match self {
-            ParameterAccessor::TrackVolume(track) => track.set_output_gain(value),
-            ParameterAccessor::TrackPan(track) => track.set_pan(value),
-            ParameterAccessor::PluginParam(cell) => cell.set(value),
-        }
+        let ParameterAccessor::PluginParam(cell) = self;
+        cell.set(value);
     }
 }
 
@@ -152,37 +173,33 @@ impl Parameter {
     }
 }
 
-/// Lists every automatable parameter currently in the session: each
-/// track's own built-in volume/pan, plus — if it hosts one — its
-/// instrument's own CLAP parameters. This is the "discover every
-/// automatable parameter" half of the plan's phase 1/2 (the "address"
-/// and "read/write" halves are `ParameterId` and `Parameter::get`/`set`
-/// above); nothing here is cached — it's meant to be called fresh
-/// whenever something needs the current list (a target picker, later; the
-/// temporary debug panel in `ui/top_bar.rs` today), the same way
-/// `SlimphonyApp` already recomputes plenty of other per-frame derived
-/// state rather than keeping a second copy in perpetual sync.
+/// This track's own built-in Volume knob, as a `Parameter` — reads/
+/// writes straight through to `track.track.volume_control` (see
+/// `ParameterOwner::TrackStrip`'s own doc comment).
 pub(crate) fn track_volume(track: &Track) -> Parameter {
+    let ctl = &track.track.volume_control;
     Parameter {
-        id: ParameterId::TrackVolume(track.id),
+        id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), 0),
         display_name: format!("{} — Volume", track.name),
-        min: 0.0,
-        max: crate::VOLUME_MAX,
-        default: crate::DEFAULT_VOLUME,
+        min: ctl.min,
+        max: ctl.max,
+        default: ctl.default,
         format: ui::HOST_PERCENT_FORMAT,
-        accessor: ParameterAccessor::TrackVolume(track.track.clone()),
+        accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
     }
 }
 
+/// Same idea as `track_volume`, for the Pan knob.
 pub(crate) fn track_pan(track: &Track) -> Parameter {
+    let ctl = &track.track.pan_control;
     Parameter {
-        id: ParameterId::TrackPan(track.id),
+        id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), 1),
         display_name: format!("{} — Pan", track.name),
-        min: 0.0,
-        max: 100.0,
-        default: crate::DEFAULT_PAN,
+        min: ctl.min,
+        max: ctl.max,
+        default: ctl.default,
         format: ui::HOST_PERCENT_FORMAT,
-        accessor: ParameterAccessor::TrackPan(track.track.clone()),
+        accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
     }
 }
 

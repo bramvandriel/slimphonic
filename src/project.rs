@@ -302,6 +302,19 @@ pub struct AutomationInstanceData {
 /// `PluginParam` follows the identical positional reasoning, one level
 /// deeper — see `PluginParamOwnerData`'s own doc comment for why an
 /// effect-chain slot is also named by position, not by `EffectSlot::id`.
+///
+/// `TrackVolume`/`TrackPan` are runtime-wise just two of `PluginParam`'s
+/// own `ParameterOwner::TrackStrip` (indices `0`/`1` — see that variant's
+/// own doc comment in `parameters.rs`), not a separate mechanism, since
+/// `plans/Y.DawNativeControlsAsClapPlugins.md` folded the DAW's own
+/// built-in Volume/Pan onto the same `effects::EffectControl` addressing
+/// every hosted plugin parameter already uses. They're still saved under
+/// these two dedicated, plainer variants rather than a `TrackStrip`-
+/// named `PluginParamOwnerData` case — deliberately: it keeps the on-
+/// disk shape exactly as it was before that refactor (an old project
+/// file still loads unchanged, and a freshly-saved one reads the same
+/// way), since nothing about *what* gets saved for these two needed to
+/// change, only how they're addressed once loaded back into memory.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AutomationTargetData {

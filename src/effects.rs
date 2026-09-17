@@ -159,16 +159,18 @@ pub struct EffectControl {
     pub default: f32,
     /// Set for as long as the user is actively dragging a widget bound
     /// to this control (drag-start to drag-release — see `ui/widgets.rs`'s
-    /// shared knob widgets and `ui/effects_ui.rs`'s generic-panel
-    /// sliders). Checked by `audio::mix_callback`'s automation-evaluation
-    /// pass, once a `parameters::ParameterId::PluginParam` automation
-    /// target resolves to this control, so a manual edit wins for the
-    /// duration of the drag instead of automation overwriting it on the
-    /// very next block — the exact same `plans/D.Automation.md` section 2
-    /// behavior `audio::TrackHandle::volume_user_controlled`/
-    /// `pan_user_controlled` already give the DAW's own built-in
-    /// controls, just living on `EffectControl` instead since a hosted
-    /// plugin's own parameter has no `TrackHandle` of its own.
+    /// shared knob widgets, `ui/effects_ui.rs`'s generic-panel sliders,
+    /// and `ui/mixer.rs`'s own Volume/Pan knobs, all three of which end
+    /// up writing here). Checked by `audio::mix_callback`'s automation-
+    /// evaluation pass, once a `parameters::ParameterId::PluginParam`
+    /// automation target resolves to this control, so a manual edit wins
+    /// for the duration of the drag instead of automation overwriting it
+    /// on the very next block (`plans/D.Automation.md` section 2) — the
+    /// one gate every `PluginParam` target uses uniformly now, including
+    /// this DAW's own built-in Volume/Pan (`audio::TrackHandle::volume_
+    /// control`/`pan_control`, themselves plain `EffectControl`s — see
+    /// `plans/Y.DawNativeControlsAsClapPlugins.md`), which used to carry
+    /// a pair of dedicated flags directly on `TrackHandle` instead.
     pub user_controlled: Arc<AtomicBool>,
 }
 

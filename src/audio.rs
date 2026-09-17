@@ -155,27 +155,29 @@ pub struct TrackHandle {
     /// `Track::id` it belongs to (`main.rs` assigns it once, at
     /// construction, and it never changes). Set once here specifically
     /// so the audio thread can resolve a `parameters::ParameterId`
-    /// (`TrackVolume(id)`/`TrackPan(id)`) back to *this* handle for
-    /// automation's own per-block writes, without needing the full GUI-
-    /// side `Track` struct it otherwise has no access to — see
-    /// `mix_callback`'s automation-evaluation pass.
+    /// (`PluginParam(ParameterOwner::TrackStrip(id), ..)`) back to
+    /// *this* handle for automation's own per-block writes, without
+    /// needing the full GUI-side `Track` struct it otherwise has no
+    /// access to — see `mix_callback`'s automation-evaluation pass.
     id: u64,
     input_gain_bits: AtomicU32,
-    output_gain_bits: AtomicU32,
-    pan_bits: AtomicU32,
-    /// Set for as long as the user is actively dragging the mixer's own
-    /// Volume/Pan knob for this track (drag-start to drag-release —
-    /// see `ui/mixer.rs`'s own knob call sites) — checked by
-    /// `mix_callback`'s automation-evaluation pass so a manual edit
-    /// wins for the duration of the drag instead of automation
-    /// overwriting it on the very next block (plans/D.Automation.md
-    /// section 2: "while a parameter is under automation and the user
-    /// grabs its knob directly, the manual edit should win for as long
-    /// as they're interacting with it"). Cleared on release, at which
-    /// point automation resumes driving it on the next block, per that
-    /// same spec.
-    volume_user_controlled: AtomicBool,
-    pan_user_controlled: AtomicBool,
+    /// This track's own built-in Volume/Pan knobs — `effects::
+    /// EffectControl`-shaped (`plans/Y.DawNativeControlsAsClapPlugins.md`),
+    /// the same shape a hosted plugin's own parameter already is,
+    /// rather than a pair of dedicated atomics + a pair of dedicated
+    /// "is this user-controlled" flags. Addressed as `parameters::
+    /// ParameterId::PluginParam(ParameterOwner::TrackStrip(id), 0|1)`
+    /// (0 = Volume, 1 = Pan — see that variant's own doc comment for why
+    /// that mapping is fixed) — `mix_callback`'s automation-evaluation
+    /// pass writes into these through the exact same `EffectControl::
+    /// apply_automated_percent` a hosted plugin's own `PluginParam`
+    /// target already uses, including the same manual-drag-wins gate
+    /// (`EffectControl::user_controlled`, set from `ui/mixer.rs`'s own
+    /// knob call sites). `pub` for the same reason `effects` below is:
+    /// GUI code (`ui/mixer.rs`, `parameters::track_volume`/`track_pan`)
+    /// reaches directly into it.
+    pub volume_control: crate::effects::EffectControl,
+    pub pan_control: crate::effects::EffectControl,
     muted: AtomicBool,
     /// This channel's piano-roll notes, resynced wholesale from the GUI
     /// every frame (cheap enough at hobby-project note counts) rather than
@@ -360,10 +362,8 @@ impl TrackHandle {
         Arc::new(Self {
             id,
             input_gain_bits: AtomicU32::new(100f32.to_bits()),
-            output_gain_bits: AtomicU32::new(100f32.to_bits()),
-            pan_bits: AtomicU32::new(50f32.to_bits()),
-            volume_user_controlled: AtomicBool::new(false),
-            pan_user_controlled: AtomicBool::new(false),
+            volume_control: crate::effects::EffectControl::new("Volume".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_VOLUME)), 0.0, crate::VOLUME_MAX, crate::DEFAULT_VOLUME),
+            pan_control: crate::effects::EffectControl::new("Pan".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_PAN)), 0.0, 100.0, crate::DEFAULT_PAN),
             muted: AtomicBool::new(false),
             midi_notes: Mutex::new(Vec::new()),
             sample_notes: Mutex::new(Vec::new()),
@@ -440,39 +440,41 @@ impl TrackHandle {
         store_f32(&self.input_gain_bits, v);
     }
     pub fn set_output_gain(&self, v: f32) {
-        store_f32(&self.output_gain_bits, v);
+        self.volume_control.value.set(v);
     }
     pub fn set_pan(&self, v: f32) {
-        store_f32(&self.pan_bits, v);
+        self.pan_control.value.set(v);
     }
 
-    /// See `volume_user_controlled`'s own doc comment. Set/cleared from
-    /// the Volume knob's own drag-start/drag-release, per
-    /// plans/D.Automation.md section 2.
+    /// See `volume_control`'s own doc comment for why this lives on
+    /// `effects::EffectControl` now, not a dedicated flag here — set/
+    /// cleared from the Volume knob's own drag-start/drag-release, per
+    /// plans/D.Automation.md section 2. No `is_volume_user_controlled`
+    /// getter here (there used to be one): the gate is only ever read
+    /// from `EffectControl::apply_automated_percent` now, directly on
+    /// `volume_control` itself, the same as any other `PluginParam`
+    /// target's own control — nothing outside this file needs to ask a
+    /// `TrackHandle` for it specifically anymore.
     pub fn set_volume_user_controlled(&self, v: bool) {
-        self.volume_user_controlled.store(v, Ordering::Relaxed);
-    }
-    pub fn is_volume_user_controlled(&self) -> bool {
-        self.volume_user_controlled.load(Ordering::Relaxed)
+        self.volume_control.set_user_controlled(v);
     }
     /// Same idea as `set_volume_user_controlled`, for the Pan knob.
     pub fn set_pan_user_controlled(&self, v: bool) {
-        self.pan_user_controlled.store(v, Ordering::Relaxed);
-    }
-    pub fn is_pan_user_controlled(&self) -> bool {
-        self.pan_user_controlled.load(Ordering::Relaxed)
+        self.pan_control.set_user_controlled(v);
     }
 
     /// This track's own output-gain (0..`crate::VOLUME_MAX`) and pan
     /// (0..100, 50 = center) knobs' current live value — the single
-    /// source of truth `parameters::Parameter`'s `TrackVolume`/`TrackPan`
-    /// read and write directly (see that module's own doc comment), same
-    /// atomics the audio thread's own mix already reads every block.
+    /// source of truth `parameters::Parameter`'s own `PluginParam`
+    /// accessor (`parameters::track_volume`/`track_pan`) reads and
+    /// writes directly (see that module's own doc comment), same
+    /// `EffectControl`s the audio thread's own mix already reads every
+    /// block.
     pub fn output_gain(&self) -> f32 {
-        load_f32(&self.output_gain_bits)
+        self.volume_control.value.get()
     }
     pub fn pan(&self) -> f32 {
-        load_f32(&self.pan_bits)
+        self.pan_control.value.get()
     }
 
     pub fn id(&self) -> u64 {
@@ -1958,84 +1960,75 @@ fn mix_callback(
                 }
                 for &(target, value_percent) in routing_scratch.automation_writes.iter() {
                     let value_percent = value_percent.clamp(0.0, 100.0);
-                    match target {
-                        crate::parameters::ParameterId::TrackVolume(track_id) => {
+                    // `ParameterId` has exactly one variant — every
+                    // automatable value in the session, DAW-native or
+                    // hosted-plugin, is addressed as `PluginParam(owner,
+                    // index)` (`plans/Y.DawNativeControlsAsClapPlugins.md`)
+                    // — so this is an irrefutable destructure, not a
+                    // `match`. `EffectControl::apply_automated_percent`/
+                    // `ParamCell::apply_automated_percent` both already
+                    // check the "is a manual edit in progress" gate
+                    // (`EffectControl::user_controlled`) before writing,
+                    // so every arm below just needs to find the right
+                    // cell and hand it the raw percent.
+                    let crate::parameters::ParameterId::PluginParam(owner, index) = target;
+                    match owner {
+                        // This track's own built-in Volume (index 0) or
+                        // Pan (index 1) knob — see `ParameterOwner::
+                        // TrackStrip`'s own doc comment for why that
+                        // mapping is fixed.
+                        crate::parameters::ParameterOwner::TrackStrip(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                // A manual knob-drag in progress wins for
-                                // as long as it lasts, per
-                                // plans/D.Automation.md section 2 — see
-                                // `TrackHandle::volume_user_controlled`'s
-                                // own doc comment.
-                                if !handle.is_volume_user_controlled() {
-                                    handle.set_output_gain(value_percent / 100.0 * crate::VOLUME_MAX);
+                                match index {
+                                    0 => handle.volume_control.apply_automated_percent(value_percent),
+                                    1 => handle.pan_control.apply_automated_percent(value_percent),
+                                    _ => {}
                                 }
                             }
                         }
-                        crate::parameters::ParameterId::TrackPan(track_id) => {
+                        // A track's own *instrument* slot sits behind
+                        // `dyn Instrument`'s type erasure — reached
+                        // via `param_cells()`, not a plain
+                        // `&EffectControl`, since the audio thread
+                        // never sees the concrete `ClapInstrument`/
+                        // `Vst3Instrument` type. `try_lock`, never
+                        // blocks, same as every other cross-thread
+                        // read/write here — a GUI-thread edit mid-
+                        // block (loading a new instrument onto this
+                        // slot) just means this automation write
+                        // waits for the next block.
+                        crate::parameters::ParameterOwner::Instrument(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                // Pan's own native range is already
-                                // 0..100, so its "percent" already *is*
-                                // its native value — no rescale needed.
-                                if !handle.is_pan_user_controlled() {
-                                    handle.set_pan(value_percent);
+                                if let Ok(guard) = handle.instrument.try_lock() {
+                                    if let Some(cell) = guard.as_ref().and_then(|inst| inst.param_cells().get(index)) {
+                                        cell.apply_automated_percent(value_percent);
+                                    }
                                 }
                             }
                         }
-                        // A hosted plugin's own parameter — `effects::
-                        // EffectControl::apply_automated_percent`/
-                        // `effects::ParamCell::apply_automated_percent`
-                        // both already check the same "is a manual edit
-                        // in progress" gate `is_volume_user_controlled`/
-                        // `is_pan_user_controlled` check above, just
-                        // living on the control itself (see `EffectControl::
-                        // user_controlled`'s own doc comment for why —
-                        // a hosted plugin's own parameter has no
-                        // `TrackHandle` of its own to carry that flag).
-                        crate::parameters::ParameterId::PluginParam(owner, index) => match owner {
-                            // A track's own *instrument* slot sits behind
-                            // `dyn Instrument`'s type erasure — reached
-                            // via `param_cells()`, not a plain
-                            // `&EffectControl`, since the audio thread
-                            // never sees the concrete `ClapInstrument`/
-                            // `Vst3Instrument` type. `try_lock`, never
-                            // blocks, same as every other cross-thread
-                            // read/write here — a GUI-thread edit mid-
-                            // block (loading a new instrument onto this
-                            // slot) just means this automation write
-                            // waits for the next block.
-                            crate::parameters::ParameterOwner::Instrument(track_id) => {
-                                if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                    if let Ok(guard) = handle.instrument.try_lock() {
-                                        if let Some(cell) = guard.as_ref().and_then(|inst| inst.param_cells().get(index)) {
-                                            cell.apply_automated_percent(value_percent);
-                                        }
-                                    }
-                                }
-                            }
-                            // One of a track's own insert-effect-chain
-                            // slots — reached directly, the same way
-                            // `EffectChain::process` itself already
-                            // walks `handle.effects.slots` further below
-                            // in this same function.
-                            crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                                if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                    if let Ok(slots) = handle.effects.slots.try_lock() {
-                                        if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
-                                            ctl.apply_automated_percent(value_percent);
-                                        }
-                                    }
-                                }
-                            }
-                            // One of Master's own insert-effect-chain
-                            // slots.
-                            crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
-                                if let Ok(slots) = master_effects.slots.try_lock() {
+                        // One of a track's own insert-effect-chain
+                        // slots — reached directly, the same way
+                        // `EffectChain::process` itself already
+                        // walks `handle.effects.slots` further below
+                        // in this same function.
+                        crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                            if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
+                                if let Ok(slots) = handle.effects.slots.try_lock() {
                                     if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
                                         ctl.apply_automated_percent(value_percent);
                                     }
                                 }
                             }
-                        },
+                        }
+                        // One of Master's own insert-effect-chain
+                        // slots.
+                        crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
+                            if let Ok(slots) = master_effects.slots.try_lock() {
+                                if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
+                                    ctl.apply_automated_percent(value_percent);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2417,8 +2410,8 @@ fn mix_callback(
             // This track's own fader/pan — applied once, uniformly, to
             // everything on the strip, same as a bus's fader on a real
             // mixing desk controls its whole summed signal at once.
-            let out_gain = load_f32(&track.output_gain_bits) / 100.0;
-            let pan = (load_f32(&track.pan_bits) / 100.0).clamp(0.0, 1.0);
+            let out_gain = track.volume_control.value.get() / 100.0;
+            let pan = (track.pan_control.value.get() / 100.0).clamp(0.0, 1.0);
             if out_channels >= 2 {
                 let gain_l = out_gain * (1.0 - pan).sqrt();
                 let gain_r = out_gain * pan.sqrt();
@@ -3395,7 +3388,7 @@ mod bus_routing_tests {
         harness.playing.store(true, Ordering::Relaxed);
         harness.playhead_samples.store(0, Ordering::Relaxed);
         *harness.automation_tracks.lock().unwrap() = vec![crate::automation::PlacedAutomationTrack {
-            target: Some(crate::parameters::ParameterId::TrackVolume(1)),
+            target: Some(crate::parameters::ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackStrip(1), 0)),
             clips: vec![crate::automation::PlacedAutomationClip {
                 start_beats: 0.0,
                 length_beats: 100.0,

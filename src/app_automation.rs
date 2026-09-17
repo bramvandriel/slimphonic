@@ -314,7 +314,7 @@ mod automation_persistence_tests {
         let synth_id = app.tracks[synth_idx].id;
 
         let auto_idx = app.add_automation_track();
-        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::TrackVolume(synth_id));
+        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(synth_id), 0));
         app.add_automation_clip_at(auto_idx, 4.0);
 
         let dir = temp_project_dir("basic");
@@ -332,7 +332,7 @@ mod automation_persistence_tests {
         let reloaded_synth_id = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload").id;
         assert_eq!(
             reloaded_auto.automation_target,
-            Some(parameters::ParameterId::TrackVolume(reloaded_synth_id)),
+            Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)),
             "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
         );
 
@@ -493,7 +493,7 @@ mod automation_persistence_tests {
 
         // --- Automation track targeting the Sampler's own Volume ---
         let auto_idx = app.add_automation_track();
-        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::TrackVolume(sampler_id));
+        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(sampler_id), 0));
         app.add_automation_clip_at(auto_idx, 4.0);
 
         // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
@@ -575,7 +575,11 @@ mod automation_persistence_tests {
         assert_eq!(r_sample_lib.id, sample_id);
 
         // Track-bound automation.
-        assert_eq!(r_auto.automation_target, Some(parameters::ParameterId::TrackVolume(r_sampler.id)), "the automation target should resolve to the reloaded Sampler track");
+        assert_eq!(
+            r_auto.automation_target,
+            Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(r_sampler.id), 0)),
+            "the automation target should resolve to the reloaded Sampler track"
+        );
         assert_eq!(r_auto.automation_instances.len(), 1);
 
         // Effect chains.

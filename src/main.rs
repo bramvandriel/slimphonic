@@ -2301,10 +2301,10 @@ mod last_touched_parameter_tests {
 
     #[test]
     fn resolved_touch_round_trips_through_the_mailbox_unchanged() {
-        parameters::record_resolved_touch(ParameterId::TrackVolume(7), "Kick — Volume".to_string());
+        parameters::record_resolved_touch(ParameterId::PluginParam(ParameterOwner::TrackStrip(7), 0), "Kick — Volume".to_string());
         match parameters::take_pending_touch() {
             Some(parameters::PendingTouch::Resolved(id, name)) => {
-                assert_eq!(id, ParameterId::TrackVolume(7));
+                assert_eq!(id, ParameterId::PluginParam(ParameterOwner::TrackStrip(7), 0));
                 assert_eq!(name, "Kick — Volume");
             }
             other => panic!("expected a Resolved touch, got {}", other.is_some()),
@@ -2386,8 +2386,8 @@ mod last_touched_parameter_tests {
     /// real, checked contract, not just a field list nothing reads yet.
     #[test]
     fn last_touched_parameter_carries_every_field_a_future_ui_would_need() {
-        let touch = parameters::LastTouchedParameter { id: Some(ParameterId::TrackPan(3)), display_name: "Kick — Pan".to_string(), at: 12.5 };
-        assert_eq!(touch.id, Some(ParameterId::TrackPan(3)));
+        let touch = parameters::LastTouchedParameter { id: Some(ParameterId::PluginParam(ParameterOwner::TrackStrip(3), 1)), display_name: "Kick — Pan".to_string(), at: 12.5 };
+        assert_eq!(touch.id, Some(ParameterId::PluginParam(ParameterOwner::TrackStrip(3), 1)));
         assert_eq!(touch.display_name, "Kick — Pan");
         assert_eq!(touch.at, 12.5);
     }

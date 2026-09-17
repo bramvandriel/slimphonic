@@ -214,20 +214,27 @@ mechanism (see `plans/D.Automation.md` for the full design):
 
 - **Track-bound** (`parameters.rs` + `automation.rs`): a
   `TrackKind::Automation` track's clip drives any `parameters::
-  Parameter` — a track's own Volume/Pan (`ParameterId::TrackVolume`/
-  `TrackPan`), or any hosted CLAP/VST3 plugin's own parameter
-  (`ParameterId::PluginParam`, addressed by `parameters::ParameterOwner`
-  — a track's own instrument slot, one of its own insert-effect-chain
-  slots, or one of Master's own), instrument or effect, discoverable via
-  `parameters::list_parameters` and resolved on the audio thread by
-  `audio::mix_callback`'s own automation-evaluation pass. Several
-  automation tracks targeting the same parameter *sum*, then hard-clip —
-  never last-write-wins. A manual knob drag in progress wins over
-  automation for as long as the drag lasts (`TrackHandle::{volume,pan}_
-  user_controlled` for the DAW's own built-in controls;
-  `effects::EffectControl::user_controlled` for a hosted plugin's own
-  parameter, since it has no `TrackHandle` of its own to carry that
-  flag), resuming automation on release.
+  Parameter`, addressed uniformly through `ParameterId::PluginParam
+  (ParameterOwner, index)` — `ParameterOwner` names *what* it's on: this
+  DAW's own built-in Volume/Pan (`ParameterOwner::TrackStrip`, index `0`/
+  `1` — folded onto this same `effects::EffectControl`-shaped addressing
+  in `plans/Y.DawNativeControlsAsClapPlugins.md`, rather than a pair of
+  dedicated `ParameterId` variants pointing at dedicated `TrackHandle`
+  atomics, which is how this used to work), a track's own instrument
+  slot, one of its own insert-effect-chain slots, or one of Master's own
+  — discoverable via `parameters::list_parameters` and resolved on the
+  audio thread by `audio::mix_callback`'s own automation-evaluation
+  pass. Several automation tracks targeting the same parameter *sum*,
+  then hard-clip — never last-write-wins. A manual knob drag in
+  progress wins over automation for as long as the drag lasts
+  (`effects::EffectControl::user_controlled`, set from every knob/
+  slider widget's own drag-start/drag-release — uniformly for the DAW's
+  own controls and a hosted plugin's own parameter alike now), resuming
+  automation on release. The on-disk project format still saves/loads
+  the DAW's own Volume/Pan targets under their old, more specifically-
+  named `AutomationTargetData::TrackVolume`/`TrackPan` shape (see that
+  type's own doc comment in `project.rs`) — this refactor changed the
+  runtime addressing, not the file format.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
@@ -402,6 +409,15 @@ itself uses).
 
 ## Established conventions
 
+- **Pre-1.0, backward compatibility is not a goal.** No released version
+  exists yet, no one is depending on an old project-file shape or a
+  stable API surface, and there's no install base to avoid breaking.
+  Don't preserve an old on-disk field/variant name, keep a deprecated
+  function around, or add a translation/migration layer "just in case"
+  — rename, restructure, or remove outright when it makes the code
+  cleaner or the naming clearer, the same way any other pre-release
+  project would. Clean code and clear naming win over compatibility
+  every time until v1.0 actually ships; revisit this note once it has.
 - **Before every commit:** `cargo build --quiet`, `cargo test --quiet`,
   `cargo clippy --quiet --all-targets`, and a runtime smoke test
   (`timeout 20 cargo run --release --quiet`, redirected to a file rather

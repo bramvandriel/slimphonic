@@ -315,7 +315,7 @@ impl SlimphonyApp {
             .iter()
             .filter(|t| t.kind == crate::TrackKind::Automation)
             .filter_map(|t| match t.automation_target {
-                Some(parameters::ParameterId::TrackVolume(id)) => Some(id),
+                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(id), 0)) => Some(id),
                 _ => None,
             })
             .collect();
@@ -324,7 +324,7 @@ impl SlimphonyApp {
             .iter()
             .filter(|t| t.kind == crate::TrackKind::Automation)
             .filter_map(|t| match t.automation_target {
-                Some(parameters::ParameterId::TrackPan(id)) => Some(id),
+                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(id), 1)) => Some(id),
                 _ => None,
             })
             .collect();

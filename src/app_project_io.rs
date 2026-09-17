@@ -262,8 +262,12 @@ impl SlimphonyApp {
         // rather than splitting this into two passes.
         for (owner_idx, target) in pending_automation_targets {
             let resolved = match target {
-                project::AutomationTargetData::TrackVolume { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackVolume(t.id)),
-                project::AutomationTargetData::TrackPan { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackPan(t.id)),
+                project::AutomationTargetData::TrackVolume { channel_index } => {
+                    self.tracks.get(channel_index).map(|t| parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(t.id), 0))
+                }
+                project::AutomationTargetData::TrackPan { channel_index } => {
+                    self.tracks.get(channel_index).map(|t| parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(t.id), 1))
+                }
                 project::AutomationTargetData::PluginParam { owner, param_index } => {
                     // A plain `match` here can't use `?` (this function
                     // returns `Result<(), String>`, not `Option`) — an
@@ -393,39 +397,46 @@ impl SlimphonyApp {
                 length_beats: clip.length_beats,
             })
             .collect();
-        // `ParameterId::TrackVolume(track_id)`/`TrackPan(track_id)` name a
-        // *runtime* track id, which isn't itself persisted anywhere (see
+        // A *runtime* track/slot id isn't itself persisted anywhere (see
         // `project::AutomationTargetData`'s own doc comment) — resolve it
-        // to the target track's own position in `self.tracks` instead,
-        // which is what actually gets saved. A target whose track was
-        // since removed (shouldn't happen — removal unbinds it — but
-        // cheap to guard) is just dropped rather than saving a dangling
-        // reference.
+        // to its own position in `self.tracks` (or a slot's own position
+        // in whichever effect chain it lives in) instead, which is what
+        // actually gets saved. A target whose track/slot was since
+        // removed (shouldn't happen — removal unbinds it — but cheap to
+        // guard) is just dropped rather than saving a dangling reference.
         let automation_target_data = |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
-            match target? {
-                parameters::ParameterId::TrackVolume(id) => self.tracks.iter().position(|t| t.id == id).map(|channel_index| project::AutomationTargetData::TrackVolume { channel_index }),
-                parameters::ParameterId::TrackPan(id) => self.tracks.iter().position(|t| t.id == id).map(|channel_index| project::AutomationTargetData::TrackPan { channel_index }),
-                // Same positional reasoning as the two arms above, one
+            let parameters::ParameterId::PluginParam(owner, param_index) = target?;
+            match owner {
+                // Still saved as the *old*, plain `TrackVolume`/`TrackPan`
+                // shape, not a new `PluginParamOwnerData::TrackStrip`
+                // variant — see `ParameterOwner::TrackStrip`'s own doc
+                // comment for why keeping the on-disk shape exactly as it
+                // was is deliberate, not an oversight.
+                parameters::ParameterOwner::TrackStrip(id) => {
+                    let channel_index = self.tracks.iter().position(|t| t.id == id)?;
+                    match param_index {
+                        0 => Some(project::AutomationTargetData::TrackVolume { channel_index }),
+                        1 => Some(project::AutomationTargetData::TrackPan { channel_index }),
+                        _ => None,
+                    }
+                }
+                // Same positional reasoning as `TrackStrip` above, one
                 // level deeper for an effect-chain slot — see
                 // `project::PluginParamOwnerData`'s own doc comment for
                 // why a slot is named by position too, not its (also
                 // unpersisted) `EffectSlot::id`.
-                parameters::ParameterId::PluginParam(owner, param_index) => {
-                    let owner_data = match owner {
-                        parameters::ParameterOwner::Instrument(track_id) => {
-                            self.tracks.iter().position(|t| t.id == track_id).map(|channel_index| project::PluginParamOwnerData::Instrument { channel_index })
-                        }
-                        parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                            let channel_index = self.tracks.iter().position(|t| t.id == track_id)?;
-                            let slot_index = self.tracks[channel_index].track.effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
-                            Some(project::PluginParamOwnerData::TrackEffect { channel_index, slot_index })
-                        }
-                        parameters::ParameterOwner::MasterEffect(slot_id) => {
-                            let slot_index = self.audio.as_ref()?.master_effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
-                            Some(project::PluginParamOwnerData::MasterEffect { slot_index })
-                        }
-                    };
+                parameters::ParameterOwner::Instrument(track_id) => {
+                    let owner_data = self.tracks.iter().position(|t| t.id == track_id).map(|channel_index| project::PluginParamOwnerData::Instrument { channel_index });
                     owner_data.map(|owner| project::AutomationTargetData::PluginParam { owner, param_index })
+                }
+                parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                    let channel_index = self.tracks.iter().position(|t| t.id == track_id)?;
+                    let slot_index = self.tracks[channel_index].track.effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                    Some(project::AutomationTargetData::PluginParam { owner: project::PluginParamOwnerData::TrackEffect { channel_index, slot_index }, param_index })
+                }
+                parameters::ParameterOwner::MasterEffect(slot_id) => {
+                    let slot_index = self.audio.as_ref()?.master_effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                    Some(project::AutomationTargetData::PluginParam { owner: project::PluginParamOwnerData::MasterEffect { slot_index }, param_index })
                 }
             }
         };
