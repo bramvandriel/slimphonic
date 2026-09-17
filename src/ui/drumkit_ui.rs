@@ -248,7 +248,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
                 ui.end_row();
             }
         });
-        draw_pad_settings_pane(ui, handle, track, selected_pad);
+        draw_pad_settings_pane(ui, handle, track, selected_pad, &names);
         draw_output_pane(ui, handle);
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
@@ -279,8 +279,8 @@ fn choke_group_button(ui: &mut egui::Ui, color: egui::Color32, letter: char, sel
 /// stacked top-to-bottom as a list. Replaces what used to be a per-pad
 /// right-click popup; the grid itself (`draw_pad`) no longer owns any
 /// of this.
-fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize) {
-    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OPTIONS_PANE_WIDTH), |ui| pad_settings_contents(ui, handle, track, pad));
+fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) {
+    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OPTIONS_PANE_WIDTH), |ui| pad_settings_contents(ui, handle, track, pad, names));
 }
 
 /// This pane's actual content, split out from `draw_pad_settings_pane`
@@ -288,7 +288,7 @@ fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>,
 /// comment) can measure this exact function instead of a second,
 /// possibly-drifting copy — same shape `triadic_synth_ui.rs`'s own
 /// `unison_contents`/`envelope_contents` use for the identical reason.
-fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize) {
+fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) {
     // `ui.vertical` is load-bearing, not decorative: `styled_pane`'s
     // content `Ui` inherits its *layout direction* from whichever `Ui`
     // called it (`UiBuilder::layout`'s own doc comment — it's only ever
@@ -302,17 +302,6 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     // See `StyleGuideAndTips.md` section 6 for the write-up.
     ui.vertical(|ui| {
         ui.strong(format!("Pad {} settings", pad + 1));
-        ui.separator();
-
-        let path_id = ui.id().with(("drumkit_pad_path", pad));
-        let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut path).desired_width(110.0).hint_text("/path/to/sample.wav"));
-            if ui.button("Load").clicked() && !path.is_empty() {
-                load_pad(track, pad, &path);
-            }
-        });
-        ui.memory_mut(|m| m.data.insert_temp(path_id, path));
         ui.separator();
 
         right_aligned_knob(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
@@ -355,7 +344,138 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
         if ui.checkbox(&mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
             handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.set(if choke_on_release { 0.0 } else { 1.0 });
         }
+        ui.separator();
+
+        let sample_name = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
+        draw_pad_sample_loader(ui, track, pad, sample_name);
     });
+}
+
+/// "Load Sample…" and the file-browser dialog it opens — same "navigate
+/// real folders, no native OS dialog" shape and `styled_pane`-free
+/// "own separate window" technique `draw_kit_browser_button` already
+/// uses just above (see that function's own doc comment for why a
+/// same-window popup doesn't work here: it can only ever grow as tall
+/// as the small Drum Kit editor window itself has room for), filtered
+/// to actual sample files via `file_browser::is_supported_audio_file`
+/// — the exact same filter the main Browser's own Samples "Browse for
+/// more" uses, reused rather than a second extension list that could
+/// drift out of sync with it.
+/// The "Load Sample…" dialog's own starting folder — deliberately
+/// *not* `default_drumkit_browse_dir()` (the whole-kit-import dialog's
+/// own default, `assets/drumkits`, which is full of `.sfz`/`.idf` kit
+/// definitions rather than loose individual sample files — opening a
+/// single-sample browser there could show "No supported audio files
+/// here." depending on the kit folder's own layout, which reads as
+/// "loading doesn't work" even though it's really just an empty
+/// starting view). The user's own first configured sample-library root
+/// (`settings::load_sample_libraries`, the same list the main Browser's
+/// Samples tab uses) is the far more relevant default for *this*
+/// dialog; falls back to the home directory if none are configured.
+fn default_sample_browse_dir() -> PathBuf {
+    crate::settings::load_sample_libraries().into_iter().next().map(|lib| lib.path).filter(|p| p.is_dir()).unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")))
+}
+
+fn draw_pad_sample_loader(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>, pad: usize, current_name: &str) {
+    let open_id = ui.id().with(("drumkit_pad_load_open", pad));
+    let dir_id = ui.id().with(("drumkit_pad_load_dir", pad));
+    let status_id = ui.id().with(("drumkit_pad_load_status", pad));
+    let mut open = ui.memory(|m| m.data.get_temp::<bool>(open_id)).unwrap_or(false);
+
+    ui.horizontal(|ui| {
+        if ui.button("Load Sample…").clicked() {
+            open = !open;
+        }
+        ui.weak(truncate_label(current_name, 16)).on_hover_text(current_name);
+    });
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+        ui.weak(status);
+    }
+    if !open {
+        return;
+    }
+
+    // Salted with `track`'s own pointer *and* `pad` — every pad on
+    // every Drum Kit track that has this dialog open at once needs its
+    // own independent viewport, not one shared/colliding id (same
+    // reasoning as `draw_kit_browser_button`'s own viewport id, just
+    // one level more specific since this one is per-pad).
+    let viewport_id = egui::ViewportId::from_hash_of(("drumkit_pad_sample_browser", Arc::as_ptr(track) as usize, pad));
+    let builder = egui::ViewportBuilder::default().with_title(format!("Load Sample — Pad {}", pad + 1)).with_inner_size([380.0, 520.0]);
+    let mut current_dir = ui.memory(|m| m.data.get_temp::<PathBuf>(dir_id)).unwrap_or_else(default_sample_browse_dir);
+    let mut picked: Option<PathBuf> = None;
+    let mut close_requested = false;
+
+    ui.ctx().show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                    if let Some(parent) = current_dir.parent() {
+                        current_dir = parent.to_path_buf();
+                    }
+                }
+                let dir_name = current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| current_dir.display().to_string());
+                ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(current_dir.display().to_string());
+            });
+            ui.separator();
+
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            let mut files: Vec<PathBuf> = Vec::new();
+            if let Ok(read_dir) = std::fs::read_dir(&current_dir) {
+                for entry in read_dir.flatten() {
+                    let entry_path = entry.path();
+                    if entry_path.is_dir() {
+                        dirs.push(entry_path);
+                    } else if super::file_browser::is_supported_audio_file(&entry_path) {
+                        files.push(entry_path);
+                    }
+                }
+            }
+            dirs.sort();
+            files.sort();
+
+            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("drumkit_sample_browse_scroll", pad)).show(ui, |ui| {
+                for dir in &dirs {
+                    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    if ui.selectable_label(false, format!("📁 {}", truncate_label(&name, 40))).on_hover_text(&name).clicked() {
+                        current_dir = dir.clone();
+                    }
+                }
+                if dirs.is_empty() && files.is_empty() {
+                    ui.weak("No supported audio files here.");
+                }
+                for file in &files {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    if ui.selectable_label(false, format!("🎵 {}", truncate_label(&name, 40))).clicked() {
+                        picked = Some(file.clone());
+                    }
+                }
+            });
+        });
+        if ctx.input(|i| i.viewport().close_requested()) {
+            close_requested = true;
+        }
+    });
+
+    ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
+    if let Some(path) = picked {
+        // Surfaced next to the button (above) regardless of outcome —
+        // previously discarded entirely, so a real failure here (no
+        // `com.slimphony.drumkit.pad` extension, a file the plugin's
+        // own decoder rejects, ...) looked identical to nothing having
+        // happened at all.
+        let status = if load_pad(track, pad, &path.display().to_string()) {
+            format!("Loaded {}.", path.file_name().unwrap_or_default().to_string_lossy())
+        } else {
+            format!("Failed to load {}.", path.file_name().unwrap_or_default().to_string_lossy())
+        };
+        ui.memory_mut(|m| m.data.insert_temp(status_id, status));
+        close_requested = true;
+    }
+    if close_requested {
+        ui.memory_mut(|m| m.data.insert_temp(open_id, false));
+    }
 }
 
 /// The wrapper window's own default size (`effects_ui.rs`) — computed
@@ -468,6 +588,26 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     }
 }
 
+/// The grid tile's own centered label for `pad`: a plain number
+/// (`"7"`) while unconfigured, or the pad's real name, truncated hard
+/// (tiles are only `PAD_SIZE`, 56px, square) once one's actually set.
+/// `ClapInstrument::note_names` always returns *something* per pad —
+/// it defaults to the plain `"Pad N"` this tile used to show
+/// unconditionally — so this only swaps in the real name once it's
+/// actually something else: a loaded sample's own file stem, or (via
+/// "Browse for a Drum Kit…" importing a co-located `.idf`) a real,
+/// human-picked name. An unconfigured pad still reads as a plain
+/// number, not a redundant "Pad 7". A pure function (no `egui::Ui`
+/// needed) specifically so this choice has a direct, fast test instead
+/// of one that re-lays-out the whole grid to check a string.
+fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> String {
+    let default_name = format!("Pad {}", pad + 1);
+    match names.get(pad).map(|e| e.name.as_str()) {
+        Some(name) if name != default_name => truncate_label(name, 6),
+        _ => (pad + 1).to_string(),
+    }
+}
+
 /// Draws pad `pad`'s own grid cell — returns `true` exactly the frame
 /// it's clicked, so `draw_panel` knows to switch the options pane on
 /// the right over to this pad. Settings themselves live entirely in
@@ -479,13 +619,36 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
 
+    let note = FIRST_PAD_NOTE + pad as u8;
+
+    // `mouse_down` alone drives note_on/note_off below — real bug hit
+    // live: folding `track.is_note_active(note)` into *that* condition
+    // (instead of just the fill color) created a self-latching loop.
+    // `mouse_down` presses -> `note_on` -> `is_note_active` goes true ->
+    // if the combined flag also gates the trigger, it now reads "still
+    // pressed" even after the real mouse button is released, so the
+    // `else if was_held { track.note_off(...) }` branch below (the only
+    // thing that ever clears `is_note_active` again) never runs —
+    // permanently stuck "pressed" until the pad is hit again some other
+    // way. Keeping `mouse_down` as the one and only trigger condition
+    // (matching the original mouse-only behavior exactly) breaks that
+    // cycle; `is_note_active` stays purely a *visual* addition below.
+    let mouse_down = response.is_pointer_button_down_on();
+
     // Darken while actually pressed — the same `gamma_multiply` dimming
     // `piano_roll.rs` already uses for its own active-key highlight —
-    // so a click reads as "the pad registered" at a glance, not just
-    // via the sound itself. `is_pointer_button_down_on()` is already
-    // recomputed fresh every frame, so this needs no extra state beyond
-    // what the press-and-hold logic below already tracks for triggering.
-    let is_pressed = response.is_pointer_button_down_on();
+    // so a hit reads as "the pad registered" at a glance, not just via
+    // the sound itself. Two independent sources, either enough on its
+    // own: `mouse_down` above, or `TrackHandle::is_note_active` — the
+    // same lock-free per-note flag `piano_roll.rs`'s own playing-key
+    // highlight and `ui/tracks.rs`'s MIDI-activity indicator read,
+    // already updated on *any* real trigger (a live MIDI controller,
+    // piano-roll playback, a sample-clip note) regardless of source —
+    // so a pad played from a real MIDI keyboard darkens here exactly
+    // like a mouse click does. Purely cosmetic: never feeds back into
+    // the trigger logic below (see `mouse_down`'s own comment for why
+    // that specifically must not happen).
+    let is_pressed = mouse_down || track.is_note_active(note);
     let fill = if is_pressed { color.gamma_multiply(0.55) } else { color };
 
     // Drag-and-drop: this pad is the *target* exactly when the pointer
@@ -493,7 +656,6 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     // rect — `DragState` is captured once for the whole grid, each pad
     // just checks its own bounds against it, so at most one pad is ever
     // highlighted/targeted in a given frame.
-    let note = FIRST_PAD_NOTE + pad as u8;
     let is_drag_target = drag.pos.is_some_and(|p| rect.contains(p));
     let border = if is_drag_target && drag.hovering {
         // Thicker, bright — a clear "drop here" cue, deliberately more
@@ -507,10 +669,13 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
         egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20))
     };
 
+    let pad_label = pad_grid_label(pad, names);
+    let label_font_size = if pad_label.chars().count() <= 2 { 15.0 } else { 11.0 };
+
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, border);
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, (pad + 1).to_string(), egui::FontId::proportional(15.0), egui::Color32::WHITE);
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, pad_label, egui::FontId::proportional(label_font_size), egui::Color32::WHITE);
 
     if is_drag_target {
         if let Some(path) = &drag.dropped_path {
@@ -530,7 +695,7 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     // else.
     let held_id = ui.id().with(("drumkit_pad_held", pad));
     let was_held = ui.memory(|m| m.data.get_temp::<bool>(held_id)).unwrap_or(false);
-    if is_pressed {
+    if mouse_down {
         if !was_held {
             track.note_on(note, 100);
         }
@@ -603,10 +768,50 @@ mod pad_settings_height_check {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-                let (r, ()) = styled_pane(&mut probe, 0.0, Some(OPTIONS_PANE_WIDTH), |ui| pad_settings_contents(ui, &handle, &track, 0));
+                let (r, ()) = styled_pane(&mut probe, 0.0, Some(OPTIONS_PANE_WIDTH), |ui| pad_settings_contents(ui, &handle, &track, 0, &[]));
                 rect = r;
             });
         });
         assert!(rect.height() <= SIDE_PANE_HEIGHT, "Pad settings content ({}) no longer fits within SIDE_PANE_HEIGHT ({SIDE_PANE_HEIGHT}) — it'll render taller than the Output pane/pad grid next to it", rect.height());
+    }
+}
+
+#[cfg(test)]
+mod pad_grid_label_tests {
+    use super::*;
+    use crate::clap_host::ClapNoteNameEntry;
+
+    fn entry(pad: usize, name: &str) -> ClapNoteNameEntry {
+        ClapNoteNameEntry { name: name.to_string(), port: -1, key: FIRST_PAD_NOTE as i16 + pad as i16, channel: -1 }
+    }
+
+    #[test]
+    fn unconfigured_pad_shows_a_plain_number() {
+        let names = [entry(0, "Pad 1"), entry(1, "Pad 2")];
+        assert_eq!(pad_grid_label(0, &names), "1");
+        assert_eq!(pad_grid_label(1, &names), "2");
+    }
+
+    #[test]
+    fn missing_entry_also_falls_back_to_a_plain_number() {
+        // Fewer entries than pads (shouldn't happen with a real plugin,
+        // but `names.get(pad)` returning `None` must still degrade
+        // gracefully rather than panicking).
+        let names: [ClapNoteNameEntry; 0] = [];
+        assert_eq!(pad_grid_label(5, &names), "6");
+    }
+
+    #[test]
+    fn a_real_pad_name_replaces_the_number() {
+        let names = [entry(0, "Kick")];
+        assert_eq!(pad_grid_label(0, &names), "Kick");
+    }
+
+    #[test]
+    fn a_long_pad_name_gets_truncated_to_fit_the_tile() {
+        let names = [entry(0, "Deep808KickDrum")];
+        let label = pad_grid_label(0, &names);
+        assert!(label.chars().count() <= 6, "expected a hard-truncated label, got {label:?}");
+        assert!(label.ends_with('…'), "expected the truncated label to end with an ellipsis, got {label:?}");
     }
 }

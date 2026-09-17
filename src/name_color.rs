@@ -111,6 +111,25 @@ pub fn color_for_name(name: &str) -> Color32 {
 /// aligned rather than being an arbitrary second constant.
 pub(crate) const MAX_CHOKE_GROUPS: u8 = 16;
 
+/// How far `choke_group_color` dims a group's own hue, via `scale_
+/// lightness` (`0.0` = black, `1.0` = unchanged) — the user's own
+/// explicit call: full `BASE_LIGHTNESS` read as too bright/loud once
+/// applied to a whole drum pad (`ui/drumkit_ui.rs::draw_pad`'s pad-grid
+/// tiles), less like a drum machine pad and more like a color swatch.
+/// Deliberately `scale_lightness` (dims the hue itself, hue/chroma
+/// unchanged) rather than the track-row selection highlight's own
+/// `blend_color` toward the panel background (`ui/tracks.rs`) — that
+/// mechanism is for a barely-visible background *wash*, not for toning
+/// down a swatch that still needs to read as clearly-that-color next to
+/// its neighbors. `0.2` (the first value tried) went too far the other
+/// way — the user's own next report: different groups' pads "all look
+/// the same" at that lightness, since OKLC hue/chroma both get harder
+/// to tell apart as `L` drops toward the extreme. `0.55` keeps the
+/// "dimmer, less loud than a full-brightness swatch" goal from the
+/// first request while staying well clear of that low-lightness
+/// hue-confusion zone.
+const CHOKE_GROUP_DIM: f32 = 0.55;
+
 /// The color for choke group `group` on a drum-kit pad
 /// (`plugins/slimphony_drumkit`'s own `ui/drumkit_ui.rs`) — `0` ("no
 /// group", this format's own convention for "this pad doesn't choke
@@ -121,7 +140,8 @@ pub(crate) const MAX_CHOKE_GROUPS: u8 = 16;
 /// name`'s hash-derived kind) — a small numbered set like this needs
 /// guaranteed visual separation between neighbors, which a hash can't
 /// promise (two arbitrary strings can hash to adjacent hues; two
-/// consecutive small integers here never will). This is the whole
+/// consecutive small integers here never will) — dimmed by
+/// `CHOKE_GROUP_DIM` (see its own doc comment). This is the whole
 /// mechanism behind the feature: every pad sharing a choke group reads
 /// as "the same color" at a glance, with no group id lookup needed.
 pub(crate) fn choke_group_color(group: u8) -> Color32 {
@@ -130,7 +150,7 @@ pub(crate) fn choke_group_color(group: u8) -> Color32 {
     }
     let slot = (group - 1) % MAX_CHOKE_GROUPS;
     let hue = (slot as f32) * (360.0 / MAX_CHOKE_GROUPS as f32);
-    oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
+    scale_lightness(oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue)), CHOKE_GROUP_DIM)
 }
 
 /// Just the bare letter (`A`/`B`/.../`P`) for `group`
