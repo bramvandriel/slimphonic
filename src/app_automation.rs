@@ -308,35 +308,41 @@ mod automation_persistence_tests {
     /// that the JSON itself round-trips.
     #[test]
     pub(crate) fn automation_target_and_clip_survive_save_and_reload() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let synth_idx = app.add_track(InstrumentKind::Sampler);
-        let synth_id = app.tracks[synth_idx].id;
+        // `save_project`/`open_project` both call `settings::remember_
+        // recent_project` on success, which writes the *real* settings
+        // file unless sandboxed — see `with_temp_config_home`'s own doc
+        // comment for why this matters here specifically.
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let synth_idx = app.add_track(InstrumentKind::Sampler);
+            let synth_id = app.tracks[synth_idx].id;
 
-        let auto_idx = app.add_automation_track();
-        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(synth_id), 0));
-        app.add_automation_clip_at(auto_idx, 4.0);
+            let auto_idx = app.add_automation_track();
+            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(synth_id), 0));
+            app.add_automation_clip_at(auto_idx, 4.0);
 
-        let dir = temp_project_dir("basic");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("save should succeed");
+            let dir = temp_project_dir("basic");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
 
-        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-        reloaded.open_project(dir.clone()).expect("reload should succeed");
+            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("reload should succeed");
 
-        let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
-        assert_eq!(reloaded_auto.automation_instances.len(), 1, "the placed automation clip instance should survive reload");
-        assert_eq!(reloaded_auto.automation_instances[0].start_beat, 4.0);
-        assert_eq!(reloaded.automation_library.len(), 1, "the library clip itself should survive reload");
+            let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
+            assert_eq!(reloaded_auto.automation_instances.len(), 1, "the placed automation clip instance should survive reload");
+            assert_eq!(reloaded_auto.automation_instances[0].start_beat, 4.0);
+            assert_eq!(reloaded.automation_library.len(), 1, "the library clip itself should survive reload");
 
-        let reloaded_synth_id = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload").id;
-        assert_eq!(
-            reloaded_auto.automation_target,
-            Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)),
-            "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
-        );
+            let reloaded_synth_id = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload").id;
+            assert_eq!(
+                reloaded_auto.automation_target,
+                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)),
+                "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
+            );
 
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     /// Same coverage as `automation_target_and_clip_survive_save_and_
@@ -349,35 +355,37 @@ mod automation_persistence_tests {
     /// than trusting the simpler `TrackStrip` case to stand in for it.
     #[test]
     pub(crate) fn plugin_param_automation_target_survives_save_and_reload() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
-        let synth_id = app.tracks[synth_idx].id;
-        let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else { panic!("TriadicSynth should load as a CLAP instrument") };
-        assert!(!handle.controls.is_empty(), "TriadicSynth should expose at least one real CLAP param to target");
-        let param_name = handle.controls[0].name.clone();
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
+            let synth_id = app.tracks[synth_idx].id;
+            let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else { panic!("TriadicSynth should load as a CLAP instrument") };
+            assert!(!handle.controls.is_empty(), "TriadicSynth should expose at least one real CLAP param to target");
+            let param_name = handle.controls[0].name.clone();
 
-        let auto_idx = app.add_automation_track();
-        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(synth_id), 0));
+            let auto_idx = app.add_automation_track();
+            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(synth_id), 0));
 
-        let dir = temp_project_dir("plugin_param");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("save should succeed");
+            let dir = temp_project_dir("plugin_param");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
 
-        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-        reloaded.open_project(dir.clone()).expect("reload should succeed");
+            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("reload should succeed");
 
-        let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
-        let reloaded_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload");
-        let InstrumentSlot::Clap(reloaded_handle) = &reloaded_synth.slot else { panic!("TriadicSynth should reload as a CLAP instrument") };
-        assert_eq!(reloaded_handle.controls[0].name, param_name, "reloading should rebuild the exact same param list, same order");
-        assert_eq!(
-            reloaded_auto.automation_target,
-            Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(reloaded_synth.id), 0)),
-            "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
-        );
+            let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
+            let reloaded_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload");
+            let InstrumentSlot::Clap(reloaded_handle) = &reloaded_synth.slot else { panic!("TriadicSynth should reload as a CLAP instrument") };
+            assert_eq!(reloaded_handle.controls[0].name, param_name, "reloading should rebuild the exact same param list, same order");
+            assert_eq!(
+                reloaded_auto.automation_target,
+                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(reloaded_synth.id), 0)),
+                "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
+            );
 
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     /// Regression coverage distinct from `project_json_round_trips`
@@ -388,21 +396,23 @@ mod automation_persistence_tests {
     /// reload, not just that a clip with real content does.
     #[test]
     pub(crate) fn freshly_created_note_less_midi_clip_survives_save_and_reload() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sampler);
-        let midi_id = app.create_midi_clip(Some(idx));
-        app.create_midi_instance(idx, midi_id, 0.0);
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let idx = app.add_track(InstrumentKind::Sampler);
+            let midi_id = app.create_midi_clip(Some(idx));
+            app.create_midi_instance(idx, midi_id, 0.0);
 
-        let dir = temp_project_dir("midiclip_note_less");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("save should succeed");
+            let dir = temp_project_dir("midiclip_note_less");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
 
-        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-        reloaded.open_project(dir.clone()).expect("reload should succeed");
-        assert_eq!(reloaded.midi_library.len(), 1, "expected the created midi clip to survive save+reload, got {} clips", reloaded.midi_library.len());
+            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("reload should succeed");
+            assert_eq!(reloaded.midi_library.len(), 1, "expected the created midi clip to survive save+reload, got {} clips", reloaded.midi_library.len());
 
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     pub(crate) fn write_test_wav(path: &std::path::Path, sample_rate: u32, frames: u32) {
@@ -443,170 +453,172 @@ mod automation_persistence_tests {
     /// (see their own doc comments).
     #[test]
     pub(crate) fn full_demo_song_survives_save_and_reload() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
 
-        // --- Instrument track 1: TriadicSynth, MIDI clip + clip-bound automation ---
-        let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(synth_idx));
-        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
-            clip.next_note_id = 2;
-        }
-        app.create_midi_instance(synth_idx, midi_id, 0.0);
-        app.ensure_default_midi_clip_automation(midi_id, piano_roll::MidiAutomationTarget::ModWheel);
-        let clip_automation_id = app.automation_library.last().unwrap().id;
-        if let Some(clip) = app.automation_library.iter_mut().find(|c| c.id == clip_automation_id) {
-            clip.points[0].value = 77.0;
-            clip.points[0].tension = 0.5;
-        }
+            // --- Instrument track 1: TriadicSynth, MIDI clip + clip-bound automation ---
+            let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
+            let midi_id = app.create_midi_clip(Some(synth_idx));
+            if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+                clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+                clip.next_note_id = 2;
+            }
+            app.create_midi_instance(synth_idx, midi_id, 0.0);
+            app.ensure_default_midi_clip_automation(midi_id, piano_roll::MidiAutomationTarget::ModWheel);
+            let clip_automation_id = app.automation_library.last().unwrap().id;
+            if let Some(clip) = app.automation_library.iter_mut().find(|c| c.id == clip_automation_id) {
+                clip.points[0].value = 77.0;
+                clip.points[0].tension = 0.5;
+            }
 
-        // --- Instrument track 2: Sampler, real decoded WAV + custom ADSR ---
-        let sampler_idx = app.add_track(InstrumentKind::Sampler);
-        let sampler_id = app.tracks[sampler_idx].id;
-        let instrument_wav = temp_wav("full_demo_instrument", 44100, 4410);
-        app.load_wav_as_sampler(sampler_idx, &instrument_wav);
-        if let InstrumentSlot::Clap(handle) = &app.tracks[sampler_idx].slot {
-            handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param").value.set(0.123);
-        } else {
-            panic!("expected the Sampler to load into a Clap slot");
-        }
+            // --- Instrument track 2: Sampler, real decoded WAV + custom ADSR ---
+            let sampler_idx = app.add_track(InstrumentKind::Sampler);
+            let sampler_id = app.tracks[sampler_idx].id;
+            let instrument_wav = temp_wav("full_demo_instrument", 44100, 4410);
+            app.load_wav_as_sampler(sampler_idx, &instrument_wav);
+            if let InstrumentSlot::Clap(handle) = &app.tracks[sampler_idx].slot {
+                handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param").value.set(0.123);
+            } else {
+                panic!("expected the Sampler to load into a Clap slot");
+            }
 
-        // --- Bus track, and a non-default route into it ---
-        let bus_idx = app.add_track(InstrumentKind::Bus);
-        let bus_id = app.tracks[bus_idx].id;
-        app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 42.0 }];
+            // --- Bus track, and a non-default route into it ---
+            let bus_idx = app.add_track(InstrumentKind::Bus);
+            let bus_id = app.tracks[bus_idx].id;
+            app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 42.0 }];
 
-        // --- Instrument track 3 (conditional): a real installed VST3 instrument ---
-        let vst3_instrument_info = vst3_host::scan_plugins().into_iter().find(|p| p.is_instrument);
-        let vst3_instrument_available = vst3_instrument_info.is_some();
-        if let Some(info) = &vst3_instrument_info {
-            app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
-        } else {
-            eprintln!("skipping VST3 instrument coverage: no instrument-capable VST3 plugin found on this system");
-        }
+            // --- Instrument track 3 (conditional): a real installed VST3 instrument ---
+            let vst3_instrument_info = vst3_host::scan_plugins().into_iter().find(|p| p.is_instrument);
+            let vst3_instrument_available = vst3_instrument_info.is_some();
+            if let Some(info) = &vst3_instrument_info {
+                app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+            } else {
+                eprintln!("skipping VST3 instrument coverage: no instrument-capable VST3 plugin found on this system");
+            }
 
-        // --- Sample track + sample clip ---
-        let sample_idx = app.add_track(InstrumentKind::Sample);
-        let sample_wav = temp_wav("full_demo_sample_clip", 44100, 44100);
-        let sample_id = app.create_sample_instance(sample_idx, &sample_wav, 2.0).expect("dropping a wav on a Sample track should create a library entry");
+            // --- Sample track + sample clip ---
+            let sample_idx = app.add_track(InstrumentKind::Sample);
+            let sample_wav = temp_wav("full_demo_sample_clip", 44100, 44100);
+            let sample_id = app.create_sample_instance(sample_idx, &sample_wav, 2.0).expect("dropping a wav on a Sample track should create a library entry");
 
-        // --- Automation track targeting the Sampler's own Volume ---
-        let auto_idx = app.add_automation_track();
-        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(sampler_id), 0));
-        app.add_automation_clip_at(auto_idx, 4.0);
+            // --- Automation track targeting the Sampler's own Volume ---
+            let auto_idx = app.add_automation_track();
+            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(sampler_id), 0));
+            app.add_automation_clip_at(auto_idx, 4.0);
 
-        // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
-        let eq_info = clap_host::scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ");
-        let synth_handle = app.tracks[synth_idx].track.clone();
-        let eq_available = eq_info.is_some();
-        if let Some(info) = eq_info {
-            app.add_effect_to_chain(&synth_handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
-            let slots = synth_handle.effects.slots.lock().unwrap();
-            let slot = slots.first().expect("EQ should have loaded into a slot");
-            slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param").value.set(3.0);
-            slot.bypassed.store(true, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            eprintln!("skipping EQ effect coverage: parametric_eq.clap not built");
-        }
-        // --- Effect chain: any installed LADSPA plugin on the Bus track ---
-        let ladspa_info = ladspa::scan_plugins().into_iter().next();
-        let bus_handle = app.tracks[bus_idx].track.clone();
-        if let Some(info) = ladspa_info.clone() {
-            app.add_effect_to_chain(&bus_handle.effects, &AnyPluginInfo::Ladspa(Arc::new(info)));
-        } else {
-            eprintln!("skipping LADSPA effect coverage: no LADSPA plugins found on this system");
-        }
-        // --- Effect chain: any installed VST3 plugin on the Sample track ---
-        let vst3_info = vst3_host::scan_plugins().into_iter().next();
-        let sample_handle = app.tracks[sample_idx].track.clone();
-        if let Some(info) = vst3_info.clone() {
-            app.add_effect_to_chain(&sample_handle.effects, &AnyPluginInfo::Vst3(Arc::new(info)));
-        } else {
-            eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");
-        }
+            // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
+            let eq_info = clap_host::scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ");
+            let synth_handle = app.tracks[synth_idx].track.clone();
+            let eq_available = eq_info.is_some();
+            if let Some(info) = eq_info {
+                app.add_effect_to_chain(&synth_handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+                let slots = synth_handle.effects.slots.lock().unwrap();
+                let slot = slots.first().expect("EQ should have loaded into a slot");
+                slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param").value.set(3.0);
+                slot.bypassed.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                eprintln!("skipping EQ effect coverage: parametric_eq.clap not built");
+            }
+            // --- Effect chain: any installed LADSPA plugin on the Bus track ---
+            let ladspa_info = ladspa::scan_plugins().into_iter().next();
+            let bus_handle = app.tracks[bus_idx].track.clone();
+            if let Some(info) = ladspa_info.clone() {
+                app.add_effect_to_chain(&bus_handle.effects, &AnyPluginInfo::Ladspa(Arc::new(info)));
+            } else {
+                eprintln!("skipping LADSPA effect coverage: no LADSPA plugins found on this system");
+            }
+            // --- Effect chain: any installed VST3 plugin on the Sample track ---
+            let vst3_info = vst3_host::scan_plugins().into_iter().next();
+            let sample_handle = app.tracks[sample_idx].track.clone();
+            if let Some(info) = vst3_info.clone() {
+                app.add_effect_to_chain(&sample_handle.effects, &AnyPluginInfo::Vst3(Arc::new(info)));
+            } else {
+                eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");
+            }
 
-        // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
-        let dir = temp_project_dir("full_demo_song");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("save should succeed");
+            // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
+            let dir = temp_project_dir("full_demo_song");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
 
-        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-        reloaded.open_project(dir.clone()).expect("reload should succeed");
+            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("reload should succeed");
 
-        assert_eq!(reloaded.tracks.len(), 5 + usize::from(vst3_instrument_available), "every track should survive reload");
-        let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("Triadic Synth track should survive reload");
-        let r_sampler =
-            reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
-        let r_bus = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Bus).expect("Bus track should survive reload");
-        let r_sample_track = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Sample).expect("Sample track should survive reload");
-        let r_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("Automation track should survive reload");
+            assert_eq!(reloaded.tracks.len(), 5 + usize::from(vst3_instrument_available), "every track should survive reload");
+            let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("Triadic Synth track should survive reload");
+            let r_sampler =
+                reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
+            let r_bus = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Bus).expect("Bus track should survive reload");
+            let r_sample_track = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Sample).expect("Sample track should survive reload");
+            let r_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("Automation track should survive reload");
 
-        // MIDI clip + notes + clip-bound automation.
-        assert_eq!(r_synth.midi_instances.len(), 1, "the placed MIDI clip instance should survive reload");
-        let r_midi_clip = reloaded.midi_library.iter().find(|c| c.id == r_synth.midi_instances[0].midi_id).expect("MIDI library clip should survive reload");
-        assert_eq!(r_midi_clip.notes.len(), 1, "the MIDI clip's own note should survive reload");
-        assert_eq!(r_midi_clip.notes[0].note, 60);
-        let r_lane = r_midi_clip.automation_lanes.iter().find(|l| l.target == piano_roll::MidiAutomationTarget::ModWheel).expect("the clip-bound Mod Wheel lane should survive reload");
-        assert_eq!(r_lane.instances.len(), 1);
-        let r_clip_auto = reloaded.automation_library.iter().find(|c| c.id == r_lane.instances[0].clip_id).expect("the clip-bound automation library entry should survive reload");
-        assert_eq!(r_clip_auto.points[0].value, 77.0, "the edited automation point's own value should survive reload");
-        assert_eq!(r_clip_auto.points[0].tension, 0.5);
+            // MIDI clip + notes + clip-bound automation.
+            assert_eq!(r_synth.midi_instances.len(), 1, "the placed MIDI clip instance should survive reload");
+            let r_midi_clip = reloaded.midi_library.iter().find(|c| c.id == r_synth.midi_instances[0].midi_id).expect("MIDI library clip should survive reload");
+            assert_eq!(r_midi_clip.notes.len(), 1, "the MIDI clip's own note should survive reload");
+            assert_eq!(r_midi_clip.notes[0].note, 60);
+            let r_lane = r_midi_clip.automation_lanes.iter().find(|l| l.target == piano_roll::MidiAutomationTarget::ModWheel).expect("the clip-bound Mod Wheel lane should survive reload");
+            assert_eq!(r_lane.instances.len(), 1);
+            let r_clip_auto = reloaded.automation_library.iter().find(|c| c.id == r_lane.instances[0].clip_id).expect("the clip-bound automation library entry should survive reload");
+            assert_eq!(r_clip_auto.points[0].value, 77.0, "the edited automation point's own value should survive reload");
+            assert_eq!(r_clip_auto.points[0].tension, 0.5);
 
-        // Sampler + ADSR param.
-        if let InstrumentSlot::Clap(handle) = &r_sampler.slot {
-            let attack = handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param should exist after reload");
-            assert!((attack.value.get() - 0.123).abs() < 1e-4, "the custom Attack value should survive reload, got {}", attack.value.get());
-        } else {
-            panic!("expected the reloaded Sampler track to still be a Clap slot");
-        }
+            // Sampler + ADSR param.
+            if let InstrumentSlot::Clap(handle) = &r_sampler.slot {
+                let attack = handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param should exist after reload");
+                assert!((attack.value.get() - 0.123).abs() < 1e-4, "the custom Attack value should survive reload, got {}", attack.value.get());
+            } else {
+                panic!("expected the reloaded Sampler track to still be a Clap slot");
+            }
 
-        // Routing: the TriadicSynth track should still point at the Bus, not
-        // silently revert to Master, with its own custom gain intact.
-        assert_eq!(
-            r_synth.route_targets,
-            vec![RouteEdge { target: RouteTarget::Track(r_bus.id), gain: 42.0 }],
-            "custom routing to a Bus (instead of the default Master) should survive reload"
-        );
+            // Routing: the TriadicSynth track should still point at the Bus, not
+            // silently revert to Master, with its own custom gain intact.
+            assert_eq!(
+                r_synth.route_targets,
+                vec![RouteEdge { target: RouteTarget::Track(r_bus.id), gain: 42.0 }],
+                "custom routing to a Bus (instead of the default Master) should survive reload"
+            );
 
-        // Sample track + clip.
-        assert_eq!(r_sample_track.sample_instances.len(), 1, "the placed sample clip instance should survive reload");
-        let r_sample_lib = reloaded.sample_library.iter().find(|c| c.id == sample_id).expect("sample library entry should survive reload (by the same id)");
-        assert_eq!(r_sample_lib.id, sample_id);
+            // Sample track + clip.
+            assert_eq!(r_sample_track.sample_instances.len(), 1, "the placed sample clip instance should survive reload");
+            let r_sample_lib = reloaded.sample_library.iter().find(|c| c.id == sample_id).expect("sample library entry should survive reload (by the same id)");
+            assert_eq!(r_sample_lib.id, sample_id);
 
-        // Track-bound automation.
-        assert_eq!(
-            r_auto.automation_target,
-            Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(r_sampler.id), 0)),
-            "the automation target should resolve to the reloaded Sampler track"
-        );
-        assert_eq!(r_auto.automation_instances.len(), 1);
+            // Track-bound automation.
+            assert_eq!(
+                r_auto.automation_target,
+                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(r_sampler.id), 0)),
+                "the automation target should resolve to the reloaded Sampler track"
+            );
+            assert_eq!(r_auto.automation_instances.len(), 1);
 
-        // Effect chains.
-        if eq_available {
-            let r_synth_slots = r_synth.track.effects.slots.lock().unwrap();
-            assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriadicSynth track should survive reload");
-            let slot = r_synth_slots.first().expect("checked len == 1 above");
-            let gain = slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param should exist after reload");
-            assert!((gain.value.get() - 3.0).abs() < 1e-4, "the custom Input Gain value should survive reload, got {}", gain.value.get());
-            assert!(slot.bypassed.load(std::sync::atomic::Ordering::Relaxed), "the bypassed flag should survive reload");
-        }
-        if ladspa_info.is_some() {
-            let r_bus_slots = r_bus.track.effects.slots.lock().unwrap();
-            assert_eq!(r_bus_slots.len(), 1, "the LADSPA effect slot on the Bus track should survive reload");
-        }
-        if vst3_info.is_some() {
-            let r_sample_slots = r_sample_track.track.effects.slots.lock().unwrap();
-            assert_eq!(r_sample_slots.len(), 1, "the VST3 effect slot on the Sample track should survive reload");
-        }
-        if vst3_instrument_available {
-            let r_vst3_instrument = reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Vst3(_))).expect("the VST3 instrument track should survive reload");
-            assert_eq!(r_vst3_instrument.kind, TrackKind::Instrument, "a reloaded VST3 instrument track should still be TrackKind::Instrument");
-        }
+            // Effect chains.
+            if eq_available {
+                let r_synth_slots = r_synth.track.effects.slots.lock().unwrap();
+                assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriadicSynth track should survive reload");
+                let slot = r_synth_slots.first().expect("checked len == 1 above");
+                let gain = slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param should exist after reload");
+                assert!((gain.value.get() - 3.0).abs() < 1e-4, "the custom Input Gain value should survive reload, got {}", gain.value.get());
+                assert!(slot.bypassed.load(std::sync::atomic::Ordering::Relaxed), "the bypassed flag should survive reload");
+            }
+            if ladspa_info.is_some() {
+                let r_bus_slots = r_bus.track.effects.slots.lock().unwrap();
+                assert_eq!(r_bus_slots.len(), 1, "the LADSPA effect slot on the Bus track should survive reload");
+            }
+            if vst3_info.is_some() {
+                let r_sample_slots = r_sample_track.track.effects.slots.lock().unwrap();
+                assert_eq!(r_sample_slots.len(), 1, "the VST3 effect slot on the Sample track should survive reload");
+            }
+            if vst3_instrument_available {
+                let r_vst3_instrument = reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Vst3(_))).expect("the VST3 instrument track should survive reload");
+                assert_eq!(r_vst3_instrument.kind, TrackKind::Instrument, "a reloaded VST3 instrument track should still be TrackKind::Instrument");
+            }
 
-        std::fs::remove_file(&instrument_wav).ok();
-        std::fs::remove_file(&sample_wav).ok();
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_file(&instrument_wav).ok();
+            std::fs::remove_file(&sample_wav).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 }
 

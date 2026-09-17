@@ -758,22 +758,27 @@ mod midi_orphan_cleanup_tests {
     /// the very next save.
     #[test]
     pub(crate) fn renaming_a_midi_clip_removes_its_old_mid_file_on_next_save() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sampler);
-        let midi_id = app.create_midi_clip(Some(idx));
+        // `save_project` calls `settings::remember_recent_project` on
+        // success, which writes the *real* settings file unless
+        // sandboxed — see `with_temp_config_home`'s own doc comment.
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let idx = app.add_track(InstrumentKind::Sampler);
+            let midi_id = app.create_midi_clip(Some(idx));
 
-        let dir = temp_project_dir("rename");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("first save should succeed");
-        assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
+            let dir = temp_project_dir("rename");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("first save should succeed");
+            assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
 
-        app.rename_midi_clip(midi_id, "Renamed Clip").expect("rename should succeed");
-        app.save_project().expect("second save should succeed");
+            app.rename_midi_clip(midi_id, "Renamed Clip").expect("rename should succeed");
+            app.save_project().expect("second save should succeed");
 
-        assert_eq!(midi_file_count(&dir), 1, "renaming and re-saving must leave exactly one .mid file, not an old one plus a new one");
+            assert_eq!(midi_file_count(&dir), 1, "renaming and re-saving must leave exactly one .mid file, not an old one plus a new one");
 
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     /// Companion regression: `delete_midi_clip` never touched the
@@ -784,22 +789,24 @@ mod midi_orphan_cleanup_tests {
     /// is simply never in the "just wrote this" keep set.
     #[test]
     pub(crate) fn deleting_a_midi_clip_removes_its_mid_file_on_next_save() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sampler);
-        let midi_id = app.create_midi_clip(Some(idx));
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let idx = app.add_track(InstrumentKind::Sampler);
+            let midi_id = app.create_midi_clip(Some(idx));
 
-        let dir = temp_project_dir("delete");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("first save should succeed");
-        assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
+            let dir = temp_project_dir("delete");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("first save should succeed");
+            assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
 
-        app.delete_midi_clip(midi_id);
-        app.save_project().expect("second save should succeed");
+            app.delete_midi_clip(midi_id);
+            app.save_project().expect("second save should succeed");
 
-        assert_eq!(midi_file_count(&dir), 0, "deleting the clip and re-saving must remove its now-orphaned .mid file");
+            assert_eq!(midi_file_count(&dir), 0, "deleting the clip and re-saving must remove its now-orphaned .mid file");
 
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 }
 

@@ -688,29 +688,34 @@ mod sample_clip_instance_tests {
     /// using it.
     #[test]
     pub(crate) fn cleanup_unused_samples_keeps_a_wav_used_only_by_a_sample_track() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sample);
-        let path = temp_wav("cleanup_keeps_sample_track_wav", 44100, 4410);
-        app.create_sample_instance(idx, &path, 0.0);
+        // `save_project` calls `settings::remember_recent_project` on
+        // success, which writes the *real* settings file unless
+        // sandboxed — see `with_temp_config_home`'s own doc comment.
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let idx = app.add_track(InstrumentKind::Sample);
+            let path = temp_wav("cleanup_keeps_sample_track_wav", 44100, 4410);
+            app.create_sample_instance(idx, &path, 0.0);
 
-        let dir = temp_project_dir("cleanup");
-        app.project_dir = Some(dir.clone());
-        // Copies the dropped WAV into `<dir>/samples/` and repoints
-        // `sample_library[0].path` there — the same step a real save
-        // does, and the state `cleanup_unused_samples` actually runs
-        // against in practice.
-        app.save_project().expect("save should succeed");
-        let library_path = app.sample_library[0].path.clone();
-        assert!(library_path.exists(), "expected the sample to have been copied into the project's samples/ folder");
+            let dir = temp_project_dir("cleanup");
+            app.project_dir = Some(dir.clone());
+            // Copies the dropped WAV into `<dir>/samples/` and repoints
+            // `sample_library[0].path` there — the same step a real save
+            // does, and the state `cleanup_unused_samples` actually runs
+            // against in practice.
+            app.save_project().expect("save should succeed");
+            let library_path = app.sample_library[0].path.clone();
+            assert!(library_path.exists(), "expected the sample to have been copied into the project's samples/ folder");
 
-        let removed = app.cleanup_unused_samples();
+            let removed = app.cleanup_unused_samples();
 
-        assert_eq!(removed, 0, "a WAV still referenced by a sample-track clip must not be deleted");
-        assert!(library_path.exists(), "the sample-library clip's own file must still be on disk after cleanup");
+            assert_eq!(removed, 0, "a WAV still referenced by a sample-track clip must not be deleted");
+            assert!(library_path.exists(), "the sample-library clip's own file must still be on disk after cleanup");
 
-        std::fs::remove_file(&path).ok();
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_file(&path).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     /// Regression test: `rename_sample_file` used to patch only
@@ -719,26 +724,28 @@ mod sample_clip_instance_tests {
     /// dangling path after the rename.
     #[test]
     pub(crate) fn renaming_a_sample_file_updates_the_sample_library_path_too() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sample);
-        let path = temp_wav("rename_updates_library", 44100, 4410);
-        app.create_sample_instance(idx, &path, 0.0);
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonyApp::new(ctx, None, None);
+            let idx = app.add_track(InstrumentKind::Sample);
+            let path = temp_wav("rename_updates_library", 44100, 4410);
+            app.create_sample_instance(idx, &path, 0.0);
 
-        let dir = temp_project_dir("rename");
-        app.project_dir = Some(dir.clone());
-        app.save_project().expect("save should succeed");
-        let old_path = app.sample_library[0].path.clone();
+            let dir = temp_project_dir("rename");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
+            let old_path = app.sample_library[0].path.clone();
 
-        app.rename_sample_file(&old_path, "renamed.wav").expect("rename should succeed");
+            app.rename_sample_file(&old_path, "renamed.wav").expect("rename should succeed");
 
-        let new_path = old_path.parent().unwrap().join("renamed.wav");
-        assert_eq!(app.sample_library[0].path, new_path, "the sample-library entry must follow the file to its new name");
-        assert!(new_path.exists());
-        assert!(!old_path.exists());
+            let new_path = old_path.parent().unwrap().join("renamed.wav");
+            assert_eq!(app.sample_library[0].path, new_path, "the sample-library entry must follow the file to its new name");
+            assert!(new_path.exists());
+            assert!(!old_path.exists());
 
-        std::fs::remove_file(&path).ok();
-        std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_file(&path).ok();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 }
 

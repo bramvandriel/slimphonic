@@ -153,12 +153,37 @@ fn read_settings_file() -> SettingsFile {
 /// its own field (see `save_sample_libraries`/`save_last_midi_port`) —
 /// this itself just serializes whatever `file` it's handed, so it's the
 /// read-modify-write pairing at each call site that keeps one setting's
-/// save from clobbering another's already on disk.
+/// save from clobbering another's already on disk *when writes don't
+/// overlap in time*.
+///
+/// Written to a uniquely-named temp file first, then renamed over the
+/// real one — a plain `std::fs::write` straight to `settings.json`
+/// (truncate, then write) leaves a real window where a reader sees a
+/// half-written file; if that ever happens to land on the exact moment
+/// another process/thread is also mid-write (two `SlimphonyApp`s open,
+/// or several tests racing each other, since each of those does this
+/// same read-modify-write independently), the result is invalid JSON —
+/// and `read_settings_file` treats *any* parse failure as "nothing
+/// configured yet," so the next save after that silently overwrites the
+/// real file with empty defaults. A `rename()` within the same
+/// directory is a single atomic filesystem operation on Linux, so
+/// `settings.json` itself is always either the previous complete
+/// version or this call's own complete version, never a torn mix of
+/// both — the temp filename is unique per call (not a fixed `.tmp`
+/// name) so two concurrent writers never corrupt *each other's* temp
+/// file before either gets to rename it in; the two writes still race
+/// for which one's content ends up on disk (last rename wins), but
+/// "last full write wins" is a completely different, far less
+/// dangerous failure mode than "the file is unreadable and everything
+/// in it gets silently replaced with nothing."
 fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
     let dir = settings_dir().ok_or("No home directory found — can't save settings.".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("settings.json"), text).map_err(|e| e.to_string())
+    let unique = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let tmp_path = dir.join(format!("settings.json.{unique}.tmp"));
+    std::fs::write(&tmp_path, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp_path, dir.join("settings.json")).map_err(|e| e.to_string())
 }
 
 /// Loads the configured sample libraries — see `read_settings_file` for
@@ -229,39 +254,51 @@ pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     write_settings_file(&file)
 }
 
+/// `cargo test` runs every test in this binary in parallel by default,
+/// and `with_temp_config_home` below can only be used by one test at a
+/// time (it points the shared `TEST_SETTINGS_DIR_OVERRIDE` at its own
+/// temp dir for the duration of `f`) — one process-wide lock, held for
+/// the whole sandboxed section, serializes every caller against each
+/// other. See `settings_dir`'s own comment for why the override itself
+/// is a private static rather than the real `XDG_CONFIG_HOME` env var
+/// this used to mutate directly — that raced against unrelated tests
+/// elsewhere in the binary in a way this lock alone couldn't fix, since
+/// it only ever serialized this module's own callers.
+///
+/// `pub(crate)`, not test-module-private: any test anywhere in this
+/// binary that exercises a real `SlimphonyApp::save_project`/
+/// `open_project` (`app_automation.rs`/`app_samples.rs`/`app_midi.rs`
+/// all have several) must wrap itself in this too, not just this
+/// module's own tests — both of those functions call `remember_
+/// recent_project` on success, which writes the *real* settings file
+/// exactly the same way `save_sample_libraries` does. A test that
+/// skips this sandbox doesn't just risk a flaky assertion — it
+/// overwrites the user's own real `~/.config/slimphony/settings.json`
+/// with test data, observed live: a real run left `recent_projects`
+/// full of `/tmp/slimphony_..._<pid>` scratch paths and silently wiped
+/// the user's own configured `sample_libraries` down to empty, with no
+/// error anywhere (see `read_settings_file`'s own "never an error the
+/// caller has to handle" doc comment — that's exactly what let this
+/// through unnoticed).
+#[cfg(test)]
+pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
+    use std::sync::Mutex;
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("slimphony_settings_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
+    let prev = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(dir.clone());
+    let result = f();
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = prev;
+    std::fs::remove_dir_all(&dir).ok();
+    result
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    /// `cargo test` runs every test in this binary in parallel by
-    /// default, and `with_temp_config_home` below can only be used by
-    /// one test at a time (it points the shared `TEST_SETTINGS_DIR_
-    /// OVERRIDE` at its own temp dir for the duration of `f`) — one
-    /// process-wide lock, held for the whole sandboxed section,
-    /// serializes the tests in this module against each other. See
-    /// `settings_dir`'s own comment for why the override itself is a
-    /// private static rather than the real `XDG_CONFIG_HOME` env var
-    /// this used to mutate directly — that raced against unrelated
-    /// tests elsewhere in the binary in a way this lock alone couldn't
-    /// fix, since it only ever serialized this module's own callers.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Points `settings_dir()` at a fresh temp dir for the duration of
-    /// `f`, then restores whatever override (if any) was there before.
-    fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("slimphony_settings_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
-        let prev = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(dir.clone());
-        let result = f();
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = prev;
-        std::fs::remove_dir_all(&dir).ok();
-        result
-    }
 
     #[test]
     fn missing_settings_file_loads_as_empty_not_an_error() {
