@@ -275,7 +275,7 @@ pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             // a fixed app-palette accent color chosen for a different
             // semantic purpose (track Mute/Solo).
             let button = egui::Button::new("Envelope").fill(if active { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
-            if ui.add(button).on_hover_text("Shows and enables AHDSR envelope shaping; off plays a fixed, click-free on/off gate instead").clicked() {
+            if ui.add(button).on_hover_text("Shows and enables AHDSR envelope shaping; off plays the entire sample at full level regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never chokes it early)").clicked() {
                 active = !active;
                 envelope_active.value.set(if active { 1.0 } else { 0.0 });
             }

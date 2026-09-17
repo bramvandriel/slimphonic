@@ -486,11 +486,19 @@ impl PluginInstance {
     /// to seconds only here, at the DSP boundary.
     fn envelope_params(&self) -> AdsrParams {
         if self.envelope_active.get() < 0.5 {
-            // `PARAM_ENVELOPE_ACTIVE` off: not a full bypass (an
-            // instantaneous on/off would click) — a fixed, minimal-click
-            // "gate" instead, ignoring the user's own AHDSR knob values
-            // entirely: on essentially immediately, full sustain for as
-            // long as held, a short fixed release.
+            // `PARAM_ENVELOPE_ACTIVE` off: ignore the user's own AHDSR
+            // knob values entirely — on essentially immediately, then
+            // full sustain forever. `release_secs`/`release_tension`
+            // are never actually reached: a note-off is sent ungated
+            // (`gate: false`) at this plugin's own `Pending::NoteOff`
+            // call site whenever this toggle is off, which skips the
+            // envelope's Release stage altogether rather than just
+            // shortening it — a note-off must not choke the sample
+            // early (reported directly); the voice keeps playing at
+            // full level until it plays off the end of the sample on
+            // its own. Kept in the struct literal anyway so this stays
+            // a real, complete `AdsrParams` rather than a half-filled
+            // one relying on a field nothing reads.
             return AdsrParams { attack_secs: 0.001, attack_tension: 0.0, hold_secs: 0.0, decay_secs: 0.001, decay_tension: 0.0, sustain_level: 1.0, release_secs: 0.005, release_tension: 0.0 };
         }
         AdsrParams {
@@ -816,7 +824,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 let start_frame = inst.start_offset.get().clamp(0.0, 1.0) as f64 * inst.asset.frame_count() as f64;
                 inst.voice_pool.note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
             }
-            Pending::NoteOff { key } => inst.voice_pool.note_off(key),
+            // Ungated (`gate: false`) whenever the "Envelope" toggle is
+            // off (see `envelope_params`'s own doc comment) -- a
+            // note-off then never chokes the sample early; it keeps
+            // playing at full level until it naturally reaches its own
+            // end. `release_started_at` is still recorded either way
+            // (`VoicePool::note_off`'s own doc comment), so `LoopMode::
+            // UntilRelease` keeps working regardless of this toggle.
+            Pending::NoteOff { key } => inst.voice_pool.note_off(key, inst.envelope_active.get() >= 0.5),
             Pending::Choke => {
                 inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
             }

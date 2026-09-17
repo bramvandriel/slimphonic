@@ -511,14 +511,25 @@ impl Voice {
         self.release_started_at
     }
 
-    /// Moves this voice into its Release stage (see
-    /// [`AdsrEnvelope::note_off`]) and, the first time this is called,
-    /// captures the current playhead as [`Self::release_started_at`].
-    fn trigger_release(&mut self) {
+    /// Records this note-off's own playhead as [`Self::release_started_
+    /// at`] (the first time this is called), independent of `gate` — a
+    /// `LoopMode::UntilRelease` source needs to know *when* the key was
+    /// released regardless of whether the envelope itself reacts to it,
+    /// so it can stop wrapping and continue linearly into the sample's
+    /// own tail. `gate` then additionally moves the envelope into its
+    /// Release stage (see [`AdsrEnvelope::note_off`]) — skipped when a
+    /// caller wants note-off to leave a voice playing at full level
+    /// until the source itself naturally ends (`Voice::is_finished`'s
+    /// own `self.playhead >= source_len` half), e.g. the Sampler's own
+    /// "Envelope" toggle turned off, where a note-off must not choke
+    /// the sample early.
+    fn trigger_release(&mut self, gate: bool) {
         if self.release_started_at.is_none() {
             self.release_started_at = Some(self.playhead.round() as i64);
         }
-        self.envelope.note_off();
+        if gate {
+            self.envelope.note_off();
+        }
     }
 
     /// Renders `out.len()` samples from `source` into `out`, advancing
@@ -664,11 +675,16 @@ impl VoicePool {
     }
 
     /// Releases every currently-active voice matching `note` (a voice
-    /// already in Release, or already finished, is left alone).
-    pub fn note_off(&mut self, note: u8) {
+    /// already in Release, or already finished, is left alone). `gate`
+    /// is forwarded to [`Voice::trigger_release`] — `true` for the
+    /// normal, envelope-shaped release every caller used before this
+    /// parameter existed; `false` still marks the release point (for
+    /// `LoopMode::UntilRelease`) but leaves the voice playing at full
+    /// level until its source naturally ends.
+    pub fn note_off(&mut self, note: u8, gate: bool) {
         for voice in &mut self.voices {
             if voice.note == note {
-                voice.trigger_release();
+                voice.trigger_release(gate);
             }
         }
     }
@@ -1004,13 +1020,51 @@ mod tests {
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
         pool.note_on(60, 0, 1.0, params, 1.0);
-        pool.note_off(60);
+        pool.note_off(60, true);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 50];
         for _ in 0..10 {
             pool.render(&source[..], InterpolationQuality::Cubic, &mut out);
         }
         assert_eq!(pool.active_voice_count(), 0, "voice should have finished its release and been dropped");
+    }
+
+    #[test]
+    fn voice_pool_note_off_without_gate_does_not_choke_the_voice() {
+        // Same `release_secs` as `voice_pool_render_removes_finished_
+        // voices` above (short enough that a *gated* note-off would
+        // finish the voice within these same render calls) but `gate:
+        // false` -- proves the Sampler's own "Envelope off" case (a
+        // note-off must not choke the sample early, per the user's own
+        // explicit ask) leaves the voice playing at full level past
+        // note-off instead.
+        let mut pool = VoicePool::new(4, 1000.0);
+        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
+        pool.note_on(60, 0, 1.0, params, 1.0);
+        pool.note_off(60, false);
+        // Long enough that the voice's own playhead can't reach the end
+        // within these render calls -- isolates "did the ungated
+        // release choke it" from "did it just run off the source".
+        let source = vec![0.0f32; 1_000_000];
+        let mut out = vec![0.0f32; 50];
+        for _ in 0..10 {
+            pool.render(&source[..], InterpolationQuality::Cubic, &mut out);
+        }
+        assert_eq!(pool.active_voice_count(), 1, "an ungated note-off must not choke the voice -- it should keep playing at full level");
+    }
+
+    #[test]
+    fn voice_pool_note_off_without_gate_still_records_release_started_at() {
+        // `gate: false` skips the envelope's own release, but a
+        // `LoopMode::UntilRelease` source still needs to know *when*
+        // the key lifted so it can stop wrapping -- that must keep
+        // working regardless of whether the envelope itself reacts.
+        let mut pool = VoicePool::new(4, 1000.0);
+        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
+        pool.note_on(60, 0, 1.0, params, 1.0);
+        pool.note_off(60, false);
+        let (_, released) = pool.newest_voice_playhead().unwrap();
+        assert_eq!(released, Some(0), "release point must still be recorded even when the envelope itself isn't gated");
     }
 
     #[test]
@@ -1062,7 +1116,7 @@ mod tests {
         let (second_playhead, _) = pool.newest_voice_playhead().unwrap();
         assert_eq!(second_playhead, 0.0, "the just-triggered voice should now be reported, not the older one");
 
-        pool.note_off(64);
+        pool.note_off(64, true);
         let (_, released) = pool.newest_voice_playhead().unwrap();
         assert_eq!(released, Some(0));
     }
@@ -1072,7 +1126,7 @@ mod tests {
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0001, ..Default::default() };
         pool.note_on(64, 42, 1.0, params, 1.0);
-        pool.note_off(64);
+        pool.note_off(64, true);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 50];
         let mut all_finished = Vec::new();
@@ -1280,7 +1334,7 @@ mod tests {
         // 20.0) and keep rendering: from here on, reads should continue
         // *linearly* from the wrapped position at the moment of
         // release (20 wraps to 4), not keep looping.
-        pool.note_off(60);
+        pool.note_off(60, true);
         let mut out2 = vec![0.0f32; 10];
         pool.render(&source, InterpolationQuality::None, &mut out2);
         for (k, &got) in out2.iter().enumerate() {
