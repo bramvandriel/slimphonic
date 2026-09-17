@@ -79,7 +79,13 @@ impl AutomationPoint {
         // Automation has no corner-point concept of its own (yet) — every
         // point stays `Smooth`, preserving the exact curve shape this
         // always produced before `curve::PointKind` existed.
-        curve::CurvePoint { id: self.id, time: self.time_beats, value: self.value, tension: self.tension, kind: curve::PointKind::Smooth }
+        curve::CurvePoint {
+            id: self.id,
+            time: self.time_beats,
+            value: self.value,
+            tension: self.tension,
+            kind: curve::PointKind::Smooth,
+        }
     }
 }
 
@@ -134,8 +140,18 @@ impl AutomationLibraryClip {
             id,
             name: name.into(),
             points: vec![
-                AutomationPoint { id: 1, time_beats: 0.0, value: 0.0, tension: 0.0 },
-                AutomationPoint { id: 2, time_beats: length_beats, value: 0.0, tension: 0.0 },
+                AutomationPoint {
+                    id: 1,
+                    time_beats: 0.0,
+                    value: 0.0,
+                    tension: 0.0,
+                },
+                AutomationPoint {
+                    id: 2,
+                    time_beats: length_beats,
+                    value: 0.0,
+                    tension: 0.0,
+                },
             ],
             length_beats,
             show_editor: false,
@@ -212,10 +228,20 @@ pub(crate) struct PlacedMidiAutomation {
 /// (section 3: "Outside all clips on a lane, the parameter should hold
 /// its last automated value... rather than snapping").
 pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> Option<f32> {
-    if let Some(clip) = track.clips.iter().find(|c| time_beats >= c.start_beats && time_beats < c.end_beats()) {
+    if let Some(clip) = track
+        .clips
+        .iter()
+        .find(|c| time_beats >= c.start_beats && time_beats < c.end_beats())
+    {
         return evaluate_curve(&clip.points, time_beats);
     }
-    track.clips.iter().filter(|c| c.end_beats() <= time_beats).max_by(|a, b| a.end_beats().total_cmp(&b.end_beats())).and_then(|c| c.points.last()).map(|p| p.value)
+    track
+        .clips
+        .iter()
+        .filter(|c| c.end_beats() <= time_beats)
+        .max_by(|a, b| a.end_beats().total_cmp(&b.end_beats()))
+        .and_then(|c| c.points.last())
+        .map(|p| p.value)
 }
 
 #[cfg(test)]
@@ -223,23 +249,46 @@ mod tests {
     use super::*;
 
     fn point(id: u64, time_beats: f32, value: f32, tension: f32) -> AutomationPoint {
-        AutomationPoint { id, time_beats, value, tension }
+        AutomationPoint {
+            id,
+            time_beats,
+            value,
+            tension,
+        }
     }
 
-    fn placed(start_beats: f32, length_beats: f32, points: Vec<AutomationPoint>) -> PlacedAutomationClip {
-        PlacedAutomationClip { start_beats, length_beats, points }
+    fn placed(
+        start_beats: f32,
+        length_beats: f32,
+        points: Vec<AutomationPoint>,
+    ) -> PlacedAutomationClip {
+        PlacedAutomationClip {
+            start_beats,
+            length_beats,
+            points,
+        }
     }
 
     #[test]
     fn before_any_clip_is_unevaluated() {
-        let track = PlacedAutomationTrack { target: None, clips: vec![placed(4.0, 4.0, vec![point(1, 4.0, 50.0, 0.0)])] };
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![placed(4.0, 4.0, vec![point(1, 4.0, 50.0, 0.0)])],
+        };
         assert_eq!(evaluate_track(&track, 0.0), None);
     }
 
     #[test]
     fn zero_tension_interpolates_linearly() {
-        let clip = placed(0.0, 4.0, vec![point(1, 0.0, 0.0, 0.0), point(2, 4.0, 100.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+        let clip = placed(
+            0.0,
+            4.0,
+            vec![point(1, 0.0, 0.0, 0.0), point(2, 4.0, 100.0, 0.0)],
+        );
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
         assert_eq!(evaluate_track(&track, 0.0), Some(0.0));
         assert_eq!(evaluate_track(&track, 2.0), Some(50.0));
         assert!((evaluate_track(&track, 3.999).unwrap() - 99.975).abs() < 0.01);
@@ -250,51 +299,102 @@ mod tests {
         // tension > 0 warps t' = t - tension*t*(1-t), which is *below*
         // linear t in the middle of the span -- the value should sit
         // below the linear midpoint at t=0.5.
-        let clip = placed(0.0, 4.0, vec![point(1, 0.0, 0.0, 1.0), point(2, 4.0, 100.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+        let clip = placed(
+            0.0,
+            4.0,
+            vec![point(1, 0.0, 0.0, 1.0), point(2, 4.0, 100.0, 0.0)],
+        );
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
         let mid = evaluate_track(&track, 2.0).unwrap();
-        assert!(mid < 50.0, "expected positive tension to hold below the linear midpoint, got {mid}");
+        assert!(
+            mid < 50.0,
+            "expected positive tension to hold below the linear midpoint, got {mid}"
+        );
     }
 
     #[test]
     fn negative_tension_rises_above_linear_early() {
-        let clip = placed(0.0, 4.0, vec![point(1, 0.0, 0.0, -1.0), point(2, 4.0, 100.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+        let clip = placed(
+            0.0,
+            4.0,
+            vec![point(1, 0.0, 0.0, -1.0), point(2, 4.0, 100.0, 0.0)],
+        );
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
         let mid = evaluate_track(&track, 2.0).unwrap();
-        assert!(mid > 50.0, "expected negative tension to rise above the linear midpoint, got {mid}");
+        assert!(
+            mid > 50.0,
+            "expected negative tension to rise above the linear midpoint, got {mid}"
+        );
     }
 
     #[test]
     fn curve_endpoints_are_exact_regardless_of_tension() {
         for tension in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-            let clip = placed(0.0, 4.0, vec![point(1, 0.0, 10.0, tension), point(2, 4.0, 90.0, 0.0)]);
-            let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+            let clip = placed(
+                0.0,
+                4.0,
+                vec![point(1, 0.0, 10.0, tension), point(2, 4.0, 90.0, 0.0)],
+            );
+            let track = PlacedAutomationTrack {
+                target: None,
+                clips: vec![clip],
+            };
             assert_eq!(evaluate_track(&track, 0.0), Some(10.0), "tension {tension}");
-            assert!((evaluate_track(&track, 3.999).unwrap() - 89.98).abs() < 0.05, "tension {tension}");
+            assert!(
+                (evaluate_track(&track, 3.999).unwrap() - 89.98).abs() < 0.05,
+                "tension {tension}"
+            );
         }
     }
 
     #[test]
     fn single_point_clip_holds_that_one_value_for_its_whole_duration() {
         let clip = placed(0.0, 4.0, vec![point(1, 0.0, 70.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
         assert_eq!(evaluate_track(&track, 0.0), Some(70.0));
         assert_eq!(evaluate_track(&track, 2.0), Some(70.0));
     }
 
     #[test]
     fn hold_after_a_clip_ends_uses_its_last_point_rather_than_snapping() {
-        let clip = placed(0.0, 4.0, vec![point(1, 0.0, 0.0, 0.0), point(2, 4.0, 90.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+        let clip = placed(
+            0.0,
+            4.0,
+            vec![point(1, 0.0, 0.0, 0.0), point(2, 4.0, 90.0, 0.0)],
+        );
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
         assert_eq!(evaluate_track(&track, 4.0), Some(90.0));
         assert_eq!(evaluate_track(&track, 100.0), Some(90.0));
     }
 
     #[test]
     fn a_later_clip_takes_over_from_the_earlier_ones_hold() {
-        let early = placed(0.0, 2.0, vec![point(1, 0.0, 10.0, 0.0), point(2, 2.0, 10.0, 0.0)]);
-        let later = placed(8.0, 2.0, vec![point(3, 8.0, 90.0, 0.0), point(4, 10.0, 90.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![early, later] };
+        let early = placed(
+            0.0,
+            2.0,
+            vec![point(1, 0.0, 10.0, 0.0), point(2, 2.0, 10.0, 0.0)],
+        );
+        let later = placed(
+            8.0,
+            2.0,
+            vec![point(3, 8.0, 90.0, 0.0), point(4, 10.0, 90.0, 0.0)],
+        );
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![early, later],
+        };
         assert_eq!(evaluate_track(&track, 5.0), Some(10.0));
         assert_eq!(evaluate_track(&track, 8.5), Some(90.0));
     }
@@ -305,8 +405,19 @@ mod tests {
         // never has a discontinuity at the shared point -- this is the
         // "always one curve, no breaks" requirement's own regression
         // test.
-        let clip = placed(0.0, 8.0, vec![point(1, 0.0, 0.0, 0.6), point(2, 4.0, 80.0, -0.4), point(3, 8.0, 20.0, 0.0)]);
-        let track = PlacedAutomationTrack { target: None, clips: vec![clip] };
+        let clip = placed(
+            0.0,
+            8.0,
+            vec![
+                point(1, 0.0, 0.0, 0.6),
+                point(2, 4.0, 80.0, -0.4),
+                point(3, 8.0, 20.0, 0.0),
+            ],
+        );
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
         let mut prev = evaluate_track(&track, 0.0).unwrap();
         let mut max_step = 0.0_f32;
         let mut t = 0.01_f32;

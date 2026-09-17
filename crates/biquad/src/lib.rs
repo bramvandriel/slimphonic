@@ -119,7 +119,9 @@ impl BiquadCoeffs {
         // here is what keeps the audio and the drawn curve honest with
         // each other regardless of which of those called it.
         let q = match params.kind {
-            FilterKind::LowPass | FilterKind::HighPass => params.q.clamp(f32::EPSILON, MAX_LOWPASS_HIGHPASS_Q),
+            FilterKind::LowPass | FilterKind::HighPass => {
+                params.q.clamp(f32::EPSILON, MAX_LOWPASS_HIGHPASS_Q)
+            }
             _ => params.q.max(f32::EPSILON),
         };
         let alpha = sin_w0 / (2.0 * q);
@@ -197,7 +199,13 @@ impl BiquadCoeffs {
     }
 
     fn normalize(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
-        Self { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+        }
     }
 
     /// This filter's own magnitude response at `freq_hz`, in dB —
@@ -293,7 +301,11 @@ pub struct Biquad {
 
 impl Biquad {
     pub fn new(coeffs: BiquadCoeffs) -> Self {
-        Self { coeffs, z1: 0.0, z2: 0.0 }
+        Self {
+            coeffs,
+            z1: 0.0,
+            z2: 0.0,
+        }
     }
 
     pub fn set_coeffs(&mut self, coeffs: BiquadCoeffs) {
@@ -352,7 +364,10 @@ pub struct BiquadCascade {
 impl BiquadCascade {
     /// `stage_count` is clamped to `1..=MAX_CASCADE_STAGES`.
     pub fn new(coeffs: BiquadCoeffs, stage_count: usize) -> Self {
-        Self { stages: [Biquad::new(coeffs); MAX_CASCADE_STAGES], stage_count: stage_count.clamp(1, MAX_CASCADE_STAGES) }
+        Self {
+            stages: [Biquad::new(coeffs); MAX_CASCADE_STAGES],
+            stage_count: stage_count.clamp(1, MAX_CASCADE_STAGES),
+        }
     }
 
     /// Applies the same coefficients to every currently-active stage —
@@ -407,7 +422,11 @@ impl OnePoleSmoother {
     /// sluggish (see `plans/F.ParametricEq.md`'s own guidance).
     pub fn new(initial: f32, time_constant_ms: f32, sample_rate: f32) -> Self {
         let coeff = (-1.0 / (time_constant_ms * 0.001 * sample_rate)).exp();
-        Self { current: initial, target: initial, coeff }
+        Self {
+            current: initial,
+            target: initial,
+            coeff,
+        }
     }
 
     pub fn set_target(&mut self, target: f32) {
@@ -511,8 +530,24 @@ pub struct EqBand {
 }
 
 impl EqBand {
-    pub fn new(kind: FilterKind, freq_hz: f32, gain_db: f32, q: f32, stage_count: usize, sample_rate: f32, smoothing_time_constant_ms: f32) -> Self {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz, gain_db, q }, sample_rate);
+    pub fn new(
+        kind: FilterKind,
+        freq_hz: f32,
+        gain_db: f32,
+        q: f32,
+        stage_count: usize,
+        sample_rate: f32,
+        smoothing_time_constant_ms: f32,
+    ) -> Self {
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind,
+                freq_hz,
+                gain_db,
+                q,
+            },
+            sample_rate,
+        );
         Self {
             kind,
             freq: OnePoleSmoother::new(freq_hz, smoothing_time_constant_ms, sample_rate),
@@ -547,8 +582,14 @@ impl EqBand {
     }
 
     fn recompute_coeffs(&mut self) {
-        let params = FilterParams { kind: self.kind, freq_hz: self.freq.value(), gain_db: self.gain_db.value(), q: self.q.value() };
-        self.filter.set_coeffs(BiquadCoeffs::from_params(&params, self.sample_rate));
+        let params = FilterParams {
+            kind: self.kind,
+            freq_hz: self.freq.value(),
+            gain_db: self.gain_db.value(),
+            q: self.q.value(),
+        };
+        self.filter
+            .set_coeffs(BiquadCoeffs::from_params(&params, self.sample_rate));
     }
 
     #[inline]
@@ -633,7 +674,13 @@ mod tests {
     impl SineGen {
         fn new(freq_hz: f32, sample_rate: f32) -> Self {
             let (step_im, step_re) = (2.0 * PI * freq_hz / sample_rate).sin_cos();
-            Self { re: 1.0, im: 0.0, step_re, step_im, sample_count: 0 }
+            Self {
+                re: 1.0,
+                im: 0.0,
+                step_re,
+                step_im,
+                sample_count: 0,
+            }
         }
 
         #[inline]
@@ -659,7 +706,11 @@ mod tests {
     /// `test_freq_hz` and returns the measured output amplitude in dB
     /// relative to the (unit-amplitude) input, once the transient
     /// response has had time to settle.
-    fn measure_output_db(mut process: impl FnMut(f32) -> f32, test_freq_hz: f32, sample_rate: f32) -> f32 {
+    fn measure_output_db(
+        mut process: impl FnMut(f32) -> f32,
+        test_freq_hz: f32,
+        sample_rate: f32,
+    ) -> f32 {
         let mut osc = SineGen::new(test_freq_hz, sample_rate);
         const SAMPLES: usize = 6000;
         const SETTLE: usize = 2000;
@@ -695,21 +746,66 @@ mod tests {
     #[test]
     fn measured_response_matches_analytical_response_for_every_filter_kind() {
         let cases = [
-            FilterParams { kind: FilterKind::LowPass, freq_hz: 1000.0, gain_db: 0.0, q: BUTTERWORTH_Q },
-            FilterParams { kind: FilterKind::HighPass, freq_hz: 1000.0, gain_db: 0.0, q: BUTTERWORTH_Q },
-            FilterParams { kind: FilterKind::BandPass, freq_hz: 1000.0, gain_db: 0.0, q: 2.0 },
-            FilterParams { kind: FilterKind::Notch, freq_hz: 1000.0, gain_db: 0.0, q: 2.0 },
-            FilterParams { kind: FilterKind::Peaking, freq_hz: 1000.0, gain_db: 9.0, q: 1.0 },
-            FilterParams { kind: FilterKind::Peaking, freq_hz: 1000.0, gain_db: -9.0, q: 1.0 },
-            FilterParams { kind: FilterKind::LowShelf, freq_hz: 200.0, gain_db: 6.0, q: 0.7 },
-            FilterParams { kind: FilterKind::HighShelf, freq_hz: 5000.0, gain_db: 6.0, q: 0.7 },
+            FilterParams {
+                kind: FilterKind::LowPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: BUTTERWORTH_Q,
+            },
+            FilterParams {
+                kind: FilterKind::HighPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: BUTTERWORTH_Q,
+            },
+            FilterParams {
+                kind: FilterKind::BandPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 2.0,
+            },
+            FilterParams {
+                kind: FilterKind::Notch,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 2.0,
+            },
+            FilterParams {
+                kind: FilterKind::Peaking,
+                freq_hz: 1000.0,
+                gain_db: 9.0,
+                q: 1.0,
+            },
+            FilterParams {
+                kind: FilterKind::Peaking,
+                freq_hz: 1000.0,
+                gain_db: -9.0,
+                q: 1.0,
+            },
+            FilterParams {
+                kind: FilterKind::LowShelf,
+                freq_hz: 200.0,
+                gain_db: 6.0,
+                q: 0.7,
+            },
+            FilterParams {
+                kind: FilterKind::HighShelf,
+                freq_hz: 5000.0,
+                gain_db: 6.0,
+                q: 0.7,
+            },
         ];
         for params in cases {
             let coeffs = BiquadCoeffs::from_params(&params, SR);
             for test_freq in [50.0, 200.0, 1000.0, 3000.0, 10_000.0] {
                 let measured = measure_response_db(coeffs, test_freq, SR);
                 let analytical = coeffs.magnitude_response_db(test_freq, SR);
-                assert_close_db(measured, analytical, 0.5, &format!("{:?} at {test_freq}Hz", params.kind));
+                assert_close_db(
+                    measured,
+                    analytical,
+                    0.5,
+                    &format!("{:?} at {test_freq}Hz", params.kind),
+                );
             }
         }
     }
@@ -734,7 +830,15 @@ mod tests {
     #[test]
     fn a_low_cutoff_reads_near_unity_gain_well_within_its_own_passband() {
         for freq_hz in [30.0, 60.0, 80.0] {
-            let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowPass, freq_hz, gain_db: 0.0, q: BUTTERWORTH_Q }, SR);
+            let coeffs = BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind: FilterKind::LowPass,
+                    freq_hz,
+                    gain_db: 0.0,
+                    q: BUTTERWORTH_Q,
+                },
+                SR,
+            );
             for test_freq in [10.0, 15.0, 20.0] {
                 let db = coeffs.magnitude_response_db(test_freq, SR);
                 assert!(
@@ -753,15 +857,39 @@ mod tests {
     #[test]
     fn low_and_high_pass_q_is_clamped_so_no_resonant_peak_is_reachable() {
         for kind in [FilterKind::LowPass, FilterKind::HighPass] {
-            let at_ceiling = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: 1000.0, gain_db: 0.0, q: MAX_LOWPASS_HIGHPASS_Q }, SR);
+            let at_ceiling = BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind,
+                    freq_hz: 1000.0,
+                    gain_db: 0.0,
+                    q: MAX_LOWPASS_HIGHPASS_Q,
+                },
+                SR,
+            );
             for requested_q in [1.0, 5.0, Q_MAX_FOR_TEST] {
-                let clamped = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: 1000.0, gain_db: 0.0, q: requested_q }, SR);
+                let clamped = BiquadCoeffs::from_params(
+                    &FilterParams {
+                        kind,
+                        freq_hz: 1000.0,
+                        gain_db: 0.0,
+                        q: requested_q,
+                    },
+                    SR,
+                );
                 assert_eq!(clamped, at_ceiling, "{kind:?} at requested Q {requested_q} must be clamped to the same coefficients as MAX_LOWPASS_HIGHPASS_Q");
             }
             // And directly: nothing above 0dB anywhere in the response
             // — a resonant peak is, by definition, a point where the
             // magnitude rises above the flat passband level.
-            let requested_high_q = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: 1000.0, gain_db: 0.0, q: Q_MAX_FOR_TEST }, SR);
+            let requested_high_q = BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind,
+                    freq_hz: 1000.0,
+                    gain_db: 0.0,
+                    q: Q_MAX_FOR_TEST,
+                },
+                SR,
+            );
             for test_freq in [200.0, 500.0, 900.0, 1000.0, 1100.0, 1500.0] {
                 let db = requested_high_q.magnitude_response_db(test_freq, SR);
                 assert!(db < 0.5, "{kind:?}: expected no resonant peak even at a requested Q of {Q_MAX_FOR_TEST}, got {db:.2}dB at {test_freq}Hz");
@@ -778,43 +906,106 @@ mod tests {
 
     #[test]
     fn low_pass_passes_below_cutoff_and_attenuates_above_it() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowPass, freq_hz: 1000.0, gain_db: 0.0, q: BUTTERWORTH_Q }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::LowPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: BUTTERWORTH_Q,
+            },
+            SR,
+        );
         let low = coeffs.magnitude_response_db(100.0, SR);
-        assert!(low > -1.0, "expected near-unity gain well below cutoff, got {low:.2}dB");
+        assert!(
+            low > -1.0,
+            "expected near-unity gain well below cutoff, got {low:.2}dB"
+        );
         // Butterworth Q's defining property: exactly -3dB at cutoff.
         let at_cutoff = coeffs.magnitude_response_db(1000.0, SR);
-        assert_close_db(at_cutoff, -3.0, 0.2, "Butterworth-Q low-pass at its own cutoff");
+        assert_close_db(
+            at_cutoff,
+            -3.0,
+            0.2,
+            "Butterworth-Q low-pass at its own cutoff",
+        );
         let high = coeffs.magnitude_response_db(8000.0, SR);
-        assert!(high < -20.0, "expected strong attenuation well above cutoff, got {high:.2}dB");
+        assert!(
+            high < -20.0,
+            "expected strong attenuation well above cutoff, got {high:.2}dB"
+        );
     }
 
     #[test]
     fn high_pass_attenuates_below_cutoff_and_passes_above_it() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::HighPass, freq_hz: 1000.0, gain_db: 0.0, q: BUTTERWORTH_Q }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::HighPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: BUTTERWORTH_Q,
+            },
+            SR,
+        );
         let low = coeffs.magnitude_response_db(80.0, SR);
-        assert!(low < -20.0, "expected strong attenuation well below cutoff, got {low:.2}dB");
+        assert!(
+            low < -20.0,
+            "expected strong attenuation well below cutoff, got {low:.2}dB"
+        );
         let at_cutoff = coeffs.magnitude_response_db(1000.0, SR);
-        assert_close_db(at_cutoff, -3.0, 0.2, "Butterworth-Q high-pass at its own cutoff");
+        assert_close_db(
+            at_cutoff,
+            -3.0,
+            0.2,
+            "Butterworth-Q high-pass at its own cutoff",
+        );
         let high = coeffs.magnitude_response_db(10_000.0, SR);
-        assert!(high > -1.0, "expected near-unity gain well above cutoff, got {high:.2}dB");
+        assert!(
+            high > -1.0,
+            "expected near-unity gain well above cutoff, got {high:.2}dB"
+        );
     }
 
     #[test]
     fn band_pass_peaks_at_center_and_rolls_off_either_side() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::BandPass, freq_hz: 1000.0, gain_db: 0.0, q: 4.0 }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::BandPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 4.0,
+            },
+            SR,
+        );
         let center = coeffs.magnitude_response_db(1000.0, SR);
         assert_close_db(center, 0.0, 0.2, "band-pass at its own center frequency");
         let below = coeffs.magnitude_response_db(200.0, SR);
         let above = coeffs.magnitude_response_db(5000.0, SR);
-        assert!(below < -15.0, "expected strong rolloff well below center, got {below:.2}dB");
-        assert!(above < -15.0, "expected strong rolloff well above center, got {above:.2}dB");
+        assert!(
+            below < -15.0,
+            "expected strong rolloff well below center, got {below:.2}dB"
+        );
+        assert!(
+            above < -15.0,
+            "expected strong rolloff well above center, got {above:.2}dB"
+        );
     }
 
     #[test]
     fn notch_removes_its_own_center_frequency_and_passes_elsewhere() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::Notch, freq_hz: 1000.0, gain_db: 0.0, q: 4.0 }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::Notch,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 4.0,
+            },
+            SR,
+        );
         let center = coeffs.magnitude_response_db(1000.0, SR);
-        assert!(center < -30.0, "expected the notch to deeply attenuate its own center, got {center:.2}dB");
+        assert!(
+            center < -30.0,
+            "expected the notch to deeply attenuate its own center, got {center:.2}dB"
+        );
         let away = coeffs.magnitude_response_db(100.0, SR);
         assert_close_db(away, 0.0, 0.5, "notch far from its own center frequency");
     }
@@ -822,30 +1013,84 @@ mod tests {
     #[test]
     fn peaking_boosts_or_cuts_by_exactly_its_own_gain_at_center() {
         for gain_db in [9.0, -9.0] {
-            let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::Peaking, freq_hz: 1000.0, gain_db, q: 1.0 }, SR);
+            let coeffs = BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind: FilterKind::Peaking,
+                    freq_hz: 1000.0,
+                    gain_db,
+                    q: 1.0,
+                },
+                SR,
+            );
             let at_center = coeffs.magnitude_response_db(1000.0, SR);
-            assert_close_db(at_center, gain_db, 0.2, &format!("peaking band ({gain_db}dB) at its own center frequency"));
+            assert_close_db(
+                at_center,
+                gain_db,
+                0.2,
+                &format!("peaking band ({gain_db}dB) at its own center frequency"),
+            );
             let far = coeffs.magnitude_response_db(50.0, SR);
-            assert_close_db(far, 0.0, 0.5, "peaking band far from its own center frequency");
+            assert_close_db(
+                far,
+                0.0,
+                0.5,
+                "peaking band far from its own center frequency",
+            );
         }
     }
 
     #[test]
     fn low_shelf_applies_its_own_gain_below_corner_and_nothing_above() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowShelf, freq_hz: 200.0, gain_db: 6.0, q: 0.7 }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::LowShelf,
+                freq_hz: 200.0,
+                gain_db: 6.0,
+                q: 0.7,
+            },
+            SR,
+        );
         let low = coeffs.magnitude_response_db(30.0, SR);
-        assert_close_db(low, 6.0, 0.5, "low-shelf well below its own corner frequency");
+        assert_close_db(
+            low,
+            6.0,
+            0.5,
+            "low-shelf well below its own corner frequency",
+        );
         let high = coeffs.magnitude_response_db(15_000.0, SR);
-        assert_close_db(high, 0.0, 0.5, "low-shelf well above its own corner frequency");
+        assert_close_db(
+            high,
+            0.0,
+            0.5,
+            "low-shelf well above its own corner frequency",
+        );
     }
 
     #[test]
     fn high_shelf_applies_its_own_gain_above_corner_and_nothing_below() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::HighShelf, freq_hz: 5000.0, gain_db: 6.0, q: 0.7 }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::HighShelf,
+                freq_hz: 5000.0,
+                gain_db: 6.0,
+                q: 0.7,
+            },
+            SR,
+        );
         let low = coeffs.magnitude_response_db(80.0, SR);
-        assert_close_db(low, 0.0, 0.5, "high-shelf well below its own corner frequency");
+        assert_close_db(
+            low,
+            0.0,
+            0.5,
+            "high-shelf well below its own corner frequency",
+        );
         let high = coeffs.magnitude_response_db(18_000.0, SR);
-        assert_close_db(high, 6.0, 0.5, "high-shelf well above its own corner frequency");
+        assert_close_db(
+            high,
+            6.0,
+            0.5,
+            "high-shelf well above its own corner frequency",
+        );
     }
 
     #[test]
@@ -859,7 +1104,12 @@ mod tests {
         // 4 cascaded stages would predict attenuation beyond what an
         // f32 measurement can resolve at all).
         const TEST_FREQ: f32 = 3000.0;
-        let params = FilterParams { kind: FilterKind::LowPass, freq_hz: 1000.0, gain_db: 0.0, q: BUTTERWORTH_Q };
+        let params = FilterParams {
+            kind: FilterKind::LowPass,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: BUTTERWORTH_Q,
+        };
         let coeffs = BiquadCoeffs::from_params(&params, SR);
         let single_stage_db = coeffs.magnitude_response_db(TEST_FREQ, SR);
         for stages in 2..=MAX_CASCADE_STAGES {
@@ -874,7 +1124,14 @@ mod tests {
                 measured < single_stage_db,
                 "expected {stages} cascaded stages to attenuate more than a single stage ({single_stage_db:.1}dB), got {measured:.1}dB"
             );
-            assert_close_db(measured, expected, 6.0, &format!("{stages}-stage cascade vs. {stages}x a single stage's stopband attenuation"));
+            assert_close_db(
+                measured,
+                expected,
+                6.0,
+                &format!(
+                    "{stages}-stage cascade vs. {stages}x a single stage's stopband attenuation"
+                ),
+            );
         }
     }
 
@@ -901,7 +1158,11 @@ mod tests {
         let mut smoother = OnePoleSmoother::new(0.0, 10.0, SR);
         smoother.snap(5.0);
         assert_eq!(smoother.value(), 5.0);
-        assert_eq!(smoother.tick(), 5.0, "a snapped smoother must not glide away from the value it was just snapped to");
+        assert_eq!(
+            smoother.tick(),
+            5.0,
+            "a snapped smoother must not glide away from the value it was just snapped to"
+        );
     }
 
     #[test]
@@ -918,7 +1179,10 @@ mod tests {
         for _ in 0..20_000 {
             let v = smoother.tick_rate_limited(max_step);
             let step = (v - prev).abs();
-            assert!(step <= max_step + 1e-4, "step {step} exceeded max_step {max_step}");
+            assert!(
+                step <= max_step + 1e-4,
+                "step {step} exceeded max_step {max_step}"
+            );
             prev = v;
         }
         assert!((prev - 10_000.0).abs() < 1.0, "expected the rate-limited smoother to still reach essentially its target eventually, got {prev}");
@@ -952,22 +1216,46 @@ mod tests {
         // target directly tests the actual property this is about:
         // sample-accurate event timing, not any particular resulting
         // waveform shape.
-        let event = ParamEvent { sample_offset: 100, kind: ParamEventKind::Freq, value: 10_000.0 };
+        let event = ParamEvent {
+            sample_offset: 100,
+            kind: ParamEventKind::Freq,
+            value: 10_000.0,
+        };
 
         let mut before = EqBand::new(FilterKind::LowPass, 500.0, 0.0, BUTTERWORTH_Q, 1, SR, 10.0);
         let mut block_before_event = vec![0.0f32; 100]; // up to, but not including, the event's own sample
-        process_block(&mut before, &mut block_before_event, std::slice::from_ref(&event));
+        process_block(
+            &mut before,
+            &mut block_before_event,
+            std::slice::from_ref(&event),
+        );
         assert_eq!(before.freq.target(), 500.0, "the block hasn't reached the event's own sample yet, so its target must not have changed");
 
         let mut at = EqBand::new(FilterKind::LowPass, 500.0, 0.0, BUTTERWORTH_Q, 1, SR, 10.0);
         let mut block_including_event = vec![0.0f32; 101]; // includes the event's own sample
-        process_block(&mut at, &mut block_including_event, std::slice::from_ref(&event));
-        assert_eq!(at.freq.target(), 10_000.0, "by the event's own sample, its target must already have taken effect");
+        process_block(
+            &mut at,
+            &mut block_including_event,
+            std::slice::from_ref(&event),
+        );
+        assert_eq!(
+            at.freq.target(),
+            10_000.0,
+            "by the event's own sample, its target must already have taken effect"
+        );
     }
 
     #[test]
     fn denormal_filter_state_settles_to_exact_zero_on_silence() {
-        let coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::Peaking, freq_hz: 1000.0, gain_db: 6.0, q: 1.0 }, SR);
+        let coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::Peaking,
+                freq_hz: 1000.0,
+                gain_db: 6.0,
+                q: 1.0,
+            },
+            SR,
+        );
         let mut filter = Biquad::new(coeffs);
         // A single impulse, then silence — the filter's state decays
         // toward (but mathematically never exactly reaches) zero.

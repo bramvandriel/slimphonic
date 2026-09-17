@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::widgets::{vu_light_ui, KnobSize};
-use crate::{audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonyApp, BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS};
+use crate::{
+    audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonyApp,
+    BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
+};
 
 /// One row of the CPU dropdown (`SlimphonyApp::draw_cpu_button`) — a
 /// stable id for that row's own `PeakHold` (see `SlimphonyApp::
@@ -44,204 +47,286 @@ enum PickerAction {
 
 impl SlimphonyApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
-        let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 10.0, bottom: 8.0 });
-        egui::TopBottomPanel::top("top_bar").frame(top_bar_frame).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                self.draw_file_menu(ui);
-
-                ui.separator();
-
-                // App-level undo/redo (track/instrument/MIDI-clip
-                // structural actions — see `AppSnapshot`). Ctrl+Z / Ctrl+Y
-                // do the same thing; each open piano roll has its own,
-                // separate undo history for note edits.
-                //
-                // Plain text labels, not the "↶"/"↷" glyphs this used to
-                // reach for — those aren't in egui's bundled font and
-                // rendered as blank tofu boxes no matter how the button
-                // around them was sized, which was the actual, repeated
-                // complaint (not the button's size/style). Text is
-                // guaranteed to render in any font, so it's the real fix.
-                // Same fixed-size-button trick `play_button_size` below
-                // uses (so a glyph swap can't resize the button out from
-                // under its neighbors) — here just to make the two read
-                // as a matched pair rather than each auto-sizing to its
-                // own label width.
-                let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
-                ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
-                    if ui.add_sized(undo_redo_button_size, egui::Button::new("Undo")).on_hover_text("Undo (Ctrl+Z)").clicked() {
-                        self.undo();
-                    }
-                });
-                ui.add_enabled_ui(!self.app_redo_stack.is_empty(), |ui| {
-                    if ui.add_sized(undo_redo_button_size, egui::Button::new("Redo")).on_hover_text("Redo (Ctrl+Y)").clicked() {
-                        self.redo();
-                    }
-                });
-
-                ui.separator();
-
-                // One play/stop toggle rather than separate play/pause and
-                // stop buttons — there's no pause state, so showing both
-                // never made sense. Space bar does the same thing,
-                // everywhere in the app, except while some other widget (a
-                // text field, a rename) wants the keyboard — the Samples
-                // tab used to be a second exception (Space there used to
-                // stop/restart the selected sample preview instead), which
-                // read as "the spacebar sometimes doesn't control
-                // playback" (reported directly, same complaint the
-                // instrument-editor window's own Space handling already
-                // had to fix once — see `effects_ui::draw_instrument_
-                // windows`'s own comment). Browsing samples no longer
-                // changes what Space does to the transport; a sample is
-                // still previewed by clicking it or via Up/Down
-                // (`file_browser.rs`).
-                let space_toggled = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
-                let icon = if self.playing { "⏹" } else { "▶" };
-                let hover = if self.playing { "Stop (Space)" } else { "Play (Space)" };
-                // A fixed min width — "⏹" and "▶" aren't the same glyph
-                // width, so a plain `ui.button(icon)` visibly resized the
-                // button (and everything after it) every time playback
-                // toggled.
-                let play_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
-                if ui.add_sized(play_button_size, egui::Button::new(icon)).on_hover_text(hover).clicked() || space_toggled {
-                    self.toggle_playback();
-                }
-                let record_button = egui::Button::new("⏺").fill(if self.recording {
-                    theme::palette().record_active
-                } else {
-                    ui.visuals().widgets.inactive.bg_fill
-                });
-                if ui
-                    .add(record_button)
-                    .on_hover_text("Recording not implemented yet")
-                    .clicked()
-                {
-                    self.recording = !self.recording;
-                }
-
-                ui.separator();
-
-                ui.label("Tempo");
-                ui.add(egui::DragValue::new(&mut self.tempo_bpm).speed(0.5).range(20.0..=300.0).suffix(" BPM"));
-
-                ui.separator();
-
-                ui.label("Time Sig");
-                let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
-                egui::ComboBox::from_id_salt("time_sig_combo").width(42.0).selected_text(time_sig_label).show_ui(ui, |ui| {
-                    for (num, den) in TIME_SIG_PRESETS {
-                        let is_selected = self.time_sig_num == num && self.time_sig_den == den;
-                        if ui.selectable_label(is_selected, format!("{num}/{den}")).clicked() {
-                            self.time_sig_num = num;
-                            self.time_sig_den = den;
-                        }
-                    }
-                });
-
-                ui.separator();
-
-                ui.label("Grid");
-                super::grid_division_combo(ui, "grid_division_combo", Some(42.0), &mut self.grid_division);
-                ui.toggle_value(&mut self.snap_enabled, "Snap").on_hover_text("Snap new clips to the grid");
-
-                ui.separator();
-
-                self.draw_audio_settings_button(ui);
-
-                ui.separator();
-
-                self.draw_cpu_button(ui);
-
-                ui.separator();
-
-                ui.label("MIDI In:");
-                self.midi.auto_connect(self.preferred_midi_port.as_deref());
-                let current = self.midi.connected_port_name().unwrap_or("— none —").to_string();
-                egui::ComboBox::from_id_salt("midi_port_combo").selected_text(current).show_ui(ui, |ui| {
-                    let ports = self.midi.available_ports();
-                    if ports.is_empty() {
-                        ui.weak("No MIDI devices found");
-                    }
-                    for port in ports {
-                        let is_selected = self.midi.connected_port_name() == Some(port.as_str());
-                        if ui.selectable_label(is_selected, &port).clicked() {
-                            if let Err(e) = self.midi.select_port(&port) {
-                                self.status_message = Some(format!("MIDI connect failed: {e}"));
-                            }
-                        }
-                    }
-                });
-
-                if let Some(event_text) = self.midi.last_event_text() {
-                    ui.add_space(6.0);
-                    ui.monospace(event_text);
-                }
-
-                if let Some(err) = &self.audio_error {
-                    ui.separator();
-                    ui.colored_label(theme::palette().status_error, "⚠ no audio device")
-                        .on_hover_text(err.as_str());
-                }
-            });
+        let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
+            left: 10.0,
+            right: 10.0,
+            top: 10.0,
+            bottom: 8.0,
         });
+        egui::TopBottomPanel::top("top_bar")
+            .frame(top_bar_frame)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    self.draw_file_menu(ui);
+
+                    ui.separator();
+
+                    // App-level undo/redo (track/instrument/MIDI-clip
+                    // structural actions — see `AppSnapshot`). Ctrl+Z / Ctrl+Y
+                    // do the same thing; each open piano roll has its own,
+                    // separate undo history for note edits.
+                    //
+                    // Plain text labels, not the "↶"/"↷" glyphs this used to
+                    // reach for — those aren't in egui's bundled font and
+                    // rendered as blank tofu boxes no matter how the button
+                    // around them was sized, which was the actual, repeated
+                    // complaint (not the button's size/style). Text is
+                    // guaranteed to render in any font, so it's the real fix.
+                    // Same fixed-size-button trick `play_button_size` below
+                    // uses (so a glyph swap can't resize the button out from
+                    // under its neighbors) — here just to make the two read
+                    // as a matched pair rather than each auto-sizing to its
+                    // own label width.
+                    let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
+                    ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
+                        if ui
+                            .add_sized(undo_redo_button_size, egui::Button::new("Undo"))
+                            .on_hover_text("Undo (Ctrl+Z)")
+                            .clicked()
+                        {
+                            self.undo();
+                        }
+                    });
+                    ui.add_enabled_ui(!self.app_redo_stack.is_empty(), |ui| {
+                        if ui
+                            .add_sized(undo_redo_button_size, egui::Button::new("Redo"))
+                            .on_hover_text("Redo (Ctrl+Y)")
+                            .clicked()
+                        {
+                            self.redo();
+                        }
+                    });
+
+                    ui.separator();
+
+                    // One play/stop toggle rather than separate play/pause and
+                    // stop buttons — there's no pause state, so showing both
+                    // never made sense. Space bar does the same thing,
+                    // everywhere in the app, except while some other widget (a
+                    // text field, a rename) wants the keyboard — the Samples
+                    // tab used to be a second exception (Space there used to
+                    // stop/restart the selected sample preview instead), which
+                    // read as "the spacebar sometimes doesn't control
+                    // playback" (reported directly, same complaint the
+                    // instrument-editor window's own Space handling already
+                    // had to fix once — see `effects_ui::draw_instrument_
+                    // windows`'s own comment). Browsing samples no longer
+                    // changes what Space does to the transport; a sample is
+                    // still previewed by clicking it or via Up/Down
+                    // (`file_browser.rs`).
+                    let space_toggled = !ctx.wants_keyboard_input()
+                        && ctx.input(|i| i.key_pressed(egui::Key::Space));
+                    let icon = if self.playing { "⏹" } else { "▶" };
+                    let hover = if self.playing {
+                        "Stop (Space)"
+                    } else {
+                        "Play (Space)"
+                    };
+                    // A fixed min width — "⏹" and "▶" aren't the same glyph
+                    // width, so a plain `ui.button(icon)` visibly resized the
+                    // button (and everything after it) every time playback
+                    // toggled.
+                    let play_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
+                    if ui
+                        .add_sized(play_button_size, egui::Button::new(icon))
+                        .on_hover_text(hover)
+                        .clicked()
+                        || space_toggled
+                    {
+                        self.toggle_playback();
+                    }
+                    let record_button = egui::Button::new("⏺").fill(if self.recording {
+                        theme::palette().record_active
+                    } else {
+                        ui.visuals().widgets.inactive.bg_fill
+                    });
+                    if ui
+                        .add(record_button)
+                        .on_hover_text("Recording not implemented yet")
+                        .clicked()
+                    {
+                        self.recording = !self.recording;
+                    }
+
+                    ui.separator();
+
+                    ui.label("Tempo");
+                    ui.add(
+                        egui::DragValue::new(&mut self.tempo_bpm)
+                            .speed(0.5)
+                            .range(20.0..=300.0)
+                            .suffix(" BPM"),
+                    );
+
+                    ui.separator();
+
+                    ui.label("Time Sig");
+                    let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
+                    egui::ComboBox::from_id_salt("time_sig_combo")
+                        .width(42.0)
+                        .selected_text(time_sig_label)
+                        .show_ui(ui, |ui| {
+                            for (num, den) in TIME_SIG_PRESETS {
+                                let is_selected =
+                                    self.time_sig_num == num && self.time_sig_den == den;
+                                if ui
+                                    .selectable_label(is_selected, format!("{num}/{den}"))
+                                    .clicked()
+                                {
+                                    self.time_sig_num = num;
+                                    self.time_sig_den = den;
+                                }
+                            }
+                        });
+
+                    ui.separator();
+
+                    ui.label("Grid");
+                    super::grid_division_combo(
+                        ui,
+                        "grid_division_combo",
+                        Some(42.0),
+                        &mut self.grid_division,
+                    );
+                    ui.toggle_value(&mut self.snap_enabled, "Snap")
+                        .on_hover_text("Snap new clips to the grid");
+
+                    ui.separator();
+
+                    self.draw_audio_settings_button(ui);
+
+                    ui.separator();
+
+                    self.draw_cpu_button(ui);
+
+                    ui.separator();
+
+                    ui.label("MIDI In:");
+                    self.midi.auto_connect(self.preferred_midi_port.as_deref());
+                    let current = self
+                        .midi
+                        .connected_port_name()
+                        .unwrap_or("— none —")
+                        .to_string();
+                    egui::ComboBox::from_id_salt("midi_port_combo")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            let ports = self.midi.available_ports();
+                            if ports.is_empty() {
+                                ui.weak("No MIDI devices found");
+                            }
+                            for port in ports {
+                                let is_selected =
+                                    self.midi.connected_port_name() == Some(port.as_str());
+                                if ui.selectable_label(is_selected, &port).clicked() {
+                                    if let Err(e) = self.midi.select_port(&port) {
+                                        self.status_message =
+                                            Some(format!("MIDI connect failed: {e}"));
+                                    }
+                                }
+                            }
+                        });
+
+                    if let Some(event_text) = self.midi.last_event_text() {
+                        ui.add_space(6.0);
+                        ui.monospace(event_text);
+                    }
+
+                    if let Some(err) = &self.audio_error {
+                        ui.separator();
+                        ui.colored_label(theme::palette().status_error, "⚠ no audio device")
+                            .on_hover_text(err.as_str());
+                    }
+                });
+            });
 
         // A slim row for transient feedback (load/connect failures, drag
         // status) — kept separate from the bottom panel, which now holds
         // only filters/routing for the selected track.
-        egui::TopBottomPanel::top("feedback_row").exact_height(22.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                // Right-aligned so it never competes with the left-
-                // aligned messages below for the same space — claimed
-                // first (egui's `right_to_left` layouts allocate from
-                // the row's own right edge inward) so the left-aligned
-                // content afterward gets whatever's left over, same
-                // "claim the fixed side first" order the CPU popup's
-                // own per-row percentage uses just above. Temporary,
-                // dev-facing surface for `parameters.rs`'s own last-
-                // touched-parameter tracking (`plans/D.Automation.md`)
-                // — exists so it can actually be exercised against
-                // every panel (dedicated and the generic hosted-plugin
-                // fallback alike) before anything real is built on top
-                // of it, not a finished feature in its own right.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let text = match &self.last_touched_parameter {
-                        Some(touch) => format!("Last touched: {}", touch.display_name),
-                        None => "Last touched: —".to_string(),
-                    };
-                    ui.weak(text);
-                });
-                if let Some(msg) = &self.status_message {
-                    ui.colored_label(theme::palette().status_error, msg);
-                } else if let Some(payload) = &self.dragging {
-                    let what = match payload {
-                        DragPayload::Wav(wav) => wav.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                        DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
-                        DragPayload::SampleInstance { .. } => "sample clip".to_string(),
-                        DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => self.dragged_automation_name(payload),
-                        DragPayload::Plugin(plugin) => plugin.name().to_string(),
-                        DragPayload::RouteConnection { .. } => "connection".to_string(),
-                        DragPayload::TrackReorder { .. } => "track".to_string(),
-                    };
-                    let hint = match payload {
-                        DragPayload::Plugin(p) if !p.is_instrument() => "drop on the selected track or Master's effect chain",
-                        DragPayload::RouteConnection { .. } => "drop on Master's dot or a bus track's dot",
-                        DragPayload::TrackReorder { .. } => "drop on another track row to move it there",
-                        _ => "drop on a track row or the + slot",
-                    };
-                    ui.weak(format!("Dragging {what} — {hint}"));
-                } else if let Some(clip_ref) = self.loaded_clip {
-                    let name = match clip_ref {
-                        ClipRef::Midi(id) => self.midi_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
-                        ClipRef::Sample(id) => self.sample_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
-                        ClipRef::Automation(id) => self.automation_library.iter().find(|c| c.id == id).map(|c| c.name.clone()),
-                    };
-                    if let Some(name) = name {
-                        ui.weak(format!("Loaded: {name} — click a track to place another instance"));
+        egui::TopBottomPanel::top("feedback_row")
+            .exact_height(22.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    // Right-aligned so it never competes with the left-
+                    // aligned messages below for the same space — claimed
+                    // first (egui's `right_to_left` layouts allocate from
+                    // the row's own right edge inward) so the left-aligned
+                    // content afterward gets whatever's left over, same
+                    // "claim the fixed side first" order the CPU popup's
+                    // own per-row percentage uses just above. Temporary,
+                    // dev-facing surface for `parameters.rs`'s own last-
+                    // touched-parameter tracking (`plans/D.Automation.md`)
+                    // — exists so it can actually be exercised against
+                    // every panel (dedicated and the generic hosted-plugin
+                    // fallback alike) before anything real is built on top
+                    // of it, not a finished feature in its own right.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let text = match &self.last_touched_parameter {
+                            Some(touch) => format!("Last touched: {}", touch.display_name),
+                            None => "Last touched: —".to_string(),
+                        };
+                        ui.weak(text);
+                    });
+                    if let Some(msg) = &self.status_message {
+                        ui.colored_label(theme::palette().status_error, msg);
+                    } else if let Some(payload) = &self.dragging {
+                        let what = match payload {
+                            DragPayload::Wav(wav) => wav
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                            DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
+                                self.dragged_midi_name(payload)
+                            }
+                            DragPayload::SampleInstance { .. } => "sample clip".to_string(),
+                            DragPayload::AutomationInstance { .. }
+                            | DragPayload::AutomationFromLibrary(_) => {
+                                self.dragged_automation_name(payload)
+                            }
+                            DragPayload::Plugin(plugin) => plugin.name().to_string(),
+                            DragPayload::RouteConnection { .. } => "connection".to_string(),
+                            DragPayload::TrackReorder { .. } => "track".to_string(),
+                        };
+                        let hint = match payload {
+                            DragPayload::Plugin(p) if !p.is_instrument() => {
+                                "drop on the selected track or Master's effect chain"
+                            }
+                            DragPayload::RouteConnection { .. } => {
+                                "drop on Master's dot or a bus track's dot"
+                            }
+                            DragPayload::TrackReorder { .. } => {
+                                "drop on another track row to move it there"
+                            }
+                            _ => "drop on a track row or the + slot",
+                        };
+                        ui.weak(format!("Dragging {what} — {hint}"));
+                    } else if let Some(clip_ref) = self.loaded_clip {
+                        let name = match clip_ref {
+                            ClipRef::Midi(id) => self
+                                .midi_library
+                                .iter()
+                                .find(|c| c.id == id)
+                                .map(|c| c.name.clone()),
+                            ClipRef::Sample(id) => self
+                                .sample_library
+                                .iter()
+                                .find(|c| c.id == id)
+                                .map(|c| c.name.clone()),
+                            ClipRef::Automation(id) => self
+                                .automation_library
+                                .iter()
+                                .find(|c| c.id == id)
+                                .map(|c| c.name.clone()),
+                        };
+                        if let Some(name) = name {
+                            ui.weak(format!(
+                                "Loaded: {name} — click a track to place another instance"
+                            ));
+                        }
                     }
-                }
+                });
             });
-        });
     }
 
     /// The top bar's leftmost "File" dropdown — New/Open/Save/Export
@@ -357,7 +442,9 @@ impl SlimphonyApp {
     /// dropdown's own options, never satisfies "outside," so it can
     /// never trigger this.
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
-        let button = ui.button("Audio").on_hover_text("Sample rate and buffer size");
+        let button = ui
+            .button("Audio")
+            .on_hover_text("Sample rate and buffer size");
         if button.clicked() {
             self.audio_settings_popup_open = !self.audio_settings_popup_open;
         }
@@ -377,7 +464,15 @@ impl SlimphonyApp {
             // settings." Escape still always closes it regardless, even
             // mid-dropdown — a deliberate, stronger signal than a click.
             let clicked_outside = !self.audio_settings_child_combo_open
-                && ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| !button.rect.contains(pos) && self.audio_settings_popup_rect.is_none_or(|r| !r.contains(pos))));
+                && ui.input(|i| {
+                    i.pointer.any_click()
+                        && i.pointer.interact_pos().is_some_and(|pos| {
+                            !button.rect.contains(pos)
+                                && self
+                                    .audio_settings_popup_rect
+                                    .is_none_or(|r| !r.contains(pos))
+                        })
+                });
             if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.audio_settings_popup_open = false;
             }
@@ -486,12 +581,20 @@ impl SlimphonyApp {
                 InstrumentSlot::Vst3(handle) => Some(handle.display_name.clone()),
             };
             if let Some(label) = instrument_label {
-                readings.push(PluginCpuReading { id: format!("instrument:{}", track.id), label: format!("{} — {label}", track.name), raw_percent: track.track.instrument_cpu_load_percent() });
+                readings.push(PluginCpuReading {
+                    id: format!("instrument:{}", track.id),
+                    label: format!("{} — {label}", track.name),
+                    raw_percent: track.track.instrument_cpu_load_percent(),
+                });
             }
             {
                 let slots = track.track.effects.slots.lock_ignore_poison();
                 for slot in slots.iter() {
-                    readings.push(PluginCpuReading { id: format!("effect:{}", slot.id), label: format!("{} — {}", track.name, slot.display_name), raw_percent: slot.cpu_load.get() });
+                    readings.push(PluginCpuReading {
+                        id: format!("effect:{}", slot.id),
+                        label: format!("{} — {}", track.name, slot.display_name),
+                        raw_percent: slot.cpu_load.get(),
+                    });
                 }
             }
         }
@@ -499,7 +602,11 @@ impl SlimphonyApp {
             {
                 let slots = audio.master_effects.slots.lock_ignore_poison();
                 for slot in slots.iter() {
-                    readings.push(PluginCpuReading { id: format!("effect:{}", slot.id), label: format!("Master — {}", slot.display_name), raw_percent: slot.cpu_load.get() });
+                    readings.push(PluginCpuReading {
+                        id: format!("effect:{}", slot.id),
+                        label: format!("Master — {}", slot.display_name),
+                        raw_percent: slot.cpu_load.get(),
+                    });
                 }
             }
         }
@@ -521,12 +628,18 @@ impl SlimphonyApp {
     fn draw_cpu_button(&mut self, ui: &mut egui::Ui) {
         let popup_id = ui.make_persistent_id("cpu_dropdown_popup");
         let cpu_dt = ui.input(|i| i.stable_dt);
-        let cpu_load = self.audio.as_ref().map(|a| a.cpu_load_percent()).unwrap_or(0.0);
+        let cpu_load = self
+            .audio
+            .as_ref()
+            .map(|a| a.cpu_load_percent())
+            .unwrap_or(0.0);
         let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
         let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
         let cpu_overloaded = held_cpu_load >= 100.0;
 
-        let button = ui.button("CPU").on_hover_text("Click to break this down by plugin");
+        let button = ui
+            .button("CPU")
+            .on_hover_text("Click to break this down by plugin");
         if button.clicked() {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));
             ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -534,37 +647,64 @@ impl SlimphonyApp {
                 self.plugin_cpu_peak_holds.clear();
             }
         }
-        vu_light_ui(ui, egui::Id::new("cpu_load_light"), KnobSize::S, cpu_fill, cpu_overloaded).on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
+        vu_light_ui(
+            ui,
+            egui::Id::new("cpu_load_light"),
+            KnobSize::S,
+            cpu_fill,
+            cpu_overloaded,
+        )
+        .on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
 
         let is_open = ui.memory(|m| m.is_popup_open(popup_id));
-        egui::popup::popup_below_widget(ui, popup_id, &button, egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-            ui.set_min_width(280.0);
-            ui.strong("CPU load by plugin");
-            ui.separator();
-            let readings = self.collect_plugin_cpu_readings();
-            if readings.is_empty() {
-                ui.weak("No plugins loaded.");
-                return;
-            }
-            let mut rows: Vec<(String, f32)> = readings
-                .into_iter()
-                .map(|r| {
-                    let held = self.plugin_cpu_peak_holds.entry(r.id).or_insert_with(|| metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND)).update(r.raw_percent, cpu_dt);
-                    (r.label, held)
-                })
-                .collect();
-            rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                for (label, percent) in rows {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(&label).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(format!("{percent:.1}%"));
-                        });
-                    });
+        egui::popup::popup_below_widget(
+            ui,
+            popup_id,
+            &button,
+            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(280.0);
+                ui.strong("CPU load by plugin");
+                ui.separator();
+                let readings = self.collect_plugin_cpu_readings();
+                if readings.is_empty() {
+                    ui.weak("No plugins loaded.");
+                    return;
                 }
-            });
-        });
+                let mut rows: Vec<(String, f32)> = readings
+                    .into_iter()
+                    .map(|r| {
+                        let held = self
+                            .plugin_cpu_peak_holds
+                            .entry(r.id)
+                            .or_insert_with(|| {
+                                metering::PeakHold::new(
+                                    metering::CPU_LOAD_HOLD_SECONDS,
+                                    metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
+                                )
+                            })
+                            .update(r.raw_percent, cpu_dt);
+                        (r.label, held)
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for (label, percent) in rows {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(&label).truncate());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(format!("{percent:.1}%"));
+                                    },
+                                );
+                            });
+                        }
+                    });
+            },
+        );
         // Keeps each row's own `PeakHold` decaying smoothly frame to
         // frame while the popup is open, same as every other meter in
         // this app that only updates while its own panel is visible.
@@ -578,7 +718,9 @@ impl SlimphonyApp {
     /// the main window regains focus — it behaves like a modal dialog you
     /// explicitly confirm or cancel, not a transient view.
     pub(crate) fn draw_folder_picker_window(&mut self, ctx: &egui::Context) {
-        let Some(picker) = &mut self.folder_picker else { return };
+        let Some(picker) = &mut self.folder_picker else {
+            return;
+        };
         let mode = picker.mode;
         let title = match mode {
             PickerMode::New => "New Project — Choose an Empty Folder",
@@ -588,7 +730,9 @@ impl SlimphonyApp {
             PickerMode::New => "Use This Folder",
             PickerMode::Open => "Open This Folder",
         };
-        let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size([440.0, 400.0]);
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([440.0, 400.0]);
         let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
 
         let mut action: Option<PickerAction> = None;
@@ -605,20 +749,34 @@ impl SlimphonyApp {
                 });
                 ui.separator();
 
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    if let Ok(read_dir) = std::fs::read_dir(&picker.current_dir) {
-                        let mut dirs: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-                        dirs.sort();
-                        for d in dirs {
-                            let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let is_project = d.join("project.json").exists();
-                            let label = if is_project { format!("📁 {name}  (project)") } else { format!("📁 {name}") };
-                            if ui.selectable_label(false, label).clicked() {
-                                picker.current_dir = d;
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        if let Ok(read_dir) = std::fs::read_dir(&picker.current_dir) {
+                            let mut dirs: Vec<PathBuf> = read_dir
+                                .flatten()
+                                .map(|e| e.path())
+                                .filter(|p| p.is_dir())
+                                .collect();
+                            dirs.sort();
+                            for d in dirs {
+                                let name = d
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_string();
+                                let is_project = d.join("project.json").exists();
+                                let label = if is_project {
+                                    format!("📁 {name}  (project)")
+                                } else {
+                                    format!("📁 {name}")
+                                };
+                                if ui.selectable_label(false, label).clicked() {
+                                    picker.current_dir = d;
+                                }
                             }
                         }
-                    }
-                });
+                    });
 
                 ui.separator();
                 ui.horizontal(|ui| {

@@ -81,13 +81,29 @@ pub struct BandDesignParams {
 /// parametric_eq_ui`'s own `combined_response_db` uses host-side, just
 /// returning a linear amplitude (what a magnitude-only FFT design
 /// target needs) rather than dB.
-pub fn combined_magnitude_linear(bands: &[BandDesignParams], freq_hz: f32, sample_rate: f32) -> f32 {
+pub fn combined_magnitude_linear(
+    bands: &[BandDesignParams],
+    freq_hz: f32,
+    sample_rate: f32,
+) -> f32 {
     let db: f32 = bands
         .iter()
         .filter_map(|b| {
             let kind = b.kind?;
-            let coeffs = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: b.freq_hz, gain_db: b.gain_db, q: b.q }, sample_rate);
-            let stages = if matches!(kind, FilterKind::LowPass | FilterKind::HighPass) { b.stage_count } else { 1 };
+            let coeffs = BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind,
+                    freq_hz: b.freq_hz,
+                    gain_db: b.gain_db,
+                    q: b.q,
+                },
+                sample_rate,
+            );
+            let stages = if matches!(kind, FilterKind::LowPass | FilterKind::HighPass) {
+                b.stage_count
+            } else {
+                1
+            };
             Some(coeffs.magnitude_response_db(freq_hz, sample_rate) * stages as f32)
         })
         .sum();
@@ -109,7 +125,13 @@ pub fn combined_magnitude_linear(bands: &[BandDesignParams], freq_hz: f32, sampl
 /// circularly shift the result by half its length so the (currently
 /// wrapped-around-zero) peak lands in the center, ready for a
 /// symmetric window to taper both edges.
-pub fn design_impulse_response(bands: &[BandDesignParams], sample_rate: f32, window: &[f32], out: &mut [f32], scratch: &mut [f32]) {
+pub fn design_impulse_response(
+    bands: &[BandDesignParams],
+    sample_rate: f32,
+    window: &[f32],
+    out: &mut [f32],
+    scratch: &mut [f32],
+) {
     let ir_len = out.len();
     debug_assert_eq!(window.len(), ir_len);
     debug_assert_eq!(scratch.len(), ir_len);
@@ -245,7 +267,11 @@ impl OverlapAddConvolver {
             self.chunk_re[i] = ar * br - ai * bi;
             self.chunk_im[i] = ar * bi + ai * br;
         }
-        fft::ifft_real_in_place_with_twiddles(&mut self.chunk_re, &mut self.chunk_im, &self.twiddles);
+        fft::ifft_real_in_place_with_twiddles(
+            &mut self.chunk_re,
+            &mut self.chunk_im,
+            &self.twiddles,
+        );
 
         let tail_len = self.tail.len();
         for (i, out) in output.iter_mut().enumerate() {
@@ -254,7 +280,11 @@ impl OverlapAddConvolver {
         }
         for j in 0..tail_len {
             let from_new = self.chunk_re.get(chunk + j).copied().unwrap_or(0.0);
-            let from_old_tail = if chunk + j < tail_len { self.tail[chunk + j] } else { 0.0 };
+            let from_old_tail = if chunk + j < tail_len {
+                self.tail[chunk + j]
+            } else {
+                0.0
+            };
             self.tail_scratch[j] = from_new + from_old_tail;
         }
         std::mem::swap(&mut self.tail, &mut self.tail_scratch);
@@ -376,16 +406,20 @@ impl LinearPhaseChannel {
             self.pending_ir_valid = false;
         }
 
-        self.current.process_chunk(&self.input_staging, &mut self.chunk_out_current);
+        self.current
+            .process_chunk(&self.input_staging, &mut self.chunk_out_current);
         if crossfading {
-            self.spare.process_chunk(&self.input_staging, &mut self.chunk_out_spare);
+            self.spare
+                .process_chunk(&self.input_staging, &mut self.chunk_out_spare);
             for i in 0..self.chunk {
                 let t = (i + 1) as f32 / self.chunk as f32;
-                self.output_queue.push_back(self.chunk_out_current[i] * (1.0 - t) + self.chunk_out_spare[i] * t);
+                self.output_queue
+                    .push_back(self.chunk_out_current[i] * (1.0 - t) + self.chunk_out_spare[i] * t);
             }
             std::mem::swap(&mut self.current, &mut self.spare);
         } else {
-            self.output_queue.extend(self.chunk_out_current.iter().copied());
+            self.output_queue
+                .extend(self.chunk_out_current.iter().copied());
         }
     }
 }
@@ -395,24 +429,45 @@ mod tests {
     use super::*;
 
     fn identity_bands() -> [BandDesignParams; 1] {
-        [BandDesignParams { kind: None, freq_hz: 1000.0, gain_db: 0.0, q: 1.0, stage_count: 1 }]
+        [BandDesignParams {
+            kind: None,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+            stage_count: 1,
+        }]
     }
 
     #[test]
     fn combined_magnitude_is_unity_when_every_band_is_off() {
         for freq in [50.0, 500.0, 5000.0, 15000.0] {
             let m = combined_magnitude_linear(&identity_bands(), freq, 48_000.0);
-            assert!((m - 1.0).abs() < 1e-4, "expected unity gain at {freq}Hz with every band off, got {m}");
+            assert!(
+                (m - 1.0).abs() < 1e-4,
+                "expected unity gain at {freq}Hz with every band off, got {m}"
+            );
         }
     }
 
     #[test]
     fn combined_magnitude_reflects_an_active_peaking_boost() {
-        let bands = [BandDesignParams { kind: Some(FilterKind::Peaking), freq_hz: 1000.0, gain_db: 12.0, q: 1.0, stage_count: 1 }];
+        let bands = [BandDesignParams {
+            kind: Some(FilterKind::Peaking),
+            freq_hz: 1000.0,
+            gain_db: 12.0,
+            q: 1.0,
+            stage_count: 1,
+        }];
         let at_center = combined_magnitude_linear(&bands, 1000.0, 48_000.0);
         let far_away = combined_magnitude_linear(&bands, 50.0, 48_000.0);
-        assert!(at_center > 3.0, "expected a strong boost near the peaking band's own center, got {at_center}");
-        assert!((far_away - 1.0).abs() < 0.2, "expected near-unity gain far from a narrow peaking band, got {far_away}");
+        assert!(
+            at_center > 3.0,
+            "expected a strong boost near the peaking band's own center, got {at_center}"
+        );
+        assert!(
+            (far_away - 1.0).abs() < 0.2,
+            "expected near-unity gain far from a narrow peaking band, got {far_away}"
+        );
     }
 
     #[test]
@@ -423,10 +478,23 @@ mod tests {
         let mut scratch = vec![0.0; ir_len];
         design_impulse_response(&identity_bands(), 48_000.0, &window, &mut out, &mut scratch);
 
-        let (peak_i, &peak_v) = out.iter().enumerate().max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap()).unwrap();
-        assert_eq!(peak_i, ir_len / 2, "expected the identity design's peak at the centered position");
+        let (peak_i, &peak_v) = out
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .unwrap();
+        assert_eq!(
+            peak_i,
+            ir_len / 2,
+            "expected the identity design's peak at the centered position"
+        );
         assert!(peak_v > 0.9, "expected the centered peak to sit near the window's own near-unity center value, got {peak_v}");
-        let energy_elsewhere: f32 = out.iter().enumerate().filter(|&(i, _)| i != peak_i).map(|(_, v)| v.abs()).sum();
+        let energy_elsewhere: f32 = out
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != peak_i)
+            .map(|(_, v)| v.abs())
+            .sum();
         assert!(energy_elsewhere < 0.5, "expected the identity design's energy to be overwhelmingly concentrated at its own center tap, got {energy_elsewhere} elsewhere");
     }
 
@@ -457,7 +525,12 @@ mod tests {
         }
 
         for i in 0..actual.len() {
-            assert!((actual[i] - expected[i]).abs() < 1e-3, "sample {i}: got {}, expected {}", actual[i], expected[i]);
+            assert!(
+                (actual[i] - expected[i]).abs() < 1e-3,
+                "sample {i}: got {}, expected {}",
+                actual[i],
+                expected[i]
+            );
         }
     }
 
@@ -470,7 +543,11 @@ mod tests {
     /// hides that entirely, since by the time anything gets drained,
     /// every chunk boundary the input could ever reach has already been
     /// flushed.
-    fn stream_process(channel: &mut LinearPhaseChannel, input: &[f32], block_size: usize) -> Vec<f32> {
+    fn stream_process(
+        channel: &mut LinearPhaseChannel,
+        input: &[f32],
+        block_size: usize,
+    ) -> Vec<f32> {
         let mut output = vec![0.0_f32; input.len()];
         let mut pos = 0;
         while pos < input.len() {
@@ -504,7 +581,11 @@ mod tests {
         #[allow(clippy::needless_range_loop)]
         for i in 1000..n - 10 {
             let expected = ((i - latency) as f32 * 0.05).sin();
-            assert!((output[i] - expected).abs() < 0.05, "sample {i}: got {}, expected ~{expected} (latency={latency})", output[i]);
+            assert!(
+                (output[i] - expected).abs() < 0.05,
+                "sample {i}: got {}, expected ~{expected} (latency={latency})",
+                output[i]
+            );
         }
     }
 
@@ -524,8 +605,16 @@ mod tests {
             impulse_in[0] = 1.0;
             let out = stream_process(&mut channel, &impulse_in, 73);
 
-            let (peak_i, _) = out.iter().enumerate().max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap()).unwrap();
-            assert_eq!(peak_i, total_latency_samples(ir_len) as usize, "ir_len {ir_len}: measured peak position must match total_latency_samples");
+            let (peak_i, _) = out
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+                .unwrap();
+            assert_eq!(
+                peak_i,
+                total_latency_samples(ir_len) as usize,
+                "ir_len {ir_len}: measured peak position must match total_latency_samples"
+            );
         }
     }
 
@@ -556,7 +645,11 @@ mod tests {
             #[allow(clippy::needless_range_loop)]
             for i in (ir_len * 2)..n - 10 {
                 let expected = ((i - latency) as f32 * 0.05).sin();
-                assert!((output[i] - expected).abs() < 0.05, "ir_len {ir_len}, sample {i}: got {}, expected ~{expected}", output[i]);
+                assert!(
+                    (output[i] - expected).abs() < 0.05,
+                    "ir_len {ir_len}, sample {i}: got {}, expected ~{expected}",
+                    output[i]
+                );
             }
         }
     }
@@ -576,11 +669,29 @@ mod tests {
         let window = blackman_harris_window(ir_len);
         let mut ir_flat = vec![0.0; ir_len];
         let mut scratch = vec![0.0; ir_len];
-        design_impulse_response(&identity_bands(), 48_000.0, &window, &mut ir_flat, &mut scratch);
+        design_impulse_response(
+            &identity_bands(),
+            48_000.0,
+            &window,
+            &mut ir_flat,
+            &mut scratch,
+        );
 
-        let boosted_bands = [BandDesignParams { kind: Some(FilterKind::Peaking), freq_hz: 1000.0, gain_db: 12.0, q: 1.0, stage_count: 1 }];
+        let boosted_bands = [BandDesignParams {
+            kind: Some(FilterKind::Peaking),
+            freq_hz: 1000.0,
+            gain_db: 12.0,
+            q: 1.0,
+            stage_count: 1,
+        }];
         let mut ir_boosted = vec![0.0; ir_len];
-        design_impulse_response(&boosted_bands, 48_000.0, &window, &mut ir_boosted, &mut scratch);
+        design_impulse_response(
+            &boosted_bands,
+            48_000.0,
+            &window,
+            &mut ir_boosted,
+            &mut scratch,
+        );
 
         let n = CHUNK * 6;
         let input: Vec<f32> = (0..n).map(|i| (i as f32 * 0.05).sin()).collect();
@@ -599,7 +710,10 @@ mod tests {
         hard.set_initial_impulse_response(&ir_boosted); // a hard swap: no crossfade, straight to the reference implementation would-be worst case
         hard.process(&input[CHUNK * 2..], &mut out_hard[CHUNK * 2..]);
 
-        assert!(out_crossfaded.iter().all(|s| s.is_finite()), "expected finite output through a mid-stream IR crossfade");
+        assert!(
+            out_crossfaded.iter().all(|s| s.is_finite()),
+            "expected finite output through a mid-stream IR crossfade"
+        );
 
         // The exact output index where the crossfade chunk's own new
         // content begins: `output_queue_padding_samples` leading zeros,
@@ -620,4 +734,3 @@ mod tests {
         );
     }
 }
-

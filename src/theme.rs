@@ -133,7 +133,13 @@ pub fn palette() -> &'static Palette {
 // sets them equal), and the selection/hyperlink accent.
 // ============================================================
 
-fn build_visuals(panel_fill: Color32, window_fill: Color32, pane_fill: Color32, pane_stroke: Color32, accent: Color32) -> egui::Visuals {
+fn build_visuals(
+    panel_fill: Color32,
+    window_fill: Color32,
+    pane_fill: Color32,
+    pane_stroke: Color32,
+    accent: Color32,
+) -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = panel_fill;
     visuals.window_fill = window_fill;
@@ -155,7 +161,13 @@ pub fn daw_visuals() -> egui::Visuals {
     DAW_VISUALS
         .get_or_init(|| {
             let p = palette();
-            build_visuals(p.daw_panel_fill, p.daw_window_fill, p.daw_panel_fill, Color32::from_gray(60), p.daw_accent)
+            build_visuals(
+                p.daw_panel_fill,
+                p.daw_window_fill,
+                p.daw_panel_fill,
+                Color32::from_gray(60),
+                p.daw_accent,
+            )
         })
         .clone()
 }
@@ -172,7 +184,13 @@ pub fn plugin_visuals() -> egui::Visuals {
     PLUGIN_VISUALS
         .get_or_init(|| {
             let p = palette();
-            build_visuals(p.plugin_panel_fill, p.plugin_window_fill, p.plugin_pane_fill, p.plugin_pane_stroke, p.plugin_accent)
+            build_visuals(
+                p.plugin_panel_fill,
+                p.plugin_window_fill,
+                p.plugin_pane_fill,
+                p.plugin_pane_stroke,
+                p.plugin_accent,
+            )
         })
         .clone()
 }

@@ -54,7 +54,11 @@ mod tests {
     #[test]
     fn endpoints_match_the_spec_exactly() {
         assert_eq!(dry_wet_gains(0.0), (1.0, 0.0), "0% should be (only dry)");
-        assert_eq!(dry_wet_gains(0.5), (1.0, 1.0), "50% should be (dry and wet both at full gain)");
+        assert_eq!(
+            dry_wet_gains(0.5),
+            (1.0, 1.0),
+            "50% should be (dry and wet both at full gain)"
+        );
         assert_eq!(dry_wet_gains(1.0), (0.0, 1.0), "100% should be (only wet)");
     }
 
@@ -63,8 +67,14 @@ mod tests {
         for tenth in 0..=5 {
             let mix = tenth as f32 / 10.0;
             let (dry, wet) = dry_wet_gains(mix);
-            assert_eq!(dry, 1.0, "dry should stay at full gain for the entire 0..=50% range, mix={mix}");
-            assert!((0.0..=1.0).contains(&wet), "wet should stay within [0, 1], got {wet} at mix={mix}");
+            assert_eq!(
+                dry, 1.0,
+                "dry should stay at full gain for the entire 0..=50% range, mix={mix}"
+            );
+            assert!(
+                (0.0..=1.0).contains(&wet),
+                "wet should stay within [0, 1], got {wet} at mix={mix}"
+            );
         }
         // And it should actually be *rising*, not flat.
         assert!(dry_wet_gains(0.3).1 > dry_wet_gains(0.1).1);
@@ -75,8 +85,14 @@ mod tests {
         for tenth in 5..=10 {
             let mix = tenth as f32 / 10.0;
             let (dry, wet) = dry_wet_gains(mix);
-            assert_eq!(wet, 1.0, "wet should stay at full gain for the entire 50..=100% range, mix={mix}");
-            assert!((0.0..=1.0).contains(&dry), "dry should stay within [0, 1], got {dry} at mix={mix}");
+            assert_eq!(
+                wet, 1.0,
+                "wet should stay at full gain for the entire 50..=100% range, mix={mix}"
+            );
+            assert!(
+                (0.0..=1.0).contains(&dry),
+                "dry should stay within [0, 1], got {dry} at mix={mix}"
+            );
         }
         // And it should actually be *falling*, not flat.
         assert!(dry_wet_gains(0.7).0 > dry_wet_gains(0.9).0);

@@ -60,7 +60,10 @@ mod tests {
             let mut x = -1.0;
             while x <= 1.0 {
                 let y = warm(x, amount);
-                assert!((-1.0..=1.0).contains(&y), "warm({x}, {amount}) = {y}, out of [-1, 1]");
+                assert!(
+                    (-1.0..=1.0).contains(&y),
+                    "warm({x}, {amount}) = {y}, out of [-1, 1]"
+                );
                 x += 0.01;
             }
         }
@@ -109,6 +112,9 @@ mod tests {
         let quiet = 0.3;
         let low = warm(quiet, 0.1);
         let high = warm(quiet, 1.0);
-        assert!(high > low, "higher amount should push a quiet signal further up the curve: {low} vs {high}");
+        assert!(
+            high > low,
+            "higher amount should push a quiet signal further up the curve: {low} vs {high}"
+        );
     }
 }

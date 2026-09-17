@@ -61,7 +61,8 @@ fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
     let window = |i: i32| -> f32 {
         let n = i + center;
         let m = (HALFBAND_TAPS - 1) as f32;
-        0.42 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / m).cos() + 0.08 * (4.0 * std::f32::consts::PI * n as f32 / m).cos()
+        0.42 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / m).cos()
+            + 0.08 * (4.0 * std::f32::consts::PI * n as f32 / m).cos()
     };
     for i in 0..HALFBAND_TAPS as i32 {
         let k = i - center;
@@ -73,7 +74,11 @@ fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
             0.0
         } else {
             // sin(pi*k/2) for odd k alternates +1, -1, -1, +1, +1, -1, ...
-            let sign = if (k / 2 + if k > 0 { 0 } else { 1 }) % 2 == 0 { 1.0 } else { -1.0 };
+            let sign = if (k / 2 + if k > 0 { 0 } else { 1 }) % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            };
             sign / (std::f32::consts::PI * k as f32 / 2.0) * 0.5
         };
         taps[i as usize] = tap * window(k) * gain;
@@ -108,8 +113,15 @@ impl HalfbandFilter {
                 count += 1;
             }
         }
-        assert_eq!(count, ACTIVE_HALFBAND_TAPS, "fewer nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects — update the constant");
-        Self { active_taps, delay: [0.0; HALFBAND_TAPS], pos: 0 }
+        assert_eq!(
+            count, ACTIVE_HALFBAND_TAPS,
+            "fewer nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects — update the constant"
+        );
+        Self {
+            active_taps,
+            delay: [0.0; HALFBAND_TAPS],
+            pos: 0,
+        }
     }
 
     #[inline]
@@ -139,7 +151,10 @@ struct Stage {
 
 impl Stage {
     fn new() -> Self {
-        Self { up: HalfbandFilter::new(2.0), down: HalfbandFilter::new(1.0) }
+        Self {
+            up: HalfbandFilter::new(2.0),
+            down: HalfbandFilter::new(1.0),
+        }
     }
 }
 
@@ -173,7 +188,11 @@ impl ChannelOversampler {
     pub fn new(max_block_frames: usize) -> Self {
         Self {
             stages: [Stage::new(), Stage::new(), Stage::new()],
-            scratch: [vec![0.0; max_block_frames * 2], vec![0.0; max_block_frames * 4], vec![0.0; max_block_frames * 8]],
+            scratch: [
+                vec![0.0; max_block_frames * 2],
+                vec![0.0; max_block_frames * 4],
+                vec![0.0; max_block_frames * 8],
+            ],
             mono: vec![0.0; max_block_frames],
             was_active: false,
         }
@@ -184,7 +203,13 @@ impl ChannelOversampler {
     /// channels, this being channel index `channel`) — de-interleaves
     /// into its own scratch, runs the real oversampled clip, then
     /// writes the result back in place. Call once per channel.
-    pub fn process_clip_interleaved(&mut self, output: &mut [f32], channel: usize, channel_count: usize, factor: u32) {
+    pub fn process_clip_interleaved(
+        &mut self,
+        output: &mut [f32],
+        channel: usize,
+        channel_count: usize,
+        factor: u32,
+    ) {
         let frame_count = output.len() / channel_count.max(1);
         // `process_clip` needs `&mut self` *and* a `&mut [f32]` slice —
         // borrowed straight from `self.mono` that would be two
@@ -286,7 +311,11 @@ impl ChannelOversampler {
         for (i, stage) in self.stages[..stage_count].iter_mut().enumerate() {
             let src_is_input = i == 0;
             for j in 0..cur_len {
-                let x = if src_is_input { samples[j] } else { self.scratch[i - 1][j] };
+                let x = if src_is_input {
+                    samples[j]
+                } else {
+                    self.scratch[i - 1][j]
+                };
                 self.scratch[i][2 * j] = stage.up.process(x);
                 self.scratch[i][2 * j + 1] = stage.up.process(0.0);
             }
@@ -356,7 +385,10 @@ mod tests {
             // stage's own delay) should be checked.
             let settled = &out[100..];
             let mean: f32 = settled.iter().sum::<f32>() / settled.len() as f32;
-            assert!((mean - 0.3).abs() < 0.02, "factor {factor}: expected ~0.3 (unity gain) once settled, got mean {mean}");
+            assert!(
+                (mean - 0.3).abs() < 0.02,
+                "factor {factor}: expected ~0.3 (unity gain) once settled, got mean {mean}"
+            );
         }
     }
 
@@ -410,7 +442,10 @@ mod tests {
         for factor in [1, 2, 4, 8] {
             let input = vec![0.0_f32; 64];
             let out = round_trip(factor, &input);
-            assert!(out.iter().all(|&s| s.abs() < 1e-6), "factor {factor}: expected silence to stay silent, got {out:?}");
+            assert!(
+                out.iter().all(|&s| s.abs() < 1e-6),
+                "factor {factor}: expected silence to stay silent, got {out:?}"
+            );
         }
     }
 
@@ -431,8 +466,16 @@ mod tests {
         let mut interleaved: Vec<f32> = (0..5).flat_map(|_| [5.0_f32, 0.2_f32]).collect();
         ch.process_clip_interleaved(&mut interleaved, 0, 2, 4);
         for frame in 0..5 {
-            assert!(interleaved[frame * 2] <= 1.05, "left channel should have clipped, got {}", interleaved[frame * 2]);
-            assert_eq!(interleaved[frame * 2 + 1], 0.2, "right channel must be untouched by processing channel 0");
+            assert!(
+                interleaved[frame * 2] <= 1.05,
+                "left channel should have clipped, got {}",
+                interleaved[frame * 2]
+            );
+            assert_eq!(
+                interleaved[frame * 2 + 1],
+                0.2,
+                "right channel must be untouched by processing channel 0"
+            );
         }
     }
 }

@@ -13,8 +13,8 @@ use std::os::raw::c_ulong;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::effects::{Effect, EffectControl};
 use crate::atomic_value::AtomicF32;
+use crate::effects::{Effect, EffectControl};
 
 type LadspaHandle = *mut c_void;
 
@@ -28,9 +28,14 @@ type LadspaHandle = *mut c_void;
 /// linker lock. `RTLD_NOW` resolves everything up front, here, so a
 /// loaded plugin never touches the dynamic linker again afterward.
 fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
-    unsafe { libloading::os::unix::Library::open(Some(path), libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL) }
-        .map(libloading::Library::from)
-        .map_err(|e| e.to_string())
+    unsafe {
+        libloading::os::unix::Library::open(
+            Some(path),
+            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
+        )
+    }
+    .map(libloading::Library::from)
+    .map_err(|e| e.to_string())
 }
 
 const PORT_INPUT: i32 = 0x1;
@@ -94,7 +99,11 @@ fn default_search_paths() -> Vec<PathBuf> {
             return std::env::split_paths(&p).collect();
         }
     }
-    vec![PathBuf::from("/usr/lib/ladspa"), PathBuf::from("/usr/lib/x86_64-linux-gnu/ladspa"), PathBuf::from("/usr/local/lib/ladspa")]
+    vec![
+        PathBuf::from("/usr/lib/ladspa"),
+        PathBuf::from("/usr/lib/x86_64-linux-gnu/ladspa"),
+        PathBuf::from("/usr/local/lib/ladspa"),
+    ]
 }
 
 /// Enough about one plugin (one `.so` can export several, indexed 0, 1,
@@ -134,7 +143,9 @@ pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
         .get_or_init(|| {
             let mut found = Vec::new();
             for dir in default_search_paths() {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
                 for entry in entries.flatten() {
                     found.extend(plugins_in_file(&entry.path()));
                 }
@@ -156,8 +167,12 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
     }
     let mut found = Vec::new();
     unsafe {
-        let Ok(lib) = open_library_eager(path) else { return found };
-        let Ok(descriptor_fn) = lib.get::<DescriptorFn>(b"ladspa_descriptor") else { return found };
+        let Ok(lib) = open_library_eager(path) else {
+            return found;
+        };
+        let Ok(descriptor_fn) = lib.get::<DescriptorFn>(b"ladspa_descriptor") else {
+            return found;
+        };
         let mut index: c_ulong = 0;
         loop {
             let desc_ptr = descriptor_fn(index);
@@ -168,7 +183,11 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
             let (mut audio_in_count, mut audio_out_count, mut control_count) = (0, 0, 0);
             for i in 0..desc.port_count as isize {
                 let pd = *desc.port_descriptors.offset(i);
-                let (is_audio, is_input, is_control) = (pd & PORT_AUDIO != 0, pd & PORT_INPUT != 0, pd & PORT_CONTROL != 0);
+                let (is_audio, is_input, is_control) = (
+                    pd & PORT_AUDIO != 0,
+                    pd & PORT_INPUT != 0,
+                    pd & PORT_CONTROL != 0,
+                );
                 if is_audio && is_input {
                     audio_in_count += 1;
                 } else if is_audio {
@@ -337,15 +356,23 @@ impl Effect for LadspaEffect {
 /// the audio-thread processor plus the GUI-facing control list (already
 /// initialized to each port's LADSPA-specified default) sharing the exact
 /// atomics the processor reads every block.
-pub fn instantiate(info: &LadspaPluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+pub fn instantiate(
+    info: &LadspaPluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     unsafe {
         let lib = Arc::new(open_library_eager(&info.path)?);
         let desc_ptr: *const RawDescriptor = {
-            let sym: libloading::Symbol<DescriptorFn> = lib.get(b"ladspa_descriptor").map_err(|e| e.to_string())?;
+            let sym: libloading::Symbol<DescriptorFn> =
+                lib.get(b"ladspa_descriptor").map_err(|e| e.to_string())?;
             sym(info.index as c_ulong)
         };
         if desc_ptr.is_null() {
-            return Err(format!("{} is no longer available at index {}", info.name, info.index));
+            return Err(format!(
+                "{} is no longer available at index {}",
+                info.name, info.index
+            ));
         }
         let desc = &*desc_ptr;
 
@@ -363,7 +390,11 @@ pub fn instantiate(info: &LadspaPluginInfo, sample_rate: u32, max_block: usize) 
 
         for i in 0..desc.port_count as isize {
             let pd = *desc.port_descriptors.offset(i);
-            let (is_audio, is_input, is_control) = (pd & PORT_AUDIO != 0, pd & PORT_INPUT != 0, pd & PORT_CONTROL != 0);
+            let (is_audio, is_input, is_control) = (
+                pd & PORT_AUDIO != 0,
+                pd & PORT_INPUT != 0,
+                pd & PORT_CONTROL != 0,
+            );
             let name = c_str_to_string(*desc.port_names.offset(i));
             let hint = &*desc.port_range_hints.offset(i);
 
@@ -376,12 +407,24 @@ pub fn instantiate(info: &LadspaPluginInfo, sample_rate: u32, max_block: usize) 
                 let ptr = out_bufs.last_mut().unwrap().as_mut_ptr();
                 (desc.connect_port)(handle, i as c_ulong, ptr);
             } else if is_control && is_input {
-                let sr_scale = if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 { sample_rate as f32 } else { 1.0 };
-                let lower = (hint.hint_descriptor & HINT_BOUNDED_BELOW != 0).then_some(hint.lower_bound * sr_scale);
-                let upper = (hint.hint_descriptor & HINT_BOUNDED_ABOVE != 0).then_some(hint.upper_bound * sr_scale);
+                let sr_scale = if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
+                    sample_rate as f32
+                } else {
+                    1.0
+                };
+                let lower = (hint.hint_descriptor & HINT_BOUNDED_BELOW != 0)
+                    .then_some(hint.lower_bound * sr_scale);
+                let upper = (hint.hint_descriptor & HINT_BOUNDED_ABOVE != 0)
+                    .then_some(hint.upper_bound * sr_scale);
                 let default = default_from_hint(hint.hint_descriptor, lower, upper);
                 let min = lower.unwrap_or(0.0);
-                let max = upper.unwrap_or_else(|| if hint.hint_descriptor & HINT_INTEGER != 0 { 10.0 } else { (default.abs() * 2.0).max(1.0) });
+                let max = upper.unwrap_or_else(|| {
+                    if hint.hint_descriptor & HINT_INTEGER != 0 {
+                        10.0
+                    } else {
+                        (default.abs() * 2.0).max(1.0)
+                    }
+                });
 
                 control_storage.push(default);
                 let storage_idx = control_storage.len() - 1;

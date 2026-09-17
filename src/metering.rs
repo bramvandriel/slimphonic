@@ -62,7 +62,11 @@ impl IirFilter {
         for x in &mut a {
             *x /= a0;
         }
-        Self { b, a, state: vec![0.0; order] }
+        Self {
+            b,
+            a,
+            state: vec![0.0; order],
+        }
     }
 
     fn process_sample(&mut self, x: f64) -> f64 {
@@ -124,7 +128,14 @@ const A_WEIGHTING_F4: f64 = 12194.21714799801;
 fn a_weighting_coeffs(sample_rate: f32) -> (Vec<f64>, Vec<f64>) {
     let fs = sample_rate as f64;
     let two_fs = 2.0 * fs;
-    let pole_freqs_hz = [A_WEIGHTING_F1, A_WEIGHTING_F1, A_WEIGHTING_F4, A_WEIGHTING_F4, A_WEIGHTING_F2, A_WEIGHTING_F3];
+    let pole_freqs_hz = [
+        A_WEIGHTING_F1,
+        A_WEIGHTING_F1,
+        A_WEIGHTING_F4,
+        A_WEIGHTING_F4,
+        A_WEIGHTING_F2,
+        A_WEIGHTING_F3,
+    ];
 
     let mut denom = vec![1.0];
     for &f in &pole_freqs_hz {
@@ -200,7 +211,10 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;
     }
-    let sum_sq: f64 = samples.iter().map(|&s| (weighting.process(s) as f64).powi(2)).sum();
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| (weighting.process(s) as f64).powi(2))
+        .sum();
     to_db((sum_sq / samples.len() as f64).sqrt() as f32)
 }
 
@@ -213,8 +227,14 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
 /// momentary-only, "good enough for a meter" estimate — see this
 /// module's own doc comment.
 fn k_weighting_coeffs_48k() -> [(Vec<f64>, Vec<f64>); 2] {
-    let stage1 = (vec![1.53512485958697, -2.69169618940638, 1.19839281085285], vec![1.0, -1.69065929318241, 0.73248077421585]);
-    let stage2 = (vec![1.0, -2.0, 1.0], vec![1.0, -1.99004745483398, 0.99007225036621]);
+    let stage1 = (
+        vec![1.53512485958697, -2.69169618940638, 1.19839281085285],
+        vec![1.0, -1.69065929318241, 0.73248077421585],
+    );
+    let stage2 = (
+        vec![1.0, -2.0, 1.0],
+        vec![1.0, -1.99004745483398, 0.99007225036621],
+    );
     [stage1, stage2]
 }
 
@@ -231,11 +251,15 @@ impl KWeighting {
     /// re-derivation doesn't need to change every call site.
     pub fn new(_sample_rate: f32) -> Self {
         let [(b1, a1), (b2, a2)] = k_weighting_coeffs_48k();
-        Self { stage1: IirFilter::new(b1, a1), stage2: IirFilter::new(b2, a2) }
+        Self {
+            stage1: IirFilter::new(b1, a1),
+            stage2: IirFilter::new(b2, a2),
+        }
     }
 
     pub fn process(&mut self, sample: f32) -> f32 {
-        self.stage2.process_sample(self.stage1.process_sample(sample as f64)) as f32
+        self.stage2
+            .process_sample(self.stage1.process_sample(sample as f64)) as f32
     }
 
     pub fn reset(&mut self) {
@@ -252,7 +276,11 @@ pub fn lufs_momentary(samples: &[f32], weighting: &mut KWeighting) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;
     }
-    let mean_sq: f64 = samples.iter().map(|&s| (weighting.process(s) as f64).powi(2)).sum::<f64>() / samples.len() as f64;
+    let mean_sq: f64 = samples
+        .iter()
+        .map(|&s| (weighting.process(s) as f64).powi(2))
+        .sum::<f64>()
+        / samples.len() as f64;
     if mean_sq <= 0.0 {
         return f32::NEG_INFINITY;
     }
@@ -345,7 +373,12 @@ pub struct PeakHold {
 
 impl PeakHold {
     pub fn new(hold_seconds: f32, decay_db_per_second: f32) -> Self {
-        Self { hold_seconds, decay_db_per_second, current_db: f32::NEG_INFINITY, time_since_peak: 0.0 }
+        Self {
+            hold_seconds,
+            decay_db_per_second,
+            current_db: f32::NEG_INFINITY,
+            time_since_peak: 0.0,
+        }
     }
 
     /// Feeds one new measurement (e.g. this block's `dbfs_peak`) and
@@ -358,7 +391,8 @@ impl PeakHold {
         } else {
             self.time_since_peak += dt_seconds;
             if self.time_since_peak > self.hold_seconds {
-                self.current_db = (self.current_db - self.decay_db_per_second * dt_seconds).max(input_db);
+                self.current_db =
+                    (self.current_db - self.decay_db_per_second * dt_seconds).max(input_db);
             }
         }
         self.current_db
@@ -387,20 +421,29 @@ mod tests {
     use super::*;
 
     fn sine(freq: f32, sample_rate: f32, len: usize, amplitude: f32) -> Vec<f32> {
-        (0..len).map(|i| amplitude * (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate).sin()).collect()
+        (0..len)
+            .map(|i| amplitude * (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate).sin())
+            .collect()
     }
 
     #[test]
     fn dbfs_peak_of_full_scale_sine_is_zero() {
         let s = sine(1000.0, 48000.0, 4800, 1.0);
-        assert!((dbfs_peak(&s) - 0.0).abs() < 0.1, "expected ~0dBFS, got {}", dbfs_peak(&s));
+        assert!(
+            (dbfs_peak(&s) - 0.0).abs() < 0.1,
+            "expected ~0dBFS, got {}",
+            dbfs_peak(&s)
+        );
     }
 
     #[test]
     fn dbfs_peak_of_half_amplitude_is_about_minus_6db() {
         let s = sine(1000.0, 48000.0, 4800, 0.5);
         let db = dbfs_peak(&s);
-        assert!((db - (-6.02)).abs() < 0.2, "expected ~-6.02dBFS for half amplitude, got {db}");
+        assert!(
+            (db - (-6.02)).abs() < 0.2,
+            "expected ~-6.02dBFS for half amplitude, got {db}"
+        );
     }
 
     #[test]
@@ -410,7 +453,10 @@ mod tests {
         // dbfs_peak agree with each other, not just with themselves.
         let s = sine(1000.0, 48000.0, 4800, 1.0);
         let diff = dbfs_peak(&s) - dbfs_rms(&s);
-        assert!((diff - 3.01).abs() < 0.1, "expected ~3.01dB peak-to-RMS gap for a sine, got {diff}");
+        assert!(
+            (diff - 3.01).abs() < 0.1,
+            "expected ~3.01dB peak-to-RMS gap for a sine, got {diff}"
+        );
     }
 
     #[test]
@@ -456,7 +502,10 @@ mod tests {
         let s = sine(1000.0, 48000.0, 48000, 1.0);
         let mut w = KWeighting::new(48000.0);
         let lufs = lufs_momentary(&s, &mut w);
-        assert!((-8.0..=0.0).contains(&lufs), "expected a plausible LUFS value for a 0dBFS 1kHz tone, got {lufs}");
+        assert!(
+            (-8.0..=0.0).contains(&lufs),
+            "expected a plausible LUFS value for a 0dBFS 1kHz tone, got {lufs}"
+        );
     }
 
     #[test]
@@ -477,14 +526,21 @@ mod tests {
         // Past the hold window now — should start decaying, but not
         // below the current input.
         let after_decay = hold.update(-30.0, 0.5);
-        assert!((-30.0..-10.0).contains(&after_decay), "expected a value decaying from -10 toward -30, got {after_decay}");
+        assert!(
+            (-30.0..-10.0).contains(&after_decay),
+            "expected a value decaying from -10 toward -30, got {after_decay}"
+        );
     }
 
     #[test]
     fn peak_hold_jumps_up_immediately_on_a_new_higher_peak() {
         let mut hold = PeakHold::new(0.5, 20.0);
         hold.update(-20.0, 0.1);
-        assert_eq!(hold.update(-5.0, 0.1), -5.0, "a louder peak should replace the held value immediately, not wait out the hold/decay");
+        assert_eq!(
+            hold.update(-5.0, 0.1),
+            -5.0,
+            "a louder peak should replace the held value immediately, not wait out the hold/decay"
+        );
     }
 
     #[test]

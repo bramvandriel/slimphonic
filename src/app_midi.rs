@@ -6,13 +6,14 @@
 
 use std::path::Path;
 
-use crate::{DragPayload, MidiClipInstance, SlimphonyApp, Track, VIEWPORT_FOCUS_RETRY_SECS, midi_file, piano_roll, snap_beat};
 #[cfg(test)]
-use crate::{InstrumentKind, audio};
+use crate::{audio, InstrumentKind};
+use crate::{
+    midi_file, piano_roll, snap_beat, DragPayload, MidiClipInstance, SlimphonyApp, Track,
+    VIEWPORT_FOCUS_RETRY_SECS,
+};
 #[cfg(test)]
 use eframe::egui;
-
-
 
 /// Suffix characters tried, in order, when a MIDI clip name collides —
 /// "1".."9" then "A".."Z", appended (not prepended, unlike track
@@ -62,9 +63,17 @@ fn first_alphanumeric_word(name: &str) -> Option<String> {
 /// value — "Vital_1", "Vital_2", and so on. Falls back to plain "MIDI"
 /// naming (see `make_unique_name`) with no source track to draw a word
 /// from.
-fn default_midi_clip_name(tracks: &[Track], midi_library: &[piano_roll::MidiClip], source_track: Option<usize>) -> String {
-    let Some(word) = source_track.and_then(|idx| tracks.get(idx)).and_then(|c| first_alphanumeric_word(&c.name)) else {
-        return make_unique_name("MIDI", |n| midi_library.iter().any(|c| c.name == n)).unwrap_or_else(|| "MIDI".to_string());
+fn default_midi_clip_name(
+    tracks: &[Track],
+    midi_library: &[piano_roll::MidiClip],
+    source_track: Option<usize>,
+) -> String {
+    let Some(word) = source_track
+        .and_then(|idx| tracks.get(idx))
+        .and_then(|c| first_alphanumeric_word(&c.name))
+    else {
+        return make_unique_name("MIDI", |n| midi_library.iter().any(|c| c.name == n))
+            .unwrap_or_else(|| "MIDI".to_string());
     };
     for n in 1u64.. {
         let candidate = format!("{word}_{}", midi_default_suffix(n));
@@ -101,7 +110,10 @@ fn split_trailing_token(name: &str) -> Option<(&str, char, &str)> {
     let sep = name.as_bytes()[last_sep] as char;
     let (prefix, rest) = name.split_at(last_sep);
     let token = &rest[1..];
-    if !token.is_empty() && (token.chars().all(|c| c.is_ascii_digit()) || (token.chars().count() == 1 && token.chars().next().unwrap().is_ascii_alphabetic())) {
+    if !token.is_empty()
+        && (token.chars().all(|c| c.is_ascii_digit())
+            || (token.chars().count() == 1 && token.chars().next().unwrap().is_ascii_alphabetic()))
+    {
         Some((prefix, sep, token))
     } else {
         None
@@ -145,7 +157,11 @@ fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
 /// clip isn't placed on any track at all.
 pub(crate) fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiClipInstance> {
     for track in tracks {
-        let best = track.midi_instances.iter().filter(|i| i.midi_id == clip_id).min_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        let best = track
+            .midi_instances
+            .iter()
+            .filter(|i| i.midi_id == clip_id)
+            .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
         if best.is_some() {
             return best;
         }
@@ -200,15 +216,30 @@ impl SlimphonyApp {
     /// one already has real content, so it's never discarded just for
     /// having its piano roll closed unread.
     pub(crate) fn import_midi_file(&mut self, path: &Path) -> Result<u64, String> {
-        let (notes, _tempo) = midi_file::read_smf(path).map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
+        let (notes, _tempo) = midi_file::read_smf(path)
+            .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
         self.push_app_undo();
         self.hide_all_instrument_editors();
-        let desired = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "MIDI".to_string());
-        let name = make_unique_name(&desired, |n| self.midi_library.iter().any(|c| c.name == n)).unwrap_or(desired);
+        let desired = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "MIDI".to_string());
+        let name = make_unique_name(&desired, |n| self.midi_library.iter().any(|c| c.name == n))
+            .unwrap_or(desired);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = piano_roll::MidiClip::new(id, name);
-        clip.notes = notes.into_iter().enumerate().map(|(i, n)| piano_roll::MidiNote { id: i as u64 + 1, note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity }).collect();
+        clip.notes = notes
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| piano_roll::MidiNote {
+                id: i as u64 + 1,
+                note: n.note,
+                start_beat: n.start_beat,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+            })
+            .collect();
         clip.next_note_id = clip.notes.len() as u64 + 1;
         clip.show_piano_roll = true;
         clip.name_needs_focus = true;
@@ -225,7 +256,12 @@ impl SlimphonyApp {
     /// freshly-created clip rather than leaving it stray in the library.
     pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64) {
         self.hide_all_instrument_editors();
-        let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != id).map(|c| c.id).collect();
+        let to_close: Vec<u64> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll && c.id != id)
+            .map(|c| c.id)
+            .collect();
         for close_id in to_close {
             self.close_piano_roll(close_id);
         }
@@ -247,7 +283,11 @@ impl SlimphonyApp {
     pub(crate) fn close_piano_roll(&mut self, midi_id: u64) {
         // A closed window can't keep auditioning through it — see
         // `ClipPreview`.
-        if self.clip_preview.as_ref().is_some_and(|p| p.clip_id == midi_id) {
+        if self
+            .clip_preview
+            .as_ref()
+            .is_some_and(|p| p.clip_id == midi_id)
+        {
             self.stop_clip_preview();
         }
         let discard = if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
@@ -287,7 +327,12 @@ impl SlimphonyApp {
         } else {
             desired.to_string()
         };
-        let unique = make_unique_name(&desired, |n| self.midi_library.iter().any(|c| c.id != midi_id && c.name == n)).ok_or(())?;
+        let unique = make_unique_name(&desired, |n| {
+            self.midi_library
+                .iter()
+                .any(|c| c.id != midi_id && c.name == n)
+        })
+        .ok_or(())?;
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.name = unique;
         }
@@ -329,7 +374,9 @@ impl SlimphonyApp {
     /// with one (see `clone_midi_name`). The clone starts out placed
     /// nowhere; drag it from the MIDI tab like any other clip.
     pub(crate) fn clone_midi_clip(&mut self, midi_id: u64) {
-        let Some(source) = self.midi_library.iter().find(|c| c.id == midi_id) else { return };
+        let Some(source) = self.midi_library.iter().find(|c| c.id == midi_id) else {
+            return;
+        };
         let base_name = source.name.clone();
         let notes = source.notes.clone();
         let default_length = source.default_length;
@@ -340,7 +387,9 @@ impl SlimphonyApp {
         // added to the clone could collide with one it was copied with.
         let next_note_id = source.next_note_id;
 
-        let new_name = clone_midi_name(&base_name, |n| self.midi_library.iter().any(|c| c.name == n));
+        let new_name = clone_midi_name(&base_name, |n| {
+            self.midi_library.iter().any(|c| c.name == n)
+        });
 
         self.push_app_undo();
         let id = self.next_midi_clip_id;
@@ -375,7 +424,11 @@ impl SlimphonyApp {
     /// match arm already guarded to one of the two MIDI variants.
     pub(crate) fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
-            DragPayload::MidiInstance { source_track_idx, instance_id, .. } => self
+            DragPayload::MidiInstance {
+                source_track_idx,
+                instance_id,
+                ..
+            } => self
                 .tracks
                 .get(*source_track_idx)
                 .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
@@ -406,7 +459,13 @@ impl SlimphonyApp {
         let id = self.next_midi_instance_id;
         self.next_midi_instance_id += 1;
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.midi_instances.push(MidiClipInstance { id, midi_id, start_beat, trim_start: 0.0, length: None });
+            track.midi_instances.push(MidiClipInstance {
+                id,
+                midi_id,
+                start_beat,
+                trim_start: 0.0,
+                length: None,
+            });
         }
     }
 
@@ -416,19 +475,38 @@ impl SlimphonyApp {
     /// to any particular track by identity, so moving it to another
     /// track simply means that track's instrument plays the referenced
     /// clip from now on.
-    pub(crate) fn move_midi_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32, snap: bool) {
+    pub(crate) fn move_midi_instance(
+        &mut self,
+        source_idx: usize,
+        instance_id: u64,
+        target_idx: usize,
+        new_start_beat: f32,
+        snap: bool,
+    ) {
         self.push_app_undo();
         let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == instance_id) {
+                if let Some(inst) = track
+                    .midi_instances
+                    .iter_mut()
+                    .find(|c| c.id == instance_id)
+                {
                     inst.start_beat = new_start_beat;
                 }
             }
             return;
         }
-        let Some(source) = self.tracks.get_mut(source_idx) else { return };
-        let Some(pos) = source.midi_instances.iter().position(|c| c.id == instance_id) else { return };
+        let Some(source) = self.tracks.get_mut(source_idx) else {
+            return;
+        };
+        let Some(pos) = source
+            .midi_instances
+            .iter()
+            .position(|c| c.id == instance_id)
+        else {
+            return;
+        };
         let mut inst = source.midi_instances.remove(pos);
         inst.start_beat = new_start_beat;
         if let Some(target) = self.tracks.get_mut(target_idx) {
@@ -460,7 +538,12 @@ impl SlimphonyApp {
     /// reference it from the very first frame of the drag. This just
     /// makes that id real: bumps the counter past it and actually inserts
     /// the clone.
-    pub(crate) fn finish_duplicate_midi_instance(&mut self, track_idx: usize, new_id: u64, mut dup: MidiClipInstance) {
+    pub(crate) fn finish_duplicate_midi_instance(
+        &mut self,
+        track_idx: usize,
+        new_id: u64,
+        mut dup: MidiClipInstance,
+    ) {
         self.push_app_undo();
         dup.id = new_id;
         self.next_midi_instance_id = self.next_midi_instance_id.max(new_id + 1);
@@ -468,7 +551,6 @@ impl SlimphonyApp {
             track.midi_instances.push(dup);
         }
     }
-
 }
 
 #[cfg(test)]
@@ -481,13 +563,31 @@ mod midi_clip_naming_tests {
         let mut app = SlimphonyApp::new(ctx, None, None);
         let id_a = app.create_midi_clip(None);
         let id_b = app.create_midi_clip(None);
-        let name_a = app.midi_library.iter().find(|c| c.id == id_a).unwrap().name.clone();
+        let name_a = app
+            .midi_library
+            .iter()
+            .find(|c| c.id == id_a)
+            .unwrap()
+            .name
+            .clone();
 
         app.live_rename_midi_clip(id_b, &name_a);
 
-        let name_b = app.midi_library.iter().find(|c| c.id == id_b).unwrap().name.clone();
-        assert_ne!(name_b, name_a, "expected a collision with clip A's name to get auto-suffixed");
-        assert!(name_b.starts_with(&name_a), "expected the suffixed name to extend clip A's own name");
+        let name_b = app
+            .midi_library
+            .iter()
+            .find(|c| c.id == id_b)
+            .unwrap()
+            .name
+            .clone();
+        assert_ne!(
+            name_b, name_a,
+            "expected a collision with clip A's name to get auto-suffixed"
+        );
+        assert!(
+            name_b.starts_with(&name_a),
+            "expected the suffixed name to extend clip A's own name"
+        );
     }
 
     #[test]
@@ -495,13 +595,25 @@ mod midi_clip_naming_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
-        let original = app.midi_library.iter().find(|c| c.id == id).unwrap().name.clone();
+        let original = app
+            .midi_library
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .name
+            .clone();
 
         app.live_rename_midi_clip(id, "   ");
 
         let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
-        assert_eq!(clip.name, original, "expected empty/whitespace input to fall back to the clip's last real name");
-        assert_eq!(clip.name_edit, original, "expected the toolbar buffer to resync to the restored name");
+        assert_eq!(
+            clip.name, original,
+            "expected empty/whitespace input to fall back to the clip's last real name"
+        );
+        assert_eq!(
+            clip.name_edit, original,
+            "expected the toolbar buffer to resync to the restored name"
+        );
     }
 
     #[test]
@@ -513,7 +625,11 @@ mod midi_clip_naming_tests {
 
         app.live_rename_midi_clip(id, "Renamed Live");
 
-        assert_eq!(app.app_undo_stack.len(), stack_len_before, "per-keystroke live renames must not flood the app-level undo stack");
+        assert_eq!(
+            app.app_undo_stack.len(),
+            stack_len_before,
+            "per-keystroke live renames must not flood the app-level undo stack"
+        );
     }
 }
 
@@ -535,9 +651,16 @@ mod midi_instance_placement_tests {
         let survivor_id = app.tracks[idx].midi_instances[1].id;
         app.remove_midi_instance(idx, doomed_id);
 
-        assert_eq!(app.tracks[idx].midi_instances.len(), 1, "expected only the targeted placement to be removed");
+        assert_eq!(
+            app.tracks[idx].midi_instances.len(),
+            1,
+            "expected only the targeted placement to be removed"
+        );
         assert_eq!(app.tracks[idx].midi_instances[0].id, survivor_id);
-        assert!(app.midi_library.iter().any(|c| c.id == midi_id), "the library clip itself must survive removing one of its placements");
+        assert!(
+            app.midi_library.iter().any(|c| c.id == midi_id),
+            "the library clip itself must survive removing one of its placements"
+        );
     }
 
     #[test]
@@ -554,11 +677,16 @@ mod midi_instance_placement_tests {
         app.remove_midi_instance(idx_a, id_on_a);
 
         assert!(app.tracks[idx_a].midi_instances.is_empty());
-        assert_eq!(app.tracks[idx_b].midi_instances.len(), 1, "the other track's own placement of the same clip must be untouched");
+        assert_eq!(
+            app.tracks[idx_b].midi_instances.len(),
+            1,
+            "the other track's own placement of the same clip must be untouched"
+        );
     }
 
     #[test]
-    pub(crate) fn duplicating_an_instance_copies_its_position_and_trim_without_removing_the_original() {
+    pub(crate) fn duplicating_an_instance_copies_its_position_and_trim_without_removing_the_original(
+    ) {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
@@ -571,13 +699,30 @@ mod midi_instance_placement_tests {
         let new_id = app.next_midi_instance_id;
         app.finish_duplicate_midi_instance(idx, new_id, dup);
 
-        assert_eq!(app.tracks[idx].midi_instances.len(), 2, "expected the original to stay in place alongside the new copy");
-        assert!(app.tracks[idx].midi_instances.iter().any(|i| i.id == original.id), "the original instance must be untouched");
-        let copy = app.tracks[idx].midi_instances.iter().find(|i| i.id == new_id).expect("expected the duplicate at the predicted id");
+        assert_eq!(
+            app.tracks[idx].midi_instances.len(),
+            2,
+            "expected the original to stay in place alongside the new copy"
+        );
+        assert!(
+            app.tracks[idx]
+                .midi_instances
+                .iter()
+                .any(|i| i.id == original.id),
+            "the original instance must be untouched"
+        );
+        let copy = app.tracks[idx]
+            .midi_instances
+            .iter()
+            .find(|i| i.id == new_id)
+            .expect("expected the duplicate at the predicted id");
         assert_eq!(copy.midi_id, original.midi_id);
         assert_eq!(copy.start_beat, original.start_beat);
         assert_eq!(copy.trim_start, 0.5);
-        assert!(app.next_midi_instance_id > new_id, "the id counter must have moved past the predicted id");
+        assert!(
+            app.next_midi_instance_id > new_id,
+            "the id counter must have moved past the predicted id"
+        );
     }
 
     /// Regression guard for the fixed `TIMELINE_BARS` cap this
@@ -589,13 +734,23 @@ mod midi_instance_placement_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
-        assert_eq!(app.song_length_bars(), audio::TIMELINE_BARS as f32, "an empty song should fall back to the old default span");
+        assert_eq!(
+            app.song_length_bars(),
+            audio::TIMELINE_BARS as f32,
+            "an empty song should fall back to the old default span"
+        );
 
         let midi_id = app.create_midi_clip(Some(idx));
         // A note starting at beat 100 — well past the old fixed 8-bar
         // (32-beat, at this project's default 4/4) span.
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 100.0, length_beats: 1.0, velocity: 100 });
+            clip.notes.push(piano_roll::MidiNote {
+                id: 1,
+                note: 60,
+                start_beat: 100.0,
+                length_beats: 1.0,
+                velocity: 100,
+            });
         }
         app.create_midi_instance(idx, midi_id, 0.0);
 
@@ -613,7 +768,11 @@ mod midi_instance_placement_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
-        assert_eq!(app.loop_length_bars(), 1.0, "an empty song should still loop something, not a literal zero-length span");
+        assert_eq!(
+            app.loop_length_bars(),
+            1.0,
+            "an empty song should still loop something, not a literal zero-length span"
+        );
 
         let midi_id = app.create_midi_clip(Some(idx));
         // A single one-beat note at the very start of bar 2 (4/4: beat
@@ -621,12 +780,22 @@ mod midi_instance_placement_tests {
         // (32-beat) `TIMELINE_BARS` floor `song_length_bars` would
         // otherwise impose.
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 4.0, length_beats: 1.0, velocity: 100 });
+            clip.notes.push(piano_roll::MidiNote {
+                id: 1,
+                note: 60,
+                start_beat: 4.0,
+                length_beats: 1.0,
+                velocity: 100,
+            });
         }
         app.create_midi_instance(idx, midi_id, 0.0);
 
         assert_eq!(app.loop_length_bars(), 2.0, "expected the loop point to end at the note's own bar, not wait out the TIMELINE_BARS floor");
-        assert_eq!(app.song_length_bars(), audio::TIMELINE_BARS as f32, "the Tracks pane's own displayed span should still keep its minimum floor");
+        assert_eq!(
+            app.song_length_bars(),
+            audio::TIMELINE_BARS as f32,
+            "the Tracks pane's own displayed span should still keep its minimum floor"
+        );
     }
 }
 
@@ -659,15 +828,27 @@ mod midi_default_naming_tests {
         };
         names.sort();
         assert_eq!(names, sorted);
-        assert!(names.iter().position(|n| n == "9").unwrap() < names.iter().position(|n| n == "A").unwrap());
-        assert!(names.iter().position(|n| n == "Z").unwrap() < names.iter().position(|n| n == "Z1").unwrap());
+        assert!(
+            names.iter().position(|n| n == "9").unwrap()
+                < names.iter().position(|n| n == "A").unwrap()
+        );
+        assert!(
+            names.iter().position(|n| n == "Z").unwrap()
+                < names.iter().position(|n| n == "Z1").unwrap()
+        );
     }
 
     #[test]
     pub(crate) fn first_alphanumeric_word_skips_a_leading_pure_number() {
         assert_eq!(first_alphanumeric_word("Vital"), Some("Vital".to_string()));
-        assert_eq!(first_alphanumeric_word("3. Vital"), Some("Vital".to_string()));
-        assert_eq!(first_alphanumeric_word("12 Vital"), Some("Vital".to_string()));
+        assert_eq!(
+            first_alphanumeric_word("3. Vital"),
+            Some("Vital".to_string())
+        );
+        assert_eq!(
+            first_alphanumeric_word("12 Vital"),
+            Some("Vital".to_string())
+        );
         assert_eq!(first_alphanumeric_word("123"), None);
         assert_eq!(first_alphanumeric_word(""), None);
     }
@@ -681,8 +862,20 @@ mod midi_default_naming_tests {
 
         let id1 = app.create_midi_clip(Some(idx));
         let id2 = app.create_midi_clip(Some(idx));
-        let name1 = app.midi_library.iter().find(|c| c.id == id1).unwrap().name.clone();
-        let name2 = app.midi_library.iter().find(|c| c.id == id2).unwrap().name.clone();
+        let name1 = app
+            .midi_library
+            .iter()
+            .find(|c| c.id == id1)
+            .unwrap()
+            .name
+            .clone();
+        let name2 = app
+            .midi_library
+            .iter()
+            .find(|c| c.id == id2)
+            .unwrap()
+            .name
+            .clone();
         assert_eq!(name1, format!("{base_word}_1"));
         assert_eq!(name2, format!("{base_word}_2"));
     }
@@ -692,7 +885,10 @@ mod midi_default_naming_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
-        assert_eq!(app.midi_library.iter().find(|c| c.id == id).unwrap().name, "MIDI");
+        assert_eq!(
+            app.midi_library.iter().find(|c| c.id == id).unwrap().name,
+            "MIDI"
+        );
     }
 
     #[test]
@@ -704,7 +900,10 @@ mod midi_default_naming_tests {
         assert!(app.midi_library.iter().any(|c| c.id == id));
 
         app.close_piano_roll(id);
-        assert!(!app.midi_library.iter().any(|c| c.id == id), "an empty, never-edited clip should be discarded on close");
+        assert!(
+            !app.midi_library.iter().any(|c| c.id == id),
+            "an empty, never-edited clip should be discarded on close"
+        );
     }
 
     #[test]
@@ -714,11 +913,20 @@ mod midi_default_naming_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
-            clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+            clip.notes.push(piano_roll::MidiNote {
+                id: 1,
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 1.0,
+                velocity: 100,
+            });
         }
 
         app.close_piano_roll(id);
-        assert!(app.midi_library.iter().any(|c| c.id == id), "a clip with notes should survive closing");
+        assert!(
+            app.midi_library.iter().any(|c| c.id == id),
+            "a clip with notes should survive closing"
+        );
     }
 
     #[test]
@@ -739,14 +947,19 @@ mod midi_orphan_cleanup_tests {
     use super::*;
 
     pub(crate) fn temp_project_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("slimphony_midi_orphan_{name}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "slimphony_midi_orphan_{name}_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     pub(crate) fn midi_file_count(dir: &std::path::Path) -> usize {
-        std::fs::read_dir(dir.join("midi")).map(|entries| entries.flatten().filter(|e| e.path().is_file()).count()).unwrap_or(0)
+        std::fs::read_dir(dir.join("midi"))
+            .map(|entries| entries.flatten().filter(|e| e.path().is_file()).count())
+            .unwrap_or(0)
     }
 
     /// Regression test for the "rename-orphan bug" named in
@@ -770,9 +983,14 @@ mod midi_orphan_cleanup_tests {
             let dir = temp_project_dir("rename");
             app.project_dir = Some(dir.clone());
             app.save_project().expect("first save should succeed");
-            assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
+            assert_eq!(
+                midi_file_count(&dir),
+                1,
+                "expected exactly one .mid file after the first save"
+            );
 
-            app.rename_midi_clip(midi_id, "Renamed Clip").expect("rename should succeed");
+            app.rename_midi_clip(midi_id, "Renamed Clip")
+                .expect("rename should succeed");
             app.save_project().expect("second save should succeed");
 
             assert_eq!(midi_file_count(&dir), 1, "renaming and re-saving must leave exactly one .mid file, not an old one plus a new one");
@@ -798,15 +1016,22 @@ mod midi_orphan_cleanup_tests {
             let dir = temp_project_dir("delete");
             app.project_dir = Some(dir.clone());
             app.save_project().expect("first save should succeed");
-            assert_eq!(midi_file_count(&dir), 1, "expected exactly one .mid file after the first save");
+            assert_eq!(
+                midi_file_count(&dir),
+                1,
+                "expected exactly one .mid file after the first save"
+            );
 
             app.delete_midi_clip(midi_id);
             app.save_project().expect("second save should succeed");
 
-            assert_eq!(midi_file_count(&dir), 0, "deleting the clip and re-saving must remove its now-orphaned .mid file");
+            assert_eq!(
+                midi_file_count(&dir),
+                0,
+                "deleting the clip and re-saving must remove its now-orphaned .mid file"
+            );
 
             std::fs::remove_dir_all(&dir).ok();
         });
     }
 }
-

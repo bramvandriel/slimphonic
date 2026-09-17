@@ -7,7 +7,11 @@ use crate::lock::LockIgnorePoison;
 use serde::Serialize;
 use std::path::PathBuf;
 
-use crate::{AutomationClipInstance, InstrumentSlot, MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip, SlimphonyApp, Track, TrackKind, audio, automation, parameters, piano_roll};
+use crate::{
+    audio, automation, parameters, piano_roll, AutomationClipInstance, InstrumentSlot,
+    MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip, SlimphonyApp, Track,
+    TrackKind,
+};
 
 #[derive(Serialize)]
 pub(crate) struct DirtySnapshot {
@@ -45,8 +49,15 @@ struct TrackSnapshot {
 #[derive(Serialize)]
 enum InstrumentSnapshot {
     Empty,
-    Clap { plugin_id: String, params: Vec<(String, f32)>, sample_path: Option<String> },
-    Vst3 { class_id: [u8; 16], params: Vec<(String, f32)> },
+    Clap {
+        plugin_id: String,
+        params: Vec<(String, f32)>,
+        sample_path: Option<String>,
+    },
+    Vst3 {
+        class_id: [u8; 16],
+        params: Vec<(String, f32)>,
+    },
 }
 
 // --- app-level undo/redo ---
@@ -87,8 +98,19 @@ struct TrackSnap {
 
 enum SlotSnap {
     Empty,
-    Clap { plugin_path: PathBuf, plugin_id: String, display_name: String, params: Vec<(String, f32)>, sample_path: Option<PathBuf> },
-    Vst3 { so_path: PathBuf, class_id: [u8; 16], display_name: String, params: Vec<(String, f32)> },
+    Clap {
+        plugin_path: PathBuf,
+        plugin_id: String,
+        display_name: String,
+        params: Vec<(String, f32)>,
+        sample_path: Option<PathBuf>,
+    },
+    Vst3 {
+        so_path: PathBuf,
+        class_id: [u8; 16],
+        display_name: String,
+        params: Vec<(String, f32)>,
+    },
 }
 
 impl SlimphonyApp {
@@ -116,14 +138,22 @@ impl SlimphonyApp {
                             plugin_path: handle.plugin_path.clone(),
                             plugin_id: handle.plugin_id.clone(),
                             display_name: handle.display_name.clone(),
-                            params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
+                            params: handle
+                                .controls
+                                .iter()
+                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .collect(),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
                         },
                         InstrumentSlot::Vst3(handle) => SlotSnap::Vst3 {
                             so_path: handle.so_path.clone(),
                             class_id: handle.class_id,
                             display_name: handle.display_name.clone(),
-                            params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
+                            params: handle
+                                .controls
+                                .iter()
+                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .collect(),
                         },
                     },
                     midi_instances: c.midi_instances.clone(),
@@ -199,11 +229,36 @@ impl SlimphonyApp {
 
             match cs.slot {
                 SlotSnap::Empty => {}
-                SlotSnap::Clap { plugin_path, plugin_id, display_name, params, sample_path } => {
-                    self.load_clap_instrument_onto_track(idx, &plugin_path, &plugin_id, &display_name, &params, &sample_path, cs.kind != TrackKind::Sample);
+                SlotSnap::Clap {
+                    plugin_path,
+                    plugin_id,
+                    display_name,
+                    params,
+                    sample_path,
+                } => {
+                    self.load_clap_instrument_onto_track(
+                        idx,
+                        &plugin_path,
+                        &plugin_id,
+                        &display_name,
+                        &params,
+                        &sample_path,
+                        cs.kind != TrackKind::Sample,
+                    );
                 }
-                SlotSnap::Vst3 { so_path, class_id, display_name, params } => {
-                    self.load_vst3_instrument_onto_track(idx, &so_path, class_id, &display_name, &params);
+                SlotSnap::Vst3 {
+                    so_path,
+                    class_id,
+                    display_name,
+                    params,
+                } => {
+                    self.load_vst3_instrument_onto_track(
+                        idx,
+                        &so_path,
+                        class_id,
+                        &display_name,
+                        &params,
+                    );
                 }
             }
         }
@@ -297,7 +352,15 @@ impl SlimphonyApp {
             midi_library: self
                 .midi_library
                 .iter()
-                .map(|c| MidiClipSnapshot { id: c.id, name: c.name.clone(), notes: c.notes.iter().map(|n| (n.note, n.start_beat, n.length_beats)).collect() })
+                .map(|c| MidiClipSnapshot {
+                    id: c.id,
+                    name: c.name.clone(),
+                    notes: c
+                        .notes
+                        .iter()
+                        .map(|n| (n.note, n.start_beat, n.length_beats))
+                        .collect(),
+                })
                 .collect(),
             tracks: self
                 .tracks
@@ -309,17 +372,34 @@ impl SlimphonyApp {
                     pan: c.track.pan(),
                     muted: c.muted,
                     solo: c.solo,
-                    midi_instances: c.midi_instances.iter().map(|inst| (inst.midi_id, inst.start_beat, inst.trim_start, inst.length)).collect(),
+                    midi_instances: c
+                        .midi_instances
+                        .iter()
+                        .map(|inst| (inst.midi_id, inst.start_beat, inst.trim_start, inst.length))
+                        .collect(),
                     instrument: match &c.slot {
                         InstrumentSlot::Empty => InstrumentSnapshot::Empty,
                         InstrumentSlot::Clap(handle) => InstrumentSnapshot::Clap {
                             plugin_id: handle.plugin_id.clone(),
-                            params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
-                            sample_path: handle.sample_path.lock_ignore_poison().as_ref().map(|p| p.display().to_string()),
+                            params: handle
+                                .controls
+                                .iter()
+                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .collect(),
+                            sample_path: handle
+                                .sample_path
+                                .lock_ignore_poison()
+                                .as_ref()
+                                .map(|p| p.display().to_string()),
                         },
-                        InstrumentSlot::Vst3(handle) => {
-                            InstrumentSnapshot::Vst3 { class_id: handle.class_id, params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect() }
-                        }
+                        InstrumentSlot::Vst3(handle) => InstrumentSnapshot::Vst3 {
+                            class_id: handle.class_id,
+                            params: handle
+                                .controls
+                                .iter()
+                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .collect(),
+                        },
                     },
                 })
                 .collect(),
@@ -353,6 +433,4 @@ impl SlimphonyApp {
         let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
         w.0.finish()
     }
-
 }
-

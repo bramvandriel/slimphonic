@@ -104,8 +104,16 @@ impl PluginInstance {
             output_db: Arc::new(AtomicF32::new(DEFAULT_OUTPUT_DB as f32)),
             left: Adaa::new(TanhSaturate),
             right: Adaa::new(TanhSaturate),
-            drive_smoother: OnePoleSmoother::new(DEFAULT_DRIVE_DB as f32, DRIVE_SMOOTH_MS, sample_rate),
-            output_smoother: OnePoleSmoother::new(DEFAULT_OUTPUT_DB as f32, OUTPUT_SMOOTH_MS, sample_rate),
+            drive_smoother: OnePoleSmoother::new(
+                DEFAULT_DRIVE_DB as f32,
+                DRIVE_SMOOTH_MS,
+                sample_rate,
+            ),
+            output_smoother: OnePoleSmoother::new(
+                DEFAULT_OUTPUT_DB as f32,
+                OUTPUT_SMOOTH_MS,
+                sample_rate,
+            ),
             gui: None,
         }
     }
@@ -141,8 +149,16 @@ impl PluginInstance {
     }
 
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
-        self.drive_smoother.set_target(self.drive_db.get().clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32));
-        self.output_smoother.set_target(self.output_db.get().clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32));
+        self.drive_smoother.set_target(
+            self.drive_db
+                .get()
+                .clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32),
+        );
+        self.output_smoother.set_target(
+            self.output_db
+                .get()
+                .clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32),
+        );
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
@@ -172,7 +188,12 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     instance_of(plugin).activate(sample_rate);
     true
 }
@@ -201,7 +222,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (events.size)(proc.in_events);
         for i in 0..n {
             let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -214,7 +238,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let input = &*proc.audio_inputs;
     let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2 || output.channel_count < 2 || input.data32.is_null() || output.data32.is_null() {
+    if input.channel_count < 2
+        || output.channel_count < 2
+        || input.data32.is_null()
+        || output.data32.is_null()
+    {
         return CLAP_PROCESS_CONTINUE;
     }
     let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
@@ -226,7 +254,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -260,7 +291,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bo
     1
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if index != 0 || info.is_null() {
         return false;
     }
@@ -274,7 +310,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.params
@@ -284,8 +323,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(id) = param_id_at_index(index) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(id) = param_id_at_index(index) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -314,7 +359,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -325,7 +374,13 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = match param_id {
         PARAM_DRIVE_DB | PARAM_OUTPUT_DB => format!("{value:+.1} dB"),
         _ => return false,
@@ -340,9 +395,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -352,7 +417,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -369,8 +438,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state
@@ -395,7 +470,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -406,7 +485,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for index in 0..TOTAL_PARAM_COUNT {
@@ -442,7 +523,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -457,7 +541,14 @@ const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_DISTORTION: &CStr = c"distortion";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_DISTORTION.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_DISTORTION.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -476,7 +567,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -484,8 +578,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -507,7 +607,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, h
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -524,7 +628,12 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 
 #[no_mangle]
 #[allow(non_upper_case_globals)]
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};
 
 #[cfg(test)]
 mod tests {
@@ -540,7 +649,9 @@ mod tests {
     }
 
     fn run_sine(inst: &mut PluginInstance, freq: f32, sample_rate: f32, n: usize) -> Vec<f32> {
-        let in_block: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * freq * i as f32 / sample_rate).sin() * 0.5).collect();
+        let in_block: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::TAU * freq * i as f32 / sample_rate).sin() * 0.5)
+            .collect();
         let mut out_l = vec![0.0f32; n];
         let mut out_r = vec![0.0f32; n];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
@@ -549,31 +660,52 @@ mod tests {
 
     #[test]
     fn zero_drive_leaves_a_quiet_signal_essentially_unchanged() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_DRIVE_DB, 0.0), (PARAM_OUTPUT_DB, 0.0)]);
+        let mut inst =
+            instance_with_params(48_000.0, &[(PARAM_DRIVE_DB, 0.0), (PARAM_OUTPUT_DB, 0.0)]);
         let out = run_sine(&mut inst, 200.0, 48_000.0, 4096);
-        let peak = out[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
-        assert!((peak - 0.5).abs() < 0.05, "expected an undriven quiet signal to pass through near its own peak, got {peak}");
+        let peak = out[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(
+            (peak - 0.5).abs() < 0.05,
+            "expected an undriven quiet signal to pass through near its own peak, got {peak}"
+        );
     }
 
     #[test]
     fn high_drive_visibly_saturates_the_peaks() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_DRIVE_DB, 24.0), (PARAM_OUTPUT_DB, 0.0)]);
+        let mut inst =
+            instance_with_params(48_000.0, &[(PARAM_DRIVE_DB, 24.0), (PARAM_OUTPUT_DB, 0.0)]);
         let out = run_sine(&mut inst, 200.0, 48_000.0, 4096);
-        let peak = out[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let peak = out[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         // ADAA's finite-difference antiderivative approximation can
         // overshoot tanh's own asymptotic ceiling by a hair right at a
         // peak sample — expected/harmless (see `waveshaping::Adaa`'s
         // own doc comment), not a real over-unity signal.
-        assert!(peak > 0.85 && peak < 1.01, "expected the driven signal to sit near the tanh curve's own ceiling, got {peak}");
+        assert!(
+            peak > 0.85 && peak < 1.01,
+            "expected the driven signal to sit near the tanh curve's own ceiling, got {peak}"
+        );
     }
 
     #[test]
     fn output_trim_scales_the_result() {
-        let mut quiet = instance_with_params(48_000.0, &[(PARAM_DRIVE_DB, 0.0), (PARAM_OUTPUT_DB, -6.0)]);
+        let mut quiet =
+            instance_with_params(48_000.0, &[(PARAM_DRIVE_DB, 0.0), (PARAM_OUTPUT_DB, -6.0)]);
         let out = run_sine(&mut quiet, 200.0, 48_000.0, 4096);
-        let peak = out[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let peak = out[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         let expected = 0.5 * db_to_linear(-6.0);
-        assert!((peak - expected).abs() < 0.02, "expected -6dB output trim to halve-ish the peak, got {peak} (expected ~{expected})");
+        assert!(
+            (peak - expected).abs() < 0.02,
+            "expected -6dB output trim to halve-ish the peak, got {peak} (expected ~{expected})"
+        );
     }
 
     #[test]

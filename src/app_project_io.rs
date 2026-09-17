@@ -8,13 +8,25 @@ use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{AutomationClipInstance, DEFAULT_VOLUME, InstrumentSlot, MidiClipInstance, RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonyApp, TrackKind, audio, automation, effects, midi_file, parameters, piano_roll, project};
+use crate::{
+    audio, automation, effects, midi_file, parameters, piano_roll, project, AutomationClipInstance,
+    InstrumentSlot, MidiClipInstance, RouteEdge, RouteTarget, SampleClipInstance,
+    SampleLibraryClip, SlimphonyApp, TrackKind, DEFAULT_VOLUME,
+};
 
 /// A filesystem-safe stand-in for a track name, used for its `.mid`
 /// filename — track names can contain spaces and punctuation that are
 /// fine on-screen but better avoided in a filename meant to be portable.
 fn sanitize_filename(name: &str) -> String {
-    name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 impl SlimphonyApp {
@@ -35,7 +47,10 @@ impl SlimphonyApp {
         self.master_selected = false;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
-        self.project_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled Project".to_string());
+        self.project_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled Project".to_string());
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;
         self.time_sig_den = 4;
@@ -85,16 +100,28 @@ impl SlimphonyApp {
                     clip.notes = notes
                         .into_iter()
                         .enumerate()
-                        .map(|(i, n)| piano_roll::MidiNote { id: i as u64 + 1, note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity })
+                        .map(|(i, n)| piano_roll::MidiNote {
+                            id: i as u64 + 1,
+                            note: n.note,
+                            start_beat: n.start_beat,
+                            length_beats: n.length_beats,
+                            velocity: n.velocity,
+                        })
                         .collect();
                     clip.next_note_id = clip.notes.len() as u64 + 1;
                     clip.automation_lanes = automation_lanes_data
                         .into_iter()
                         .map(|lane_data| {
                             let target = match lane_data.target {
-                                project::MidiAutomationTargetData::Cc { number } => piano_roll::MidiAutomationTarget::Cc(number),
-                                project::MidiAutomationTargetData::PitchBend => piano_roll::MidiAutomationTarget::PitchBend,
-                                project::MidiAutomationTargetData::ModWheel => piano_roll::MidiAutomationTarget::ModWheel,
+                                project::MidiAutomationTargetData::Cc { number } => {
+                                    piano_roll::MidiAutomationTarget::Cc(number)
+                                }
+                                project::MidiAutomationTargetData::PitchBend => {
+                                    piano_roll::MidiAutomationTarget::PitchBend
+                                }
+                                project::MidiAutomationTargetData::ModWheel => {
+                                    piano_roll::MidiAutomationTarget::ModWheel
+                                }
                             };
                             let instances = lane_data
                                 .instances
@@ -102,7 +129,11 @@ impl SlimphonyApp {
                                 .map(|ad| {
                                     let id = self.next_automation_instance_id;
                                     self.next_automation_instance_id += 1;
-                                    AutomationClipInstance { id, clip_id: ad.clip_id, start_beat: ad.start_beat }
+                                    AutomationClipInstance {
+                                        id,
+                                        clip_id: ad.clip_id,
+                                        start_beat: ad.start_beat,
+                                    }
                                 })
                                 .collect();
                             piano_roll::MidiAutomationLane { target, instances }
@@ -110,7 +141,9 @@ impl SlimphonyApp {
                         .collect();
                     self.midi_library.push(clip);
                 }
-                Err(e) => self.status_message = Some(format!("Failed to load {}: {e}", abs.display())),
+                Err(e) => {
+                    self.status_message = Some(format!("Failed to load {}: {e}", abs.display()))
+                }
             }
         }
         self.next_midi_clip_id = max_clip_id;
@@ -125,28 +158,45 @@ impl SlimphonyApp {
             // reopened project recomputes it here, same one-time decode
             // `find_or_create_sample_clip` does when a sample is first
             // dropped.
-            let waveform_peaks = audio::load_audio_file_resampled(&abs_path, sample_rate).map(|b| audio::compute_waveform_peaks(&b, audio::WAVEFORM_PEAK_POINTS)).unwrap_or_default();
-            self.sample_library.push(SampleLibraryClip { id: sld.id, name: sld.name, path: abs_path, natural_length_beats: sld.natural_length_beats, waveform_peaks });
+            let waveform_peaks = audio::load_audio_file_resampled(&abs_path, sample_rate)
+                .map(|b| audio::compute_waveform_peaks(&b, audio::WAVEFORM_PEAK_POINTS))
+                .unwrap_or_default();
+            self.sample_library.push(SampleLibraryClip {
+                id: sld.id,
+                name: sld.name,
+                path: abs_path,
+                natural_length_beats: sld.natural_length_beats,
+                waveform_peaks,
+            });
         }
         self.next_sample_clip_id = max_sample_clip_id;
 
         let mut max_automation_clip_id = self.next_automation_clip_id;
         for ald in project_file.automation_library {
             max_automation_clip_id = max_automation_clip_id.max(ald.id + 1);
-            let points: Vec<automation::AutomationPoint> =
-                ald.points.into_iter().map(|p| automation::AutomationPoint { id: p.id, time_beats: p.time_beats, value: p.value, tension: p.tension }).collect();
+            let points: Vec<automation::AutomationPoint> = ald
+                .points
+                .into_iter()
+                .map(|p| automation::AutomationPoint {
+                    id: p.id,
+                    time_beats: p.time_beats,
+                    value: p.value,
+                    tension: p.tension,
+                })
+                .collect();
             let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
-            self.automation_library.push(automation::AutomationLibraryClip {
-                id: ald.id,
-                name: ald.name,
-                points,
-                length_beats: ald.length_beats,
-                show_editor: false,
-                next_point_id,
-                needs_scroll_reset: true,
-                visible_bars: 4.0,
-                scroll_beats: 0.0,
-            });
+            self.automation_library
+                .push(automation::AutomationLibraryClip {
+                    id: ald.id,
+                    name: ald.name,
+                    points,
+                    length_beats: ald.length_beats,
+                    show_editor: false,
+                    next_point_id,
+                    needs_scroll_reset: true,
+                    visible_bars: 4.0,
+                    scroll_beats: 0.0,
+                });
         }
         self.next_automation_clip_id = max_automation_clip_id;
 
@@ -158,7 +208,8 @@ impl SlimphonyApp {
         // file), so every `(owning track index, requested target)` pair
         // is only recorded here and resolved in one pass once every
         // track below has been turned into a real `Track`.
-        let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> = Vec::new();
+        let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> =
+            Vec::new();
         // Same "resolve by position once every track exists" reasoning
         // as `pending_automation_targets`, for a route's own destination
         // track.
@@ -174,16 +225,43 @@ impl SlimphonyApp {
             let idx = self.add_track_with_name(td.name);
             match td.instrument {
                 project::InstrumentData::Empty => {}
-                project::InstrumentData::Clap { plugin_path, plugin_id, display_name, params, sample_path } => {
+                project::InstrumentData::Clap {
+                    plugin_path,
+                    plugin_id,
+                    display_name,
+                    params,
+                    sample_path,
+                } => {
                     let params: Vec<(String, f32)> = params.into_iter().collect();
                     let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                    self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs, TrackKind::from_project_str(&td.kind) != TrackKind::Sample);
+                    self.load_clap_instrument_onto_track(
+                        idx,
+                        Path::new(&plugin_path),
+                        &plugin_id,
+                        &display_name,
+                        &params,
+                        &sample_path_abs,
+                        TrackKind::from_project_str(&td.kind) != TrackKind::Sample,
+                    );
                 }
-                project::InstrumentData::Vst3 { so_path, class_id, display_name, params } => {
-                    self.load_vst3_instrument_onto_track(idx, Path::new(&so_path), class_id, &display_name, &params);
+                project::InstrumentData::Vst3 {
+                    so_path,
+                    class_id,
+                    display_name,
+                    params,
+                } => {
+                    self.load_vst3_instrument_onto_track(
+                        idx,
+                        Path::new(&so_path),
+                        class_id,
+                        &display_name,
+                        &params,
+                    );
                 }
             }
-            let Some(track) = self.tracks.get_mut(idx) else { continue };
+            let Some(track) = self.tracks.get_mut(idx) else {
+                continue;
+            };
             track.input_volume = td.input_volume;
             track.track.set_output_gain(td.output_volume);
             track.track.set_pan(td.pan);
@@ -194,17 +272,33 @@ impl SlimphonyApp {
             for mid in td.midi_instances {
                 let id = self.next_midi_instance_id;
                 self.next_midi_instance_id += 1;
-                track.midi_instances.push(MidiClipInstance { id, midi_id: mid.midi_id, start_beat: mid.start_beat, trim_start: mid.trim_start, length: mid.length });
+                track.midi_instances.push(MidiClipInstance {
+                    id,
+                    midi_id: mid.midi_id,
+                    start_beat: mid.start_beat,
+                    trim_start: mid.trim_start,
+                    length: mid.length,
+                });
             }
             for sd in td.sample_instances {
                 let id = self.next_sample_instance_id;
                 self.next_sample_instance_id += 1;
-                track.sample_instances.push(SampleClipInstance { id, sample_id: sd.sample_id, start_beat: sd.start_beat, trim_start: sd.trim_start, length_beats: sd.length_beats });
+                track.sample_instances.push(SampleClipInstance {
+                    id,
+                    sample_id: sd.sample_id,
+                    start_beat: sd.start_beat,
+                    trim_start: sd.trim_start,
+                    length_beats: sd.length_beats,
+                });
             }
             for ad in td.automation_instances {
                 let id = self.next_automation_instance_id;
                 self.next_automation_instance_id += 1;
-                track.automation_instances.push(AutomationClipInstance { id, clip_id: ad.clip_id, start_beat: ad.start_beat });
+                track.automation_instances.push(AutomationClipInstance {
+                    id,
+                    clip_id: ad.clip_id,
+                    start_beat: ad.start_beat,
+                });
             }
             if let Some(target) = td.automation_target {
                 pending_automation_targets.push((idx, target));
@@ -228,9 +322,14 @@ impl SlimphonyApp {
                 .filter_map(|edge| {
                     let target = match edge.target {
                         project::RouteTargetData::Master => RouteTarget::Master,
-                        project::RouteTargetData::Track { track_index } => RouteTarget::Track(self.tracks.get(track_index)?.id),
+                        project::RouteTargetData::Track { track_index } => {
+                            RouteTarget::Track(self.tracks.get(track_index)?.id)
+                        }
                     };
-                    Some(RouteEdge { target, gain: edge.gain })
+                    Some(RouteEdge {
+                        target,
+                        gain: edge.gain,
+                    })
                 })
                 .collect();
             if let Some(track) = self.tracks.get_mut(owner_idx) {
@@ -267,22 +366,46 @@ impl SlimphonyApp {
             // returning scope to short-circuit in, same reason `save_
             // project`'s own `automation_target_data` below is a real
             // closure rather than inline code.
-            let resolve_owner = |owner: project::ParameterOwnerData| -> Option<parameters::ParameterOwner> {
-                match owner {
-                    project::ParameterOwnerData::TrackStrip { track_index } => self.tracks.get(track_index).map(|t| parameters::ParameterOwner::TrackStrip(t.id)),
-                    project::ParameterOwnerData::Instrument { track_index } => self.tracks.get(track_index).map(|t| parameters::ParameterOwner::Instrument(t.id)),
-                    project::ParameterOwnerData::TrackEffect { track_index, slot_index } => {
-                        let track = self.tracks.get(track_index)?;
-                        let slot_id = track.track.effects.slots.lock_ignore_poison().get(slot_index)?.id;
-                        Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
+            let resolve_owner =
+                |owner: project::ParameterOwnerData| -> Option<parameters::ParameterOwner> {
+                    match owner {
+                        project::ParameterOwnerData::TrackStrip { track_index } => self
+                            .tracks
+                            .get(track_index)
+                            .map(|t| parameters::ParameterOwner::TrackStrip(t.id)),
+                        project::ParameterOwnerData::Instrument { track_index } => self
+                            .tracks
+                            .get(track_index)
+                            .map(|t| parameters::ParameterOwner::Instrument(t.id)),
+                        project::ParameterOwnerData::TrackEffect {
+                            track_index,
+                            slot_index,
+                        } => {
+                            let track = self.tracks.get(track_index)?;
+                            let slot_id = track
+                                .track
+                                .effects
+                                .slots
+                                .lock_ignore_poison()
+                                .get(slot_index)?
+                                .id;
+                            Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
+                        }
+                        project::ParameterOwnerData::MasterEffect { slot_index } => {
+                            let slot_id = self
+                                .audio
+                                .as_ref()?
+                                .master_effects
+                                .slots
+                                .lock_ignore_poison()
+                                .get(slot_index)?
+                                .id;
+                            Some(parameters::ParameterOwner::MasterEffect(slot_id))
+                        }
                     }
-                    project::ParameterOwnerData::MasterEffect { slot_index } => {
-                        let slot_id = self.audio.as_ref()?.master_effects.slots.lock_ignore_poison().get(slot_index)?.id;
-                        Some(parameters::ParameterOwner::MasterEffect(slot_id))
-                    }
-                }
-            };
-            let resolved = resolve_owner(target.owner).map(|owner| parameters::ParameterId::PluginParam(owner, target.param_index));
+                };
+            let resolved = resolve_owner(target.owner)
+                .map(|owner| parameters::ParameterId::PluginParam(owner, target.param_index));
             if let Some(track) = self.tracks.get_mut(owner_idx) {
                 track.automation_target = resolved;
             }
@@ -316,7 +439,8 @@ impl SlimphonyApp {
                 let current = handle.sample_path.lock_ignore_poison().clone();
                 if let Some(path) = current {
                     if !project::is_in_samples_dir(&dir, &path) {
-                        let new_path = project::copy_into_samples(&dir, &path).map_err(|e| e.to_string())?;
+                        let new_path =
+                            project::copy_into_samples(&dir, &path).map_err(|e| e.to_string())?;
                         *handle.sample_path.lock_ignore_poison() = Some(new_path);
                     }
                 }
@@ -327,7 +451,8 @@ impl SlimphonyApp {
         // only need copying in once here too.
         for clip in &mut self.sample_library {
             if !project::is_in_samples_dir(&dir, &clip.path) {
-                clip.path = project::copy_into_samples(&dir, &clip.path).map_err(|e| e.to_string())?;
+                clip.path =
+                    project::copy_into_samples(&dir, &clip.path).map_err(|e| e.to_string())?;
             }
         }
 
@@ -345,9 +470,18 @@ impl SlimphonyApp {
         for clip in &self.midi_library {
             let file_name = format!("{}_{}.mid", sanitize_filename(&clip.name), clip.id);
             let path = midi_dir.join(&file_name);
-            let smf_notes: Vec<midi_file::SmfNote> =
-                clip.notes.iter().map(|n| midi_file::SmfNote { note: n.note, start_beat: n.start_beat, length_beats: n.length_beats, velocity: n.velocity }).collect();
-            midi_file::write_smf(&path, &smf_notes, self.tempo_bpm, self.time_sig_num).map_err(|e| e.to_string())?;
+            let smf_notes: Vec<midi_file::SmfNote> = clip
+                .notes
+                .iter()
+                .map(|n| midi_file::SmfNote {
+                    note: n.note,
+                    start_beat: n.start_beat,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                })
+                .collect();
+            midi_file::write_smf(&path, &smf_notes, self.tempo_bpm, self.time_sig_num)
+                .map_err(|e| e.to_string())?;
             // Canonicalized *after* writing — the file must already
             // exist on disk for this to succeed, which a brand-new or
             // just-renamed clip's target filename isn't guaranteed to
@@ -358,14 +492,32 @@ impl SlimphonyApp {
                 .iter()
                 .map(|lane| project::MidiAutomationLaneData {
                     target: match lane.target {
-                        piano_roll::MidiAutomationTarget::Cc(number) => project::MidiAutomationTargetData::Cc { number },
-                        piano_roll::MidiAutomationTarget::PitchBend => project::MidiAutomationTargetData::PitchBend,
-                        piano_roll::MidiAutomationTarget::ModWheel => project::MidiAutomationTargetData::ModWheel,
+                        piano_roll::MidiAutomationTarget::Cc(number) => {
+                            project::MidiAutomationTargetData::Cc { number }
+                        }
+                        piano_roll::MidiAutomationTarget::PitchBend => {
+                            project::MidiAutomationTargetData::PitchBend
+                        }
+                        piano_roll::MidiAutomationTarget::ModWheel => {
+                            project::MidiAutomationTargetData::ModWheel
+                        }
                     },
-                    instances: lane.instances.iter().map(|inst| project::AutomationInstanceData { clip_id: inst.clip_id, start_beat: inst.start_beat }).collect(),
+                    instances: lane
+                        .instances
+                        .iter()
+                        .map(|inst| project::AutomationInstanceData {
+                            clip_id: inst.clip_id,
+                            start_beat: inst.start_beat,
+                        })
+                        .collect(),
                 })
                 .collect();
-            midi_library_data.push(project::MidiLibraryData { id: clip.id, name: clip.name.clone(), midi_file: project::relative_to(&dir, &path), automation_lanes });
+            midi_library_data.push(project::MidiLibraryData {
+                id: clip.id,
+                name: clip.name.clone(),
+                midi_file: project::relative_to(&dir, &path),
+                automation_lanes,
+            });
         }
         // Removes whatever a rename or `delete_midi_clip` left behind —
         // see `kept_midi_paths`'s own doc comment above.
@@ -374,7 +526,12 @@ impl SlimphonyApp {
         let sample_library_data: Vec<project::SampleLibraryData> = self
             .sample_library
             .iter()
-            .map(|clip| project::SampleLibraryData { id: clip.id, name: clip.name.clone(), path: project::relative_to(&dir, &clip.path), natural_length_beats: clip.natural_length_beats })
+            .map(|clip| project::SampleLibraryData {
+                id: clip.id,
+                name: clip.name.clone(),
+                path: project::relative_to(&dir, &clip.path),
+                natural_length_beats: clip.natural_length_beats,
+            })
             .collect();
 
         let automation_library_data: Vec<project::AutomationLibraryData> = self
@@ -383,7 +540,16 @@ impl SlimphonyApp {
             .map(|clip| project::AutomationLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
-                points: clip.points.iter().map(|p| project::AutomationPointData { id: p.id, time_beats: p.time_beats, value: p.value, tension: p.tension }).collect(),
+                points: clip
+                    .points
+                    .iter()
+                    .map(|p| project::AutomationPointData {
+                        id: p.id,
+                        time_beats: p.time_beats,
+                        value: p.value,
+                        tension: p.tension,
+                    })
+                    .collect(),
                 length_beats: clip.length_beats,
             })
             .collect();
@@ -394,23 +560,48 @@ impl SlimphonyApp {
         // actually gets saved. A target whose track/slot was since
         // removed (shouldn't happen — removal unbinds it — but cheap to
         // guard) is just dropped rather than saving a dangling reference.
-        let automation_target_data = |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
-            let parameters::ParameterId::PluginParam(owner, param_index) = target?;
-            let owner_data = match owner {
-                parameters::ParameterOwner::TrackStrip(id) => self.tracks.iter().position(|t| t.id == id).map(|track_index| project::ParameterOwnerData::TrackStrip { track_index }),
-                parameters::ParameterOwner::Instrument(track_id) => self.tracks.iter().position(|t| t.id == track_id).map(|track_index| project::ParameterOwnerData::Instrument { track_index }),
-                parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                    let track_index = self.tracks.iter().position(|t| t.id == track_id)?;
-                    let slot_index = self.tracks[track_index].track.effects.slots.lock_ignore_poison().iter().position(|s| s.id == slot_id)?;
-                    Some(project::ParameterOwnerData::TrackEffect { track_index, slot_index })
-                }
-                parameters::ParameterOwner::MasterEffect(slot_id) => {
-                    let slot_index = self.audio.as_ref()?.master_effects.slots.lock_ignore_poison().iter().position(|s| s.id == slot_id)?;
-                    Some(project::ParameterOwnerData::MasterEffect { slot_index })
-                }
+        let automation_target_data =
+            |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
+                let parameters::ParameterId::PluginParam(owner, param_index) = target?;
+                let owner_data = match owner {
+                    parameters::ParameterOwner::TrackStrip(id) => self
+                        .tracks
+                        .iter()
+                        .position(|t| t.id == id)
+                        .map(|track_index| project::ParameterOwnerData::TrackStrip { track_index }),
+                    parameters::ParameterOwner::Instrument(track_id) => self
+                        .tracks
+                        .iter()
+                        .position(|t| t.id == track_id)
+                        .map(|track_index| project::ParameterOwnerData::Instrument { track_index }),
+                    parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                        let track_index = self.tracks.iter().position(|t| t.id == track_id)?;
+                        let slot_index = self.tracks[track_index]
+                            .track
+                            .effects
+                            .slots
+                            .lock_ignore_poison()
+                            .iter()
+                            .position(|s| s.id == slot_id)?;
+                        Some(project::ParameterOwnerData::TrackEffect {
+                            track_index,
+                            slot_index,
+                        })
+                    }
+                    parameters::ParameterOwner::MasterEffect(slot_id) => {
+                        let slot_index = self
+                            .audio
+                            .as_ref()?
+                            .master_effects
+                            .slots
+                            .lock_ignore_poison()
+                            .iter()
+                            .position(|s| s.id == slot_id)?;
+                        Some(project::ParameterOwnerData::MasterEffect { slot_index })
+                    }
+                };
+                owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
             };
-            owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
-        };
 
         // Same "runtime id isn't itself persisted, resolve to position
         // in `self.tracks` instead" reasoning as `automation_target_
@@ -421,9 +612,14 @@ impl SlimphonyApp {
                 .filter_map(|edge| {
                     let target = match edge.target {
                         RouteTarget::Master => project::RouteTargetData::Master,
-                        RouteTarget::Track(id) => project::RouteTargetData::Track { track_index: self.tracks.iter().position(|t| t.id == id)? },
+                        RouteTarget::Track(id) => project::RouteTargetData::Track {
+                            track_index: self.tracks.iter().position(|t| t.id == id)?,
+                        },
                     };
-                    Some(project::RouteEdgeData { target, gain: edge.gain })
+                    Some(project::RouteEdgeData {
+                        target,
+                        gain: edge.gain,
+                    })
                 })
                 .collect()
         };
@@ -434,41 +630,86 @@ impl SlimphonyApp {
                 .lock_ignore_poison()
                 .iter()
                 .map(|slot| {
-                    let params: Vec<(String, f32)> = slot.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect();
+                    let params: Vec<(String, f32)> = slot
+                        .controls
+                        .iter()
+                        .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                        .collect();
                     let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
-                    let sidechain_source_track_index = slot.sidechain_source().and_then(|id| self.tracks.iter().position(|t| t.id == id));
+                    let sidechain_source_track_index = slot
+                        .sidechain_source()
+                        .and_then(|id| self.tracks.iter().position(|t| t.id == id));
                     match &slot.source {
                         effects::EffectSource::Ladspa { path, index } => {
-                            project::EffectSlotData::Ladspa { plugin_path: path.display().to_string(), index: *index, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_track_index }
+                            project::EffectSlotData::Ladspa {
+                                plugin_path: path.display().to_string(),
+                                index: *index,
+                                display_name: slot.display_name.clone(),
+                                params,
+                                bypassed,
+                                sidechain_source_track_index,
+                            }
                         }
-                        effects::EffectSource::Clap { path, plugin_id } => project::EffectSlotData::Clap {
-                            plugin_path: path.display().to_string(),
-                            plugin_id: plugin_id.clone(),
-                            display_name: slot.display_name.clone(),
-                            params,
-                            bypassed,
-                            sidechain_source_track_index,
-                        },
+                        effects::EffectSource::Clap { path, plugin_id } => {
+                            project::EffectSlotData::Clap {
+                                plugin_path: path.display().to_string(),
+                                plugin_id: plugin_id.clone(),
+                                display_name: slot.display_name.clone(),
+                                params,
+                                bypassed,
+                                sidechain_source_track_index,
+                            }
+                        }
                         effects::EffectSource::Vst3 { so_path, class_id } => {
-                            project::EffectSlotData::Vst3 { so_path: so_path.display().to_string(), class_id: *class_id, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_track_index }
+                            project::EffectSlotData::Vst3 {
+                                so_path: so_path.display().to_string(),
+                                class_id: *class_id,
+                                display_name: slot.display_name.clone(),
+                                params,
+                                bypassed,
+                                sidechain_source_track_index,
+                            }
                         }
                     }
                 })
                 .collect()
         };
-        let master_effects_data = self.audio.as_ref().map(|a| effect_chain_data(&a.master_effects)).unwrap_or_default();
+        let master_effects_data = self
+            .audio
+            .as_ref()
+            .map(|a| effect_chain_data(&a.master_effects))
+            .unwrap_or_default();
 
         let mut track_data = Vec::with_capacity(self.tracks.len());
         for track in &self.tracks {
-            let midi_instances =
-                track.midi_instances.iter().map(|inst| project::MidiInstanceData { midi_id: inst.midi_id, start_beat: inst.start_beat, trim_start: inst.trim_start, length: inst.length }).collect();
+            let midi_instances = track
+                .midi_instances
+                .iter()
+                .map(|inst| project::MidiInstanceData {
+                    midi_id: inst.midi_id,
+                    start_beat: inst.start_beat,
+                    trim_start: inst.trim_start,
+                    length: inst.length,
+                })
+                .collect();
             let sample_instances = track
                 .sample_instances
                 .iter()
-                .map(|inst| project::SampleInstanceData { sample_id: inst.sample_id, start_beat: inst.start_beat, trim_start: inst.trim_start, length_beats: inst.length_beats })
+                .map(|inst| project::SampleInstanceData {
+                    sample_id: inst.sample_id,
+                    start_beat: inst.start_beat,
+                    trim_start: inst.trim_start,
+                    length_beats: inst.length_beats,
+                })
                 .collect();
-            let automation_instances =
-                track.automation_instances.iter().map(|inst| project::AutomationInstanceData { clip_id: inst.clip_id, start_beat: inst.start_beat }).collect();
+            let automation_instances = track
+                .automation_instances
+                .iter()
+                .map(|inst| project::AutomationInstanceData {
+                    clip_id: inst.clip_id,
+                    start_beat: inst.start_beat,
+                })
+                .collect();
 
             let instrument = match &track.slot {
                 InstrumentSlot::Empty => project::InstrumentData::Empty,
@@ -476,14 +717,26 @@ impl SlimphonyApp {
                     plugin_path: handle.plugin_path.display().to_string(),
                     plugin_id: handle.plugin_id.clone(),
                     display_name: handle.display_name.clone(),
-                    params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
-                    sample_path: handle.sample_path.lock_ignore_poison().as_ref().map(|p| project::relative_to(&dir, p)),
+                    params: handle
+                        .controls
+                        .iter()
+                        .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                        .collect(),
+                    sample_path: handle
+                        .sample_path
+                        .lock_ignore_poison()
+                        .as_ref()
+                        .map(|p| project::relative_to(&dir, p)),
                 },
                 InstrumentSlot::Vst3(handle) => project::InstrumentData::Vst3 {
                     so_path: handle.so_path.display().to_string(),
                     class_id: handle.class_id,
                     display_name: handle.display_name.clone(),
-                    params: handle.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect(),
+                    params: handle
+                        .controls
+                        .iter()
+                        .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                        .collect(),
                 },
             };
 
@@ -532,7 +785,9 @@ impl SlimphonyApp {
     /// track *or sample-library clip* references. Returns how many were
     /// removed.
     pub(crate) fn cleanup_unused_samples(&self) -> usize {
-        let Some(dir) = &self.project_dir else { return 0 };
+        let Some(dir) = &self.project_dir else {
+            return 0;
+        };
         let mut keep = std::collections::HashSet::new();
         for track in &self.tracks {
             if let InstrumentSlot::Clap(handle) = &track.slot {
@@ -564,7 +819,11 @@ impl SlimphonyApp {
     /// Leaves everything untouched and returns `Err` if `desired` is
     /// empty, a file already exists under that name, or the actual
     /// filesystem rename fails.
-    pub(crate) fn rename_sample_file(&mut self, old_path: &Path, desired: &str) -> Result<(), String> {
+    pub(crate) fn rename_sample_file(
+        &mut self,
+        old_path: &Path,
+        desired: &str,
+    ) -> Result<(), String> {
         let desired = desired.trim();
         if desired.is_empty() {
             return Err("Name can't be empty.".to_string());
@@ -595,6 +854,4 @@ impl SlimphonyApp {
         }
         Ok(())
     }
-
 }
-

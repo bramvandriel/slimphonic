@@ -73,7 +73,11 @@ pub struct Adaa<W> {
 
 impl<W: Waveshaper> Adaa<W> {
     pub fn new(shaper: W) -> Self {
-        Self { shaper, x_prev: 0.0, primed: false }
+        Self {
+            shaper,
+            x_prev: 0.0,
+            primed: false,
+        }
     }
 
     /// Processes one sample, returning the antialiased output.
@@ -237,7 +241,9 @@ impl AsymmetricTube {
 
 impl Default for AsymmetricTube {
     fn default() -> Self {
-        Self { bias: Self::DEFAULT_BIAS }
+        Self {
+            bias: Self::DEFAULT_BIAS,
+        }
     }
 }
 
@@ -276,7 +282,10 @@ impl DiodeClip {
 
 impl Default for DiodeClip {
     fn default() -> Self {
-        Self { positive_threshold: Self::DEFAULT_POSITIVE_THRESHOLD, negative_threshold: Self::DEFAULT_NEGATIVE_THRESHOLD }
+        Self {
+            positive_threshold: Self::DEFAULT_POSITIVE_THRESHOLD,
+            negative_threshold: Self::DEFAULT_NEGATIVE_THRESHOLD,
+        }
     }
 }
 
@@ -329,7 +338,12 @@ pub struct Bitcrusher {
 
 impl Bitcrusher {
     pub fn new(bit_depth: f32, downsample_factor: u32) -> Self {
-        Self { bit_depth: bit_depth.max(1.0), downsample_factor: downsample_factor.max(1), hold_countdown: 0, held_value: 0.0 }
+        Self {
+            bit_depth: bit_depth.max(1.0),
+            downsample_factor: downsample_factor.max(1),
+            hold_countdown: 0,
+            held_value: 0.0,
+        }
     }
 
     pub fn process(&mut self, x: f32) -> f32 {
@@ -382,8 +396,15 @@ pub struct DcBlocker {
 
 impl DcBlocker {
     pub fn new(sample_rate: f32) -> Self {
-        let params = biquad::FilterParams { kind: biquad::FilterKind::HighPass, freq_hz: DC_BLOCK_HZ, gain_db: 0.0, q: biquad::MAX_LOWPASS_HIGHPASS_Q };
-        Self { filter: biquad::Biquad::new(biquad::BiquadCoeffs::from_params(&params, sample_rate)) }
+        let params = biquad::FilterParams {
+            kind: biquad::FilterKind::HighPass,
+            freq_hz: DC_BLOCK_HZ,
+            gain_db: 0.0,
+            q: biquad::MAX_LOWPASS_HIGHPASS_Q,
+        };
+        Self {
+            filter: biquad::Biquad::new(biquad::BiquadCoeffs::from_params(&params, sample_rate)),
+        }
     }
 
     pub fn process(&mut self, x: f32) -> f32 {
@@ -438,10 +459,25 @@ impl CustomCurveWaveshaper {
     /// A flat identity-ish curve (silent/pass-through) — a safe
     /// starting point before the caller's first real `rebuild`.
     pub fn new() -> Self {
-        let mut this = Self { eval_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN), antideriv_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN) };
+        let mut this = Self {
+            eval_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN),
+            antideriv_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN),
+        };
         let identity = [
-            curve::CurvePoint { id: 0, time: -1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Smooth },
-            curve::CurvePoint { id: 1, time: 1.0, value: 1.0, tension: 0.0, kind: curve::PointKind::Smooth },
+            curve::CurvePoint {
+                id: 0,
+                time: -1.0,
+                value: -1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Smooth,
+            },
+            curve::CurvePoint {
+                id: 1,
+                time: 1.0,
+                value: 1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Smooth,
+            },
         ];
         this.rebuild(&identity);
         this
@@ -458,7 +494,9 @@ impl CustomCurveWaveshaper {
         self.eval_table.clear();
         for i in 0..CUSTOM_CURVE_TABLE_LEN {
             let x = -1.0 + 2.0 * i as f32 / (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
-            let y = curve::evaluate_curve(points, x).unwrap_or(0.0).clamp(-1.0, 1.0);
+            let y = curve::evaluate_curve(points, x)
+                .unwrap_or(0.0)
+                .clamp(-1.0, 1.0);
             self.eval_table.push(y);
         }
         let dx = 2.0 / (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
@@ -562,7 +600,11 @@ struct HalfbandFilter {
 
 impl HalfbandFilter {
     fn new() -> Self {
-        Self { coeffs: design_halfband(), delay: [0.0; HALFBAND_TAPS], pos: 0 }
+        Self {
+            coeffs: design_halfband(),
+            delay: [0.0; HALFBAND_TAPS],
+            pos: 0,
+        }
     }
 
     fn process(&mut self, x: f32) -> f32 {
@@ -599,7 +641,10 @@ pub struct Oversampler2x {
 
 impl Oversampler2x {
     pub fn new() -> Self {
-        Self { up: HalfbandFilter::new(), down: HalfbandFilter::new() }
+        Self {
+            up: HalfbandFilter::new(),
+            down: HalfbandFilter::new(),
+        }
     }
 
     /// Processes one input sample through `f` at 2x the caller's own
@@ -650,7 +695,10 @@ pub struct Oversampler4x {
 
 impl Oversampler4x {
     pub fn new() -> Self {
-        Self { outer: Oversampler2x::new(), inner: Oversampler2x::new() }
+        Self {
+            outer: Oversampler2x::new(),
+            inner: Oversampler2x::new(),
+        }
     }
 
     pub fn process(&mut self, x: f32, mut f: impl FnMut(f32) -> f32) -> f32 {
@@ -668,7 +716,8 @@ impl Oversampler4x {
     /// rate, so its own delay contributes half as many original-rate
     /// samples.
     pub fn latency_samples() -> u32 {
-        (Oversampler2x::latency_samples() as f32 + Oversampler2x::latency_samples() as f32 / 2.0).round() as u32
+        (Oversampler2x::latency_samples() as f32 + Oversampler2x::latency_samples() as f32 / 2.0)
+            .round() as u32
     }
 }
 
@@ -692,13 +741,19 @@ mod waveshaper_tests {
     fn assert_antiderivative_matches_eval(shaper: &impl Waveshaper, xs: &[f32]) {
         const H: f32 = 1e-3;
         for &x in xs {
-            let numeric_derivative = (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
+            let numeric_derivative =
+                (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
             let direct = shaper.eval(x);
-            assert!((numeric_derivative - direct).abs() < 1e-2, "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}");
+            assert!(
+                (numeric_derivative - direct).abs() < 1e-2,
+                "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}"
+            );
         }
     }
 
-    const TEST_XS: [f32; 13] = [-3.0, -2.0, -1.5, -1.1, -1.0, -0.5, -0.001, 0.0, 0.001, 0.5, 1.0, 1.1, 2.0];
+    const TEST_XS: [f32; 13] = [
+        -3.0, -2.0, -1.5, -1.1, -1.0, -0.5, -0.001, 0.0, 0.001, 0.5, 1.0, 1.1, 2.0,
+    ];
 
     #[test]
     fn hard_clip_antiderivative_matches_its_own_eval() {
@@ -746,7 +801,10 @@ mod waveshaper_tests {
         // genuinely differ, unlike tanh_saturate above.
         let shaper = AsymmetricTube::default();
         let asymmetry = (shaper.eval(0.5) + shaper.eval(-0.5)).abs();
-        assert!(asymmetry > 0.01, "asymmetry was only {asymmetry}, expected a real difference");
+        assert!(
+            asymmetry > 0.01,
+            "asymmetry was only {asymmetry}, expected a real difference"
+        );
     }
 
     #[test]
@@ -754,7 +812,10 @@ mod waveshaper_tests {
         let shaper = DiodeClip::default();
         assert_eq!(shaper.eval(10.0), DiodeClip::DEFAULT_POSITIVE_THRESHOLD);
         assert_eq!(shaper.eval(-10.0), DiodeClip::DEFAULT_NEGATIVE_THRESHOLD);
-        assert_ne!(DiodeClip::DEFAULT_POSITIVE_THRESHOLD, -DiodeClip::DEFAULT_NEGATIVE_THRESHOLD);
+        assert_ne!(
+            DiodeClip::DEFAULT_POSITIVE_THRESHOLD,
+            -DiodeClip::DEFAULT_NEGATIVE_THRESHOLD
+        );
     }
 }
 
@@ -795,7 +856,10 @@ mod adaa_tests {
                 let mut x = -3.0f32;
                 while x <= 3.0 {
                     let y = process(x);
-                    assert!(y.is_finite(), "{shaper_name} produced non-finite output at x={x}: {y}");
+                    assert!(
+                        y.is_finite(),
+                        "{shaper_name} produced non-finite output at x={x}: {y}"
+                    );
                     x += 0.001;
                 }
             };
@@ -844,7 +908,11 @@ mod bitcrusher_tests {
         let mut bc = Bitcrusher::new(16.0, 4);
         let first = bc.process(0.7);
         for _ in 0..3 {
-            assert_eq!(bc.process(0.1), first, "should still be holding the first call's own value");
+            assert_eq!(
+                bc.process(0.1),
+                first,
+                "should still be holding the first call's own value"
+            );
         }
         // The 5th call captures a new value.
         assert_ne!(bc.process(0.1), first);
@@ -875,7 +943,10 @@ mod dc_blocker_tests {
         for _ in 0..(48_000 * 2) {
             last = blocker.process(0.5);
         }
-        assert!(last.abs() < 0.01, "steady 0.5 DC input should have settled near 0, got {last}");
+        assert!(
+            last.abs() < 0.01,
+            "steady 0.5 DC input should have settled near 0, got {last}"
+        );
     }
 
     #[test]
@@ -894,7 +965,10 @@ mod dc_blocker_tests {
                 peak = peak.max(y.abs());
             }
         }
-        assert!(peak > 0.95, "440Hz peak should survive close to unity, got {peak}");
+        assert!(
+            peak > 0.95,
+            "440Hz peak should survive close to unity, got {peak}"
+        );
     }
 }
 
@@ -946,7 +1020,11 @@ mod aliasing_tests {
     /// Runs `amplitude * sin(2*pi*F0_HZ*n/SAMPLE_RATE_HZ)` through
     /// `direct` (no antialiasing) and through `adaa`, and returns the
     /// magnitude in dB, at `ALIASED_PRODUCT_HZ`, of each.
-    fn aliased_product_db(mut direct: impl FnMut(f32) -> f32, mut adaa: impl FnMut(f32) -> f32, amplitude: f32) -> (f32, f32) {
+    fn aliased_product_db(
+        mut direct: impl FnMut(f32) -> f32,
+        mut adaa: impl FnMut(f32) -> f32,
+        amplitude: f32,
+    ) -> (f32, f32) {
         let mut direct_samples = Vec::with_capacity(FFT_LEN);
         let mut adaa_samples = Vec::with_capacity(FFT_LEN);
         for n in 0..FFT_LEN {
@@ -969,7 +1047,8 @@ mod aliasing_tests {
         // pure FFT noise floor instead of a real distortion product,
         // since eval(x) == x for every sample at that amplitude.
         let mut adaa = Adaa::new(HardClip);
-        let (direct_db, adaa_db) = aliased_product_db(|x| HardClip.eval(x), |x| adaa.process(x), 1.8);
+        let (direct_db, adaa_db) =
+            aliased_product_db(|x| HardClip.eval(x), |x| adaa.process(x), 1.8);
         println!("HardClip @ 21kHz alias product: direct={direct_db:.1}dB, ADAA={adaa_db:.1}dB, reduction={:.1}dB", direct_db - adaa_db);
         assert!(adaa_db < direct_db - 3.0, "expected ADAA to reduce the aliased product by >3dB, got direct={direct_db}dB adaa={adaa_db}dB");
     }
@@ -983,7 +1062,8 @@ mod aliasing_tests {
         // deliberately leaves to the caller, per this module's own
         // top-of-file doc comment.
         let mut adaa = Adaa::new(TanhSaturate);
-        let (direct_db, adaa_db) = aliased_product_db(|x| TanhSaturate.eval(x), |x| adaa.process(x), 4.0);
+        let (direct_db, adaa_db) =
+            aliased_product_db(|x| TanhSaturate.eval(x), |x| adaa.process(x), 4.0);
         println!("TanhSaturate @ 21kHz alias product: direct={direct_db:.1}dB, ADAA={adaa_db:.1}dB, reduction={:.1}dB", direct_db - adaa_db);
         assert!(adaa_db < direct_db - 3.0, "expected ADAA to reduce the aliased product by >3dB, got direct={direct_db}dB adaa={adaa_db}dB");
     }
@@ -1043,7 +1123,8 @@ mod oversampling_tests {
             let x = (std::f32::consts::TAU * freq * n as f32 / sample_rate).sin();
             let y = os.process(x, |s| s);
             if n >= latency + 200 {
-                let expected = (std::f32::consts::TAU * freq * (n - latency) as f32 / sample_rate).sin();
+                let expected =
+                    (std::f32::consts::TAU * freq * (n - latency) as f32 / sample_rate).sin();
                 max_error = max_error.max((y - expected).abs());
             }
         }
@@ -1080,7 +1161,10 @@ mod oversampling_tests {
             calls += 1;
             s
         });
-        assert_eq!(calls, 4, "4x oversampling should invoke the nonlinearity 4 times per input sample");
+        assert_eq!(
+            calls, 4,
+            "4x oversampling should invoke the nonlinearity 4 times per input sample"
+        );
     }
 
     #[test]
@@ -1099,7 +1183,10 @@ mod oversampling_tests {
         let l2 = Oversampler2x::latency_samples();
         let l4 = Oversampler4x::latency_samples();
         assert!(l2 > 0 && l2 < 50, "unexpected 2x latency: {l2}");
-        assert!(l4 > l2, "4x oversampling should add more latency than 2x, got l2={l2} l4={l4}");
+        assert!(
+            l4 > l2,
+            "4x oversampling should add more latency than 2x, got l2={l2} l4={l4}"
+        );
     }
 }
 
@@ -1112,7 +1199,10 @@ mod custom_curve_tests {
         let shaper = CustomCurveWaveshaper::new();
         for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let y = shaper.eval(x);
-            assert!((y - x).abs() < 0.01, "expected identity curve eval({x}) ≈ {x}, got {y}");
+            assert!(
+                (y - x).abs() < 0.01,
+                "expected identity curve eval({x}) ≈ {x}, got {y}"
+            );
         }
     }
 
@@ -1120,9 +1210,27 @@ mod custom_curve_tests {
     fn rebuilding_with_a_corner_point_produces_a_visible_kink() {
         let mut shaper = CustomCurveWaveshaper::new();
         let points = [
-            curve::CurvePoint { id: 0, time: -1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Smooth },
-            curve::CurvePoint { id: 1, time: 0.0, value: 1.0, tension: 0.0, kind: curve::PointKind::Corner },
-            curve::CurvePoint { id: 2, time: 1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Smooth },
+            curve::CurvePoint {
+                id: 0,
+                time: -1.0,
+                value: -1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Smooth,
+            },
+            curve::CurvePoint {
+                id: 1,
+                time: 0.0,
+                value: 1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Corner,
+            },
+            curve::CurvePoint {
+                id: 2,
+                time: 1.0,
+                value: -1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Smooth,
+            },
         ];
         shaper.rebuild(&points);
         // A sharp peak at x=0 — values just below and just above 0
@@ -1138,16 +1246,38 @@ mod custom_curve_tests {
     fn antiderivative_matches_eval_via_finite_difference() {
         let mut shaper = CustomCurveWaveshaper::new();
         let points = [
-            curve::CurvePoint { id: 0, time: -1.0, value: -0.6, tension: 0.4, kind: curve::PointKind::Smooth },
-            curve::CurvePoint { id: 1, time: 0.3, value: 0.2, tension: -0.3, kind: curve::PointKind::Smooth },
-            curve::CurvePoint { id: 2, time: 1.0, value: 0.9, tension: 0.0, kind: curve::PointKind::Smooth },
+            curve::CurvePoint {
+                id: 0,
+                time: -1.0,
+                value: -0.6,
+                tension: 0.4,
+                kind: curve::PointKind::Smooth,
+            },
+            curve::CurvePoint {
+                id: 1,
+                time: 0.3,
+                value: 0.2,
+                tension: -0.3,
+                kind: curve::PointKind::Smooth,
+            },
+            curve::CurvePoint {
+                id: 2,
+                time: 1.0,
+                value: 0.9,
+                tension: 0.0,
+                kind: curve::PointKind::Smooth,
+            },
         ];
         shaper.rebuild(&points);
         const H: f32 = 1e-3;
         for x in [-0.9, -0.4, 0.0, 0.3, 0.6, 0.9] {
-            let numeric_derivative = (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
+            let numeric_derivative =
+                (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
             let direct = shaper.eval(x);
-            assert!((numeric_derivative - direct).abs() < 0.05, "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}");
+            assert!(
+                (numeric_derivative - direct).abs() < 0.05,
+                "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}"
+            );
         }
     }
 
@@ -1155,8 +1285,20 @@ mod custom_curve_tests {
     fn adaa_wraps_a_custom_curve_without_producing_non_finite_output() {
         let mut shaper = CustomCurveWaveshaper::new();
         shaper.rebuild(&[
-            curve::CurvePoint { id: 0, time: -1.0, value: -1.0, tension: 0.0, kind: curve::PointKind::Corner },
-            curve::CurvePoint { id: 1, time: 1.0, value: 1.0, tension: 0.0, kind: curve::PointKind::Corner },
+            curve::CurvePoint {
+                id: 0,
+                time: -1.0,
+                value: -1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Corner,
+            },
+            curve::CurvePoint {
+                id: 1,
+                time: 1.0,
+                value: 1.0,
+                tension: 0.0,
+                kind: curve::PointKind::Corner,
+            },
         ]);
         let mut adaa = Adaa::new(shaper);
         let mut x = -2.0f32;

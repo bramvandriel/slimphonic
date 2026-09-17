@@ -15,7 +15,9 @@
 
 use crate::PluginInstance;
 use clap_abi::*;
-use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle};
+use raw_window_handle::{
+    HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
+};
 use std::sync::Arc;
 
 /// Fixed window size, logical pixels — see this module's own
@@ -35,7 +37,9 @@ struct ClapParentWindow {
 
 impl HasWindowHandle for ClapParentWindow {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        let raw = RawWindowHandle::Xlib(XlibWindowHandle::new(self.window_id as std::os::raw::c_ulong));
+        let raw = RawWindowHandle::Xlib(XlibWindowHandle::new(
+            self.window_id as std::os::raw::c_ulong,
+        ));
         // Safety: `window_id` came straight from the host's own
         // `ClapWindow.handle` for the whole lifetime `set_parent` is
         // valid, which is exactly the guarantee `WindowHandle::
@@ -70,12 +74,18 @@ impl egui_baseview::App for PortableGainApp {
         ui.add_space(8.0);
 
         let mut drive = self.drive_db.get();
-        if ui.add(egui::Slider::new(&mut drive, 0.0..=24.0).text("Drive (dB)")).changed() {
+        if ui
+            .add(egui::Slider::new(&mut drive, 0.0..=24.0).text("Drive (dB)"))
+            .changed()
+        {
             self.drive_db.set(drive);
         }
 
         let mut output = self.output_db.get();
-        if ui.add(egui::Slider::new(&mut output, -24.0..=24.0).text("Output (dB)")).changed() {
+        if ui
+            .add(egui::Slider::new(&mut output, -24.0..=24.0).text("Output (dB)"))
+            .changed()
+        {
             self.output_db.set(output);
         }
     }
@@ -84,7 +94,10 @@ impl egui_baseview::App for PortableGainApp {
 fn window_settings() -> egui_baseview::EguiWindowSettings {
     egui_baseview::EguiWindowSettings::new()
         .with_title("Slimphony Portable Gain")
-        .with_size(baseview::dpi::Size::Logical(baseview::dpi::LogicalSize { width: GUI_WIDTH as f64, height: GUI_HEIGHT as f64 }))
+        .with_size(baseview::dpi::Size::Logical(baseview::dpi::LogicalSize {
+            width: GUI_WIDTH as f64,
+            height: GUI_HEIGHT as f64,
+        }))
         .with_resizable(false)
 }
 
@@ -92,14 +105,22 @@ unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
 }
 
-unsafe extern "C" fn is_api_supported(_plugin: *const ClapPlugin, api: *const std::ffi::c_char, is_floating: bool) -> bool {
+unsafe extern "C" fn is_api_supported(
+    _plugin: *const ClapPlugin,
+    api: *const std::ffi::c_char,
+    is_floating: bool,
+) -> bool {
     if is_floating || api.is_null() {
         return false;
     }
     std::ffi::CStr::from_ptr(api).to_bytes_with_nul() == CLAP_WINDOW_API_X11
 }
 
-unsafe extern "C" fn get_preferred_api(_plugin: *const ClapPlugin, api_out: *mut *const std::ffi::c_char, is_floating_out: *mut bool) -> bool {
+unsafe extern "C" fn get_preferred_api(
+    _plugin: *const ClapPlugin,
+    api_out: *mut *const std::ffi::c_char,
+    is_floating_out: *mut bool,
+) -> bool {
     if api_out.is_null() || is_floating_out.is_null() {
         return false;
     }
@@ -108,7 +129,11 @@ unsafe extern "C" fn get_preferred_api(_plugin: *const ClapPlugin, api_out: *mut
     true
 }
 
-unsafe extern "C" fn create(plugin: *const ClapPlugin, api: *const std::ffi::c_char, is_floating: bool) -> bool {
+unsafe extern "C" fn create(
+    plugin: *const ClapPlugin,
+    api: *const std::ffi::c_char,
+    is_floating: bool,
+) -> bool {
     if !is_api_supported(plugin, api, is_floating) {
         return false;
     }
@@ -134,7 +159,11 @@ unsafe extern "C" fn set_scale(_plugin: *const ClapPlugin, _scale: f64) -> bool 
     false
 }
 
-unsafe extern "C" fn get_size(_plugin: *const ClapPlugin, width_out: *mut u32, height_out: *mut u32) -> bool {
+unsafe extern "C" fn get_size(
+    _plugin: *const ClapPlugin,
+    width_out: *mut u32,
+    height_out: *mut u32,
+) -> bool {
     if width_out.is_null() || height_out.is_null() {
         return false;
     }
@@ -147,11 +176,18 @@ unsafe extern "C" fn can_resize(_plugin: *const ClapPlugin) -> bool {
     false
 }
 
-unsafe extern "C" fn get_resize_hints(_plugin: *const ClapPlugin, _hints: *mut ClapGuiResizeHints) -> bool {
+unsafe extern "C" fn get_resize_hints(
+    _plugin: *const ClapPlugin,
+    _hints: *mut ClapGuiResizeHints,
+) -> bool {
     false
 }
 
-unsafe extern "C" fn adjust_size(_plugin: *const ClapPlugin, width: *mut u32, height: *mut u32) -> bool {
+unsafe extern "C" fn adjust_size(
+    _plugin: *const ClapPlugin,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
     if width.is_null() || height.is_null() {
         return false;
     }
@@ -176,10 +212,17 @@ unsafe extern "C" fn set_parent(plugin: *const ClapPlugin, window: *const ClapWi
         return false;
     }
     let inst = instance_of(plugin);
-    let Some(gui) = inst.gui.as_mut() else { return false };
+    let Some(gui) = inst.gui.as_mut() else {
+        return false;
+    };
 
-    let parent = ClapParentWindow { window_id: window.handle };
-    let app = PortableGainApp { drive_db: Arc::clone(&inst.drive_db), output_db: Arc::clone(&inst.output_db) };
+    let parent = ClapParentWindow {
+        window_id: window.handle,
+    };
+    let app = PortableGainApp {
+        drive_db: Arc::clone(&inst.drive_db),
+        output_db: Arc::clone(&inst.output_db),
+    };
     let settings = window_settings().with_parent(Some(&parent));
 
     match egui_baseview::EguiWindow::<PortableGainApp>::create_with_host(settings, app, None) {

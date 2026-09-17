@@ -10,7 +10,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
+    styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
 };
 use crate::effects;
 use dynamics_core::{GainComputer, GainMode};
@@ -28,12 +29,18 @@ const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -60.0..=0.0;
 /// meter's own display range, not a real limit on the DSP.
 const METER_MAX_DB: f32 = 30.0;
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
 fn ms_format(decimals: usize) -> KnobFormat {
-    KnobFormat::Raw { decimals, suffix: " ms" }
+    KnobFormat::Raw {
+        decimals,
+        suffix: " ms",
+    }
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -61,10 +68,32 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     .size()
 }
 
-fn draw_graph_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot: &Arc<effects::EffectSlot>, salt: usize) {
-    let (Some(threshold), Some(ratio), Some(knee)) = (find(c, "Threshold"), find(c, "Ratio"), find(c, "Knee")) else { return };
-    let mut computer = GainComputer::new(GainMode::Compress, threshold.value.get(), ratio.value.get(), knee.value.get());
-    let changed = transfer_curve_graph(ui, egui::Id::new((salt, "graph")), GRAPH_SIZE, &mut computer, GRAPH_DB_RANGE, threshold.min..=threshold.max, ratio.min..=ratio.max);
+fn draw_graph_and_meter(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    slot: &Arc<effects::EffectSlot>,
+    salt: usize,
+) {
+    let (Some(threshold), Some(ratio), Some(knee)) =
+        (find(c, "Threshold"), find(c, "Ratio"), find(c, "Knee"))
+    else {
+        return;
+    };
+    let mut computer = GainComputer::new(
+        GainMode::Compress,
+        threshold.value.get(),
+        ratio.value.get(),
+        knee.value.get(),
+    );
+    let changed = transfer_curve_graph(
+        ui,
+        egui::Id::new((salt, "graph")),
+        GRAPH_SIZE,
+        &mut computer,
+        GRAPH_DB_RANGE,
+        threshold.min..=threshold.max,
+        ratio.min..=ratio.max,
+    );
     if changed {
         threshold.value.set(computer.threshold_db);
         ratio.value.set(computer.ratio);
@@ -72,7 +101,14 @@ fn draw_graph_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot: &
 
     let dt = ui.input(|i| i.stable_dt);
     let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(ui, egui::Id::new((salt, "meter")), METER_SIZE, reduction_db, METER_MAX_DB, dt);
+    gain_reduction_meter(
+        ui,
+        egui::Id::new((salt, "meter")),
+        METER_SIZE,
+        reduction_db,
+        METER_MAX_DB,
+        dt,
+    );
 }
 
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
@@ -81,13 +117,46 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui.strong("Shape");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Threshold") {
-                    labeled_knob_control_sized(ui, "Threshold", (salt, "threshold"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.4);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Threshold",
+                        (salt, "threshold"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                        2.4,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Ratio") {
-                    labeled_knob_control_sized(ui, "Ratio", (salt, "ratio"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: ":1" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Ratio",
+                        (salt, "ratio"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: ":1",
+                        },
+                        2.0,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Knee") {
-                    labeled_knob_control_sized(ui, "Knee", (salt, "knee"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Knee",
+                        (salt, "knee"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                        2.0,
+                    );
                 }
             });
         });
@@ -122,16 +191,41 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
             ui.strong("Output");
             if let Some(ctrl) = find(c, "Auto Makeup") {
                 let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Auto", on).on_hover_text("Compensate makeup gain automatically from Threshold/Ratio").clicked() {
+                if pill_button(ui, "Auto", on)
+                    .on_hover_text("Compensate makeup gain automatically from Threshold/Ratio")
+                    .clicked()
+                {
                     ctrl.value.set(if on { 0.0 } else { 1.0 });
                 }
             }
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Makeup Gain") {
-                    labeled_knob_control_sized(ui, "Makeup", (salt, "makeup"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.4);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Makeup",
+                        (salt, "makeup"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                        2.4,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Mix") {
-                    labeled_knob_control_sized(ui, "Mix", (salt, "mix"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Mix",
+                        (salt, "mix"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "%",
+                        },
+                        2.0,
+                    );
                 }
             });
         });
@@ -144,19 +238,57 @@ fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
             ui.strong("Sidechain");
             if let Some(ctrl) = find(c, "External Sidechain") {
                 let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Ext", on).on_hover_text("Detect from the external sidechain input instead of the main signal").clicked() {
+                if pill_button(ui, "Ext", on)
+                    .on_hover_text(
+                        "Detect from the external sidechain input instead of the main signal",
+                    )
+                    .clicked()
+                {
                     ctrl.value.set(if on { 0.0 } else { 1.0 });
                 }
             }
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Sidechain HP") {
-                    labeled_knob_control_sized(ui, "HP", (salt, "sc_hp"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " Hz" }, 2.6);
+                    labeled_knob_control_sized(
+                        ui,
+                        "HP",
+                        (salt, "sc_hp"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: " Hz",
+                        },
+                        2.6,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Sidechain LP") {
-                    labeled_knob_control_sized(ui, "LP", (salt, "sc_lp"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " Hz" }, 2.6);
+                    labeled_knob_control_sized(
+                        ui,
+                        "LP",
+                        (salt, "sc_lp"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: " Hz",
+                        },
+                        2.6,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Stereo Link") {
-                    labeled_knob_control_sized(ui, "Link", (salt, "link"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.2);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Link",
+                        (salt, "link"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "%",
+                        },
+                        2.2,
+                    );
                 }
             });
         });
@@ -175,7 +307,10 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
                 size = draw_panel(ui, &slot);
             });
         });
-        egui::vec2(size.x.max(GRAPH_SIZE.x + METER_SIZE.x), size.y + GRAPH_SIZE.y + ROW_GAP) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        egui::vec2(
+            size.x.max(GRAPH_SIZE.x + METER_SIZE.x),
+            size.y + GRAPH_SIZE.y + ROW_GAP,
+        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -196,14 +331,25 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Stereo Link", 0.0, 100.0, 100.0),
     ]
     .into_iter()
-    .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
+    .map(|(name, min, max, default)| {
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(default)),
+            min,
+            max,
+            default,
+        )
+    })
     .collect()
 }
 
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         "Compressor".to_string(),
-        effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 },
+        effects::EffectSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
         controls,
         Box::new(NoopEffect),
         None,

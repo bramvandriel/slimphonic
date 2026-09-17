@@ -41,7 +41,10 @@ mod dsp;
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
-use dsp::{Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel, CUSTOM_CURVE_POINT_COUNT};
+use dsp::{
+    Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel,
+    CUSTOM_CURVE_POINT_COUNT,
+};
 use std::ffi::{c_char, c_void, CStr};
 
 // ============================================================
@@ -147,7 +150,8 @@ impl PluginInstance {
         // once the host tells us the real one, same as every other
         // bundled Rust plugin's own `PluginInstance::new`.
         let sample_rate = 48_000.0f32;
-        let default_kind = CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
+        let default_kind =
+            CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
         Self {
             sample_rate: sample_rate as f64,
             character: AtomicF32::new(DEFAULT_CHARACTER as f32),
@@ -164,14 +168,24 @@ impl PluginInstance {
             // to its own fixed time position, so a fresh Custom curve
             // (before the user has touched anything) is a straight
             // pass-through line, not a silent flat one.
-            custom_point_value: std::array::from_fn(|i| AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])),
+            custom_point_value: std::array::from_fn(|i| {
+                AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
+            }),
             custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
             left: SaturationChannel::new(sample_rate, default_kind),
             right: SaturationChannel::new(sample_rate, default_kind),
             current_curve_kind: default_kind,
-            drive_smoother: OnePoleSmoother::new(DEFAULT_DRIVE_DB as f32, DRIVE_SMOOTH_MS, sample_rate),
+            drive_smoother: OnePoleSmoother::new(
+                DEFAULT_DRIVE_DB as f32,
+                DRIVE_SMOOTH_MS,
+                sample_rate,
+            ),
             output_smoother: OnePoleSmoother::new(0.0, OUTPUT_SMOOTH_MS, sample_rate),
-            mix_smoother: OnePoleSmoother::new((DEFAULT_MIX_PCT / 100.0) as f32, MIX_SMOOTH_MS, sample_rate),
+            mix_smoother: OnePoleSmoother::new(
+                (DEFAULT_MIX_PCT / 100.0) as f32,
+                MIX_SMOOTH_MS,
+                sample_rate,
+            ),
             auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
             dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
             wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
@@ -181,13 +195,20 @@ impl PluginInstance {
     fn activate(&mut self, sample_rate: f64) {
         self.sample_rate = sample_rate.max(1.0);
         let sr = self.sample_rate as f32;
-        let kind = CurveKind::resolve(Character::from_param(self.character.get()), self.custom_enabled.get() >= 0.5);
+        let kind = CurveKind::resolve(
+            Character::from_param(self.character.get()),
+            self.custom_enabled.get() >= 0.5,
+        );
         self.left = SaturationChannel::new(sr, kind);
         self.right = SaturationChannel::new(sr, kind);
         self.current_curve_kind = kind;
         self.drive_smoother = OnePoleSmoother::new(self.drive_db.get(), DRIVE_SMOOTH_MS, sr);
         self.output_smoother = OnePoleSmoother::new(self.output_db.get(), OUTPUT_SMOOTH_MS, sr);
-        self.mix_smoother = OnePoleSmoother::new((self.mix_pct.get() / 100.0).clamp(0.0, 1.0), MIX_SMOOTH_MS, sr);
+        self.mix_smoother = OnePoleSmoother::new(
+            (self.mix_pct.get() / 100.0).clamp(0.0, 1.0),
+            MIX_SMOOTH_MS,
+            sr,
+        );
         self.auto_gain_smoother = OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sr);
         self.dry_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
         self.wet_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
@@ -212,11 +233,19 @@ impl PluginInstance {
             PARAM_OVERSAMPLING => self.oversampling.set(value as f32),
             PARAM_CUSTOM_ENABLED => self.custom_enabled.set(value as f32),
             PARAM_CUSTOM_TENSION => self.custom_tension.set(value as f32),
-            _ if (PARAM_CUSTOM_POINT_VALUE_BASE..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&id) => {
-                self.custom_point_value[(id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize].set(value as f32);
+            _ if (PARAM_CUSTOM_POINT_VALUE_BASE
+                ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+                .contains(&id) =>
+            {
+                self.custom_point_value[(id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize]
+                    .set(value as f32);
             }
-            _ if (PARAM_CUSTOM_POINT_KIND_BASE..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&id) => {
-                self.custom_point_kind[(id - PARAM_CUSTOM_POINT_KIND_BASE) as usize].set(value as f32);
+            _ if (PARAM_CUSTOM_POINT_KIND_BASE
+                ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+                .contains(&id) =>
+            {
+                self.custom_point_kind[(id - PARAM_CUSTOM_POINT_KIND_BASE) as usize]
+                    .set(value as f32);
             }
             _ => {}
         }
@@ -234,10 +263,16 @@ impl PluginInstance {
             PARAM_OVERSAMPLING => self.oversampling.get() as f64,
             PARAM_CUSTOM_ENABLED => self.custom_enabled.get() as f64,
             PARAM_CUSTOM_TENSION => self.custom_tension.get() as f64,
-            _ if (PARAM_CUSTOM_POINT_VALUE_BASE..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&id) => {
+            _ if (PARAM_CUSTOM_POINT_VALUE_BASE
+                ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+                .contains(&id) =>
+            {
                 self.custom_point_value[(id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize].get() as f64
             }
-            _ if (PARAM_CUSTOM_POINT_KIND_BASE..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&id) => {
+            _ if (PARAM_CUSTOM_POINT_KIND_BASE
+                ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+                .contains(&id) =>
+            {
                 self.custom_point_kind[(id - PARAM_CUSTOM_POINT_KIND_BASE) as usize].get() as f64
             }
             _ => return None,
@@ -269,8 +304,10 @@ impl PluginInstance {
         let is_crush = character == Character::Crush && !custom_enabled;
 
         if custom_enabled {
-            let values: [f32; CUSTOM_CURVE_POINT_COUNT] = std::array::from_fn(|i| self.custom_point_value[i].get());
-            let kinds: [bool; CUSTOM_CURVE_POINT_COUNT] = std::array::from_fn(|i| self.custom_point_kind[i].get() >= 0.5);
+            let values: [f32; CUSTOM_CURVE_POINT_COUNT] =
+                std::array::from_fn(|i| self.custom_point_value[i].get());
+            let kinds: [bool; CUSTOM_CURVE_POINT_COUNT] =
+                std::array::from_fn(|i| self.custom_point_kind[i].get() >= 0.5);
             let tension = self.custom_tension.get().clamp(-1.0, 1.0);
             let points = dsp::build_custom_points(&values, &kinds, tension);
             self.left.curve.rebuild_custom(&points);
@@ -278,13 +315,30 @@ impl PluginInstance {
         }
 
         let punish = self.punish.get() >= 0.5;
-        let drive_db_target = self.drive_db.get().clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32) + if punish { dsp::PUNISH_EXTRA_DRIVE_DB } else { 0.0 };
+        let drive_db_target = self
+            .drive_db
+            .get()
+            .clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32)
+            + if punish {
+                dsp::PUNISH_EXTRA_DRIVE_DB
+            } else {
+                0.0
+            };
         self.drive_smoother.set_target(drive_db_target);
-        self.output_smoother.set_target(self.output_db.get().clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32));
-        self.mix_smoother.set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        self.output_smoother.set_target(
+            self.output_db
+                .get()
+                .clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32),
+        );
+        self.mix_smoother
+            .set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
         let oversampling = OversamplingMode::from_param(self.oversampling.get());
-        let needs_dc_block = if custom_enabled { true } else { character.needs_dc_block() };
+        let needs_dc_block = if custom_enabled {
+            true
+        } else {
+            character.needs_dc_block()
+        };
         let auto_gain_on = self.auto_gain.get() >= 0.5;
 
         // Tone filter coefficients: recomputed once per block, not
@@ -319,16 +373,33 @@ impl PluginInstance {
             let driven_r = x_r * drive_linear;
 
             let (raw_wet_l, raw_wet_r) = if is_crush {
-                (self.left.bitcrusher.process(driven_l.clamp(-1.0, 1.0)), self.right.bitcrusher.process(driven_r.clamp(-1.0, 1.0)))
+                (
+                    self.left.bitcrusher.process(driven_l.clamp(-1.0, 1.0)),
+                    self.right.bitcrusher.process(driven_r.clamp(-1.0, 1.0)),
+                )
             } else {
-                (dsp::process_waveshaped(&mut self.left, driven_l, oversampling, needs_dc_block), dsp::process_waveshaped(&mut self.right, driven_r, oversampling, needs_dc_block))
+                (
+                    dsp::process_waveshaped(&mut self.left, driven_l, oversampling, needs_dc_block),
+                    dsp::process_waveshaped(
+                        &mut self.right,
+                        driven_r,
+                        oversampling,
+                        needs_dc_block,
+                    ),
+                )
             };
 
             // Tone shapes the wet signal only — the dry signal stays
             // pristine for the Mix blend below, same placement
             // Decapitator's own Tone control uses (post-saturation).
-            let toned_l = self.left.tone_hi_shelf.process(self.left.tone_lo_shelf.process(raw_wet_l));
-            let toned_r = self.right.tone_hi_shelf.process(self.right.tone_lo_shelf.process(raw_wet_r));
+            let toned_l = self
+                .left
+                .tone_hi_shelf
+                .process(self.left.tone_lo_shelf.process(raw_wet_l));
+            let toned_r = self
+                .right
+                .tone_hi_shelf
+                .process(self.right.tone_lo_shelf.process(raw_wet_r));
 
             // Auto-Gain: a mono-summed dry/wet RMS ratio, clamped and
             // smoothed — "roughly constant perceived loudness as Drive
@@ -338,8 +409,10 @@ impl PluginInstance {
             let mono_wet = 0.5 * (toned_l + toned_r);
             let dry_rms = self.dry_rms.process(mono_in);
             let wet_rms = self.wet_rms.process(mono_wet);
-            let target_ratio = (dry_rms / wet_rms.max(1e-4)).clamp(dsp::AUTO_GAIN_MIN, dsp::AUTO_GAIN_MAX);
-            self.auto_gain_smoother.set_target(if auto_gain_on { target_ratio } else { 1.0 });
+            let target_ratio =
+                (dry_rms / wet_rms.max(1e-4)).clamp(dsp::AUTO_GAIN_MIN, dsp::AUTO_GAIN_MAX);
+            self.auto_gain_smoother
+                .set_target(if auto_gain_on { target_ratio } else { 1.0 });
             let auto_gain_mult = self.auto_gain_smoother.tick();
 
             let wet_l = toned_l * auto_gain_mult;
@@ -377,7 +450,12 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     instance_of(plugin).activate(sample_rate);
     true
 }
@@ -406,7 +484,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (events.size)(proc.in_events);
         for i in 0..n {
             let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -419,7 +500,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let input = &*proc.audio_inputs;
     let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2 || output.channel_count < 2 || input.data32.is_null() || output.data32.is_null() {
+    if input.channel_count < 2
+        || output.channel_count < 2
+        || input.data32.is_null()
+        || output.data32.is_null()
+    {
         return CLAP_PROCESS_CONTINUE;
     }
     let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
@@ -431,7 +516,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -465,7 +553,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bo
     1
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if index != 0 || info.is_null() {
         return false;
     }
@@ -479,7 +572,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.latency
@@ -499,8 +595,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(id) = param_id_at_index(index) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(id) = param_id_at_index(index) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -508,7 +610,10 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     info.id = id;
     info.cookie = std::ptr::null_mut();
 
-    if (PARAM_CUSTOM_POINT_VALUE_BASE..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&id) {
+    if (PARAM_CUSTOM_POINT_VALUE_BASE
+        ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+        .contains(&id)
+    {
         let point = (id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize;
         write_c_string(&mut info.name, &format!("Curve Point {} Value", point + 1));
         write_c_string(&mut info.module, "Custom Curve");
@@ -518,7 +623,10 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
         info.default_value = dsp::CUSTOM_CURVE_POINT_TIMES[point] as f64;
         return true;
     }
-    if (PARAM_CUSTOM_POINT_KIND_BASE..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&id) {
+    if (PARAM_CUSTOM_POINT_KIND_BASE
+        ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+        .contains(&id)
+    {
         let point = (id - PARAM_CUSTOM_POINT_KIND_BASE) as usize;
         write_c_string(&mut info.name, &format!("Curve Point {} Kind", point + 1));
         write_c_string(&mut info.module, "Custom Curve");
@@ -615,7 +723,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -626,11 +738,27 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
-    let text = if (PARAM_CUSTOM_POINT_VALUE_BASE..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&param_id) {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
+    let text = if (PARAM_CUSTOM_POINT_VALUE_BASE
+        ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+        .contains(&param_id)
+    {
         format!("{value:.2}")
-    } else if (PARAM_CUSTOM_POINT_KIND_BASE..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32).contains(&param_id) {
-        if value >= 0.5 { "Corner".to_string() } else { "Smooth".to_string() }
+    } else if (PARAM_CUSTOM_POINT_KIND_BASE
+        ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+        .contains(&param_id)
+    {
+        if value >= 0.5 {
+            "Corner".to_string()
+        } else {
+            "Smooth".to_string()
+        }
     } else {
         match param_id {
             PARAM_CHARACTER => Character::from_param(value as f32).name().to_string(),
@@ -663,9 +791,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -675,7 +813,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -692,8 +834,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state — same small fixed-layout binary format as `plugins/
@@ -721,7 +869,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -732,7 +884,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for index in 0..TOTAL_PARAM_COUNT {
@@ -768,7 +922,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -783,7 +940,14 @@ const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_DISTORTION: &CStr = c"distortion";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_DISTORTION.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_DISTORTION.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -802,7 +966,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -810,8 +977,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    _host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -833,7 +1006,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -852,7 +1029,12 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 /// `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};
 
 // ============================================================
 // Plugin-level behavior tests — pure Rust, no CLAP FFI needed, since
@@ -873,8 +1055,15 @@ mod tests {
         inst
     }
 
-    fn run_sine(inst: &mut PluginInstance, freq: f32, sample_rate: f32, n: usize) -> (Vec<f32>, Vec<f32>) {
-        let in_block: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * freq * i as f32 / sample_rate).sin() * 0.5).collect();
+    fn run_sine(
+        inst: &mut PluginInstance,
+        freq: f32,
+        sample_rate: f32,
+        n: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let in_block: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::TAU * freq * i as f32 / sample_rate).sin() * 0.5)
+            .collect();
         let mut out_l = vec![0.0f32; n];
         let mut out_r = vec![0.0f32; n];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
@@ -887,26 +1076,58 @@ mod tests {
         // never actually engages for a 0.5-amplitude signal, so a
         // quiet sine should pass through close to unchanged even at
         // 100% mix.
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 4.0), (PARAM_DRIVE_DB, 0.0), (PARAM_MIX, 100.0), (PARAM_TONE, 0.0), (PARAM_OUTPUT_DB, 0.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 4.0),
+                (PARAM_DRIVE_DB, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_TONE, 0.0),
+                (PARAM_OUTPUT_DB, 0.0),
+            ],
+        );
         let (out_l, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
         let in_peak = 0.5;
-        let out_peak = out_l[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let out_peak = out_l[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!((out_peak - in_peak).abs() < 0.05, "expected an unclipped quiet signal to pass through near its own peak, got {out_peak} vs input peak {in_peak}");
     }
 
     #[test]
     fn high_drive_digital_clip_visibly_flattens_the_peaks() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 4.0), (PARAM_DRIVE_DB, 24.0), (PARAM_MIX, 100.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 4.0),
+                (PARAM_DRIVE_DB, 24.0),
+                (PARAM_MIX, 100.0),
+            ],
+        );
         let (out_l, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
-        let peak = out_l[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let peak = out_l[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         // 24dB of drive on a 0.5-amplitude input (~7.9x) clips hard at
         // the curve's own +/-1.0 ceiling.
-        assert!(peak > 0.9 && peak < 1.05, "expected the driven signal to sit near the hard-clip ceiling, got peak {peak}");
+        assert!(
+            peak > 0.9 && peak < 1.05,
+            "expected the driven signal to sit near the hard-clip ceiling, got peak {peak}"
+        );
     }
 
     #[test]
     fn zero_percent_mix_leaves_the_signal_bit_exact_dry() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 0.0), (PARAM_DRIVE_DB, 24.0), (PARAM_CHARACTER, 4.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_MIX, 0.0),
+                (PARAM_DRIVE_DB, 24.0),
+                (PARAM_CHARACTER, 4.0),
+            ],
+        );
         // Run past the mix smoother's own settling time.
         let warm_up = vec![0.0f32; 4096];
         let mut scratch_l = vec![0.0f32; 4096];
@@ -918,14 +1139,27 @@ mod tests {
         let mut out_r = vec![0.0f32; 512];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
         for i in 0..512 {
-            assert!((out_l[i] - in_block[i]).abs() < 1e-4, "at 0% mix output should equal dry input at sample {i}: {} vs {}", out_l[i], in_block[i]);
+            assert!(
+                (out_l[i] - in_block[i]).abs() < 1e-4,
+                "at 0% mix output should equal dry input at sample {i}: {} vs {}",
+                out_l[i],
+                in_block[i]
+            );
         }
     }
 
     #[test]
     fn every_character_produces_finite_output_at_high_drive() {
         for character_index in 0..dsp::CHARACTER_COUNT {
-            let mut inst = instance_with_params(48_000.0, &[(PARAM_CHARACTER, character_index as f64), (PARAM_DRIVE_DB, 24.0), (PARAM_PUNISH, 1.0), (PARAM_MIX, 100.0)]);
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_CHARACTER, character_index as f64),
+                    (PARAM_DRIVE_DB, 24.0),
+                    (PARAM_PUNISH, 1.0),
+                    (PARAM_MIX, 100.0),
+                ],
+            );
             let (out_l, out_r) = run_sine(&mut inst, 1000.0, 48_000.0, 2048);
             for (i, (&l, &r)) in out_l.iter().zip(out_r.iter()).enumerate() {
                 assert!(l.is_finite() && r.is_finite(), "character {character_index} produced non-finite output at sample {i}: l={l} r={r}");
@@ -936,9 +1170,20 @@ mod tests {
     #[test]
     fn oversampling_modes_all_produce_finite_output() {
         for mode in 0..3 {
-            let mut inst = instance_with_params(48_000.0, &[(PARAM_OVERSAMPLING, mode as f64), (PARAM_DRIVE_DB, 20.0), (PARAM_CHARACTER, 4.0), (PARAM_MIX, 100.0)]);
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_OVERSAMPLING, mode as f64),
+                    (PARAM_DRIVE_DB, 20.0),
+                    (PARAM_CHARACTER, 4.0),
+                    (PARAM_MIX, 100.0),
+                ],
+            );
             let (out_l, _) = run_sine(&mut inst, 2000.0, 48_000.0, 2048);
-            assert!(out_l.iter().all(|s| s.is_finite()), "oversampling mode {mode} produced non-finite output");
+            assert!(
+                out_l.iter().all(|s| s.is_finite()),
+                "oversampling mode {mode} produced non-finite output"
+            );
         }
     }
 
@@ -954,19 +1199,57 @@ mod tests {
 
     #[test]
     fn punish_increases_output_level_versus_not_punished() {
-        let mut normal = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 1.0), (PARAM_DRIVE_DB, 4.0), (PARAM_MIX, 100.0), (PARAM_PUNISH, 0.0)]);
-        let mut punished = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 1.0), (PARAM_DRIVE_DB, 4.0), (PARAM_MIX, 100.0), (PARAM_PUNISH, 1.0)]);
+        let mut normal = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 1.0),
+                (PARAM_DRIVE_DB, 4.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_PUNISH, 0.0),
+            ],
+        );
+        let mut punished = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 1.0),
+                (PARAM_DRIVE_DB, 4.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_PUNISH, 1.0),
+            ],
+        );
         let (normal_out, _) = run_sine(&mut normal, 300.0, 48_000.0, 4096);
         let (punished_out, _) = run_sine(&mut punished, 300.0, 48_000.0, 4096);
-        let normal_peak = normal_out[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
-        let punished_peak = punished_out[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let normal_peak = normal_out[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        let punished_peak = punished_out[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(punished_peak > normal_peak, "Punish should drive the signal harder, got normal={normal_peak} punished={punished_peak}");
     }
 
     #[test]
     fn auto_gain_pulls_a_heavily_driven_signal_back_toward_the_dry_level() {
-        let mut without = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 4.0), (PARAM_DRIVE_DB, 24.0), (PARAM_MIX, 100.0), (PARAM_AUTO_GAIN, 0.0)]);
-        let mut with = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 4.0), (PARAM_DRIVE_DB, 24.0), (PARAM_MIX, 100.0), (PARAM_AUTO_GAIN, 1.0)]);
+        let mut without = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 4.0),
+                (PARAM_DRIVE_DB, 24.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_AUTO_GAIN, 0.0),
+            ],
+        );
+        let mut with = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 4.0),
+                (PARAM_DRIVE_DB, 24.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_AUTO_GAIN, 1.0),
+            ],
+        );
         // Long enough for the RMS followers/auto-gain smoother to
         // actually converge (RMS_TIME_CONSTANT_MS/AUTO_GAIN_SMOOTH_MS
         // are both a few hundred ms).
@@ -986,16 +1269,29 @@ mod tests {
         // unity drive should leave a quiet signal essentially
         // unchanged, regardless of which (heavily-clipping) Character
         // is selected underneath.
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_CHARACTER, 4.0), (PARAM_CUSTOM_ENABLED, 1.0), (PARAM_DRIVE_DB, 0.0), (PARAM_MIX, 100.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 4.0),
+                (PARAM_CUSTOM_ENABLED, 1.0),
+                (PARAM_DRIVE_DB, 0.0),
+                (PARAM_MIX, 100.0),
+            ],
+        );
         let (out_l, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
-        let peak = out_l[1000..].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let peak = out_l[1000..]
+            .iter()
+            .cloned()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!((peak - 0.5).abs() < 0.05, "expected the default identity custom curve to leave a quiet signal near its own 0.5 peak, got {peak}");
     }
 
     #[test]
     fn state_round_trips_every_parameter() {
         let inst = PluginInstance::new();
-        let test_values: Vec<(u32, f64)> = (0..TOTAL_PARAM_COUNT).map(|i| (i, (i as f64 * 3.0) % 7.0 - 2.0)).collect();
+        let test_values: Vec<(u32, f64)> = (0..TOTAL_PARAM_COUNT)
+            .map(|i| (i, (i as f64 * 3.0) % 7.0 - 2.0))
+            .collect();
         for &(id, value) in &test_values {
             inst.apply_param_value(id, value);
         }
@@ -1025,7 +1321,11 @@ mod tests {
         }
 
         for &(id, expected) in &test_values {
-            assert!((loaded.param_value(id).unwrap() - expected).abs() < 1e-9, "param {id} did not round-trip: expected {expected}, got {:?}", loaded.param_value(id));
+            assert!(
+                (loaded.param_value(id).unwrap() - expected).abs() < 1e-9,
+                "param {id} did not round-trip: expected {expected}, got {:?}",
+                loaded.param_value(id)
+            );
         }
     }
 }

@@ -6,18 +6,21 @@
 //! (`plans/S.MainRsRefactor.md`) -- purely a file move, no behavior
 //! changed.
 
-
-
+use crate::app_midi::make_unique_name;
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
-use crate::{AutomationClipInstance, DragPayload, SlimphonyApp, TrackKind, automation, piano_roll, snap_beat};
+use crate::{
+    automation, piano_roll, snap_beat, AutomationClipInstance, DragPayload, SlimphonyApp, TrackKind,
+};
 #[cfg(test)]
-use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, RouteEdge, RouteTarget, clap_host, ladspa, parameters, vst3_host};
+use crate::{
+    clap_host, ladspa, parameters, vst3_host, AnyPluginInfo, InstrumentKind, InstrumentSlot,
+    RouteEdge, RouteTarget,
+};
 #[cfg(test)]
 use eframe::egui;
 #[cfg(test)]
 use std::sync::Arc;
-use crate::app_midi::make_unique_name;
 
 impl SlimphonyApp {
     /// Creates a new library automation clip (two points at `(0, 0%)`
@@ -29,7 +32,11 @@ impl SlimphonyApp {
         self.hide_all_instrument_editors();
         let id = self.next_automation_clip_id;
         self.next_automation_clip_id += 1;
-        let mut clip = automation::AutomationLibraryClip::new(id, format!("Automation {}", id + 1), length_beats);
+        let mut clip = automation::AutomationLibraryClip::new(
+            id,
+            format!("Automation {}", id + 1),
+            length_beats,
+        );
         clip.show_editor = true;
         self.automation_library.push(clip);
         id
@@ -37,11 +44,20 @@ impl SlimphonyApp {
 
     /// Places `clip_id` on `track_idx`'s automation lane at `start_beat`
     /// — mirrors `create_midi_instance`.
-    pub(crate) fn create_automation_instance(&mut self, track_idx: usize, clip_id: u64, start_beat: f32) {
+    pub(crate) fn create_automation_instance(
+        &mut self,
+        track_idx: usize,
+        clip_id: u64,
+        start_beat: f32,
+    ) {
         let id = self.next_automation_instance_id;
         self.next_automation_instance_id += 1;
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.automation_instances.push(AutomationClipInstance { id, clip_id, start_beat });
+            track.automation_instances.push(AutomationClipInstance {
+                id,
+                clip_id,
+                start_beat,
+            });
         }
     }
 
@@ -71,19 +87,36 @@ impl SlimphonyApp {
     /// matches `add_automation_clip_at`'s own default) and `ensure_
     /// default_midi_clip_automation` (auto-created on first selecting a
     /// target at all, spanning the whole clip).
-    pub(crate) fn add_midi_clip_automation_at(&mut self, midi_id: u64, target: piano_roll::MidiAutomationTarget, start_beat: f32, length_beats: f32) {
+    pub(crate) fn add_midi_clip_automation_at(
+        &mut self,
+        midi_id: u64,
+        target: piano_roll::MidiAutomationTarget,
+        start_beat: f32,
+        length_beats: f32,
+    ) {
         let clip_id = self.create_automation_clip(length_beats);
         let instance_id = self.next_automation_instance_id;
         self.next_automation_instance_id += 1;
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            let lane = match clip.automation_lanes.iter().position(|l| l.target == target) {
+            let lane = match clip
+                .automation_lanes
+                .iter()
+                .position(|l| l.target == target)
+            {
                 Some(idx) => &mut clip.automation_lanes[idx],
                 None => {
-                    clip.automation_lanes.push(piano_roll::MidiAutomationLane { target, instances: Vec::new() });
+                    clip.automation_lanes.push(piano_roll::MidiAutomationLane {
+                        target,
+                        instances: Vec::new(),
+                    });
                     clip.automation_lanes.last_mut().expect("just pushed")
                 }
             };
-            lane.instances.push(AutomationClipInstance { id: instance_id, clip_id, start_beat });
+            lane.instances.push(AutomationClipInstance {
+                id: instance_id,
+                clip_id,
+                start_beat,
+            });
         }
     }
 
@@ -98,10 +131,20 @@ impl SlimphonyApp {
     /// regions afterward). A no-op if that target already has at least
     /// one instance, so reselecting an already-automated target doesn't
     /// stomp it.
-    pub(crate) fn ensure_default_midi_clip_automation(&mut self, midi_id: u64, target: piano_roll::MidiAutomationTarget) {
+    pub(crate) fn ensure_default_midi_clip_automation(
+        &mut self,
+        midi_id: u64,
+        target: piano_roll::MidiAutomationTarget,
+    ) {
         let beats_per_bar = self.time_sig_num.max(1) as f32;
-        let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else { return };
-        if clip.automation_lanes.iter().any(|l| l.target == target && !l.instances.is_empty()) {
+        let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else {
+            return;
+        };
+        if clip
+            .automation_lanes
+            .iter()
+            .any(|l| l.target == target && !l.instances.is_empty())
+        {
             return;
         }
         let length_beats = clip.length_beats(beats_per_bar);
@@ -148,12 +191,31 @@ impl SlimphonyApp {
                     .automation_instances
                     .iter()
                     .filter_map(|inst| {
-                        let lib = self.automation_library.iter().find(|c| c.id == inst.clip_id)?;
-                        let points = lib.points.iter().map(|p| automation::AutomationPoint { id: p.id, time_beats: p.time_beats + inst.start_beat, value: p.value, tension: p.tension }).collect();
-                        Some(automation::PlacedAutomationClip { start_beats: inst.start_beat, length_beats: lib.length_beats, points })
+                        let lib = self
+                            .automation_library
+                            .iter()
+                            .find(|c| c.id == inst.clip_id)?;
+                        let points = lib
+                            .points
+                            .iter()
+                            .map(|p| automation::AutomationPoint {
+                                id: p.id,
+                                time_beats: p.time_beats + inst.start_beat,
+                                value: p.value,
+                                tension: p.tension,
+                            })
+                            .collect();
+                        Some(automation::PlacedAutomationClip {
+                            start_beats: inst.start_beat,
+                            length_beats: lib.length_beats,
+                            points,
+                        })
                     })
                     .collect();
-                automation::PlacedAutomationTrack { target: track.automation_target, clips }
+                automation::PlacedAutomationTrack {
+                    target: track.automation_target,
+                    clips,
+                }
             })
             .collect()
     }
@@ -173,24 +235,52 @@ impl SlimphonyApp {
         let mut result: Vec<automation::PlacedMidiAutomation> = Vec::new();
         for track in &self.tracks {
             for instance in &track.midi_instances {
-                let Some(clip) = self.midi_library.iter().find(|c| c.id == instance.midi_id) else { continue };
+                let Some(clip) = self.midi_library.iter().find(|c| c.id == instance.midi_id) else {
+                    continue;
+                };
                 for lane in &clip.automation_lanes {
                     let placed_clips: Vec<automation::PlacedAutomationClip> = lane
                         .instances
                         .iter()
                         .filter_map(|inst| {
-                            let lib = self.automation_library.iter().find(|c| c.id == inst.clip_id)?;
+                            let lib = self
+                                .automation_library
+                                .iter()
+                                .find(|c| c.id == inst.clip_id)?;
                             let start_beats = instance.start_beat + inst.start_beat;
-                            let points = lib.points.iter().map(|p| automation::AutomationPoint { id: p.id, time_beats: p.time_beats + start_beats, value: p.value, tension: p.tension }).collect();
-                            Some(automation::PlacedAutomationClip { start_beats, length_beats: lib.length_beats, points })
+                            let points = lib
+                                .points
+                                .iter()
+                                .map(|p| automation::AutomationPoint {
+                                    id: p.id,
+                                    time_beats: p.time_beats + start_beats,
+                                    value: p.value,
+                                    tension: p.tension,
+                                })
+                                .collect();
+                            Some(automation::PlacedAutomationClip {
+                                start_beats,
+                                length_beats: lib.length_beats,
+                                points,
+                            })
                         })
                         .collect();
                     if placed_clips.is_empty() {
                         continue;
                     }
-                    match result.iter_mut().find(|p| p.track_id == track.id && p.target == lane.target) {
+                    match result
+                        .iter_mut()
+                        .find(|p| p.track_id == track.id && p.target == lane.target)
+                    {
                         Some(existing) => existing.track.clips.extend(placed_clips),
-                        None => result.push(automation::PlacedMidiAutomation { track_id: track.id, target: lane.target, track: automation::PlacedAutomationTrack { target: None, clips: placed_clips } }),
+                        None => result.push(automation::PlacedMidiAutomation {
+                            track_id: track.id,
+                            target: lane.target,
+                            track: automation::PlacedAutomationTrack {
+                                target: None,
+                                clips: placed_clips,
+                            },
+                        }),
                     }
                 }
             }
@@ -202,17 +292,34 @@ impl SlimphonyApp {
     /// `AutomationClipInstance`.
     pub(crate) fn dragged_automation_name(&self, payload: &DragPayload) -> String {
         let clip_id = match payload {
-            DragPayload::AutomationInstance { source_track_idx, instance_id, .. } => {
-                self.tracks.get(*source_track_idx).and_then(|t| t.automation_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.clip_id)
-            }
+            DragPayload::AutomationInstance {
+                source_track_idx,
+                instance_id,
+                ..
+            } => self
+                .tracks
+                .get(*source_track_idx)
+                .and_then(|t| {
+                    t.automation_instances
+                        .iter()
+                        .find(|inst| inst.id == *instance_id)
+                })
+                .map(|inst| inst.clip_id),
             DragPayload::AutomationFromLibrary(id) => Some(*id),
             _ => None,
         };
-        clip_id.and_then(|id| self.automation_library.iter().find(|c| c.id == id)).map(|c| c.name.clone()).unwrap_or_else(|| "automation clip".to_string())
+        clip_id
+            .and_then(|id| self.automation_library.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "automation clip".to_string())
     }
 
     /// Same shape as `set_sample_clip_name`, for the automation library.
-    pub(crate) fn set_automation_clip_name(&mut self, clip_id: u64, desired: &str) -> Result<(), ()> {
+    pub(crate) fn set_automation_clip_name(
+        &mut self,
+        clip_id: u64,
+        desired: &str,
+    ) -> Result<(), ()> {
         let desired = desired.trim();
         let desired = if desired.is_empty() {
             match self.automation_library.iter().find(|c| c.id == clip_id) {
@@ -222,7 +329,12 @@ impl SlimphonyApp {
         } else {
             desired.to_string()
         };
-        let unique = make_unique_name(&desired, |n| self.automation_library.iter().any(|c| c.id != clip_id && c.name == n)).ok_or(())?;
+        let unique = make_unique_name(&desired, |n| {
+            self.automation_library
+                .iter()
+                .any(|c| c.id != clip_id && c.name == n)
+        })
+        .ok_or(())?;
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             clip.name = unique;
         }
@@ -242,19 +354,38 @@ impl SlimphonyApp {
 
     /// Same shape as `move_sample_instance`, for a placed
     /// `AutomationClipInstance`.
-    pub(crate) fn move_automation_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32, snap: bool) {
+    pub(crate) fn move_automation_instance(
+        &mut self,
+        source_idx: usize,
+        instance_id: u64,
+        target_idx: usize,
+        new_start_beat: f32,
+        snap: bool,
+    ) {
         self.push_app_undo();
         let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = track.automation_instances.iter_mut().find(|c| c.id == instance_id) {
+                if let Some(inst) = track
+                    .automation_instances
+                    .iter_mut()
+                    .find(|c| c.id == instance_id)
+                {
                     inst.start_beat = new_start_beat;
                 }
             }
             return;
         }
-        let Some(source) = self.tracks.get_mut(source_idx) else { return };
-        let Some(pos) = source.automation_instances.iter().position(|c| c.id == instance_id) else { return };
+        let Some(source) = self.tracks.get_mut(source_idx) else {
+            return;
+        };
+        let Some(pos) = source
+            .automation_instances
+            .iter()
+            .position(|c| c.id == instance_id)
+        else {
+            return;
+        };
         let mut inst = source.automation_instances.remove(pos);
         inst.start_beat = new_start_beat;
         if let Some(target) = self.tracks.get_mut(target_idx) {
@@ -269,7 +400,12 @@ impl SlimphonyApp {
     /// Finishes a Ctrl+drag duplicate of an automation clip instance,
     /// started in `tracks.rs`'s row loop — same shape as
     /// `finish_duplicate_sample_instance`.
-    pub(crate) fn finish_duplicate_automation_instance(&mut self, track_idx: usize, new_id: u64, mut dup: AutomationClipInstance) {
+    pub(crate) fn finish_duplicate_automation_instance(
+        &mut self,
+        track_idx: usize,
+        new_id: u64,
+        mut dup: AutomationClipInstance,
+    ) {
         self.push_app_undo();
         dup.id = new_id;
         self.next_automation_instance_id = self.next_automation_instance_id.max(new_id + 1);
@@ -284,10 +420,11 @@ impl SlimphonyApp {
     pub(crate) fn remove_automation_instance(&mut self, track_idx: usize, instance_id: u64) {
         self.push_app_undo();
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.automation_instances.retain(|inst| inst.id != instance_id);
+            track
+                .automation_instances
+                .retain(|inst| inst.id != instance_id);
         }
     }
-
 }
 
 #[cfg(test)]
@@ -295,7 +432,10 @@ mod automation_persistence_tests {
     use super::*;
 
     pub(crate) fn temp_project_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("slimphony_automation_persist_{name}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "slimphony_automation_persist_{name}_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -321,7 +461,10 @@ mod automation_persistence_tests {
             let synth_id = app.tracks[synth_idx].id;
 
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(synth_id), 0));
+            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(
+                parameters::ParameterOwner::TrackStrip(synth_id),
+                0,
+            ));
             app.add_automation_clip_at(auto_idx, 4.0);
 
             let dir = temp_project_dir("basic");
@@ -329,14 +472,33 @@ mod automation_persistence_tests {
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-            reloaded.open_project(dir.clone()).expect("reload should succeed");
+            reloaded
+                .open_project(dir.clone())
+                .expect("reload should succeed");
 
-            let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
-            assert_eq!(reloaded_auto.automation_instances.len(), 1, "the placed automation clip instance should survive reload");
+            let reloaded_auto = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Automation)
+                .expect("automation track should survive reload");
+            assert_eq!(
+                reloaded_auto.automation_instances.len(),
+                1,
+                "the placed automation clip instance should survive reload"
+            );
             assert_eq!(reloaded_auto.automation_instances[0].start_beat, 4.0);
-            assert_eq!(reloaded.automation_library.len(), 1, "the library clip itself should survive reload");
+            assert_eq!(
+                reloaded.automation_library.len(),
+                1,
+                "the library clip itself should survive reload"
+            );
 
-            let reloaded_synth_id = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload").id;
+            let reloaded_synth_id = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Instrument)
+                .expect("instrument track should survive reload")
+                .id;
             assert_eq!(
                 reloaded_auto.automation_target,
                 Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)),
@@ -362,24 +524,47 @@ mod automation_persistence_tests {
             let mut app = SlimphonyApp::new(ctx, None, None);
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
             let synth_id = app.tracks[synth_idx].id;
-            let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else { panic!("TriadicSynth should load as a CLAP instrument") };
-            assert!(!handle.controls.is_empty(), "TriadicSynth should expose at least one real CLAP param to target");
+            let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else {
+                panic!("TriadicSynth should load as a CLAP instrument")
+            };
+            assert!(
+                !handle.controls.is_empty(),
+                "TriadicSynth should expose at least one real CLAP param to target"
+            );
             let param_name = handle.controls[0].name.clone();
 
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(synth_id), 0));
+            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(
+                parameters::ParameterOwner::Instrument(synth_id),
+                0,
+            ));
 
             let dir = temp_project_dir("plugin_param");
             app.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-            reloaded.open_project(dir.clone()).expect("reload should succeed");
+            reloaded
+                .open_project(dir.clone())
+                .expect("reload should succeed");
 
-            let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
-            let reloaded_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload");
-            let InstrumentSlot::Clap(reloaded_handle) = &reloaded_synth.slot else { panic!("TriadicSynth should reload as a CLAP instrument") };
-            assert_eq!(reloaded_handle.controls[0].name, param_name, "reloading should rebuild the exact same param list, same order");
+            let reloaded_auto = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Automation)
+                .expect("automation track should survive reload");
+            let reloaded_synth = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Instrument)
+                .expect("instrument track should survive reload");
+            let InstrumentSlot::Clap(reloaded_handle) = &reloaded_synth.slot else {
+                panic!("TriadicSynth should reload as a CLAP instrument")
+            };
+            assert_eq!(
+                reloaded_handle.controls[0].name, param_name,
+                "reloading should rebuild the exact same param list, same order"
+            );
             assert_eq!(
                 reloaded_auto.automation_target,
                 Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(reloaded_synth.id), 0)),
@@ -410,8 +595,15 @@ mod automation_persistence_tests {
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-            reloaded.open_project(dir.clone()).expect("reload should succeed");
-            assert_eq!(reloaded.midi_library.len(), 1, "expected the created midi clip to survive save+reload, got {} clips", reloaded.midi_library.len());
+            reloaded
+                .open_project(dir.clone())
+                .expect("reload should succeed");
+            assert_eq!(
+                reloaded.midi_library.len(),
+                1,
+                "expected the created midi clip to survive save+reload, got {} clips",
+                reloaded.midi_library.len()
+            );
 
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -437,7 +629,8 @@ mod automation_persistence_tests {
         std::fs::write(path, bytes).unwrap();
     }
     pub(crate) fn temp_wav(name: &str, sample_rate: u32, frames: u32) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
         write_test_wav(&path, sample_rate, frames);
         path
     }
@@ -463,13 +656,26 @@ mod automation_persistence_tests {
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
             let midi_id = app.create_midi_clip(Some(synth_idx));
             if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-                clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+                clip.notes.push(piano_roll::MidiNote {
+                    id: 1,
+                    note: 60,
+                    start_beat: 0.0,
+                    length_beats: 1.0,
+                    velocity: 100,
+                });
                 clip.next_note_id = 2;
             }
             app.create_midi_instance(synth_idx, midi_id, 0.0);
-            app.ensure_default_midi_clip_automation(midi_id, piano_roll::MidiAutomationTarget::ModWheel);
+            app.ensure_default_midi_clip_automation(
+                midi_id,
+                piano_roll::MidiAutomationTarget::ModWheel,
+            );
             let clip_automation_id = app.automation_library.last().unwrap().id;
-            if let Some(clip) = app.automation_library.iter_mut().find(|c| c.id == clip_automation_id) {
+            if let Some(clip) = app
+                .automation_library
+                .iter_mut()
+                .find(|c| c.id == clip_automation_id)
+            {
                 clip.points[0].value = 77.0;
                 clip.points[0].tension = 0.5;
             }
@@ -480,7 +686,13 @@ mod automation_persistence_tests {
             let instrument_wav = temp_wav("full_demo_instrument", 44100, 4410);
             app.load_wav_as_sampler(sampler_idx, &instrument_wav);
             if let InstrumentSlot::Clap(handle) = &app.tracks[sampler_idx].slot {
-                handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param").value.set(0.123);
+                handle
+                    .controls
+                    .iter()
+                    .find(|c| c.name == "Attack")
+                    .expect("Attack param")
+                    .value
+                    .set(0.123);
             } else {
                 panic!("expected the Sampler to load into a Clap slot");
             }
@@ -488,10 +700,15 @@ mod automation_persistence_tests {
             // --- Bus track, and a non-default route into it ---
             let bus_idx = app.add_track(InstrumentKind::Bus);
             let bus_id = app.tracks[bus_idx].id;
-            app.tracks[synth_idx].route_targets = vec![RouteEdge { target: RouteTarget::Track(bus_id), gain: 42.0 }];
+            app.tracks[synth_idx].route_targets = vec![RouteEdge {
+                target: RouteTarget::Track(bus_id),
+                gain: 42.0,
+            }];
 
             // --- Instrument track 3 (conditional): a real installed VST3 instrument ---
-            let vst3_instrument_info = vst3_host::scan_plugins().into_iter().find(|p| p.is_instrument);
+            let vst3_instrument_info = vst3_host::scan_plugins()
+                .into_iter()
+                .find(|p| p.is_instrument);
             let vst3_instrument_available = vst3_instrument_info.is_some();
             if let Some(info) = &vst3_instrument_info {
                 app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
@@ -502,23 +719,39 @@ mod automation_persistence_tests {
             // --- Sample track + sample clip ---
             let sample_idx = app.add_track(InstrumentKind::Sample);
             let sample_wav = temp_wav("full_demo_sample_clip", 44100, 44100);
-            let sample_id = app.create_sample_instance(sample_idx, &sample_wav, 2.0).expect("dropping a wav on a Sample track should create a library entry");
+            let sample_id = app
+                .create_sample_instance(sample_idx, &sample_wav, 2.0)
+                .expect("dropping a wav on a Sample track should create a library entry");
 
             // --- Automation track targeting the Sampler's own Volume ---
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(sampler_id), 0));
+            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(
+                parameters::ParameterOwner::TrackStrip(sampler_id),
+                0,
+            ));
             app.add_automation_clip_at(auto_idx, 4.0);
 
             // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
-            let eq_info = clap_host::scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ");
+            let eq_info = clap_host::scan_plugins()
+                .into_iter()
+                .find(|p| p.name == "Slimphony Parametric EQ");
             let synth_handle = app.tracks[synth_idx].track.clone();
             let eq_available = eq_info.is_some();
             if let Some(info) = eq_info {
-                app.add_effect_to_chain(&synth_handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+                app.add_effect_to_chain(
+                    &synth_handle.effects,
+                    &AnyPluginInfo::Clap(Arc::new(info)),
+                );
                 let slots = synth_handle.effects.slots.lock_ignore_poison();
                 let slot = slots.first().expect("EQ should have loaded into a slot");
-                slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param").value.set(3.0);
-                slot.bypassed.store(true, std::sync::atomic::Ordering::Relaxed);
+                slot.controls
+                    .iter()
+                    .find(|c| c.name == "Input Gain")
+                    .expect("Input Gain param")
+                    .value
+                    .set(3.0);
+                slot.bypassed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
                 eprintln!("skipping EQ effect coverage: parametric_eq.clap not built");
             }
@@ -526,15 +759,23 @@ mod automation_persistence_tests {
             let ladspa_info = ladspa::scan_plugins().into_iter().next();
             let bus_handle = app.tracks[bus_idx].track.clone();
             if let Some(info) = ladspa_info.clone() {
-                app.add_effect_to_chain(&bus_handle.effects, &AnyPluginInfo::Ladspa(Arc::new(info)));
+                app.add_effect_to_chain(
+                    &bus_handle.effects,
+                    &AnyPluginInfo::Ladspa(Arc::new(info)),
+                );
             } else {
-                eprintln!("skipping LADSPA effect coverage: no LADSPA plugins found on this system");
+                eprintln!(
+                    "skipping LADSPA effect coverage: no LADSPA plugins found on this system"
+                );
             }
             // --- Effect chain: any installed VST3 plugin on the Sample track ---
             let vst3_info = vst3_host::scan_plugins().into_iter().next();
             let sample_handle = app.tracks[sample_idx].track.clone();
             if let Some(info) = vst3_info.clone() {
-                app.add_effect_to_chain(&sample_handle.effects, &AnyPluginInfo::Vst3(Arc::new(info)));
+                app.add_effect_to_chain(
+                    &sample_handle.effects,
+                    &AnyPluginInfo::Vst3(Arc::new(info)),
+                );
             } else {
                 eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");
             }
@@ -545,31 +786,80 @@ mod automation_persistence_tests {
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
-            reloaded.open_project(dir.clone()).expect("reload should succeed");
+            reloaded
+                .open_project(dir.clone())
+                .expect("reload should succeed");
 
-            assert_eq!(reloaded.tracks.len(), 5 + usize::from(vst3_instrument_available), "every track should survive reload");
+            assert_eq!(
+                reloaded.tracks.len(),
+                5 + usize::from(vst3_instrument_available),
+                "every track should survive reload"
+            );
             let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("Triadic Synth track should survive reload");
             let r_sampler =
                 reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
-            let r_bus = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Bus).expect("Bus track should survive reload");
-            let r_sample_track = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Sample).expect("Sample track should survive reload");
-            let r_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("Automation track should survive reload");
+            let r_bus = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Bus)
+                .expect("Bus track should survive reload");
+            let r_sample_track = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Sample)
+                .expect("Sample track should survive reload");
+            let r_auto = reloaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Automation)
+                .expect("Automation track should survive reload");
 
             // MIDI clip + notes + clip-bound automation.
-            assert_eq!(r_synth.midi_instances.len(), 1, "the placed MIDI clip instance should survive reload");
-            let r_midi_clip = reloaded.midi_library.iter().find(|c| c.id == r_synth.midi_instances[0].midi_id).expect("MIDI library clip should survive reload");
-            assert_eq!(r_midi_clip.notes.len(), 1, "the MIDI clip's own note should survive reload");
+            assert_eq!(
+                r_synth.midi_instances.len(),
+                1,
+                "the placed MIDI clip instance should survive reload"
+            );
+            let r_midi_clip = reloaded
+                .midi_library
+                .iter()
+                .find(|c| c.id == r_synth.midi_instances[0].midi_id)
+                .expect("MIDI library clip should survive reload");
+            assert_eq!(
+                r_midi_clip.notes.len(),
+                1,
+                "the MIDI clip's own note should survive reload"
+            );
             assert_eq!(r_midi_clip.notes[0].note, 60);
-            let r_lane = r_midi_clip.automation_lanes.iter().find(|l| l.target == piano_roll::MidiAutomationTarget::ModWheel).expect("the clip-bound Mod Wheel lane should survive reload");
+            let r_lane = r_midi_clip
+                .automation_lanes
+                .iter()
+                .find(|l| l.target == piano_roll::MidiAutomationTarget::ModWheel)
+                .expect("the clip-bound Mod Wheel lane should survive reload");
             assert_eq!(r_lane.instances.len(), 1);
-            let r_clip_auto = reloaded.automation_library.iter().find(|c| c.id == r_lane.instances[0].clip_id).expect("the clip-bound automation library entry should survive reload");
-            assert_eq!(r_clip_auto.points[0].value, 77.0, "the edited automation point's own value should survive reload");
+            let r_clip_auto = reloaded
+                .automation_library
+                .iter()
+                .find(|c| c.id == r_lane.instances[0].clip_id)
+                .expect("the clip-bound automation library entry should survive reload");
+            assert_eq!(
+                r_clip_auto.points[0].value, 77.0,
+                "the edited automation point's own value should survive reload"
+            );
             assert_eq!(r_clip_auto.points[0].tension, 0.5);
 
             // Sampler + ADSR param.
             if let InstrumentSlot::Clap(handle) = &r_sampler.slot {
-                let attack = handle.controls.iter().find(|c| c.name == "Attack").expect("Attack param should exist after reload");
-                assert!((attack.value.get() - 0.123).abs() < 1e-4, "the custom Attack value should survive reload, got {}", attack.value.get());
+                let attack = handle
+                    .controls
+                    .iter()
+                    .find(|c| c.name == "Attack")
+                    .expect("Attack param should exist after reload");
+                assert!(
+                    (attack.value.get() - 0.123).abs() < 1e-4,
+                    "the custom Attack value should survive reload, got {}",
+                    attack.value.get()
+                );
             } else {
                 panic!("expected the reloaded Sampler track to still be a Clap slot");
             }
@@ -578,19 +868,33 @@ mod automation_persistence_tests {
             // silently revert to Master, with its own custom gain intact.
             assert_eq!(
                 r_synth.route_targets,
-                vec![RouteEdge { target: RouteTarget::Track(r_bus.id), gain: 42.0 }],
+                vec![RouteEdge {
+                    target: RouteTarget::Track(r_bus.id),
+                    gain: 42.0
+                }],
                 "custom routing to a Bus (instead of the default Master) should survive reload"
             );
 
             // Sample track + clip.
-            assert_eq!(r_sample_track.sample_instances.len(), 1, "the placed sample clip instance should survive reload");
-            let r_sample_lib = reloaded.sample_library.iter().find(|c| c.id == sample_id).expect("sample library entry should survive reload (by the same id)");
+            assert_eq!(
+                r_sample_track.sample_instances.len(),
+                1,
+                "the placed sample clip instance should survive reload"
+            );
+            let r_sample_lib = reloaded
+                .sample_library
+                .iter()
+                .find(|c| c.id == sample_id)
+                .expect("sample library entry should survive reload (by the same id)");
             assert_eq!(r_sample_lib.id, sample_id);
 
             // Track-bound automation.
             assert_eq!(
                 r_auto.automation_target,
-                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(r_sampler.id), 0)),
+                Some(parameters::ParameterId::PluginParam(
+                    parameters::ParameterOwner::TrackStrip(r_sampler.id),
+                    0
+                )),
                 "the automation target should resolve to the reloaded Sampler track"
             );
             assert_eq!(r_auto.automation_instances.len(), 1);
@@ -598,23 +902,54 @@ mod automation_persistence_tests {
             // Effect chains.
             if eq_available {
                 let r_synth_slots = r_synth.track.effects.slots.lock_ignore_poison();
-                assert_eq!(r_synth_slots.len(), 1, "the Parametric EQ effect slot on the TriadicSynth track should survive reload");
+                assert_eq!(
+                    r_synth_slots.len(),
+                    1,
+                    "the Parametric EQ effect slot on the TriadicSynth track should survive reload"
+                );
                 let slot = r_synth_slots.first().expect("checked len == 1 above");
-                let gain = slot.controls.iter().find(|c| c.name == "Input Gain").expect("Input Gain param should exist after reload");
-                assert!((gain.value.get() - 3.0).abs() < 1e-4, "the custom Input Gain value should survive reload, got {}", gain.value.get());
-                assert!(slot.bypassed.load(std::sync::atomic::Ordering::Relaxed), "the bypassed flag should survive reload");
+                let gain = slot
+                    .controls
+                    .iter()
+                    .find(|c| c.name == "Input Gain")
+                    .expect("Input Gain param should exist after reload");
+                assert!(
+                    (gain.value.get() - 3.0).abs() < 1e-4,
+                    "the custom Input Gain value should survive reload, got {}",
+                    gain.value.get()
+                );
+                assert!(
+                    slot.bypassed.load(std::sync::atomic::Ordering::Relaxed),
+                    "the bypassed flag should survive reload"
+                );
             }
             if ladspa_info.is_some() {
                 let r_bus_slots = r_bus.track.effects.slots.lock_ignore_poison();
-                assert_eq!(r_bus_slots.len(), 1, "the LADSPA effect slot on the Bus track should survive reload");
+                assert_eq!(
+                    r_bus_slots.len(),
+                    1,
+                    "the LADSPA effect slot on the Bus track should survive reload"
+                );
             }
             if vst3_info.is_some() {
                 let r_sample_slots = r_sample_track.track.effects.slots.lock_ignore_poison();
-                assert_eq!(r_sample_slots.len(), 1, "the VST3 effect slot on the Sample track should survive reload");
+                assert_eq!(
+                    r_sample_slots.len(),
+                    1,
+                    "the VST3 effect slot on the Sample track should survive reload"
+                );
             }
             if vst3_instrument_available {
-                let r_vst3_instrument = reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Vst3(_))).expect("the VST3 instrument track should survive reload");
-                assert_eq!(r_vst3_instrument.kind, TrackKind::Instrument, "a reloaded VST3 instrument track should still be TrackKind::Instrument");
+                let r_vst3_instrument = reloaded
+                    .tracks
+                    .iter()
+                    .find(|t| matches!(&t.slot, InstrumentSlot::Vst3(_)))
+                    .expect("the VST3 instrument track should survive reload");
+                assert_eq!(
+                    r_vst3_instrument.kind,
+                    TrackKind::Instrument,
+                    "a reloaded VST3 instrument track should still be TrackKind::Instrument"
+                );
             }
 
             std::fs::remove_file(&instrument_wav).ok();
@@ -651,7 +986,11 @@ mod clip_bound_automation_tests {
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.automation_lanes.push(piano_roll::MidiAutomationLane {
                 target: piano_roll::MidiAutomationTarget::Cc(74),
-                instances: vec![AutomationClipInstance { id: 1, clip_id: lib_id, start_beat: 2.0 }],
+                instances: vec![AutomationClipInstance {
+                    id: 1,
+                    clip_id: lib_id,
+                    start_beat: 2.0,
+                }],
             });
         }
 
@@ -662,10 +1001,12 @@ mod clip_bound_automation_tests {
         // 8.0 (midi instance placement) + 2.0 (automation instance
         // placement within the clip) + 0.0 (the point's own clip-
         // relative time) = 10.0.
-        assert_eq!(automation::evaluate_track(&resolved[0].track, 10.0), Some(60.0));
+        assert_eq!(
+            automation::evaluate_track(&resolved[0].track, 10.0),
+            Some(60.0)
+        );
         // Well before the clip starts (session time), nothing has
         // happened yet.
         assert_eq!(automation::evaluate_track(&resolved[0].track, 5.0), None);
     }
 }
-

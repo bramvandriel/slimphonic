@@ -39,12 +39,15 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{effects, name_color, theme, ClapInstrumentHandle};
 use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
-    compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid, envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized, visible_frac_to_whole_frac, waveform_frame_ui,
-    waveform_marker_ui, waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid,
+    envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized,
+    visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
+    waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat,
+    KnobSize, ADSR_PARAM_NAMES,
 };
+use crate::{effects, name_color, theme, ClapInstrumentHandle};
 
 /// GUI-side decoded copy of whatever `handle.sample_path` currently
 /// names, kept only for drawing the waveform — entirely separate from
@@ -142,7 +145,10 @@ const ADSR_CLUSTER_WIDTH: f32 = 264.0;
 /// so `KnobSize::L.px() * SAMPLER_KNOB_WIDTH_FACTOR` = `28*1.8`.
 const GAIN_KNOB_WIDTH: f32 = 50.4;
 
-fn control_by_name<'a>(handle: &'a ClapInstrumentHandle, name: &str) -> Option<&'a effects::EffectControl> {
+fn control_by_name<'a>(
+    handle: &'a ClapInstrumentHandle,
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     handle.controls.iter().find(|c| c.name == name)
 }
 
@@ -170,8 +176,12 @@ fn current_edits_snapshot(handle: &ClapInstrumentHandle) -> EditsSnapshot {
         reverse: flag("Reverse"),
         swap_stereo: flag("Swap Stereo"),
         remove_dc: flag("Remove DC Offset"),
-        normalize_mode: control_by_name(handle, "Normalize").map(|c| c.value.get().round() as i32).unwrap_or(0),
-        output_gain_db: control_by_name(handle, "Output Gain").map(|c| c.value.get()).unwrap_or(0.0),
+        normalize_mode: control_by_name(handle, "Normalize")
+            .map(|c| c.value.get().round() as i32)
+            .unwrap_or(0),
+        output_gain_db: control_by_name(handle, "Output Gain")
+            .map(|c| c.value.get())
+            .unwrap_or(0.0),
     }
 }
 
@@ -189,15 +199,29 @@ fn normalize_mode_from_index(i: i32) -> Option<sample_asset::NormalizeMode> {
 
 /// Whole-sample length in seconds — `0.0` with no asset loaded.
 fn cache_total_secs(cache: &WaveformCache) -> f32 {
-    cache.asset.as_ref().map(|a| a.frame_count() as f32 / a.sample_rate as f32).unwrap_or(0.0)
+    cache
+        .asset
+        .as_ref()
+        .map(|a| a.frame_count() as f32 / a.sample_rate as f32)
+        .unwrap_or(0.0)
 }
 
-fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandle, sample_path: &Option<PathBuf>) {
+fn ensure_waveform_cache(
+    cache: &mut WaveformCache,
+    handle: &ClapInstrumentHandle,
+    sample_path: &Option<PathBuf>,
+) {
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
-        cache.asset = sample_path.as_ref().and_then(|path| match crate::audio::load_audio_file_resampled(path, WAVEFORM_DECODE_SAMPLE_RATE) {
-            Ok(buffer) => Some(sample_asset::SampleAsset::new(2, WAVEFORM_DECODE_SAMPLE_RATE, buffer.samples.clone())),
-            Err(_) => None,
+        cache.asset = sample_path.as_ref().and_then(|path| {
+            match crate::audio::load_audio_file_resampled(path, WAVEFORM_DECODE_SAMPLE_RATE) {
+                Ok(buffer) => Some(sample_asset::SampleAsset::new(
+                    2,
+                    WAVEFORM_DECODE_SAMPLE_RATE,
+                    buffer.samples.clone(),
+                )),
+                Err(_) => None,
+            }
         });
         // A freshly (re)loaded sample always opens fully zoomed out —
         // whatever zoom/pan a *previous* sample was left at has no
@@ -210,7 +234,9 @@ fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandl
         cache.applied_view = None;
     }
 
-    let Some(asset) = cache.asset.as_mut() else { return };
+    let Some(asset) = cache.asset.as_mut() else {
+        return;
+    };
     let snapshot = current_edits_snapshot(handle);
     let view = (cache.scroll_secs, cache.visible_secs);
     if cache.applied_edits == Some(snapshot) && cache.applied_view == Some(view) {
@@ -232,25 +258,46 @@ fn ensure_waveform_cache(cache: &mut WaveformCache, handle: &ClapInstrumentHandl
     let sr = asset.sample_rate as f32;
     let frame_count = asset.frame_count() as i64;
     let start_frame = ((cache.scroll_secs * sr).round() as i64).clamp(0, frame_count);
-    let end_frame = (((cache.scroll_secs + cache.visible_secs) * sr).round() as i64).clamp(start_frame, frame_count);
+    let end_frame = (((cache.scroll_secs + cache.visible_secs) * sr).round() as i64)
+        .clamp(start_frame, frame_count);
     let visible_frame_count = (end_frame - start_frame).max(0) as usize;
 
     let raw_channels = asset.channels.max(1) as usize;
     let raw_data = asset.raw_data();
-    cache.raw_peaks = compute_waveform_peaks_with(visible_frame_count, asset.channels, WAVEFORM_BUCKET_COUNT, |ch, frame| {
-        let idx = (frame + start_frame) as usize * raw_channels + ch;
-        raw_data.get(idx).copied().unwrap_or(0.0)
-    });
-    cache.edited_peaks = compute_waveform_peaks_with(visible_frame_count, asset.channels, WAVEFORM_BUCKET_COUNT, |ch, frame| asset.read_edited(ch, frame + start_frame) * gain);
+    cache.raw_peaks = compute_waveform_peaks_with(
+        visible_frame_count,
+        asset.channels,
+        WAVEFORM_BUCKET_COUNT,
+        |ch, frame| {
+            let idx = (frame + start_frame) as usize * raw_channels + ch;
+            raw_data.get(idx).copied().unwrap_or(0.0)
+        },
+    );
+    cache.edited_peaks = compute_waveform_peaks_with(
+        visible_frame_count,
+        asset.channels,
+        WAVEFORM_BUCKET_COUNT,
+        |ch, frame| asset.read_edited(ch, frame + start_frame) * gain,
+    );
     cache.applied_edits = Some(snapshot);
     cache.applied_view = Some(view);
 }
 
-pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, waveform_cache: &mut WaveformCache, tempo_bpm: f32, beats_per_bar: u32) {
+pub(crate) fn draw_sampler_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    waveform_cache: &mut WaveformCache,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+) {
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
     ensure_waveform_cache(waveform_cache, handle, &sample_path);
 
-    let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES.iter().map(|want| handle.controls.iter().position(|c| c.name == *want)).collect();
+    let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES
+        .iter()
+        .map(|want| handle.controls.iter().position(|c| c.name == *want))
+        .collect();
     let salt = Arc::as_ptr(handle) as usize;
 
     let gain = control_by_name(handle, "Output Gain");
@@ -310,10 +357,28 @@ pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
         // before this toggle existed.
         ui.horizontal(|ui| {
             if let Some(indices) = &adsr_indices {
-                draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full, SAMPLER_KNOB_WIDTH_FACTOR);
+                draw_adsr_knob_cluster(
+                    ui,
+                    handle,
+                    indices,
+                    salt,
+                    AdsrLabels::Full,
+                    SAMPLER_KNOB_WIDTH_FACTOR,
+                );
             }
             if let Some(gain) = gain {
-                labeled_knob_control_sized(ui, "Gain", (Arc::as_ptr(handle), "gain_top"), gain, KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, SAMPLER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Gain",
+                    (Arc::as_ptr(handle), "gain_top"),
+                    gain,
+                    KnobSize::L,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    SAMPLER_KNOB_WIDTH_FACTOR,
+                );
             }
         });
         ui.separator();
@@ -336,7 +401,13 @@ pub(crate) fn draw_sampler_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
 /// meaning of. `width`, if given, overrides the dropdown's own default
 /// closed-button width (`ui/top_bar.rs`'s combos do the same for
 /// theirs).
-fn control_combo(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, control: &effects::EffectControl, labels: &[&str], width: Option<f32>) {
+fn control_combo(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    labels: &[&str],
+    width: Option<f32>,
+) {
     let mut current = control.value.get().round() as usize;
     let text = labels.get(current).copied().unwrap_or("?");
     let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(text);
@@ -369,7 +440,14 @@ fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectCon
 /// safe here since this always sits in an already width-bounded row
 /// (`ui.horizontal`), so there's no unbounded-container risk to guard
 /// against in the first place.
-fn auto_width_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
+fn auto_width_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+) {
     // Plain `ui.vertical` (`Layout::top_down(Align::Min)`), not
     // `vertical_centered` — `Align::Center` needs an explicit reference
     // frame to center within, and without one (this column is
@@ -386,7 +464,18 @@ fn auto_width_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, c
     ui.vertical(|ui| {
         ui.label(label);
         let mut value = control.value.get();
-        if knob_ui(ui, egui::Id::new(salt), &mut value, control.min, control.max, size, control.default, format).changed() {
+        if knob_ui(
+            ui,
+            egui::Id::new(salt),
+            &mut value,
+            control.min,
+            control.max,
+            size,
+            control.default,
+            format,
+        )
+        .changed()
+        {
             control.value.set(value);
         }
     });
@@ -427,7 +516,14 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
 /// conversion is needed between "where the user dragged" and "what the
 /// param means."
 #[allow(clippy::too_many_arguments)]
-fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, cache: &mut WaveformCache, tempo_bpm: f32, beats_per_bar: u32) {
+fn draw_waveform_and_loop_section(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    cache: &mut WaveformCache,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+) {
     let total_secs = cache_total_secs(cache);
 
     let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
@@ -438,23 +534,59 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     // the Tracks pane/piano roll, just with seconds as the unit instead
     // of beats. No-op with nothing loaded.
     if total_secs > 0.0 {
-        apply_span_zoom_gesture(ui.ctx(), plot_rect, total_secs, WAVEFORM_MIN_VISIBLE_SECS, &mut cache.visible_secs, &mut cache.scroll_secs);
-        apply_span_pan_gesture(ui.ctx(), plot_rect, total_secs, cache.visible_secs, &mut cache.scroll_secs);
+        apply_span_zoom_gesture(
+            ui.ctx(),
+            plot_rect,
+            total_secs,
+            WAVEFORM_MIN_VISIBLE_SECS,
+            &mut cache.visible_secs,
+            &mut cache.scroll_secs,
+        );
+        apply_span_pan_gesture(
+            ui.ctx(),
+            plot_rect,
+            total_secs,
+            cache.visible_secs,
+            &mut cache.scroll_secs,
+        );
     }
     let (scroll_secs, visible_secs) = (cache.scroll_secs, cache.visible_secs);
 
     if cache.raw_peaks.is_empty() {
         let visuals = ui.visuals();
-        ui.painter().text(plot_rect.center(), egui::Align2::CENTER_CENTER, "No sample loaded", egui::FontId::default(), visuals.weak_text_color());
+        ui.painter().text(
+            plot_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "No sample loaded",
+            egui::FontId::default(),
+            visuals.weak_text_color(),
+        );
     } else {
         // The tempo/bar grid sits behind the waveform itself, computed
         // fresh from the *live* project tempo every frame (no caching)
         // so retuning the song moves it immediately — never baked into
         // anything persisted. Muted enough to read as a background
         // reference, not compete with the waveform on top of it.
-        draw_tempo_grid(ui, plot_rect, tempo_bpm, beats_per_bar, scroll_secs, visible_secs);
-        waveform_peaks_ui(ui, plot_rect, &cache.raw_peaks, name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2));
-        waveform_peaks_ui(ui, plot_rect, &cache.edited_peaks, ui.visuals().widgets.inactive.fg_stroke.color);
+        draw_tempo_grid(
+            ui,
+            plot_rect,
+            tempo_bpm,
+            beats_per_bar,
+            scroll_secs,
+            visible_secs,
+        );
+        waveform_peaks_ui(
+            ui,
+            plot_rect,
+            &cache.raw_peaks,
+            name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2),
+        );
+        waveform_peaks_ui(
+            ui,
+            plot_rect,
+            &cache.edited_peaks,
+            ui.visuals().widgets.inactive.fg_stroke.color,
+        );
     }
 
     // The always-visible scrollbar/zoom-range indicator right under the
@@ -463,11 +595,29 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     // is purely gesture-driven, with no visual sign of where you are or
     // how far you can go.
     if total_secs > 0.0 {
-        let scrollbar_rect = ui.allocate_exact_size(egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT), egui::Sense::hover()).0;
-        draw_span_scrollbar(ui, (Arc::as_ptr(handle), "waveform_scrollbar"), scrollbar_rect, total_secs, cache.visible_secs, &mut cache.scroll_secs);
+        let scrollbar_rect = ui
+            .allocate_exact_size(
+                egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
+                egui::Sense::hover(),
+            )
+            .0;
+        draw_span_scrollbar(
+            ui,
+            (Arc::as_ptr(handle), "waveform_scrollbar"),
+            scrollbar_rect,
+            total_secs,
+            cache.visible_secs,
+            &mut cache.scroll_secs,
+        );
     }
 
-    let (Some(loop_start), Some(loop_end), Some(crossfade)) = (control_by_name(handle, "Loop Start"), control_by_name(handle, "Loop End"), control_by_name(handle, "Loop Crossfade")) else { return };
+    let (Some(loop_start), Some(loop_end), Some(crossfade)) = (
+        control_by_name(handle, "Loop Start"),
+        control_by_name(handle, "Loop End"),
+        control_by_name(handle, "Loop Crossfade"),
+    ) else {
+        return;
+    };
 
     let mut start = loop_start.value.get().clamp(0.0, 1.0);
     let mut end = loop_end.value.get().clamp(0.0, 1.0);
@@ -476,9 +626,16 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
 
     let colors = theme::palette();
     if loop_len > 0.0 && crossfade_frac > 0.0 {
-        let region_start = whole_frac_to_visible_frac(end - crossfade_frac, total_secs, scroll_secs, visible_secs);
+        let region_start =
+            whole_frac_to_visible_frac(end - crossfade_frac, total_secs, scroll_secs, visible_secs);
         let region_end = whole_frac_to_visible_frac(end, total_secs, scroll_secs, visible_secs);
-        waveform_region_ui(ui, plot_rect, region_start, region_end, colors.waveform_selected.gamma_multiply(0.5));
+        waveform_region_ui(
+            ui,
+            plot_rect,
+            region_start,
+            region_end,
+            colors.waveform_selected.gamma_multiply(0.5),
+        );
     }
 
     // The envelope curve, drawn at the envelope's own real, configured
@@ -506,8 +663,14 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     let envelope_on = control_by_name(handle, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
     if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(handle) {
-            let visible_points = envelope_visible_points(params, scroll_secs, visible_secs, WAVEFORM_BUCKET_COUNT);
-            envelope_curve_overlay_ui(ui, plot_rect, &visible_points, colors.playhead.gamma_multiply(0.8));
+            let visible_points =
+                envelope_visible_points(params, scroll_secs, visible_secs, WAVEFORM_BUCKET_COUNT);
+            envelope_curve_overlay_ui(
+                ui,
+                plot_rect,
+                &visible_points,
+                colors.playhead.gamma_multiply(0.8),
+            );
         }
     }
 
@@ -517,7 +680,14 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     let end_id = egui::Id::new((Arc::as_ptr(handle), "loop_end_marker"));
     if marker_is_visible(start_visible) {
         let mut v = start_visible;
-        if waveform_marker_ui(ui, start_id, plot_rect, &mut v, colors.loop_point, "Loop Start (drag)") {
+        if waveform_marker_ui(
+            ui,
+            start_id,
+            plot_rect,
+            &mut v,
+            colors.loop_point,
+            "Loop Start (drag)",
+        ) {
             start = visible_frac_to_whole_frac(v, total_secs, scroll_secs, visible_secs);
             if cache.snap_to_grid {
                 start = snap_frac_to_grid(start, total_secs, tempo_bpm);
@@ -527,7 +697,14 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     }
     if marker_is_visible(end_visible) {
         let mut v = end_visible;
-        if waveform_marker_ui(ui, end_id, plot_rect, &mut v, colors.loop_point, "Loop End (drag)") {
+        if waveform_marker_ui(
+            ui,
+            end_id,
+            plot_rect,
+            &mut v,
+            colors.loop_point,
+            "Loop End (drag)",
+        ) {
             end = visible_frac_to_whole_frac(v, total_secs, scroll_secs, visible_secs);
             if cache.snap_to_grid {
                 end = snap_frac_to_grid(end, total_secs, tempo_bpm);
@@ -544,11 +721,13 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
     // animates, same idea as the native-GUI-embedding code's own
     // "keep repainting while something is animating off-screen" timer.
     if let Some(position) = track.sampler_playhead() {
-        let position_visible = whole_frac_to_visible_frac(position, total_secs, scroll_secs, visible_secs);
+        let position_visible =
+            whole_frac_to_visible_frac(position, total_secs, scroll_secs, visible_secs);
         if marker_is_visible(position_visible) {
             waveform_playhead_ui(ui, plot_rect, position_visible, colors.playhead);
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
     }
 
     ui.horizontal(|ui| {
@@ -581,13 +760,31 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
             ui.horizontal(|ui| {
                 if ui.small_button("Snap Start to Zero-Crossing").clicked() {
                     let from = (start * frame_count as f32).round() as usize;
-                    let snapped = sample_asset::snap_to_zero_crossing(asset, 0, from, ZERO_CROSSING_SEARCH_RADIUS);
-                    loop_start.value.set((snapped as f32 / frame_count as f32).clamp(0.0, 1.0).min(end));
+                    let snapped = sample_asset::snap_to_zero_crossing(
+                        asset,
+                        0,
+                        from,
+                        ZERO_CROSSING_SEARCH_RADIUS,
+                    );
+                    loop_start.value.set(
+                        (snapped as f32 / frame_count as f32)
+                            .clamp(0.0, 1.0)
+                            .min(end),
+                    );
                 }
                 if ui.small_button("Snap End to Zero-Crossing").clicked() {
                     let from = (end * frame_count as f32).round() as usize;
-                    let snapped = sample_asset::snap_to_zero_crossing(asset, 0, from, ZERO_CROSSING_SEARCH_RADIUS);
-                    loop_end.value.set((snapped as f32 / frame_count as f32).clamp(0.0, 1.0).max(start));
+                    let snapped = sample_asset::snap_to_zero_crossing(
+                        asset,
+                        0,
+                        from,
+                        ZERO_CROSSING_SEARCH_RADIUS,
+                    );
+                    loop_end.value.set(
+                        (snapped as f32 / frame_count as f32)
+                            .clamp(0.0, 1.0)
+                            .max(start),
+                    );
                 }
             });
         }
@@ -637,14 +834,24 @@ fn draw_waveform_and_loop_section(ui: &mut egui::Ui, handle: &Arc<ClapInstrument
 /// is allowed to fall outside `0.0..=1.0` for exactly that reason (see
 /// `envelope_curve_overlay_ui`'s own doc comment on why that's safe to
 /// hand it directly).
-fn envelope_visible_points(params: resampling::AdsrParams, scroll_secs: f32, visible_secs: f32, bucket_count: usize) -> Vec<super::widgets::EnvelopePoint> {
-    let envelope_total_secs = (params.attack_secs + params.hold_secs + params.decay_secs + params.release_secs).max(0.001);
+fn envelope_visible_points(
+    params: resampling::AdsrParams,
+    scroll_secs: f32,
+    visible_secs: f32,
+    bucket_count: usize,
+) -> Vec<super::widgets::EnvelopePoint> {
+    let envelope_total_secs =
+        (params.attack_secs + params.hold_secs + params.decay_secs + params.release_secs)
+            .max(0.001);
     let release_at = params.attack_secs + params.hold_secs + params.decay_secs;
     envelope_curve_points(params, envelope_total_secs, release_at, bucket_count)
         .into_iter()
         .map(|p| {
             let abs_secs = p.x * envelope_total_secs;
-            super::widgets::EnvelopePoint { x: (abs_secs - scroll_secs) / visible_secs.max(0.0001), level: p.level }
+            super::widgets::EnvelopePoint {
+                x: (abs_secs - scroll_secs) / visible_secs.max(0.0001),
+                level: p.level,
+            }
         })
         .collect()
 }
@@ -681,10 +888,30 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     // `labeled_knob_control`.
     ui.horizontal(|ui| {
         if let Some(c) = control_by_name(handle, "Coarse Tune") {
-            auto_width_knob(ui, "Coarse", (Arc::as_ptr(handle), "coarse_tune"), c, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
+            auto_width_knob(
+                ui,
+                "Coarse",
+                (Arc::as_ptr(handle), "coarse_tune"),
+                c,
+                KnobSize::M,
+                KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: " st",
+                },
+            );
         }
         if let Some(c) = control_by_name(handle, "Fine Tune") {
-            auto_width_knob(ui, "Fine", (Arc::as_ptr(handle), "fine_tune"), c, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "\u{a2}" });
+            auto_width_knob(
+                ui,
+                "Fine",
+                (Arc::as_ptr(handle), "fine_tune"),
+                c,
+                KnobSize::M,
+                KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: "\u{a2}",
+                },
+            );
         }
     });
     ui.horizontal(|ui| {
@@ -713,7 +940,13 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             ui.vertical(|ui| {
                 ui.label("Interpolation");
                 const INTERPOLATION_COMBO_WIDTH: f32 = 90.0;
-                control_combo(ui, (Arc::as_ptr(handle), "interp"), c, &["None", "Cubic", "Sinc"], Some(INTERPOLATION_COMBO_WIDTH));
+                control_combo(
+                    ui,
+                    (Arc::as_ptr(handle), "interp"),
+                    c,
+                    &["None", "Cubic", "Sinc"],
+                    Some(INTERPOLATION_COMBO_WIDTH),
+                );
             });
         }
     });
@@ -723,8 +956,23 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
 mod envelope_visible_points_tests {
     use super::*;
 
-    fn params_with(attack_secs: f32, hold_secs: f32, decay_secs: f32, sustain_level: f32, release_secs: f32) -> resampling::AdsrParams {
-        resampling::AdsrParams { attack_secs, attack_tension: 0.0, hold_secs, decay_secs, decay_tension: 0.0, sustain_level, release_secs, release_tension: 0.0 }
+    fn params_with(
+        attack_secs: f32,
+        hold_secs: f32,
+        decay_secs: f32,
+        sustain_level: f32,
+        release_secs: f32,
+    ) -> resampling::AdsrParams {
+        resampling::AdsrParams {
+            attack_secs,
+            attack_tension: 0.0,
+            hold_secs,
+            decay_secs,
+            decay_tension: 0.0,
+            sustain_level,
+            release_secs,
+            release_tension: 0.0,
+        }
     }
 
     #[test]
@@ -735,8 +983,15 @@ mod envelope_visible_points_tests {
         // fill the sample" behavior this replaces).
         let params = params_with(0.1, 0.0, 0.05, 0.7, 0.05);
         let points = envelope_visible_points(params, 0.0, 1.0, 200);
-        let peak = points.iter().max_by(|a, b| a.level.partial_cmp(&b.level).unwrap()).unwrap();
-        assert!((peak.x - 0.1).abs() < 0.02, "expected the peak near x=0.1 (the real attack time), got x={}", peak.x);
+        let peak = points
+            .iter()
+            .max_by(|a, b| a.level.partial_cmp(&b.level).unwrap())
+            .unwrap();
+        assert!(
+            (peak.x - 0.1).abs() < 0.02,
+            "expected the peak near x=0.1 (the real attack time), got x={}",
+            peak.x
+        );
     }
 
     #[test]
@@ -747,7 +1002,11 @@ mod envelope_visible_points_tests {
         let params = params_with(0.01, 0.0, 0.01, 0.5, 0.01);
         let points = envelope_visible_points(params, 0.0, 10.0, 200);
         let last = points.last().unwrap();
-        assert!(last.x < 0.02, "a 0.03s-total envelope in a 10s window should end near x=0.003, got x={}", last.x);
+        assert!(
+            last.x < 0.02,
+            "a 0.03s-total envelope in a 10s window should end near x=0.003, got x={}",
+            last.x
+        );
     }
 
     #[test]
@@ -758,8 +1017,15 @@ mod envelope_visible_points_tests {
         // x=1.0 rather than being compressed to fit.
         let params = params_with(2.0, 0.0, 2.0, 0.5, 2.0);
         let points = envelope_visible_points(params, 0.0, 0.2, 200);
-        assert!((points.first().unwrap().x).abs() < 1e-4, "must still start at the window's own origin");
-        assert!(points.last().unwrap().x > 1.0, "a 6s envelope in a 0.2s window should run well past x=1.0, got x={}", points.last().unwrap().x);
+        assert!(
+            (points.first().unwrap().x).abs() < 1e-4,
+            "must still start at the window's own origin"
+        );
+        assert!(
+            points.last().unwrap().x > 1.0,
+            "a 6s envelope in a 0.2s window should run well past x=1.0, got x={}",
+            points.last().unwrap().x
+        );
     }
 
     #[test]
@@ -772,7 +1038,12 @@ mod envelope_visible_points_tests {
         let unscrolled = envelope_visible_points(params, 0.0, 1.0, 50);
         let scrolled = envelope_visible_points(params, 0.5, 1.0, 50);
         for (a, b) in unscrolled.iter().zip(scrolled.iter()) {
-            assert!((a.x - 0.5 - b.x).abs() < 1e-4, "expected a rigid -0.5 shift: unscrolled.x={} scrolled.x={}", a.x, b.x);
+            assert!(
+                (a.x - 0.5 - b.x).abs() < 1e-4,
+                "expected a rigid -0.5 shift: unscrolled.x={} scrolled.x={}",
+                a.x,
+                b.x
+            );
         }
     }
 }

@@ -44,13 +44,17 @@
 //! cross-thread machinery for this one feature.
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
-use waveshaping::{Adaa, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DcBlocker, DiodeClip, HardClip, Oversampler2x, Oversampler4x, SoftClipCubic, TanhSaturate};
+use waveshaping::{
+    Adaa, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DcBlocker, DiodeClip, HardClip,
+    Oversampler2x, Oversampler4x, SoftClipCubic, TanhSaturate,
+};
 
 /// Evenly-spaced, fixed input positions for the custom curve's own
 /// points — see this module's own top-of-file doc comment for why
 /// these are fixed rather than user-placeable.
 pub(crate) const CUSTOM_CURVE_POINT_COUNT: usize = 6;
-pub(crate) const CUSTOM_CURVE_POINT_TIMES: [f32; CUSTOM_CURVE_POINT_COUNT] = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
+pub(crate) const CUSTOM_CURVE_POINT_TIMES: [f32; CUSTOM_CURVE_POINT_COUNT] =
+    [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Character {
@@ -292,7 +296,10 @@ pub(crate) struct RmsFollower {
 impl RmsFollower {
     pub(crate) fn new(sample_rate: f32, time_constant_ms: f32) -> Self {
         let coeff = (-1.0 / (time_constant_ms * 0.001 * sample_rate)).exp();
-        Self { mean_sq: 0.0, coeff }
+        Self {
+            mean_sq: 0.0,
+            coeff,
+        }
     }
 
     pub(crate) fn process(&mut self, x: f32) -> f32 {
@@ -356,7 +363,12 @@ impl SaturationChannel {
 /// outside the ADAA pipeline entirely," which extends to oversampling
 /// and DC blocking too: none of the three apply to a bitcrusher's own
 /// deliberately-aliased character).
-pub(crate) fn process_waveshaped(ch: &mut SaturationChannel, x: f32, oversampling: OversamplingMode, needs_dc_block: bool) -> f32 {
+pub(crate) fn process_waveshaped(
+    ch: &mut SaturationChannel,
+    x: f32,
+    oversampling: OversamplingMode,
+    needs_dc_block: bool,
+) -> f32 {
     let waveshaped = match oversampling {
         OversamplingMode::Off => ch.curve.process(x),
         OversamplingMode::Light => {
@@ -382,13 +394,21 @@ pub(crate) fn process_waveshaped(ch: &mut SaturationChannel, x: f32, oversamplin
 /// `curve::interpolate` ignores it regardless — so writing the shared
 /// tension into every point unconditionally is simplest and behaves
 /// identically to gating it).
-pub(crate) fn build_custom_points(values: &[f32; CUSTOM_CURVE_POINT_COUNT], kinds: &[bool; CUSTOM_CURVE_POINT_COUNT], tension: f32) -> [curve::CurvePoint; CUSTOM_CURVE_POINT_COUNT] {
+pub(crate) fn build_custom_points(
+    values: &[f32; CUSTOM_CURVE_POINT_COUNT],
+    kinds: &[bool; CUSTOM_CURVE_POINT_COUNT],
+    tension: f32,
+) -> [curve::CurvePoint; CUSTOM_CURVE_POINT_COUNT] {
     std::array::from_fn(|i| curve::CurvePoint {
         id: i as u64,
         time: CUSTOM_CURVE_POINT_TIMES[i],
         value: values[i].clamp(-1.0, 1.0),
         tension,
-        kind: if kinds[i] { curve::PointKind::Corner } else { curve::PointKind::Smooth },
+        kind: if kinds[i] {
+            curve::PointKind::Corner
+        } else {
+            curve::PointKind::Smooth
+        },
     })
 }
 
@@ -397,8 +417,24 @@ pub(crate) fn tone_shelf_coeffs(tone: f32, sample_rate: f32) -> (BiquadCoeffs, B
     const MAX_TILT_DB: f32 = 6.0;
     const SHELF_Q: f32 = 0.7;
     let g_db = (tone / 100.0).clamp(-1.0, 1.0) * MAX_TILT_DB;
-    let lo = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowShelf, freq_hz: PIVOT_HZ, gain_db: -g_db, q: SHELF_Q }, sample_rate);
-    let hi = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::HighShelf, freq_hz: PIVOT_HZ, gain_db: g_db, q: SHELF_Q }, sample_rate);
+    let lo = BiquadCoeffs::from_params(
+        &FilterParams {
+            kind: FilterKind::LowShelf,
+            freq_hz: PIVOT_HZ,
+            gain_db: -g_db,
+            q: SHELF_Q,
+        },
+        sample_rate,
+    );
+    let hi = BiquadCoeffs::from_params(
+        &FilterParams {
+            kind: FilterKind::HighShelf,
+            freq_hz: PIVOT_HZ,
+            gain_db: g_db,
+            q: SHELF_Q,
+        },
+        sample_rate,
+    );
     (lo, hi)
 }
 
@@ -432,13 +468,23 @@ mod tests {
     fn character_param_round_trips_through_every_value() {
         for v in 0..CHARACTER_COUNT {
             let c = Character::from_param(v as f32);
-            assert_eq!(c.to_param(), v as f32, "Character::from_param({v}) -> {c:?} -> to_param() should return {v}");
+            assert_eq!(
+                c.to_param(),
+                v as f32,
+                "Character::from_param({v}) -> {c:?} -> to_param() should return {v}"
+            );
         }
     }
 
     #[test]
     fn curve_kind_resolves_custom_regardless_of_character_when_enabled() {
-        for character in [Character::Tube, Character::Tape, Character::Transistor, Character::Diode, Character::DigitalClip] {
+        for character in [
+            Character::Tube,
+            Character::Tape,
+            Character::Transistor,
+            Character::Diode,
+            Character::DigitalClip,
+        ] {
             assert_eq!(CurveKind::resolve(character, true), CurveKind::Custom);
         }
     }
@@ -456,7 +502,10 @@ mod tests {
         // TanhSaturate::eval (no stale HardClip history to finite-
         // difference against).
         let y = curve.process(0.5);
-        assert!((y - TanhSaturate.eval(0.5)).abs() < 1e-5, "expected a fresh switch's first sample to match plain eval, got {y}");
+        assert!(
+            (y - TanhSaturate.eval(0.5)).abs() < 1e-5,
+            "expected a fresh switch's first sample to match plain eval, got {y}"
+        );
     }
 
     #[test]
@@ -488,7 +537,10 @@ mod tests {
             last = follower.process(x);
         }
         // RMS of a 0.5-amplitude sine is 0.5/sqrt(2) ≈ 0.3536.
-        assert!((last - 0.3536).abs() < 0.01, "expected RMS follower to converge near 0.3536 for a 0.5-amplitude sine, got {last}");
+        assert!(
+            (last - 0.3536).abs() < 0.01,
+            "expected RMS follower to converge near 0.3536 for a 0.5-amplitude sine, got {last}"
+        );
     }
 
     #[test]

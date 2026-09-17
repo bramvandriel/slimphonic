@@ -179,8 +179,12 @@ impl PluginInstance {
             lf_damping_pct: AtomicF32::new(DEFAULT_LF_DAMPING_PCT as f32),
             shimmer_pct: AtomicF32::new(DEFAULT_SHIMMER_PCT as f32),
             mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
-            predelay_l: DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8),
-            predelay_r: DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8),
+            predelay_l: DelayLine::new(
+                ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
+            ),
+            predelay_r: DelayLine::new(
+                ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
+            ),
             input_diffuser_l: InputDiffuser::new(sample_rate, 67.0, 107.0),
             input_diffuser_r: InputDiffuser::new(sample_rate, 73.0, 113.0),
             early_l: EarlyReflections::new(sample_rate),
@@ -188,8 +192,16 @@ impl PluginInstance {
             tank: Tank::new(sample_rate),
             pitch_shifter: PitchShifterUp::new(sample_rate),
             shimmer_feedback: 0.0,
-            predelay_smoother: biquad::OnePoleSmoother::new(DEFAULT_PREDELAY_MS as f32 * 0.001 * sample_rate, PREDELAY_SMOOTH_MS, sample_rate),
-            size_smoother: biquad::OnePoleSmoother::new(DEFAULT_SIZE as f32, SIZE_SMOOTH_MS, sample_rate),
+            predelay_smoother: biquad::OnePoleSmoother::new(
+                DEFAULT_PREDELAY_MS as f32 * 0.001 * sample_rate,
+                PREDELAY_SMOOTH_MS,
+                sample_rate,
+            ),
+            size_smoother: biquad::OnePoleSmoother::new(
+                DEFAULT_SIZE as f32,
+                SIZE_SMOOTH_MS,
+                sample_rate,
+            ),
             mix_smoother: biquad::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
         }
     }
@@ -206,9 +218,25 @@ impl PluginInstance {
         self.tank = Tank::new(sr);
         self.pitch_shifter = PitchShifterUp::new(sr);
         self.shimmer_feedback = 0.0;
-        self.predelay_smoother = biquad::OnePoleSmoother::new(self.predelay_ms.get().clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32) * 0.001 * sr, PREDELAY_SMOOTH_MS, sr);
-        self.size_smoother = biquad::OnePoleSmoother::new(self.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32), SIZE_SMOOTH_MS, sr);
-        self.mix_smoother = biquad::OnePoleSmoother::new((self.mix_pct.get() / 100.0).clamp(0.0, 1.0), MIX_SMOOTH_MS, sr);
+        self.predelay_smoother = biquad::OnePoleSmoother::new(
+            self.predelay_ms
+                .get()
+                .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
+                * 0.001
+                * sr,
+            PREDELAY_SMOOTH_MS,
+            sr,
+        );
+        self.size_smoother = biquad::OnePoleSmoother::new(
+            self.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32),
+            SIZE_SMOOTH_MS,
+            sr,
+        );
+        self.mix_smoother = biquad::OnePoleSmoother::new(
+            (self.mix_pct.get() / 100.0).clamp(0.0, 1.0),
+            MIX_SMOOTH_MS,
+            sr,
+        );
     }
 
     fn deactivate(&mut self) {
@@ -263,15 +291,29 @@ impl PluginInstance {
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
         let sr = self.sample_rate as f32;
 
-        self.predelay_smoother.set_target(self.predelay_ms.get().clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32) * 0.001 * sr);
-        self.size_smoother.set_target(self.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
-        self.mix_smoother.set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        self.predelay_smoother.set_target(
+            self.predelay_ms
+                .get()
+                .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
+                * 0.001
+                * sr,
+        );
+        self.size_smoother
+            .set_target(self.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
+        self.mix_smoother
+            .set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
-        let rt60 = self.decay_s.get().clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
+        let rt60 = self
+            .decay_s
+            .get()
+            .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
         let diffusion = (self.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
         let hf_damping = (self.hf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
         let lf_damping = (self.lf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
-        let mod_rate = self.mod_rate_hz.get().clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
+        let mod_rate = self
+            .mod_rate_hz
+            .get()
+            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
         let mod_depth = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
         let distance = (self.distance_pct.get() / 100.0).clamp(0.0, 1.0);
         let width = (self.width_pct.get() / 100.0).clamp(0.0, 1.0);
@@ -317,7 +359,9 @@ impl PluginInstance {
             let net_in_l = diff_l + self.shimmer_feedback;
             let net_in_r = diff_r + self.shimmer_feedback;
 
-            let channels = self.tank.process(net_in_l, net_in_r, size, rt60, mod_rate, mod_depth);
+            let channels = self
+                .tank
+                .process(net_in_l, net_in_r, size, rt60, mod_rate, mod_depth);
 
             // Width: blends between the tank's own full 8-channel mono
             // sum (width=0) and a fully decorrelated split (even
@@ -325,7 +369,8 @@ impl PluginInstance {
             // section 2's own "width/decorrelation" step.
             let mono_sum: f32 = channels.iter().sum::<f32>() / NUM_CHANNELS as f32;
             let even_sum: f32 = channels.iter().step_by(2).sum::<f32>() / (NUM_CHANNELS / 2) as f32;
-            let odd_sum: f32 = channels.iter().skip(1).step_by(2).sum::<f32>() / (NUM_CHANNELS / 2) as f32;
+            let odd_sum: f32 =
+                channels.iter().skip(1).step_by(2).sum::<f32>() / (NUM_CHANNELS / 2) as f32;
             let tail_l = mono_sum * (1.0 - width) + even_sum * width;
             let tail_r = mono_sum * (1.0 - width) + odd_sum * width;
 
@@ -365,7 +410,12 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     instance_of(plugin).activate(sample_rate);
     true
 }
@@ -394,7 +444,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (events.size)(proc.in_events);
         for i in 0..n {
             let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -407,7 +460,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let input = &*proc.audio_inputs;
     let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2 || output.channel_count < 2 || input.data32.is_null() || output.data32.is_null() {
+    if input.channel_count < 2
+        || output.channel_count < 2
+        || input.data32.is_null()
+        || output.data32.is_null()
+    {
         return CLAP_PROCESS_CONTINUE;
     }
     let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
@@ -419,7 +476,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -451,7 +511,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bo
     1
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if index != 0 || info.is_null() {
         return false;
     }
@@ -465,7 +530,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.params
@@ -475,8 +543,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(id) = param_id_at_index(index) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(id) = param_id_at_index(index) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -586,7 +660,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -597,12 +675,19 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = match param_id {
         PARAM_PREDELAY_MS => format!("{value:.0} ms"),
         PARAM_SIZE => format!("{:.0}%", value * 100.0),
         PARAM_DECAY_S => format!("{value:.1} s"),
-        PARAM_DISTANCE | PARAM_DIFFUSION | PARAM_WIDTH | PARAM_MOD_DEPTH | PARAM_HF_DAMPING | PARAM_LF_DAMPING | PARAM_SHIMMER | PARAM_MIX => format!("{value:.0}%"),
+        PARAM_DISTANCE | PARAM_DIFFUSION | PARAM_WIDTH | PARAM_MOD_DEPTH | PARAM_HF_DAMPING
+        | PARAM_LF_DAMPING | PARAM_SHIMMER | PARAM_MIX => format!("{value:.0}%"),
         PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
         _ => return false,
     };
@@ -616,9 +701,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -628,7 +723,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -645,8 +744,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state — same small fixed-layout binary format as `slimphony_
@@ -672,7 +777,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -683,7 +792,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for index in 0..TOTAL_PARAM_COUNT {
@@ -719,7 +830,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -734,7 +848,14 @@ const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_REVERB: &CStr = c"reverb";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_REVERB.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_REVERB.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -753,7 +874,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -761,8 +885,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    _host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -784,7 +914,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -803,7 +937,12 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 /// `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};
 
 // ============================================================
 // Plugin-level behavior tests
@@ -842,7 +981,12 @@ mod tests {
         let mut out_r = vec![0.0f32; 512];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
         for i in 0..512 {
-            assert!((out_l[i] - in_block[i]).abs() < 1e-4, "at 0% mix the output should equal the dry input, sample {i}: {} vs {}", out_l[i], in_block[i]);
+            assert!(
+                (out_l[i] - in_block[i]).abs() < 1e-4,
+                "at 0% mix the output should equal the dry input, sample {i}: {} vs {}",
+                out_l[i],
+                in_block[i]
+            );
         }
     }
 
@@ -860,7 +1004,15 @@ mod tests {
         // and past the tank's own ~50ms fill-up time, see `dsp::tests::
         // tank_builds_dense_echoes_quickly_from_a_single_impulse`)
         // against each other isolates the tank's own decay instead.
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 100.0), (PARAM_PREDELAY_MS, 0.0), (PARAM_DECAY_S, 1.5), (PARAM_DIFFUSION, 0.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_MIX, 100.0),
+                (PARAM_PREDELAY_MS, 0.0),
+                (PARAM_DECAY_S, 1.5),
+                (PARAM_DIFFUSION, 0.0),
+            ],
+        );
         let mut in_block = vec![0.0f32; 48_000];
         in_block[0] = 1.0;
         let mut out_l = vec![0.0f32; 48_000];
@@ -872,7 +1024,10 @@ mod tests {
         }
         let mid_energy: f32 = out_l[14400..19200].iter().map(|s| s * s).sum(); // 300-400ms
         let late_energy: f32 = out_l[43200..48000].iter().map(|s| s * s).sum(); // 900ms-1s
-        assert!(mid_energy > 1e-6, "expected the tank to still carry meaningful energy at 300-400ms, got {mid_energy}");
+        assert!(
+            mid_energy > 1e-6,
+            "expected the tank to still carry meaningful energy at 300-400ms, got {mid_energy}"
+        );
         // At RT60=1.5s, 950ms is ~63% of the way to -60dB (~-38dB, an
         // amplitude ratio of ~0.0126, energy ratio ~1.6e-4) versus 350ms
         // (~23% of the way, ~-14dB, energy ratio ~0.04) — so late/mid
@@ -886,34 +1041,67 @@ mod tests {
         // Same law, same reasoning as `slimphony_delay`'s own identical
         // test — see `mix_law`'s own doc comment.
         let peak_at = |mix: f64| {
-            let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, mix), (PARAM_PREDELAY_MS, 0.0), (PARAM_DIFFUSION, 0.0), (PARAM_DECAY_S, 0.3)]);
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_MIX, mix),
+                    (PARAM_PREDELAY_MS, 0.0),
+                    (PARAM_DIFFUSION, 0.0),
+                    (PARAM_DECAY_S, 0.3),
+                ],
+            );
             let mut in_block = vec![0.0f32; 4096];
             in_block[0] = 1.0;
             let mut out_l = vec![0.0f32; 4096];
             let mut out_r = vec![0.0f32; 4096];
             inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
-            let dry_peak = out_l[..2].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
-            let wet_peak = out_l[2..4096].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+            let dry_peak = out_l[..2]
+                .iter()
+                .cloned()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            let wet_peak = out_l[2..4096]
+                .iter()
+                .cloned()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
             (dry_peak, wet_peak)
         };
         let (dry_at_0, _) = peak_at(0.0);
         let (dry_at_50, wet_at_50) = peak_at(50.0);
         let (_, wet_at_100) = peak_at(100.0);
-        assert!((dry_at_50 - dry_at_0).abs() < 0.02, "dry at 50% ({dry_at_50}) should match dry at 0% ({dry_at_0})");
-        assert!((wet_at_50 - wet_at_100).abs() < 0.05, "wet at 50% ({wet_at_50}) should match wet at 100% ({wet_at_100})");
+        assert!(
+            (dry_at_50 - dry_at_0).abs() < 0.02,
+            "dry at 50% ({dry_at_50}) should match dry at 0% ({dry_at_0})"
+        );
+        assert!(
+            (wet_at_50 - wet_at_100).abs() < 0.05,
+            "wet at 50% ({wet_at_50}) should match wet at 100% ({wet_at_100})"
+        );
         assert!(dry_at_50 > 0.5 && wet_at_50 > 0.05, "expected both dry and wet clearly audible at 50% mix, got dry={dry_at_50} wet={wet_at_50}");
     }
 
     #[test]
     fn predelay_pushes_the_wet_onset_later() {
         let peak_index_at = |predelay_ms: f64| {
-            let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 100.0), (PARAM_PREDELAY_MS, predelay_ms), (PARAM_DIFFUSION, 0.0), (PARAM_DECAY_S, 3.0)]);
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_MIX, 100.0),
+                    (PARAM_PREDELAY_MS, predelay_ms),
+                    (PARAM_DIFFUSION, 0.0),
+                    (PARAM_DECAY_S, 3.0),
+                ],
+            );
             let mut in_block = vec![0.0f32; 8192];
             in_block[0] = 1.0;
             let mut out_l = vec![0.0f32; 8192];
             let mut out_r = vec![0.0f32; 8192];
             inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
-            out_l.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|(i, _)| i).unwrap()
+            out_l
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .map(|(i, _)| i)
+                .unwrap()
         };
         let onset_short = peak_index_at(0.0);
         let onset_long = peak_index_at(100.0);
@@ -922,7 +1110,15 @@ mod tests {
 
     #[test]
     fn width_zero_produces_an_identical_left_and_right_tail() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 100.0), (PARAM_WIDTH, 0.0), (PARAM_PREDELAY_MS, 0.0), (PARAM_DECAY_S, 2.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_MIX, 100.0),
+                (PARAM_WIDTH, 0.0),
+                (PARAM_PREDELAY_MS, 0.0),
+                (PARAM_DECAY_S, 2.0),
+            ],
+        );
         let mut in_block = vec![0.0f32; 4096];
         in_block[0] = 1.0;
         let mut out_l = vec![0.0f32; 4096];
@@ -935,7 +1131,15 @@ mod tests {
 
     #[test]
     fn width_one_produces_a_decorrelated_left_and_right_tail() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 100.0), (PARAM_WIDTH, 100.0), (PARAM_PREDELAY_MS, 0.0), (PARAM_DECAY_S, 2.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_MIX, 100.0),
+                (PARAM_WIDTH, 100.0),
+                (PARAM_PREDELAY_MS, 0.0),
+                (PARAM_DECAY_S, 2.0),
+            ],
+        );
         let mut in_block = vec![0.0f32; 4096];
         in_block[0] = 1.0;
         let mut out_l = vec![0.0f32; 4096];
@@ -953,7 +1157,15 @@ mod tests {
 
     #[test]
     fn shimmer_at_full_amount_stays_bounded_over_a_long_run() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 100.0), (PARAM_SHIMMER, 100.0), (PARAM_DECAY_S, 4.0), (PARAM_PREDELAY_MS, 0.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_MIX, 100.0),
+                (PARAM_SHIMMER, 100.0),
+                (PARAM_DECAY_S, 4.0),
+                (PARAM_PREDELAY_MS, 0.0),
+            ],
+        );
         let mut in_block = vec![0.0f32; 8192];
         in_block[0] = 1.0;
         let mut out_l = vec![0.0f32; 8192];
@@ -965,11 +1177,17 @@ mod tests {
                 in_block.iter_mut().for_each(|s| *s = 0.0);
             }
             for &s in out_l.iter().chain(out_r.iter()) {
-                assert!(s.is_finite(), "shimmer feedback loop produced a non-finite sample");
+                assert!(
+                    s.is_finite(),
+                    "shimmer feedback loop produced a non-finite sample"
+                );
                 peak = peak.max(s.abs());
             }
         }
-        assert!(peak < 4.0, "shimmer feedback loop (100% amount) should stay bounded over ~1s, peak was {peak}");
+        assert!(
+            peak < 4.0,
+            "shimmer feedback loop (100% amount) should stay bounded over ~1s, peak was {peak}"
+        );
     }
 
     #[test]
@@ -979,7 +1197,16 @@ mod tests {
         // a mid-length tail should carry visibly less late-tail energy
         // than the same setup with no damping at all.
         let late_energy = |hf: f64, lf: f64| {
-            let mut inst = instance_with_params(48_000.0, &[(PARAM_MIX, 100.0), (PARAM_DECAY_S, 2.0), (PARAM_PREDELAY_MS, 0.0), (PARAM_HF_DAMPING, hf), (PARAM_LF_DAMPING, lf)]);
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_MIX, 100.0),
+                    (PARAM_DECAY_S, 2.0),
+                    (PARAM_PREDELAY_MS, 0.0),
+                    (PARAM_HF_DAMPING, hf),
+                    (PARAM_LF_DAMPING, lf),
+                ],
+            );
             let mut in_block = vec![0.0f32; 48_000];
             in_block[0] = 1.0;
             let mut out_l = vec![0.0f32; 48_000];

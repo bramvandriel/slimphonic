@@ -44,7 +44,8 @@ fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
     let window = |i: i32| -> f32 {
         let n = i + center;
         let m = (HALFBAND_TAPS - 1) as f32;
-        0.42 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / m).cos() + 0.08 * (4.0 * std::f32::consts::PI * n as f32 / m).cos()
+        0.42 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / m).cos()
+            + 0.08 * (4.0 * std::f32::consts::PI * n as f32 / m).cos()
     };
     for i in 0..HALFBAND_TAPS as i32 {
         let k = i - center;
@@ -53,7 +54,11 @@ fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
         } else if k % 2 == 0 {
             0.0
         } else {
-            let sign = if (k / 2 + if k > 0 { 0 } else { 1 }) % 2 == 0 { 1.0 } else { -1.0 };
+            let sign = if (k / 2 + if k > 0 { 0 } else { 1 }) % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            };
             sign / (std::f32::consts::PI * k as f32 / 2.0) * 0.5
         };
         taps[i as usize] = tap * window(k) * gain;
@@ -78,13 +83,23 @@ impl HalfbandFilter {
         let mut count = 0;
         for (offset, &coeff) in taps.iter().enumerate() {
             if coeff != 0.0 {
-                assert!(count < ACTIVE_HALFBAND_TAPS, "more nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects");
+                assert!(
+                    count < ACTIVE_HALFBAND_TAPS,
+                    "more nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects"
+                );
                 active_taps[count] = (offset, coeff);
                 count += 1;
             }
         }
-        assert_eq!(count, ACTIVE_HALFBAND_TAPS, "fewer nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects");
-        Self { active_taps, delay: [0.0; HALFBAND_TAPS], pos: 0 }
+        assert_eq!(
+            count, ACTIVE_HALFBAND_TAPS,
+            "fewer nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects"
+        );
+        Self {
+            active_taps,
+            delay: [0.0; HALFBAND_TAPS],
+            pos: 0,
+        }
     }
 
     fn reset(&mut self) {
@@ -114,7 +129,10 @@ pub struct Oversample2x {
 
 impl Oversample2x {
     pub fn new() -> Self {
-        Self { up: HalfbandFilter::new(2.0), down: HalfbandFilter::new(1.0) }
+        Self {
+            up: HalfbandFilter::new(2.0),
+            down: HalfbandFilter::new(1.0),
+        }
     }
 
     /// Clears both filters' delay lines — call whenever oversampling
@@ -172,7 +190,10 @@ mod tests {
         // the settled tail matters here.
         let settled = &down[100..];
         let mean: f32 = settled.iter().sum::<f32>() / settled.len() as f32;
-        assert!((mean - 0.3).abs() < 0.02, "expected ~0.3 (unity gain) once settled, got {mean}");
+        assert!(
+            (mean - 0.3).abs() < 0.02,
+            "expected ~0.3 (unity gain) once settled, got {mean}"
+        );
     }
 
     #[test]
@@ -194,7 +215,11 @@ mod tests {
         #[allow(clippy::needless_range_loop)]
         for i in 200..n - 10 {
             let expected = (((i - delay) as f32) * 0.05).sin();
-            assert!((down[i] - expected).abs() < 0.05, "sample {i}: got {}, expected ~{expected}", down[i]);
+            assert!(
+                (down[i] - expected).abs() < 0.05,
+                "sample {i}: got {}, expected ~{expected}",
+                down[i]
+            );
         }
     }
 
@@ -212,6 +237,9 @@ mod tests {
         let mut out_fresh = vec![0.0_f32; 16];
         os.upsample(&probe, &mut out_reset);
         fresh.upsample(&probe, &mut out_fresh);
-        assert_eq!(out_reset, out_fresh, "a reset filter should behave identically to a brand new one");
+        assert_eq!(
+            out_reset, out_fresh,
+            "a reset filter should behave identically to a brand new one"
+        );
     }
 }

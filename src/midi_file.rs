@@ -38,7 +38,12 @@ fn write_vlq(buf: &mut Vec<u8>, value: u32) {
 /// file's total length (its End of Track position) is padded out to a
 /// whole number of `beats_per_bar`-beat bars covering the last note's end,
 /// not just cut off right after it.
-pub fn write_smf(path: &Path, notes: &[SmfNote], tempo_bpm: f32, beats_per_bar: u32) -> io::Result<()> {
+pub fn write_smf(
+    path: &Path,
+    notes: &[SmfNote],
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+) -> io::Result<()> {
     struct Ev {
         tick: u32,
         bytes: [u8; 3],
@@ -48,13 +53,21 @@ pub fn write_smf(path: &Path, notes: &[SmfNote], tempo_bpm: f32, beats_per_bar: 
     for n in notes {
         let start = beat_to_ticks(n.start_beat);
         let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
-        events.push(Ev { tick: start, bytes: [0x90, n.note, n.velocity.max(1)] });
-        events.push(Ev { tick: end, bytes: [0x80, n.note, 0] });
+        events.push(Ev {
+            tick: start,
+            bytes: [0x90, n.note, n.velocity.max(1)],
+        });
+        events.push(Ev {
+            tick: end,
+            bytes: [0x80, n.note, 0],
+        });
         last_end_beat = last_end_beat.max(n.start_beat + n.length_beats);
     }
     events.sort_by_key(|e| e.tick);
 
-    let bars = (last_end_beat / beats_per_bar.max(1) as f32).ceil().max(1.0);
+    let bars = (last_end_beat / beats_per_bar.max(1) as f32)
+        .ceil()
+        .max(1.0);
     let track_end_tick = beat_to_ticks(bars * beats_per_bar.max(1) as f32);
 
     let mut track = Vec::new();
@@ -106,7 +119,10 @@ fn read_vlq(data: &[u8], pos: &mut usize) -> u32 {
 pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
     let data = std::fs::read(path)?;
     if data.len() < 14 || &data[0..4] != b"MThd" {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a MIDI file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a MIDI file",
+        ));
     }
     let mut pos = 8; // skip "MThd" + 4-byte header length (always 6)
     let _format = u16::from_be_bytes([data[pos], data[pos + 1]]);
@@ -148,7 +164,9 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
                 pos += 1;
                 let len = read_vlq(&data, &mut pos) as usize;
                 if meta_type == 0x51 && len == 3 {
-                    let micros = ((data[pos] as u32) << 16) | ((data[pos + 1] as u32) << 8) | (data[pos + 2] as u32);
+                    let micros = ((data[pos] as u32) << 16)
+                        | ((data[pos + 1] as u32) << 8)
+                        | (data[pos + 2] as u32);
                     tempo_bpm = Some(60_000_000.0 / micros.max(1) as f32);
                 }
                 pos += len;
@@ -201,9 +219,24 @@ mod tests {
         let path = dir.join("test.mid");
 
         let notes_in = vec![
-            SmfNote { note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 },
-            SmfNote { note: 64, start_beat: 0.5, length_beats: 0.5, velocity: 80 },
-            SmfNote { note: 67, start_beat: 1.0, length_beats: 2.0, velocity: 127 },
+            SmfNote {
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 1.0,
+                velocity: 100,
+            },
+            SmfNote {
+                note: 64,
+                start_beat: 0.5,
+                length_beats: 0.5,
+                velocity: 80,
+            },
+            SmfNote {
+                note: 67,
+                start_beat: 1.0,
+                length_beats: 2.0,
+                velocity: 127,
+            },
         ];
         write_smf(&path, &notes_in, 140.0, 4).unwrap();
 
@@ -241,7 +274,12 @@ mod tests {
         // A note ending at beat 1.5, in 4/4 (bars are 4 beats) — the file
         // should run to the end of bar 1 (beat 4), not stop right after
         // the note, so total ticks == 4 beats * TICKS_PER_QUARTER.
-        let notes = vec![SmfNote { note: 60, start_beat: 0.5, length_beats: 1.0, velocity: 100 }];
+        let notes = vec![SmfNote {
+            note: 60,
+            start_beat: 0.5,
+            length_beats: 1.0,
+            velocity: 100,
+        }];
         write_smf(&path, &notes, 120.0, 4).unwrap();
 
         let data = std::fs::read(&path).unwrap();
@@ -268,7 +306,11 @@ mod tests {
             }
         }
 
-        assert_eq!(total_ticks, 4 * TICKS_PER_QUARTER, "expected padding out to a full 4/4 bar");
+        assert_eq!(
+            total_ticks,
+            4 * TICKS_PER_QUARTER,
+            "expected padding out to a full 4/4 bar"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

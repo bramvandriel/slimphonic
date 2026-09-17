@@ -58,7 +58,9 @@ pub fn parse(text: &str) -> Vec<IdfDrumEntry> {
         // themselves (only plain `<name>`/`<enote>`/`<anote>`/`<hide>`
         // children), so the very next `</entry>` always bounds this
         // one's own content — no depth tracking needed.
-        let Some(close_offset) = text[entry_start..].find("</entry>") else { break };
+        let Some(close_offset) = text[entry_start..].find("</entry>") else {
+            break;
+        };
         let content = &text[entry_start..entry_start + close_offset];
         pos = entry_start + close_offset + "</entry>".len();
 
@@ -106,7 +108,19 @@ mod tests {
 </Drummaps>
 ";
         let entries = parse(text);
-        assert_eq!(entries, vec![IdfDrumEntry { name: "Kick Free".to_string(), note: 35 }, IdfDrumEntry { name: "Kick Damp".to_string(), note: 36 }]);
+        assert_eq!(
+            entries,
+            vec![
+                IdfDrumEntry {
+                    name: "Kick Free".to_string(),
+                    note: 35
+                },
+                IdfDrumEntry {
+                    name: "Kick Damp".to_string(),
+                    note: 36
+                }
+            ]
+        );
     }
 
     #[test]
@@ -123,7 +137,13 @@ mod tests {
 </entry>
 ";
         let entries = parse(text);
-        assert_eq!(entries, vec![IdfDrumEntry { name: "Snare Rim".to_string(), note: 40 }]);
+        assert_eq!(
+            entries,
+            vec![IdfDrumEntry {
+                name: "Snare Rim".to_string(),
+                note: 40
+            }]
+        );
     }
 
     #[test]
@@ -132,7 +152,13 @@ mod tests {
         // slot index and the actual MIDI note are genuinely different.
         let text = "<entry pitch=\"5\"><name>Hihat Open Bow</name><enote>46</enote><anote>46</anote></entry>";
         let entries = parse(text);
-        assert_eq!(entries, vec![IdfDrumEntry { name: "Hihat Open Bow".to_string(), note: 46 }]);
+        assert_eq!(
+            entries,
+            vec![IdfDrumEntry {
+                name: "Hihat Open Bow".to_string(),
+                note: 46
+            }]
+        );
     }
 
     #[test]

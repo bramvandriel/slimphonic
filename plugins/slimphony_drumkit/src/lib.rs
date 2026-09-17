@@ -140,16 +140,32 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
     let mut hint = Hint::new();
-    if let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+    {
         hint.with_extension(ext);
     }
 
-    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).map_err(|e| format!("unrecognized audio format: {e}"))?;
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| format!("unrecognized audio format: {e}"))?;
     let mut format = probed.format;
 
-    let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no supported audio track found in this file")?;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or("no supported audio track found in this file")?;
     let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| e.to_string())?;
 
     let mut interleaved: Vec<f32> = Vec::new();
     let mut src_rate: Option<u32> = None;
@@ -194,7 +210,10 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
 /// roll/MIDI-activity readout shows something meaningful ("Kick") once
 /// a pad has a real sample, not just its raw pad number.
 fn sample_display_name(path: &str) -> String {
-    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
 }
 
 // ============================================================
@@ -241,8 +260,18 @@ impl Pad {
         // note-off to release on, so it plays until the *sample itself*
         // runs out (`VoicePool`'s own "finished" detection), not until
         // any envelope stage decides to end it.
-        let envelope = AdsrParams { attack_secs: 0.001, attack_tension: 0.0, hold_secs: 0.0, decay_secs: 0.0, decay_tension: 0.0, sustain_level: 1.0, release_secs: 0.0, release_tension: 0.0 };
-        self.voice_pool.note_on(PAD_VOICE_NOTE, 0, ratio, envelope, velocity);
+        let envelope = AdsrParams {
+            attack_secs: 0.001,
+            attack_tension: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            decay_tension: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            release_tension: 0.0,
+        };
+        self.voice_pool
+            .note_on(PAD_VOICE_NOTE, 0, ratio, envelope, velocity);
     }
 
     fn choke(&mut self) {
@@ -273,7 +302,9 @@ impl PluginInstance {
         Self {
             host,
             sample_rate,
-            pads: (0..PAD_COUNT).map(|_| Pad::new(sample_rate as f32)).collect(),
+            pads: (0..PAD_COUNT)
+                .map(|_| Pad::new(sample_rate as f32))
+                .collect(),
             glue_amount: AtomicF32::new(0.0),
             warmth_amount: AtomicF32::new(0.0),
             compressor: compressor::Compressor::new(sample_rate as f32),
@@ -319,12 +350,16 @@ impl PluginInstance {
             }
             return;
         }
-        let Some(pad) = self.pads.get((id / SLOTS_PER_PAD) as usize) else { return };
+        let Some(pad) = self.pads.get((id / SLOTS_PER_PAD) as usize) else {
+            return;
+        };
         match id % SLOTS_PER_PAD {
             SLOT_VOLUME_DB => pad.volume_db.set(v),
             SLOT_PAN => pad.pan.set(v),
             SLOT_TUNE_SEMITONES => pad.tune_semitones.set(v),
-            SLOT_CHOKE_GROUP => pad.choke_group.set(v.round().clamp(0.0, MAX_CHOKE_GROUP as f32)),
+            SLOT_CHOKE_GROUP => pad
+                .choke_group
+                .set(v.round().clamp(0.0, MAX_CHOKE_GROUP as f32)),
             _ => {}
         }
     }
@@ -334,7 +369,9 @@ impl PluginInstance {
     /// pad or a file `load_audio_file` can't decode; either way the pad
     /// keeps whatever it had before, never left half-updated.
     fn load_pad(&mut self, pad_index: usize, path: &str) -> bool {
-        let Some(pad) = self.pads.get_mut(pad_index) else { return false };
+        let Some(pad) = self.pads.get_mut(pad_index) else {
+            return false;
+        };
         match load_audio_file(path) {
             Ok(asset) => {
                 pad.sample_name = sample_display_name(path);
@@ -354,7 +391,9 @@ impl PluginInstance {
     /// reads `pad.sample_name` fresh every call, so the very next
     /// `clap.note-name` query reflects this.
     fn set_pad_name(&mut self, pad_index: usize, name: &str) -> bool {
-        let Some(pad) = self.pads.get_mut(pad_index) else { return false };
+        let Some(pad) = self.pads.get_mut(pad_index) else {
+            return false;
+        };
         pad.sample_name = name.to_string();
         true
     }
@@ -385,7 +424,12 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0);
     for pad in &mut inst.pads {
@@ -459,18 +503,28 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
                 CLAP_EVENT_NOTE_ON => {
                     let ev = &*(header as *const ClapEventNote);
-                    if ev.key >= FIRST_PAD_NOTE as i16 && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT {
+                    if ev.key >= FIRST_PAD_NOTE as i16
+                        && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
+                    {
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
                         // CLAP's own velocity is already normalized
                         // `0.0..=1.0` — clamped defensively anyway
                         // (FFI-sourced, never fully trusted).
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                        segments.push(((*header).time, PadEvent::NoteOn { pad_index, velocity }));
+                        segments.push((
+                            (*header).time,
+                            PadEvent::NoteOn {
+                                pad_index,
+                                velocity,
+                            },
+                        ));
                     }
                 }
                 CLAP_EVENT_NOTE_OFF => {
                     let ev = &*(header as *const ClapEventNote);
-                    if ev.key >= FIRST_PAD_NOTE as i16 && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT {
+                    if ev.key >= FIRST_PAD_NOTE as i16
+                        && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
+                    {
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
                         segments.push(((*header).time, PadEvent::NoteOff { pad_index }));
                     }
@@ -491,7 +545,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             render_pads_segment(inst, cursor as usize, time as usize, out_l, out_r);
         }
         match event {
-            PadEvent::NoteOn { pad_index, velocity } => {
+            PadEvent::NoteOn {
+                pad_index,
+                velocity,
+            } => {
                 let group = inst.pads[pad_index].choke_group.get();
                 if group > 0.0 {
                     for j in 0..PAD_COUNT {
@@ -538,7 +595,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // the recipe's own numbers. Threshold sits low enough (-18dB)
         // that ordinary drum-hit peaks actually reach it.
         for i in 0..frame_count {
-            inst.compressor.process_stereo(&mut out_l[i], &mut out_r[i], -18.0, 4.0, 25.0, 120.0, 3.0, glue);
+            inst.compressor.process_stereo(
+                &mut out_l[i],
+                &mut out_r[i],
+                -18.0,
+                4.0,
+                25.0,
+                120.0,
+                3.0,
+                glue,
+            );
         }
     }
 
@@ -552,7 +618,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 /// a segment this function renders never straddles an event that
 /// should have landed partway through it. A no-op segment (`start >=
 /// end`, e.g. two events at the same offset) costs nothing.
-fn render_pads_segment(inst: &mut PluginInstance, start: usize, end: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+fn render_pads_segment(
+    inst: &mut PluginInstance,
+    start: usize,
+    end: usize,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
     if start >= end {
         return;
     }
@@ -567,9 +639,21 @@ fn render_pads_segment(inst: &mut PluginInstance, start: usize, end: usize, out_
         scratch_l.fill(0.0);
         scratch_r.fill(0.0);
         let right_channel = if sample.channels >= 2 { 1 } else { 0 };
-        let left_source = sample_asset::SampleAssetChannel { asset: sample, channel: 0 };
-        let right_source = sample_asset::SampleAssetChannel { asset: sample, channel: right_channel };
-        pad.voice_pool.render_stereo(&left_source, &right_source, InterpolationQuality::Cubic, scratch_l, scratch_r);
+        let left_source = sample_asset::SampleAssetChannel {
+            asset: sample,
+            channel: 0,
+        };
+        let right_source = sample_asset::SampleAssetChannel {
+            asset: sample,
+            channel: right_channel,
+        };
+        pad.voice_pool.render_stereo(
+            &left_source,
+            &right_source,
+            InterpolationQuality::Cubic,
+            scratch_l,
+            scratch_r,
+        );
 
         let (gain_l, gain_r) = pan_gains(pad.pan.get());
         let vol = db_to_linear(pad.volume_db.get());
@@ -592,7 +676,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: boo
     }
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if is_input || index != 0 || info.is_null() {
         return false;
     }
@@ -606,7 +695,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.note-ports — one input note port
@@ -620,7 +712,12 @@ unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool
     }
 }
 
-unsafe extern "C" fn note_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapNotePortInfo) -> bool {
+unsafe extern "C" fn note_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapNotePortInfo,
+) -> bool {
     if !is_input || index != 0 || info.is_null() {
         return false;
     }
@@ -632,7 +729,10 @@ unsafe extern "C" fn note_ports_get(_plugin: *const ClapPlugin, index: u32, is_i
     true
 }
 
-static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts { count: note_ports_count, get: note_ports_get };
+static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
+    count: note_ports_count,
+    get: note_ports_get,
+};
 
 // ============================================================
 // clap.note-name — this is the direct payoff of the host's own
@@ -646,22 +746,38 @@ unsafe extern "C" fn note_name_count(_plugin: *const ClapPlugin) -> u32 {
     PAD_COUNT as u32
 }
 
-unsafe extern "C" fn note_name_get(plugin: *const ClapPlugin, index: u32, out: *mut ClapNoteName) -> bool {
+unsafe extern "C" fn note_name_get(
+    plugin: *const ClapPlugin,
+    index: u32,
+    out: *mut ClapNoteName,
+) -> bool {
     let inst = instance_of(plugin);
-    let Some(pad) = inst.pads.get(index as usize) else { return false };
+    let Some(pad) = inst.pads.get(index as usize) else {
+        return false;
+    };
     if out.is_null() {
         return false;
     }
-    let name = if pad.sample_name.is_empty() { format!("Pad {}", index + 1) } else { pad.sample_name.clone() };
+    let name = if pad.sample_name.is_empty() {
+        format!("Pad {}", index + 1)
+    } else {
+        pad.sample_name.clone()
+    };
     let out = &mut *out;
-    write_c_string(std::slice::from_raw_parts_mut(out.name.as_mut_ptr(), out.name.len()), &name);
+    write_c_string(
+        std::slice::from_raw_parts_mut(out.name.as_mut_ptr(), out.name.len()),
+        &name,
+    );
     out.port = -1;
     out.key = FIRST_PAD_NOTE as i16 + index as i16;
     out.channel = -1;
     true
 }
 
-static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName { count: note_name_count, get: note_name_get };
+static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName {
+    count: note_name_count,
+    get: note_name_get,
+};
 
 // ============================================================
 // com.slimphony.drumkit.pad — load a WAV/audio file onto one specific
@@ -670,25 +786,42 @@ static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName { count: note_name
 // routing every pad assignment through `clap.state`.
 // ============================================================
 
-unsafe extern "C" fn drumkit_pad_load(plugin: *const ClapPlugin, pad_index: u32, path: *const u8, path_len: u32) -> bool {
+unsafe extern "C" fn drumkit_pad_load(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    path: *const u8,
+    path_len: u32,
+) -> bool {
     if path.is_null() {
         return false;
     }
     let bytes = std::slice::from_raw_parts(path, path_len as usize);
-    let Ok(path) = std::str::from_utf8(bytes) else { return false };
+    let Ok(path) = std::str::from_utf8(bytes) else {
+        return false;
+    };
     instance_of(plugin).load_pad(pad_index as usize, path)
 }
 
-unsafe extern "C" fn drumkit_pad_set_name(plugin: *const ClapPlugin, pad_index: u32, name: *const u8, name_len: u32) -> bool {
+unsafe extern "C" fn drumkit_pad_set_name(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    name: *const u8,
+    name_len: u32,
+) -> bool {
     if name.is_null() {
         return false;
     }
     let bytes = std::slice::from_raw_parts(name, name_len as usize);
-    let Ok(name) = std::str::from_utf8(bytes) else { return false };
+    let Ok(name) = std::str::from_utf8(bytes) else {
+        return false;
+    };
     instance_of(plugin).set_pad_name(pad_index as usize, name)
 }
 
-static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad { load_pad: drumkit_pad_load, set_pad_name: drumkit_pad_set_name };
+static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
+    load_pad: drumkit_pad_load,
+    set_pad_name: drumkit_pad_set_name,
+};
 
 // ============================================================
 // clap.params
@@ -698,7 +831,11 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
     if index >= TOTAL_PARAM_COUNT || info.is_null() {
         return false;
     }
@@ -728,7 +865,10 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
         let pad = id - CHOKE_ON_RELEASE_BASE_ID;
         write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
-        write_c_string(&mut info.name, &format!("Pad {} Note-Off Stops Sample", pad + 1));
+        write_c_string(
+            &mut info.name,
+            &format!("Pad {} Note-Off Stops Sample", pad + 1),
+        );
         // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
         // a structural playback-mode choice, not a performance knob.
         info.flags = CLAP_PARAM_IS_STEPPED;
@@ -778,7 +918,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -789,11 +933,21 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = if param_id == GLUE_PARAM_ID || param_id == WARMTH_PARAM_ID {
         format!("{value:.0}%")
     } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&param_id) {
-        if value >= 0.5 { "On".to_string() } else { "Off".to_string() }
+        if value >= 0.5 {
+            "On".to_string()
+        } else {
+            "Off".to_string()
+        }
     } else {
         match param_id % SLOTS_PER_PAD {
             SLOT_VOLUME_DB => format!("{value:+.1} dB"),
@@ -822,9 +976,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -834,7 +998,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -852,8 +1020,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     inst.request_restart_if_needed();
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state — magic + version + every param's own f64 value (in
@@ -862,7 +1036,7 @@ static PARAMS_EXT: ClapPluginParams =
 // ============================================================
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
-                                       // recognizable, unlikely-to-collide tag
+                                      // recognizable, unlikely-to-collide tag
 const STATE_VERSION: u32 = 2;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
@@ -881,7 +1055,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -892,7 +1070,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for id in 0..TOTAL_PARAM_COUNT {
@@ -903,7 +1083,9 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
     }
     for pad in &inst.pads {
         let path_bytes = pad.sample_path.as_deref().unwrap_or("").as_bytes();
-        if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes()) || !stream_write_all(stream, path_bytes) {
+        if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
+            || !stream_write_all(stream, path_bytes)
+        {
             return false;
         }
     }
@@ -947,7 +1129,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -957,12 +1142,20 @@ const PLUGIN_ID: &CStr = c"com.slimphony.drumkit";
 const PLUGIN_NAME: &CStr = c"Slimphony Drum Kit";
 const PLUGIN_VENDOR: &CStr = c"Slimphony";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"A 16-pad one-shot drum sampler with Glue compression and Warmth saturation";
+const PLUGIN_DESCRIPTION: &CStr =
+    c"A 16-pad one-shot drum sampler with Glue compression and Warmth saturation";
 const FEATURE_INSTRUMENT: &CStr = c"instrument";
 const FEATURE_DRUM: &CStr = c"drum-machine";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_INSTRUMENT.as_ptr(), FEATURE_DRUM.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_INSTRUMENT.as_ptr(),
+            FEATURE_DRUM.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -981,7 +1174,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -989,8 +1185,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -1012,7 +1214,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, h
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -1027,7 +1233,10 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
     }
 }
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -1052,4 +1261,9 @@ unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 /// a `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)]
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};

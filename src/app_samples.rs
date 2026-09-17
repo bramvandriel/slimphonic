@@ -7,8 +7,11 @@
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
 
-use crate::{ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction, SampleClipInstance, SampleLibraryClip, SlimphonyApp, TrackKind, audio, snap_beat};
-use crate::app_midi::{make_unique_name};
+use crate::app_midi::make_unique_name;
+use crate::{
+    audio, snap_beat, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction,
+    SampleClipInstance, SampleLibraryClip, SlimphonyApp, TrackKind,
+};
 
 /// Derives a track name from a dropped sample's file name: strips a
 /// leading run of alphanumeric characters, spaces, dots, and dashes —
@@ -19,11 +22,21 @@ use crate::app_midi::{make_unique_name};
 /// otherwise leave nothing (a name with no such prefix to strip, e.g.
 /// "kick.wav").
 pub(crate) fn sample_display_name(path: &Path) -> String {
-    let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let stripped = file_name.trim_start_matches(|c: char| c.is_alphanumeric() || c.is_whitespace() || c == '.' || c == '-');
-    let stem = Path::new(stripped).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let stripped = file_name.trim_start_matches(|c: char| {
+        c.is_alphanumeric() || c.is_whitespace() || c == '.' || c == '-'
+    });
+    let stem = Path::new(stripped)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     if stem.trim().is_empty() {
-        path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(file_name)
+        path.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or(file_name)
     } else {
         stem
     }
@@ -33,7 +46,15 @@ impl SlimphonyApp {
     /// Same idea as `dragged_midi_name`, for a `DragPayload::
     /// SampleInstance` — "sample clip" if it's somehow already gone.
     pub(crate) fn dragged_sample_name(&self, source_track_idx: usize, instance_id: u64) -> String {
-        let sample_id = self.tracks.get(source_track_idx).and_then(|t| t.sample_instances.iter().find(|inst| inst.id == instance_id)).map(|inst| inst.sample_id);
+        let sample_id = self
+            .tracks
+            .get(source_track_idx)
+            .and_then(|t| {
+                t.sample_instances
+                    .iter()
+                    .find(|inst| inst.id == instance_id)
+            })
+            .map(|inst| inst.sample_id);
         sample_id
             .and_then(|id| self.sample_library.iter().find(|c| c.id == id))
             .map(|c| c.name.clone())
@@ -52,7 +73,12 @@ impl SlimphonyApp {
     /// Returns the placed instance's library `sample_id` on success —
     /// used by the drop handler in `ui/tracks.rs` to "load the cursor"
     /// with whatever was just dropped (see `loaded_clip`).
-    pub(crate) fn create_sample_instance(&mut self, track_idx: usize, path: &std::path::Path, start_beat: f32) -> Option<u64> {
+    pub(crate) fn create_sample_instance(
+        &mut self,
+        track_idx: usize,
+        path: &std::path::Path,
+        start_beat: f32,
+    ) -> Option<u64> {
         let track = self.tracks.get(track_idx)?;
         if track.kind != TrackKind::Sample {
             self.status_message = Some(format!("{} isn't a sample track — drop a sample on a sample track's lane, or an instrument track's Sampler.", track.name));
@@ -67,13 +93,24 @@ impl SlimphonyApp {
                 return None;
             }
         };
-        let length_beats = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.natural_length_beats).unwrap_or(0.01);
+        let length_beats = self
+            .sample_library
+            .iter()
+            .find(|c| c.id == sample_id)
+            .map(|c| c.natural_length_beats)
+            .unwrap_or(0.01);
 
         let start_beat = start_beat.max(0.0);
         let id = self.next_sample_instance_id;
         self.next_sample_instance_id += 1;
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.sample_instances.push(SampleClipInstance { id, sample_id, start_beat, trim_start: 0.0, length_beats });
+            track.sample_instances.push(SampleClipInstance {
+                id,
+                sample_id,
+                start_beat,
+                trim_start: 0.0,
+                length_beats,
+            });
         }
         Some(sample_id)
     }
@@ -89,16 +126,24 @@ impl SlimphonyApp {
     /// open (`set_sample_editor_target`). A no-op if `sample_id` is
     /// already loaded. Returns whether it ends up loaded, either just
     /// now or already.
-    pub(crate) fn reload_sample_track_instrument(&mut self, track_idx: usize, sample_id: u64) -> bool {
+    pub(crate) fn reload_sample_track_instrument(
+        &mut self,
+        track_idx: usize,
+        sample_id: u64,
+    ) -> bool {
         if self.tracks.get(track_idx).map(|t| t.loaded_sample_id) == Some(Some(sample_id)) {
             return true;
         }
-        let Some(lib_clip) = self.sample_library.iter().find(|c| c.id == sample_id) else { return false };
+        let Some(lib_clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
+            return false;
+        };
         let path = lib_clip.path.clone();
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         match audio::load_audio_file_resampled(&path, sample_rate) {
             Ok(buffer) => {
-                let Some(track) = self.tracks.get_mut(track_idx) else { return false };
+                let Some(track) = self.tracks.get_mut(track_idx) else {
+                    return false;
+                };
                 if track.track.instrument_load_sample(buffer) {
                     track.loaded_sample_id = Some(sample_id);
                     // Same bookkeeping `load_wav_as_sampler` does for an
@@ -141,17 +186,28 @@ impl SlimphonyApp {
     /// for why this is deferred rather than handed `&mut self` directly.
     pub(crate) fn apply_recorder_panel_action(&mut self, action: RecorderPanelAction) {
         match action {
-            RecorderPanelAction::AddToLibrary(path) => match self.find_or_create_sample_clip(&path) {
-                Ok(_) => self.status_message = Some(format!("Added {} to the sample library", sample_display_name(&path))),
-                Err(e) => self.status_message = Some(e),
-            },
-            RecorderPanelAction::LoadIntoCursor(path) => match self.find_or_create_sample_clip(&path) {
-                Ok(sample_id) => {
-                    self.loaded_clip = Some(ClipRef::Sample(sample_id));
-                    self.status_message = Some(format!("Loaded {} — click a Sample track's lane to place it", sample_display_name(&path)));
+            RecorderPanelAction::AddToLibrary(path) => match self.find_or_create_sample_clip(&path)
+            {
+                Ok(_) => {
+                    self.status_message = Some(format!(
+                        "Added {} to the sample library",
+                        sample_display_name(&path)
+                    ))
                 }
                 Err(e) => self.status_message = Some(e),
             },
+            RecorderPanelAction::LoadIntoCursor(path) => {
+                match self.find_or_create_sample_clip(&path) {
+                    Ok(sample_id) => {
+                        self.loaded_clip = Some(ClipRef::Sample(sample_id));
+                        self.status_message = Some(format!(
+                            "Loaded {} — click a Sample track's lane to place it",
+                            sample_display_name(&path)
+                        ));
+                    }
+                    Err(e) => self.status_message = Some(e),
+                }
+            }
             RecorderPanelAction::SliceToLibrary(paths) => {
                 let total = paths.len();
                 let mut added = 0;
@@ -181,21 +237,38 @@ impl SlimphonyApp {
     /// against existing library names the same way a MIDI clip import is
     /// (see `make_unique_name`). Returns its id, or `Err` with a status-
     /// message-ready reason if the file can't be decoded.
-    pub(crate) fn find_or_create_sample_clip(&mut self, path: &std::path::Path) -> Result<u64, String> {
+    pub(crate) fn find_or_create_sample_clip(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<u64, String> {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if let Some(existing) = self.sample_library.iter().find(|c| c.path.canonicalize().unwrap_or_else(|_| c.path.clone()) == canonical) {
+        if let Some(existing) = self
+            .sample_library
+            .iter()
+            .find(|c| c.path.canonicalize().unwrap_or_else(|_| c.path.clone()) == canonical)
+        {
             return Ok(existing.id);
         }
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let buffer = audio::load_audio_file_resampled(path, sample_rate).map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
+        let buffer = audio::load_audio_file_resampled(path, sample_rate)
+            .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
         let duration_secs = buffer.frames as f32 / sample_rate as f32;
         let natural_length_beats = (duration_secs * self.tempo_bpm / 60.0).max(0.01);
         let desired = sample_display_name(path);
-        let name = make_unique_name(&desired, |n| self.sample_library.iter().any(|c| c.name == n)).unwrap_or(desired);
+        let name = make_unique_name(&desired, |n| {
+            self.sample_library.iter().any(|c| c.name == n)
+        })
+        .unwrap_or(desired);
         let id = self.next_sample_clip_id;
         self.next_sample_clip_id += 1;
         let waveform_peaks = audio::compute_waveform_peaks(&buffer, audio::WAVEFORM_PEAK_POINTS);
-        self.sample_library.push(SampleLibraryClip { id, name, path: path.to_path_buf(), natural_length_beats, waveform_peaks });
+        self.sample_library.push(SampleLibraryClip {
+            id,
+            name,
+            path: path.to_path_buf(),
+            natural_length_beats,
+            waveform_peaks,
+        });
         Ok(id)
     }
 
@@ -215,7 +288,12 @@ impl SlimphonyApp {
         } else {
             desired.to_string()
         };
-        let unique = make_unique_name(&desired, |n| self.sample_library.iter().any(|c| c.id != sample_id && c.name == n)).ok_or(())?;
+        let unique = make_unique_name(&desired, |n| {
+            self.sample_library
+                .iter()
+                .any(|c| c.id != sample_id && c.name == n)
+        })
+        .ok_or(())?;
         if let Some(clip) = self.sample_library.iter_mut().find(|c| c.id == sample_id) {
             clip.name = unique;
         }
@@ -252,7 +330,12 @@ impl SlimphonyApp {
     /// it, which may now run past the new sample's own natural length —
     /// harmless, same "stays silent past the content" behavior any
     /// stretched sample clip already has.
-    pub(crate) fn replace_sample_instance_content(&mut self, track_idx: usize, instance_id: u64, path: &std::path::Path) {
+    pub(crate) fn replace_sample_instance_content(
+        &mut self,
+        track_idx: usize,
+        instance_id: u64,
+        path: &std::path::Path,
+    ) {
         self.push_app_undo();
         let sample_id = match self.find_or_create_sample_clip(path) {
             Ok(id) => id,
@@ -263,7 +346,11 @@ impl SlimphonyApp {
             }
         };
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == instance_id) {
+            if let Some(inst) = track
+                .sample_instances
+                .iter_mut()
+                .find(|c| c.id == instance_id)
+            {
                 inst.sample_id = sample_id;
                 inst.trim_start = 0.0;
             }
@@ -283,19 +370,38 @@ impl SlimphonyApp {
     /// `false` — Alt held down, see `ui/tracks.rs`'s own drag handling),
     /// moving it to a different track's `sample_instances` list if
     /// dropped there — same shape as `move_midi_instance`.
-    pub(crate) fn move_sample_instance(&mut self, source_idx: usize, instance_id: u64, target_idx: usize, new_start_beat: f32, snap: bool) {
+    pub(crate) fn move_sample_instance(
+        &mut self,
+        source_idx: usize,
+        instance_id: u64,
+        target_idx: usize,
+        new_start_beat: f32,
+        snap: bool,
+    ) {
         self.push_app_undo();
         let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == instance_id) {
+                if let Some(inst) = track
+                    .sample_instances
+                    .iter_mut()
+                    .find(|c| c.id == instance_id)
+                {
                     inst.start_beat = new_start_beat;
                 }
             }
             return;
         }
-        let Some(source) = self.tracks.get_mut(source_idx) else { return };
-        let Some(pos) = source.sample_instances.iter().position(|c| c.id == instance_id) else { return };
+        let Some(source) = self.tracks.get_mut(source_idx) else {
+            return;
+        };
+        let Some(pos) = source
+            .sample_instances
+            .iter()
+            .position(|c| c.id == instance_id)
+        else {
+            return;
+        };
         let mut inst = source.sample_instances.remove(pos);
         inst.start_beat = new_start_beat;
         if let Some(target) = self.tracks.get_mut(target_idx) {
@@ -310,7 +416,12 @@ impl SlimphonyApp {
     /// Finishes a Ctrl+drag duplicate of a sample clip, started in
     /// `tracks.rs`'s row loop — same shape as
     /// `finish_duplicate_midi_instance`.
-    pub(crate) fn finish_duplicate_sample_instance(&mut self, track_idx: usize, new_id: u64, mut dup: SampleClipInstance) {
+    pub(crate) fn finish_duplicate_sample_instance(
+        &mut self,
+        track_idx: usize,
+        new_id: u64,
+        mut dup: SampleClipInstance,
+    ) {
         self.push_app_undo();
         dup.id = new_id;
         self.next_sample_instance_id = self.next_sample_instance_id.max(new_id + 1);
@@ -347,7 +458,9 @@ impl SlimphonyApp {
         let Some(audio) = &self.audio else { return };
         match audio::load_audio_file_resampled(path, audio.sample_rate) {
             Ok(buffer) => audio.preview_play(buffer),
-            Err(e) => self.status_message = Some(format!("Failed to preview {}: {e}", path.display())),
+            Err(e) => {
+                self.status_message = Some(format!("Failed to preview {}: {e}", path.display()))
+            }
         }
     }
 
@@ -361,7 +474,9 @@ impl SlimphonyApp {
     }
 
     pub(crate) fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) {
-        let Some(track) = self.tracks.get(idx) else { return };
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
         if track.kind != TrackKind::Instrument {
             self.status_message = Some(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
@@ -381,19 +496,34 @@ impl SlimphonyApp {
             }
         };
 
-        let Some(track) = self.tracks.get(idx) else { return };
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
         let is_empty = matches!(track.slot, InstrumentSlot::Empty);
 
         self.push_app_undo();
 
         if is_empty {
             let (bundled_path, bundled_id) = InstrumentKind::Sampler.bundled_path_and_id();
-            self.load_clap_instrument_onto_track(idx, Path::new(bundled_path), bundled_id, InstrumentKind::Sampler.label(), &[], &None, true);
+            self.load_clap_instrument_onto_track(
+                idx,
+                Path::new(bundled_path),
+                bundled_id,
+                InstrumentKind::Sampler.label(),
+                &[],
+                &None,
+                true,
+            );
         }
 
-        let Some(track) = self.tracks.get(idx) else { return };
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
         if !track.track.instrument_load_sample(buffer) {
-            self.status_message = Some(format!("{} can't load samples — drop a WAV on an empty track or the + slot instead.", track.name));
+            self.status_message = Some(format!(
+                "{} can't load samples — drop a WAV on an empty track or the + slot instead.",
+                track.name
+            ));
             self.select_track(idx);
             return;
         }
@@ -414,7 +544,6 @@ impl SlimphonyApp {
         self.select_track(idx);
         self.status_message = None;
     }
-
 }
 
 #[cfg(test)]
@@ -423,12 +552,18 @@ mod sample_display_name_tests {
 
     #[test]
     pub(crate) fn strips_a_freesound_style_numeric_id_prefix() {
-        assert_eq!(sample_display_name(Path::new("265998__bootstrap193__multi-clap.wav")), "__bootstrap193__multi-clap");
+        assert_eq!(
+            sample_display_name(Path::new("265998__bootstrap193__multi-clap.wav")),
+            "__bootstrap193__multi-clap"
+        );
     }
 
     #[test]
     pub(crate) fn strips_a_short_alphanumeric_prefix_before_an_underscore() {
-        assert_eq!(sample_display_name(Path::new("c5_synth_tone.wav")), "_synth_tone");
+        assert_eq!(
+            sample_display_name(Path::new("c5_synth_tone.wav")),
+            "_synth_tone"
+        );
     }
 
     #[test]
@@ -469,7 +604,8 @@ mod sample_clip_instance_tests {
     }
 
     pub(crate) fn temp_wav(name: &str, sample_rate: u32, frames: u32) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
         write_test_wav(&path, sample_rate, frames);
         path
     }
@@ -484,13 +620,24 @@ mod sample_clip_instance_tests {
 
         app.create_sample_instance(idx, &path, 2.0);
 
-        assert_eq!(app.tracks[idx].kind, TrackKind::Sample, "placing a sample clip must never change the track's own kind");
-        assert_eq!(app.tracks[idx].name, original_name, "a sample track's name must stay generic, not get renamed to the dropped file's name");
+        assert_eq!(
+            app.tracks[idx].kind,
+            TrackKind::Sample,
+            "placing a sample clip must never change the track's own kind"
+        );
+        assert_eq!(
+            app.tracks[idx].name, original_name,
+            "a sample track's name must stay generic, not get renamed to the dropped file's name"
+        );
         assert_eq!(app.tracks[idx].sample_instances.len(), 1);
         let clip = &app.tracks[idx].sample_instances[0];
         assert_eq!(clip.start_beat, 2.0);
         // 1 second at the default 120 BPM is exactly 2 beats.
-        assert!((clip.length_beats - 2.0).abs() < 0.01, "expected ~2 beats for a 1-second sample at 120 BPM, got {}", clip.length_beats);
+        assert!(
+            (clip.length_beats - 2.0).abs() < 0.01,
+            "expected ~2 beats for a 1-second sample at 120 BPM, got {}",
+            clip.length_beats
+        );
 
         std::fs::remove_file(&path).ok();
     }
@@ -513,9 +660,15 @@ mod sample_clip_instance_tests {
 
         app.set_sample_editor_target(idx, sample_id);
 
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else { panic!("expected a Sample track to have its own hidden Sampler loaded") };
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Sample track to have its own hidden Sampler loaded")
+        };
         let loaded_path = handle.sample_path.lock_ignore_poison().clone();
-        assert_eq!(loaded_path.and_then(|p| p.canonicalize().ok()), path.canonicalize().ok(), "opening a sample clip's editor should populate the hidden Sampler's own sample_path");
+        assert_eq!(
+            loaded_path.and_then(|p| p.canonicalize().ok()),
+            path.canonicalize().ok(),
+            "opening a sample clip's editor should populate the hidden Sampler's own sample_path"
+        );
 
         std::fs::remove_file(&path).ok();
     }
@@ -571,7 +724,11 @@ mod sample_clip_instance_tests {
 
         app.move_sample_instance(idx, id, idx, 8.0, true);
 
-        assert_eq!(app.tracks[idx].sample_instances.len(), 1, "moving within the same track must not duplicate it");
+        assert_eq!(
+            app.tracks[idx].sample_instances.len(),
+            1,
+            "moving within the same track must not duplicate it"
+        );
         assert_eq!(app.tracks[idx].sample_instances[0].start_beat, 8.0);
 
         std::fs::remove_file(&path).ok();
@@ -589,7 +746,10 @@ mod sample_clip_instance_tests {
 
         app.move_sample_instance(idx_a, id, idx_b, 4.0, true);
 
-        assert!(app.tracks[idx_a].sample_instances.is_empty(), "the source track must no longer have it");
+        assert!(
+            app.tracks[idx_a].sample_instances.is_empty(),
+            "the source track must no longer have it"
+        );
         assert_eq!(app.tracks[idx_b].sample_instances.len(), 1);
         assert_eq!(app.tracks[idx_b].sample_instances[0].id, id);
         assert_eq!(app.tracks[idx_b].sample_instances[0].start_beat, 4.0);
@@ -598,7 +758,8 @@ mod sample_clip_instance_tests {
     }
 
     #[test]
-    pub(crate) fn replacing_a_sample_clips_content_keeps_its_position_and_length_but_swaps_the_sample() {
+    pub(crate) fn replacing_a_sample_clips_content_keeps_its_position_and_length_but_swaps_the_sample(
+    ) {
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
@@ -615,12 +776,34 @@ mod sample_clip_instance_tests {
         app.replace_sample_instance_content(idx, id, &path_b);
 
         let inst = &app.tracks[idx].sample_instances[0];
-        assert_eq!(inst.id, id, "replacing content must not change the placement's own identity");
-        assert_eq!(inst.start_beat, 3.0, "position on the lane must be untouched");
-        assert_eq!(inst.length_beats, 1.5, "the user's own resize must be untouched");
-        assert_eq!(inst.trim_start, 0.0, "trim was an offset into the old sample's content — meaningless for the new one");
-        assert_ne!(inst.sample_id, original_sample_id, "expected the referenced library sample to actually change");
-        assert_eq!(app.sample_library.iter().find(|c| c.id == inst.sample_id).unwrap().path, path_b);
+        assert_eq!(
+            inst.id, id,
+            "replacing content must not change the placement's own identity"
+        );
+        assert_eq!(
+            inst.start_beat, 3.0,
+            "position on the lane must be untouched"
+        );
+        assert_eq!(
+            inst.length_beats, 1.5,
+            "the user's own resize must be untouched"
+        );
+        assert_eq!(
+            inst.trim_start, 0.0,
+            "trim was an offset into the old sample's content — meaningless for the new one"
+        );
+        assert_ne!(
+            inst.sample_id, original_sample_id,
+            "expected the referenced library sample to actually change"
+        );
+        assert_eq!(
+            app.sample_library
+                .iter()
+                .find(|c| c.id == inst.sample_id)
+                .unwrap()
+                .path,
+            path_b
+        );
 
         std::fs::remove_file(&path_a).ok();
         std::fs::remove_file(&path_b).ok();
@@ -640,11 +823,25 @@ mod sample_clip_instance_tests {
         let new_id = app.next_sample_instance_id;
         app.finish_duplicate_sample_instance(idx, new_id, dup);
 
-        assert_eq!(app.tracks[idx].sample_instances.len(), 2, "the original must stay in place alongside the new copy");
-        assert!(app.tracks[idx].sample_instances.iter().any(|i| i.id == original.id));
-        let copy = app.tracks[idx].sample_instances.iter().find(|i| i.id == new_id).expect("expected the duplicate at the predicted id");
+        assert_eq!(
+            app.tracks[idx].sample_instances.len(),
+            2,
+            "the original must stay in place alongside the new copy"
+        );
+        assert!(app.tracks[idx]
+            .sample_instances
+            .iter()
+            .any(|i| i.id == original.id));
+        let copy = app.tracks[idx]
+            .sample_instances
+            .iter()
+            .find(|i| i.id == new_id)
+            .expect("expected the duplicate at the predicted id");
         assert_eq!(copy.start_beat, 10.0);
-        assert!(app.next_sample_instance_id > new_id, "the id counter must have moved past the predicted id");
+        assert!(
+            app.next_sample_instance_id > new_id,
+            "the id counter must have moved past the predicted id"
+        );
 
         std::fs::remove_file(&path).ok();
     }
@@ -660,21 +857,35 @@ mod sample_clip_instance_tests {
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("returns_library_id", 44100, 4410);
 
-        let first = app.create_sample_instance(idx, &path, 0.0).expect("expected a library id back");
+        let first = app
+            .create_sample_instance(idx, &path, 0.0)
+            .expect("expected a library id back");
         // Same file dropped again finds the existing library entry
         // rather than creating a second one (`find_or_create_sample_
         // clip`) — the returned id should reflect that reuse.
-        let second = app.create_sample_instance(idx, &path, 4.0).expect("expected a library id back");
-        assert_eq!(first, second, "the same file dropped twice should resolve to the same library clip");
+        let second = app
+            .create_sample_instance(idx, &path, 4.0)
+            .expect("expected a library id back");
+        assert_eq!(
+            first, second,
+            "the same file dropped twice should resolve to the same library clip"
+        );
 
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
-        assert_eq!(app.create_sample_instance(instrument_idx, &path, 0.0), None, "an instrument track isn't a sample track — nothing to load");
+        assert_eq!(
+            app.create_sample_instance(instrument_idx, &path, 0.0),
+            None,
+            "an instrument track isn't a sample track — nothing to load"
+        );
 
         std::fs::remove_file(&path).ok();
     }
 
     pub(crate) fn temp_project_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("slimphony_sample_library_{name}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "slimphony_sample_library_{name}_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -707,12 +918,21 @@ mod sample_clip_instance_tests {
             // against in practice.
             app.save_project().expect("save should succeed");
             let library_path = app.sample_library[0].path.clone();
-            assert!(library_path.exists(), "expected the sample to have been copied into the project's samples/ folder");
+            assert!(
+                library_path.exists(),
+                "expected the sample to have been copied into the project's samples/ folder"
+            );
 
             let removed = app.cleanup_unused_samples();
 
-            assert_eq!(removed, 0, "a WAV still referenced by a sample-track clip must not be deleted");
-            assert!(library_path.exists(), "the sample-library clip's own file must still be on disk after cleanup");
+            assert_eq!(
+                removed, 0,
+                "a WAV still referenced by a sample-track clip must not be deleted"
+            );
+            assert!(
+                library_path.exists(),
+                "the sample-library clip's own file must still be on disk after cleanup"
+            );
 
             std::fs::remove_file(&path).ok();
             std::fs::remove_dir_all(&dir).ok();
@@ -737,10 +957,14 @@ mod sample_clip_instance_tests {
             app.save_project().expect("save should succeed");
             let old_path = app.sample_library[0].path.clone();
 
-            app.rename_sample_file(&old_path, "renamed.wav").expect("rename should succeed");
+            app.rename_sample_file(&old_path, "renamed.wav")
+                .expect("rename should succeed");
 
             let new_path = old_path.parent().unwrap().join("renamed.wav");
-            assert_eq!(app.sample_library[0].path, new_path, "the sample-library entry must follow the file to its new name");
+            assert_eq!(
+                app.sample_library[0].path, new_path,
+                "the sample-library entry must follow the file to its new name"
+            );
             assert!(new_path.exists());
             assert!(!old_path.exists());
 
@@ -749,4 +973,3 @@ mod sample_clip_instance_tests {
         });
     }
 }
-

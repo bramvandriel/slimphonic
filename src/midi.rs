@@ -77,7 +77,12 @@ impl MidiManager {
         let best = preferred
             .filter(|p| ports.iter().any(|port| port == p))
             .map(str::to_string)
-            .or_else(|| ports.iter().find(|p| !p.to_lowercase().contains("through")).cloned())
+            .or_else(|| {
+                ports
+                    .iter()
+                    .find(|p| !p.to_lowercase().contains("through"))
+                    .cloned()
+            })
             .or_else(|| ports.first().cloned());
         if let Some(name) = best {
             let _ = self.select_port(&name);
@@ -128,7 +133,8 @@ impl MidiManager {
         // meaningful without asking for a *continuous* repaint (which
         // would needlessly redraw the whole UI every frame forever just
         // for this).
-        self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL_SECS));
+        self.ctx
+            .request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL_SECS));
         self.last_poll_time = now;
         let current = self.available_ports();
 
@@ -136,7 +142,10 @@ impl MidiManager {
             if let Some(newest) = current.iter().find(|p| !previous.contains(p)) {
                 let _ = self.select_port(newest);
             }
-            let current_vanished = self.connected_port_name.as_deref().is_some_and(|c| !current.contains(&c.to_string()));
+            let current_vanished = self
+                .connected_port_name
+                .as_deref()
+                .is_some_and(|c| !current.contains(&c.to_string()));
             if current_vanished {
                 self.fall_back_from_disconnect(&current);
             }
@@ -168,8 +177,15 @@ impl MidiManager {
     /// blank between notes.
     pub fn last_event_text(&self) -> Option<String> {
         self.last_event.lock_ignore_poison().map(|(note, is_on)| {
-            let overrides = self.active_track.lock_ignore_poison().as_ref().and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names())).unwrap_or_default();
-            let label = crate::piano_roll::note_name_override(note, &overrides).map(str::to_string).unwrap_or_else(|| crate::piano_roll::note_name(note));
+            let overrides = self
+                .active_track
+                .lock_ignore_poison()
+                .as_ref()
+                .and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names()))
+                .unwrap_or_default();
+            let label = crate::piano_roll::note_name_override(note, &overrides)
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::piano_roll::note_name(note));
             format!("{label} {}", if is_on { "↓" } else { "↑" })
         })
     }
@@ -179,7 +195,11 @@ impl MidiManager {
     /// when the port list is actually being shown, not every frame.
     pub fn available_ports(&self) -> Vec<String> {
         match midir::MidiInput::new("slimphony-list") {
-            Ok(input) => input.ports().iter().filter_map(|p| input.port_name(p).ok()).collect(),
+            Ok(input) => input
+                .ports()
+                .iter()
+                .filter_map(|p| input.port_name(p).ok())
+                .collect(),
             Err(_) => Vec::new(),
         }
     }
@@ -200,7 +220,9 @@ impl MidiManager {
             .connect(
                 &port,
                 "slimphony-input",
-                move |_stamp, message, _| handle_midi_message(message, &active_track, &last_event, &ctx),
+                move |_stamp, message, _| {
+                    handle_midi_message(message, &active_track, &last_event, &ctx)
+                },
                 (),
             )
             .map_err(|e| e.to_string())?;
@@ -286,7 +308,16 @@ mod tests {
         fn pitch_bend(&mut self, value_14bit: u16) {
             self.bends.lock_ignore_poison().push(value_14bit);
         }
-        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn render(
+            &mut self,
+            _output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+        }
         fn reset(&mut self) {}
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -303,7 +334,9 @@ mod tests {
     fn pitch_bend_message_forwards_to_the_active_track() {
         let bends = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(1);
-        track.set_instrument(Some(Box::new(PitchBendRecordingInstrument { bends: bends.clone() })));
+        track.set_instrument(Some(Box::new(PitchBendRecordingInstrument {
+            bends: bends.clone(),
+        })));
         let active_track = Mutex::new(Some(track));
         let last_event = Mutex::new(None);
         let ctx = egui::Context::default();
@@ -328,7 +361,10 @@ mod tests {
         // — both it and "Keyboard A" are still on the stack, but only A
         // is in `current_ports` now.
         let current = s(&["Keyboard A"]);
-        assert_eq!(pop_to_available(&mut stack, &current), Some("Keyboard A".to_string()));
+        assert_eq!(
+            pop_to_available(&mut stack, &current),
+            Some("Keyboard A".to_string())
+        );
         assert!(stack.is_empty());
     }
 
@@ -339,7 +375,10 @@ mod tests {
         // to A, not just one level down to the also-vanished B.
         let mut stack = s(&["A", "B", "C"]);
         let current = s(&["A"]);
-        assert_eq!(pop_to_available(&mut stack, &current), Some("A".to_string()));
+        assert_eq!(
+            pop_to_available(&mut stack, &current),
+            Some("A".to_string())
+        );
         assert!(stack.is_empty());
     }
 
@@ -359,7 +398,10 @@ mod tests {
         // stale earlier A entry.
         let mut stack = s(&["A", "B", "A"]);
         let current = s(&["A"]);
-        assert_eq!(pop_to_available(&mut stack, &current), Some("A".to_string()));
+        assert_eq!(
+            pop_to_available(&mut stack, &current),
+            Some("A".to_string())
+        );
         // Only the top "A" got popped-and-returned; "B" beneath it was
         // never even inspected (the top entry was available, so the loop
         // stopped there) and is still on the stack.

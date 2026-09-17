@@ -47,7 +47,10 @@ pub struct DelayLine {
 
 impl DelayLine {
     pub fn new(capacity_samples: usize) -> Self {
-        Self { buffer: vec![0.0; capacity_samples.max(4)], write_pos: 0 }
+        Self {
+            buffer: vec![0.0; capacity_samples.max(4)],
+            write_pos: 0,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -78,7 +81,9 @@ impl DelayLine {
         // `i1`, via its own modulo wrap) always lands in bounds
         // regardless of that rounding, rather than trusting `rem_euclid`
         // alone.
-        let read_pos = (self.write_pos as f32 - delay_samples).rem_euclid(len).min(len - 1.0);
+        let read_pos = (self.write_pos as f32 - delay_samples)
+            .rem_euclid(len)
+            .min(len - 1.0);
         let i0 = read_pos.floor() as usize;
         let frac = read_pos - i0 as f32;
         let i1 = (i0 + 1) % self.buffer.len();
@@ -115,13 +120,16 @@ impl Lfo {
     /// lockstep, or an FDN's several modulated lines each started at a
     /// different phase so their detuning doesn't all peak at once.
     pub fn new(initial_phase_radians: f32) -> Self {
-        Self { phase: initial_phase_radians.rem_euclid(std::f32::consts::TAU) }
+        Self {
+            phase: initial_phase_radians.rem_euclid(std::f32::consts::TAU),
+        }
     }
 
     #[inline]
     pub fn tick(&mut self, rate_hz: f32, sample_rate: f32) -> f32 {
         let v = self.phase.sin();
-        self.phase = (self.phase + std::f32::consts::TAU * rate_hz / sample_rate).rem_euclid(std::f32::consts::TAU);
+        self.phase = (self.phase + std::f32::consts::TAU * rate_hz / sample_rate)
+            .rem_euclid(std::f32::consts::TAU);
         v
     }
 }
@@ -182,9 +190,18 @@ mod tests {
         let mut line = DelayLine::new(capacity);
         for i in 0..96_000 {
             line.write((i as f32 * 0.037).sin());
-            for delay in [1.0f32, 336.0, 2736.0, capacity as f32 - 2.0, capacity as f32 - 0.001] {
+            for delay in [
+                1.0f32,
+                336.0,
+                2736.0,
+                capacity as f32 - 2.0,
+                capacity as f32 - 0.001,
+            ] {
                 let v = line.read(delay);
-                assert!(v.is_finite(), "read({delay}) at write {i} produced a non-finite value");
+                assert!(
+                    v.is_finite(),
+                    "read({delay}) at write {i} produced a non-finite value"
+                );
             }
         }
     }
@@ -237,7 +254,10 @@ mod tests {
         let mut lfo = Lfo::new(0.7);
         for _ in 0..10_000 {
             let v = lfo.tick(3.3, 48_000.0);
-            assert!((-1.0..=1.0).contains(&v), "a sine LFO should never leave [-1, 1], got {v}");
+            assert!(
+                (-1.0..=1.0).contains(&v),
+                "a sine LFO should never leave [-1, 1], got {v}"
+            );
         }
     }
 
@@ -253,6 +273,9 @@ mod tests {
                 saw_a_difference = true;
             }
         }
-        assert!(saw_a_difference, "two LFOs started 90 degrees apart should visibly diverge while ticking");
+        assert!(
+            saw_a_difference,
+            "two LFOs started 90 degrees apart should visibly diverge while ticking"
+        );
     }
 }

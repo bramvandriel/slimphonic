@@ -9,29 +9,32 @@
 //! across several panels (and, for the timeline cluster, `piano_roll.rs`
 //! too) rather than belonging to any one of them.
 
-mod top_bar;
-mod file_browser;
-mod mixer;
-pub(crate) mod tracks;
-mod effects_ui;
-mod widgets;
-mod timeline;
-mod triadic_synth_ui;
 mod automation_ui;
-mod parametric_eq_ui;
-pub(crate) mod sampler_ui;
-mod recorder_ui;
-mod delay_ui;
-mod reverb_ui;
-mod drumkit_ui;
-mod gate_ui;
 mod compressor_ui;
+mod delay_ui;
+mod drumkit_ui;
+mod effects_ui;
+mod file_browser;
+mod gate_ui;
 mod limiter_ui;
-mod wummsgeber_ui;
+mod mixer;
+mod parametric_eq_ui;
+mod recorder_ui;
+mod reverb_ui;
+pub(crate) mod sampler_ui;
 mod saturation_ui;
+mod timeline;
+mod top_bar;
+pub(crate) mod tracks;
+mod triadic_synth_ui;
+mod widgets;
+mod wummsgeber_ui;
 
-pub(crate) use timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
 pub(crate) use file_browser::{FileBrowser, LeftTab, SampleLibrary, SampleLibraryManager};
+pub(crate) use timeline::{
+    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead,
+    grid_division_combo, TimelineView, OVERSCROLL_BARS,
+};
 pub(crate) use top_bar::FolderPicker;
 // Most `widgets` items are reached by sibling `ui` submodules directly
 // (`super::widgets::{...}`) rather than through this re-export —

@@ -40,20 +40,38 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::{effects, ClapInstrumentHandle};
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_ui, percent_of_control, pill_row, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_MARGIN, PILL_SPACING,
-    PILL_WIDTH,
+    draw_adsr_knob_cluster, knob_ui, percent_of_control, pill_row, push_to_floor,
+    right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_MARGIN,
+    PILL_SPACING, PILL_WIDTH,
 };
+use crate::{effects, ClapInstrumentHandle};
 
 /// Same idea as `widgets::ADSR_PARAM_NAMES`, for the filter envelope's
 /// own 8-param cluster — identical shape, just "Filter " prefixed, so
 /// `draw_adsr_knob_cluster` (which only cares about *order*, not names)
 /// works on it unmodified.
-const AMP_ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
-const FILTER_ADSR_PARAM_NAMES: [&str; 8] =
-    ["Filter Attack", "Filter Attack Tension", "Filter Hold", "Filter Decay", "Filter Decay Tension", "Filter Sustain", "Filter Release", "Filter Release Tension"];
+const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
+    "Attack",
+    "Attack Tension",
+    "Hold",
+    "Decay",
+    "Decay Tension",
+    "Sustain",
+    "Release",
+    "Release Tension",
+];
+const FILTER_ADSR_PARAM_NAMES: [&str; 8] = [
+    "Filter Attack",
+    "Filter Attack Tension",
+    "Filter Hold",
+    "Filter Decay",
+    "Filter Decay Tension",
+    "Filter Sustain",
+    "Filter Release",
+    "Filter Release Tension",
+];
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
@@ -94,7 +112,10 @@ const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
 const HEIGHT_PROBE_SALT: usize = 0x9E37_79B9;
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
@@ -103,7 +124,10 @@ fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a ef
 /// than a partial/misaligned cluster) — same all-or-nothing rule
 /// `draw_generic_instrument_panel` already applies for the amp envelope.
 fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Option<Vec<usize>> {
-    names.iter().map(|want| controls.iter().position(|c| &c.name == want)).collect()
+    names
+        .iter()
+        .map(|want| controls.iter().position(|c| &c.name == want))
+        .collect()
 }
 
 /// Draws the panel's full content (the 3 osc/mod/envelope rows) and
@@ -116,7 +140,12 @@ fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Optio
 /// draws with, instead of a hand-typed guess that drifted from the real
 /// thing (not wide enough, too tall — the window sat loose around the
 /// panes it was supposed to fit tightly).
-pub(crate) fn draw_triadic_synth_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, _track: &Arc<crate::audio::TrackHandle>, _test_note_held: &mut bool) -> egui::Vec2 {
+pub(crate) fn draw_triadic_synth_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    _track: &Arc<crate::audio::TrackHandle>,
+    _test_note_held: &mut bool,
+) -> egui::Vec2 {
     let c = &handle.controls;
     let salt = Arc::as_ptr(handle) as usize;
 
@@ -132,16 +161,30 @@ pub(crate) fn draw_triadic_synth_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstr
     // run through an `invisible()` child `Ui`: real layout, zero paint,
     // so there's nothing on screen to show for this pass.
     let pane_height = {
-        let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
         let (rect, ()) = styled_pane(&mut probe, 0.0, Some(MOD_COLUMN_WIDTH), |ui| {
             unison_contents(ui, c, 3, salt.wrapping_add(HEIGHT_PROBE_SALT));
         });
         rect.height()
     };
     let envelope_width = {
-        let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
         let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
-            envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt.wrapping_add(WIDTH_PROBE_SALT));
+            envelope_contents(
+                ui,
+                handle,
+                "Amp Envelope",
+                &AMP_ADSR_PARAM_NAMES,
+                salt.wrapping_add(WIDTH_PROBE_SALT),
+            );
         });
         rect.width()
     };
@@ -192,7 +235,10 @@ const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 /// controls exist, not their values, so this is the same regardless of
 /// which real TriadicSynth instance asks for it, and never needs
 /// recomputing.
-pub(crate) fn measure_panel_size(handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) -> egui::Vec2 {
+pub(crate) fn measure_panel_size(
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+) -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     *MEASURED.get_or_init(|| {
         let ctx = egui::Context::default();
@@ -212,7 +258,13 @@ pub(crate) fn measure_panel_size(handle: &Arc<ClapInstrumentHandle>, track: &Arc
 /// the right (Lvl/Pan on the first row, Step/Fine — this panel's own
 /// display names for what the plugin itself still calls Coarse/Fine —
 /// on the second), bottom-aligned against the card's own floor.
-fn draw_osc_card(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize, min_height: f32) {
+fn draw_osc_card(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    osc_num: usize,
+    salt: usize,
+    min_height: f32,
+) {
     styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
             ui.strong(format!("Osc {osc_num}"));
@@ -228,16 +280,26 @@ fn draw_osc_card(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize
                     // was keeping the two columns apart despite that
                     // value. Pinning it to the icon button's own width
                     // removes that hidden padding.
-                    egui::Grid::new((salt, "wfgrid", osc_num)).min_col_width(24.0).spacing(egui::vec2(1.0, 2.0)).show(ui, |ui| {
-                        for chunk in WAVEFORM_ICONS.chunks(2) {
-                            for (name, val) in chunk {
-                                if super::effects_ui::waveform_icon_button(ui, *val, current == *val).on_hover_text(*name).clicked() {
-                                    wf.value.set(*val as f32);
+                    egui::Grid::new((salt, "wfgrid", osc_num))
+                        .min_col_width(24.0)
+                        .spacing(egui::vec2(1.0, 2.0))
+                        .show(ui, |ui| {
+                            for chunk in WAVEFORM_ICONS.chunks(2) {
+                                for (name, val) in chunk {
+                                    if super::effects_ui::waveform_icon_button(
+                                        ui,
+                                        *val,
+                                        current == *val,
+                                    )
+                                    .on_hover_text(*name)
+                                    .clicked()
+                                    {
+                                        wf.value.set(*val as f32);
+                                    }
                                 }
+                                ui.end_row();
                             }
-                            ui.end_row();
-                        }
-                    });
+                        });
                 }
                 // `content_ui`'s own global spacing (`KNOB_SPACING`,
                 // 4px) already sits between the grid and this column;
@@ -253,18 +315,48 @@ fn draw_osc_card(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize
                     // added after it.
                     ui.horizontal(|ui| {
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
-                            labeled_knob(ui, "Step", (salt, "crs", osc_num), ctrl, KnobFormat::Raw { decimals: 0, suffix: " st" });
+                            labeled_knob(
+                                ui,
+                                "Step",
+                                (salt, "crs", osc_num),
+                                ctrl,
+                                KnobFormat::Raw {
+                                    decimals: 0,
+                                    suffix: " st",
+                                },
+                            );
                         }
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
-                            labeled_knob(ui, "Fine", (salt, "fin", osc_num), ctrl, KnobFormat::Raw { decimals: 0, suffix: "\u{a2}" });
+                            labeled_knob(
+                                ui,
+                                "Fine",
+                                (salt, "fin", osc_num),
+                                ctrl,
+                                KnobFormat::Raw {
+                                    decimals: 0,
+                                    suffix: "\u{a2}",
+                                },
+                            );
                         }
                     });
                     ui.horizontal(|ui| {
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
-                            labeled_knob(ui, "Lvl", (salt, "lvl", osc_num), ctrl, percent_of_control(ctrl));
+                            labeled_knob(
+                                ui,
+                                "Lvl",
+                                (salt, "lvl", osc_num),
+                                ctrl,
+                                percent_of_control(ctrl),
+                            );
                         }
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Pan")) {
-                            labeled_knob(ui, "Pan", (salt, "pan", osc_num), ctrl, percent_of_control(ctrl));
+                            labeled_knob(
+                                ui,
+                                "Pan",
+                                (salt, "pan", osc_num),
+                                ctrl,
+                                percent_of_control(ctrl),
+                            );
                         }
                     });
                 });
@@ -291,7 +383,13 @@ fn draw_osc_card(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize
 /// is exactly what let that pretend-frame balloon out to the full
 /// window — see `widgets::labeled_knob_control`'s own doc comment,
 /// which hit the same bug in the generic ADSR cluster.
-fn labeled_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, format: KnobFormat) {
+fn labeled_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    format: KnobFormat,
+) {
     // The knob's own diameter alone was too tight a bound: `ui.label`
     // wraps by default, and "Step"/"Fine" both render wider than
     // `KnobSize::M`'s 20px, so they wrapped onto two lines instead of
@@ -301,12 +399,25 @@ fn labeled_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, cont
     // ("Step" is the widest, ~27px, under the resulting 30px) with a
     // few px to spare.
     let desired = egui::vec2(KnobSize::M.px() * 1.5, ui.available_height());
-    ui.allocate_ui_with_layout(desired, egui::Layout::bottom_up(egui::Align::Center), |ui| {
-        let mut v = control.value.get();
-        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KnobSize::M, control.default, format);
-        control.value.set(v);
-        ui.label(label);
-    });
+    ui.allocate_ui_with_layout(
+        desired,
+        egui::Layout::bottom_up(egui::Align::Center),
+        |ui| {
+            let mut v = control.value.get();
+            knob_ui(
+                ui,
+                egui::Id::new(salt),
+                &mut v,
+                control.min,
+                control.max,
+                KnobSize::M,
+                control.default,
+                format,
+            );
+            control.value.set(v);
+            ui.label(label);
+        },
+    );
 }
 
 /// The "Mod `source` -> Osc `target`" box: an Off/FM/AM/RM pill row plus
@@ -315,10 +426,19 @@ fn labeled_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, cont
 /// -> Osc 2 -> Osc 3 chain; Osc 3 gets `draw_unison_box` in this slot
 /// instead). Plain ASCII `->` in the title, not a unicode arrow glyph —
 /// the arrow glyph silently failed to render for the user.
-fn draw_mod_box(ui: &mut egui::Ui, c: &[effects::EffectControl], source: usize, target: usize, salt: usize, min_height: f32) {
+fn draw_mod_box(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    source: usize,
+    target: usize,
+    salt: usize,
+    min_height: f32,
+) {
     let ty = find(c, &format!("Mod Osc {source} -> Osc {target} Type"));
     let amount = find(c, &format!("Mod Osc {source} -> Osc {target} Amount"));
-    let (Some(ty), Some(amount)) = (ty, amount) else { return };
+    let (Some(ty), Some(amount)) = (ty, amount) else {
+        return;
+    };
     styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| {
         ui.vertical(|ui| {
             ui.strong(format!("Mod -> Osc {target}"));
@@ -329,7 +449,14 @@ fn draw_mod_box(ui: &mut egui::Ui, c: &[effects::EffectControl], source: usize, 
             // with sizing Amount up to a full-size knob now that it's
             // the one thing anchoring the bottom of the pane.
             push_to_floor(ui, KnobSize::L.px(), |ui| {
-                right_aligned_knob(ui, "", (salt, "modamt", source), amount, KnobSize::L, percent_of_control(amount));
+                right_aligned_knob(
+                    ui,
+                    "",
+                    (salt, "modamt", source),
+                    amount,
+                    KnobSize::L,
+                    percent_of_control(amount),
+                );
             });
         });
     });
@@ -341,8 +468,16 @@ fn draw_mod_box(ui: &mut egui::Ui, c: &[effects::EffectControl], source: usize, 
 /// explicit simplification when this layout was sketched). Same
 /// fixed-width column as `draw_mod_box`, so the column reads as one
 /// consistent width down all 3 rows.
-fn draw_unison_box(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize, min_height: f32) {
-    styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| unison_contents(ui, c, osc_num, salt));
+fn draw_unison_box(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    osc_num: usize,
+    salt: usize,
+    min_height: f32,
+) {
+    styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| {
+        unison_contents(ui, c, osc_num, salt)
+    });
 }
 
 /// Osc 3's Unison contents, split out from `draw_unison_box` so
@@ -354,28 +489,75 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
     ui.vertical(|ui| {
         ui.strong("Unison");
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Voices")) {
-            right_aligned_knob(ui, "Voices", (salt, "univ", osc_num), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "" });
+            right_aligned_knob(
+                ui,
+                "Voices",
+                (salt, "univ", osc_num),
+                ctrl,
+                KnobSize::M,
+                KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: "",
+                },
+            );
         }
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Detune")) {
-            right_aligned_knob(ui, "Detune", (salt, "unid", osc_num), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "\u{a2}" });
+            right_aligned_knob(
+                ui,
+                "Detune",
+                (salt, "unid", osc_num),
+                ctrl,
+                KnobSize::M,
+                KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: "\u{a2}",
+                },
+            );
         }
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Width")) {
-            right_aligned_knob(ui, "Width", (salt, "uniw", osc_num), ctrl, KnobSize::M, percent_of_control(ctrl));
+            right_aligned_knob(
+                ui,
+                "Width",
+                (salt, "uniw", osc_num),
+                ctrl,
+                KnobSize::M,
+                percent_of_control(ctrl),
+            );
         }
     });
 }
 
-fn draw_amp_envelope_box(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize, min_height: f32, fixed_width: f32) {
-    styled_pane(ui, min_height, Some(fixed_width), |ui| envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt));
+fn draw_amp_envelope_box(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    salt: usize,
+    min_height: f32,
+    fixed_width: f32,
+) {
+    styled_pane(ui, min_height, Some(fixed_width), |ui| {
+        envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt)
+    });
 }
 
-fn draw_filter_envelope_box(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize, min_height: f32, fixed_width: f32) {
+fn draw_filter_envelope_box(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    salt: usize,
+    min_height: f32,
+    fixed_width: f32,
+) {
     styled_pane(ui, min_height, Some(fixed_width), |ui| {
         // A distinct salt from the amp envelope's own — both clusters
         // use the exact same internal tags ("atk", "dec", ...), which
         // would otherwise collide onto the same egui ids and have
         // dragging one silently move both.
-        envelope_contents(ui, handle, "Filter Envelope", &FILTER_ADSR_PARAM_NAMES, salt.wrapping_add(1));
+        envelope_contents(
+            ui,
+            handle,
+            "Filter Envelope",
+            &FILTER_ADSR_PARAM_NAMES,
+            salt.wrapping_add(1),
+        );
     });
 }
 
@@ -384,7 +566,13 @@ fn draw_filter_envelope_box(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle
 /// `draw_triadic_synth_panel`'s up-front width probe (see its own doc
 /// comment) draw the exact same thing rather than two copies that
 /// could quietly drift apart.
-fn envelope_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, title: &str, names: &[&str; 8], salt: usize) {
+fn envelope_contents(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    title: &str,
+    names: &[&str; 8],
+    salt: usize,
+) {
     ui.vertical(|ui| {
         ui.strong(title);
         if let Some(indices) = adsr_indices(&handle.controls, names) {
@@ -406,7 +594,13 @@ fn envelope_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, titl
 /// per-knob labels, just the "LFO:" word ahead of them) tucked into the
 /// box's own bottom, since the LFO modulates the filter and the user's
 /// sketch had no separate box for it.
-fn draw_filter_box(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32, fixed_width: f32) {
+fn draw_filter_box(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+    fixed_width: f32,
+) {
     styled_pane(ui, min_height, Some(fixed_width), |ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -417,7 +611,16 @@ fn draw_filter_box(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize,
             });
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Filter Cutoff") {
-                    labeled_knob_m(ui, "Cut", (salt, "cut"), ctrl, KnobFormat::Raw { decimals: 0, suffix: " Hz" });
+                    labeled_knob_m(
+                        ui,
+                        "Cut",
+                        (salt, "cut"),
+                        ctrl,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: " Hz",
+                        },
+                    );
                 }
                 if let Some(ctrl) = find(c, "Filter Resonance") {
                     labeled_knob_m(ui, "Res", (salt, "res"), ctrl, percent_of_control(ctrl));
@@ -432,7 +635,15 @@ fn draw_filter_box(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize,
             ui.horizontal(|ui| {
                 ui.label("LFO:");
                 if let Some(ctrl) = find(c, "LFO Rate") {
-                    bare_knob(ui, (salt, "lrate"), ctrl, KnobFormat::Raw { decimals: 1, suffix: " Hz" });
+                    bare_knob(
+                        ui,
+                        (salt, "lrate"),
+                        ctrl,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " Hz",
+                        },
+                    );
                 }
                 if let Some(ctrl) = find(c, "LFO Pitch Depth") {
                     bare_knob(ui, (salt, "lpit"), ctrl, percent_of_control(ctrl));
@@ -448,11 +659,26 @@ fn draw_filter_box(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize,
     });
 }
 
-fn labeled_knob_m(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, format: KnobFormat) {
+fn labeled_knob_m(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    format: KnobFormat,
+) {
     ui.vertical(|ui| {
         ui.label(label);
         let mut v = control.value.get();
-        knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KnobSize::M, control.default, format);
+        knob_ui(
+            ui,
+            egui::Id::new(salt),
+            &mut v,
+            control.min,
+            control.max,
+            KnobSize::M,
+            control.default,
+            format,
+        );
         control.value.set(v);
     });
 }
@@ -461,9 +687,23 @@ fn labeled_knob_m(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, co
 /// all 4 instead of labeling each individually (Rate/Pitch/Filter/Amp),
 /// per the user's own explicit call once the Filter box turned out to
 /// have enough room to fit the LFO in at all.
-fn bare_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, control: &effects::EffectControl, format: KnobFormat) {
+fn bare_knob(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    format: KnobFormat,
+) {
     let mut v = control.value.get();
-    knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, KnobSize::S, control.default, format);
+    knob_ui(
+        ui,
+        egui::Id::new(salt),
+        &mut v,
+        control.min,
+        control.max,
+        KnobSize::S,
+        control.default,
+        format,
+    );
     control.value.set(v);
 }
 
@@ -472,10 +712,24 @@ mod osc_card_width_regression_probe {
     use super::*;
 
     fn osc1_controls() -> Vec<effects::EffectControl> {
-        [("Osc 1 Waveform", 0.0, 5.0, 0.0), ("Osc 1 Coarse", -24.0, 24.0, 0.0), ("Osc 1 Fine", -100.0, 100.0, 0.0), ("Osc 1 Level", 0.0, 1.0, 1.0), ("Osc 1 Pan", -1.0, 1.0, 0.0)]
-            .into_iter()
-            .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
-            .collect()
+        [
+            ("Osc 1 Waveform", 0.0, 5.0, 0.0),
+            ("Osc 1 Coarse", -24.0, 24.0, 0.0),
+            ("Osc 1 Fine", -100.0, 100.0, 0.0),
+            ("Osc 1 Level", 0.0, 1.0, 1.0),
+            ("Osc 1 Pan", -1.0, 1.0, 0.0),
+        ]
+        .into_iter()
+        .map(|(name, min, max, default)| {
+            effects::EffectControl::new(
+                name.to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                min,
+                max,
+                default,
+            )
+        })
+        .collect()
     }
 
     /// Same regression as `widgets::width_ballooning_regression_probe`,
@@ -492,10 +746,17 @@ mod osc_card_width_regression_probe {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
-                width = ui.horizontal(|ui| draw_osc_card(ui, &controls, 1, 1, 0.0)).response.rect.width();
+                width = ui
+                    .horizontal(|ui| draw_osc_card(ui, &controls, 1, 1, 0.0))
+                    .response
+                    .rect
+                    .width();
             });
         });
-        assert!(width < 300.0, "Osc card ballooned to the row's width instead of its own content: {width}px");
+        assert!(
+            width < 300.0,
+            "Osc card ballooned to the row's width instead of its own content: {width}px"
+        );
     }
 
     /// Regression guard for the fix's own follow-on bug: bounding each
@@ -513,7 +774,22 @@ mod osc_card_width_regression_probe {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 if let Some(ctrl) = find(&controls, "Osc 1 Coarse") {
-                    height = ui.horizontal(|ui| labeled_knob(ui, "Step", (1usize, "probe"), ctrl, KnobFormat::Raw { decimals: 0, suffix: " st" })).response.rect.height();
+                    height = ui
+                        .horizontal(|ui| {
+                            labeled_knob(
+                                ui,
+                                "Step",
+                                (1usize, "probe"),
+                                ctrl,
+                                KnobFormat::Raw {
+                                    decimals: 0,
+                                    suffix: " st",
+                                },
+                            )
+                        })
+                        .response
+                        .rect
+                        .height();
                 }
             });
         });
@@ -526,10 +802,21 @@ mod pane_height_regression_probe {
     use super::*;
 
     fn mod_controls() -> Vec<effects::EffectControl> {
-        [("Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0), ("Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0)]
-            .into_iter()
-            .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
-            .collect()
+        [
+            ("Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0),
+        ]
+        .into_iter()
+        .map(|(name, min, max, default)| {
+            effects::EffectControl::new(
+                name.to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                min,
+                max,
+                default,
+            )
+        })
+        .collect()
     }
 
     /// Regression guard for a real bug: `draw_mod_box` and
@@ -554,7 +841,11 @@ mod pane_height_regression_probe {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_height(400.0);
-                height = ui.horizontal(|ui| draw_mod_box(ui, &controls, 1, 2, 1, target_min_height)).response.rect.height();
+                height = ui
+                    .horizontal(|ui| draw_mod_box(ui, &controls, 1, 2, 1, target_min_height))
+                    .response
+                    .rect
+                    .height();
             });
         });
         assert!(height <= target_min_height, "Mod box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
@@ -568,12 +859,26 @@ mod envelope_height_regression_probe {
     fn amp_env_controls() -> Vec<effects::EffectControl> {
         AMP_ADSR_PARAM_NAMES
             .iter()
-            .map(|name| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(0.0)), 0.0, 1.0, 0.0))
+            .map(|name| {
+                effects::EffectControl::new(
+                    name.to_string(),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
             .collect()
     }
 
     fn synthetic_handle(controls: Vec<effects::EffectControl>) -> Arc<ClapInstrumentHandle> {
-        Arc::new(ClapInstrumentHandle { plugin_path: std::path::PathBuf::new(), plugin_id: "probe".to_string(), display_name: "probe".to_string(), controls, sample_path: std::sync::Mutex::new(None) })
+        Arc::new(ClapInstrumentHandle {
+            plugin_path: std::path::PathBuf::new(),
+            plugin_id: "probe".to_string(),
+            display_name: "probe".to_string(),
+            controls,
+            sample_path: std::sync::Mutex::new(None),
+        })
     }
 
     /// Regression guard for a real bug: `push_to_floor`'s `content_
@@ -596,7 +901,13 @@ mod envelope_height_regression_probe {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_height(400.0);
-                height = ui.horizontal(|ui| draw_amp_envelope_box(ui, &handle, 1, target_min_height, target_width)).response.rect.height();
+                height = ui
+                    .horizontal(|ui| {
+                        draw_amp_envelope_box(ui, &handle, 1, target_min_height, target_width)
+                    })
+                    .response
+                    .rect
+                    .height();
             });
         });
         assert!(height <= target_min_height, "Amp Envelope box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");

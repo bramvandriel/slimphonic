@@ -84,7 +84,12 @@ pub struct GainComputer {
 
 impl GainComputer {
     pub fn new(mode: GainMode, threshold_db: f32, ratio: f32, knee_db: f32) -> Self {
-        Self { mode, threshold_db, ratio: ratio.max(1.0), knee_db: knee_db.max(0.0) }
+        Self {
+            mode,
+            threshold_db,
+            ratio: ratio.max(1.0),
+            knee_db: knee_db.max(0.0),
+        }
     }
 
     /// The gain (dB, always `<= 0`) this curve applies to a signal
@@ -181,7 +186,11 @@ pub enum Topology {
 
 impl EnvelopeFollower {
     pub fn new(attack_secs: f32, release_secs: f32, sample_rate: f32) -> Self {
-        Self { attack_coeff: time_to_coeff(attack_secs, sample_rate), release_coeff: time_to_coeff(release_secs, sample_rate), state_db: 0.0 }
+        Self {
+            attack_coeff: time_to_coeff(attack_secs, sample_rate),
+            release_coeff: time_to_coeff(release_secs, sample_rate),
+            state_db: 0.0,
+        }
     }
 
     pub fn set_times(&mut self, attack_secs: f32, release_secs: f32, sample_rate: f32) {
@@ -198,7 +207,11 @@ impl EnvelopeFollower {
     /// Advances the smoothed gain one sample toward `target_gain_db`,
     /// returning the new smoothed value.
     pub fn process(&mut self, target_gain_db: f32) -> f32 {
-        let coeff = if target_gain_db < self.state_db { self.attack_coeff } else { self.release_coeff };
+        let coeff = if target_gain_db < self.state_db {
+            self.attack_coeff
+        } else {
+            self.release_coeff
+        };
         self.state_db = target_gain_db + coeff * (self.state_db - target_gain_db);
         self.state_db
     }
@@ -241,10 +254,16 @@ pub struct LevelDetector {
 impl LevelDetector {
     pub fn new(mode: DetectorMode, sample_rate: f32) -> Self {
         let rms_coeff = match mode {
-            DetectorMode::Rms { window_ms } => time_to_coeff((window_ms / 1000.0).max(0.0001), sample_rate),
+            DetectorMode::Rms { window_ms } => {
+                time_to_coeff((window_ms / 1000.0).max(0.0001), sample_rate)
+            }
             DetectorMode::Peak => 0.0,
         };
-        Self { mode, rms_coeff, rms_state: 0.0 }
+        Self {
+            mode,
+            rms_coeff,
+            rms_state: 0.0,
+        }
     }
 
     pub fn set_mode(&mut self, mode: DetectorMode, sample_rate: f32) {
@@ -289,7 +308,10 @@ impl LevelDetector {
 pub fn link_levels(l: f32, r: f32, link_amount: f32) -> (f32, f32) {
     let link_amount = link_amount.clamp(0.0, 1.0);
     let linked = l.max(r);
-    (l + (linked - l) * link_amount, r + (linked - r) * link_amount)
+    (
+        l + (linked - l) * link_amount,
+        r + (linked - r) * link_amount,
+    )
 }
 
 /// Manual or auto-computed output compensation, so a compressor doesn't
@@ -346,18 +368,41 @@ const SIDECHAIN_FILTER_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 impl SidechainFilter {
     pub fn new() -> Self {
-        Self { high_pass: None, low_pass: None }
+        Self {
+            high_pass: None,
+            low_pass: None,
+        }
     }
 
     /// `Some(freq_hz)` engages the high-pass at that corner; `None`
     /// disengages it (the detector sees the unfiltered signal on that
     /// path again).
     pub fn set_high_pass(&mut self, freq_hz: Option<f32>, sample_rate: f32) {
-        self.high_pass = freq_hz.map(|f| Biquad::new(BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::HighPass, freq_hz: f, gain_db: 0.0, q: SIDECHAIN_FILTER_Q }, sample_rate)));
+        self.high_pass = freq_hz.map(|f| {
+            Biquad::new(BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind: FilterKind::HighPass,
+                    freq_hz: f,
+                    gain_db: 0.0,
+                    q: SIDECHAIN_FILTER_Q,
+                },
+                sample_rate,
+            ))
+        });
     }
 
     pub fn set_low_pass(&mut self, freq_hz: Option<f32>, sample_rate: f32) {
-        self.low_pass = freq_hz.map(|f| Biquad::new(BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowPass, freq_hz: f, gain_db: 0.0, q: SIDECHAIN_FILTER_Q }, sample_rate)));
+        self.low_pass = freq_hz.map(|f| {
+            Biquad::new(BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind: FilterKind::LowPass,
+                    freq_hz: f,
+                    gain_db: 0.0,
+                    q: SIDECHAIN_FILTER_Q,
+                },
+                sample_rate,
+            ))
+        });
     }
 
     pub fn reset(&mut self) {
@@ -436,7 +481,10 @@ impl DynamicsProcessor {
     pub fn new(mode: GainMode, sample_rate: f32) -> Self {
         Self {
             computer: GainComputer::new(mode, -18.0, 2.0, 6.0),
-            makeup: MakeupGain { manual_db: 0.0, auto: false },
+            makeup: MakeupGain {
+                manual_db: 0.0,
+                auto: false,
+            },
             stereo_link: 1.0,
             detector_l: LevelDetector::new(DetectorMode::Peak, sample_rate),
             detector_r: LevelDetector::new(DetectorMode::Peak, sample_rate),
@@ -453,8 +501,10 @@ impl DynamicsProcessor {
     }
 
     pub fn set_envelope_times(&mut self, attack_secs: f32, release_secs: f32, sample_rate: f32) {
-        self.envelope_l.set_times(attack_secs, release_secs, sample_rate);
-        self.envelope_r.set_times(attack_secs, release_secs, sample_rate);
+        self.envelope_l
+            .set_times(attack_secs, release_secs, sample_rate);
+        self.envelope_r
+            .set_times(attack_secs, release_secs, sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -474,7 +524,11 @@ impl DynamicsProcessor {
     /// `ChannelGain::gain_linear * (10f32.powf(makeup_db/20.0))` to its
     /// own (possibly *different*, e.g. lookahead-delayed) audio signal
     /// itself.
-    pub fn process_stereo(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain) {
+    pub fn process_stereo(
+        &mut self,
+        detector_l: f32,
+        detector_r: f32,
+    ) -> (ChannelGain, ChannelGain) {
         let filtered_l = self.sidechain_filter_l.process(detector_l);
         let filtered_r = self.sidechain_filter_r.process(detector_r);
         let level_l = self.detector_l.process(filtered_l);
@@ -484,7 +538,16 @@ impl DynamicsProcessor {
         let target_r = self.computer.gain_db(linear_to_db(linked_r));
         let smoothed_l = self.envelope_l.process(target_l);
         let smoothed_r = self.envelope_r.process(target_r);
-        (ChannelGain { gain_db: smoothed_l, gain_linear: db_to_linear(smoothed_l) }, ChannelGain { gain_db: smoothed_r, gain_linear: db_to_linear(smoothed_r) })
+        (
+            ChannelGain {
+                gain_db: smoothed_l,
+                gain_linear: db_to_linear(smoothed_l),
+            },
+            ChannelGain {
+                gain_db: smoothed_r,
+                gain_linear: db_to_linear(smoothed_r),
+            },
+        )
     }
 
     /// Sidechain filtering, per-channel detection, and stereo linking —
@@ -510,10 +573,23 @@ impl DynamicsProcessor {
     /// [`Self::detect_stereo_db`]'s split of `process_stereo`, for a
     /// caller with its own, non-default way of turning a detected level
     /// into a target gain.
-    pub fn drive_envelope_stereo(&mut self, target_l_db: f32, target_r_db: f32) -> (ChannelGain, ChannelGain) {
+    pub fn drive_envelope_stereo(
+        &mut self,
+        target_l_db: f32,
+        target_r_db: f32,
+    ) -> (ChannelGain, ChannelGain) {
         let smoothed_l = self.envelope_l.process(target_l_db);
         let smoothed_r = self.envelope_r.process(target_r_db);
-        (ChannelGain { gain_db: smoothed_l, gain_linear: db_to_linear(smoothed_l) }, ChannelGain { gain_db: smoothed_r, gain_linear: db_to_linear(smoothed_r) })
+        (
+            ChannelGain {
+                gain_db: smoothed_l,
+                gain_linear: db_to_linear(smoothed_l),
+            },
+            ChannelGain {
+                gain_db: smoothed_r,
+                gain_linear: db_to_linear(smoothed_r),
+            },
+        )
     }
 }
 
@@ -536,7 +612,10 @@ pub struct LookaheadBuffer {
 
 impl LookaheadBuffer {
     pub fn new(max_delay_samples: u32) -> Self {
-        Self { line: DelayLine::new(max_delay_samples.max(1) as usize + 4), delay_samples: 0 }
+        Self {
+            line: DelayLine::new(max_delay_samples.max(1) as usize + 4),
+            delay_samples: 0,
+        }
     }
 
     pub fn set_delay_samples(&mut self, delay_samples: u32) {
@@ -661,21 +740,33 @@ mod tests {
         // threshold -20dB, ratio 4:1, hard knee. 4dB over threshold ->
         // 1dB over threshold in the output -> 3dB of gain reduction.
         let c = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
-        assert!((c.gain_db(-16.0) - -3.0).abs() < 1e-4, "got {}", c.gain_db(-16.0));
+        assert!(
+            (c.gain_db(-16.0) - -3.0).abs() < 1e-4,
+            "got {}",
+            c.gain_db(-16.0)
+        );
         // Below threshold: untouched.
         assert!((c.gain_db(-30.0) - 0.0).abs() < 1e-4);
         // Exactly at threshold: untouched (boundary).
         assert!((c.gain_db(-20.0) - 0.0).abs() < 1e-4);
         // 20dB over threshold at ratio 4 -> output is 5dB over threshold
         // -> 15dB of gain reduction.
-        assert!((c.gain_db(0.0) - -15.0).abs() < 1e-4, "got {}", c.gain_db(0.0));
+        assert!(
+            (c.gain_db(0.0) - -15.0).abs() < 1e-4,
+            "got {}",
+            c.gain_db(0.0)
+        );
     }
 
     #[test]
     fn compress_ratio_one_is_a_no_op_everywhere() {
         let c = GainComputer::new(GainMode::Compress, -20.0, 1.0, 0.0);
         for db in [-40.0, -20.0, -10.0, 0.0] {
-            assert!(c.gain_db(db).abs() < 1e-4, "ratio 1:1 should never reduce gain, got {} at {db}dB", c.gain_db(db));
+            assert!(
+                c.gain_db(db).abs() < 1e-4,
+                "ratio 1:1 should never reduce gain, got {} at {db}dB",
+                c.gain_db(db)
+            );
         }
     }
 
@@ -689,9 +780,15 @@ mod tests {
             let c = GainComputer::new(GainMode::Compress, -20.0, ratio, 10.0);
             let lower_edge = -20.0 - 10.0 / 2.0; // -25dB
             let upper_edge = -20.0 + 10.0 / 2.0; // -15dB
-            assert!((c.compress_output_db(lower_edge) - lower_edge).abs() < 1e-3, "ratio {ratio}: discontinuity at lower knee edge");
+            assert!(
+                (c.compress_output_db(lower_edge) - lower_edge).abs() < 1e-3,
+                "ratio {ratio}: discontinuity at lower knee edge"
+            );
             let expected_at_upper = -20.0 + (upper_edge - -20.0) / ratio;
-            assert!((c.compress_output_db(upper_edge) - expected_at_upper).abs() < 1e-3, "ratio {ratio}: discontinuity at upper knee edge");
+            assert!(
+                (c.compress_output_db(upper_edge) - expected_at_upper).abs() < 1e-3,
+                "ratio {ratio}: discontinuity at upper knee edge"
+            );
         }
     }
 
@@ -712,7 +809,11 @@ mod tests {
         // threshold -> 20dB under threshold in the output -> 15dB of
         // gain reduction (a real gate-strength expansion).
         let e = GainComputer::new(GainMode::Expand, -30.0, 4.0, 0.0);
-        assert!((e.gain_db(-35.0) - -15.0).abs() < 1e-4, "got {}", e.gain_db(-35.0));
+        assert!(
+            (e.gain_db(-35.0) - -15.0).abs() < 1e-4,
+            "got {}",
+            e.gain_db(-35.0)
+        );
         // Above threshold: untouched.
         assert!((e.gain_db(-10.0) - 0.0).abs() < 1e-4);
         // Exactly at threshold: untouched (boundary).
@@ -723,7 +824,11 @@ mod tests {
     fn expand_ratio_one_is_a_no_op_everywhere() {
         let e = GainComputer::new(GainMode::Expand, -30.0, 1.0, 0.0);
         for db in [-60.0, -30.0, -10.0, 0.0] {
-            assert!(e.gain_db(db).abs() < 1e-4, "ratio 1:1 should never reduce gain, got {} at {db}dB", e.gain_db(db));
+            assert!(
+                e.gain_db(db).abs() < 1e-4,
+                "ratio 1:1 should never reduce gain, got {} at {db}dB",
+                e.gain_db(db)
+            );
         }
     }
 
@@ -740,9 +845,15 @@ mod tests {
             let e = GainComputer::new(GainMode::Expand, -30.0, ratio, 8.0);
             let upper_edge = -30.0 + 8.0 / 2.0; // -26dB
             let lower_edge = -30.0 - 8.0 / 2.0; // -34dB
-            assert!((e.expand_output_db(upper_edge) - upper_edge).abs() < 1e-3, "ratio {ratio}: discontinuity at upper knee edge");
+            assert!(
+                (e.expand_output_db(upper_edge) - upper_edge).abs() < 1e-3,
+                "ratio {ratio}: discontinuity at upper knee edge"
+            );
             let expected_at_lower = -30.0 + (lower_edge - -30.0) * ratio;
-            assert!((e.expand_output_db(lower_edge) - expected_at_lower).abs() < 1e-3, "ratio {ratio}: discontinuity at lower knee edge");
+            assert!(
+                (e.expand_output_db(lower_edge) - expected_at_lower).abs() < 1e-3,
+                "ratio {ratio}: discontinuity at lower knee edge"
+            );
         }
     }
 
@@ -754,7 +865,12 @@ mod tests {
             let c = GainComputer::new(mode, -20.0, 4.0, 6.0);
             for i in -60..=0 {
                 let db = i as f32;
-                assert!(c.gain_db(db) <= 1e-4, "{:?} produced positive gain {} at {db}dB", mode, c.gain_db(db));
+                assert!(
+                    c.gain_db(db) <= 1e-4,
+                    "{:?} produced positive gain {} at {db}dB",
+                    mode,
+                    c.gain_db(db)
+                );
             }
         }
     }
@@ -764,8 +880,16 @@ mod tests {
     #[test]
     fn envelope_follower_reaches_target_at_zero_time_constants() {
         let mut env = EnvelopeFollower::new(0.0, 0.0, 48_000.0);
-        assert_eq!(env.process(-10.0), -10.0, "zero attack time should jump immediately");
-        assert_eq!(env.process(0.0), 0.0, "zero release time should jump immediately");
+        assert_eq!(
+            env.process(-10.0),
+            -10.0,
+            "zero attack time should jump immediately"
+        );
+        assert_eq!(
+            env.process(0.0),
+            0.0,
+            "zero release time should jump immediately"
+        );
     }
 
     #[test]
@@ -774,13 +898,19 @@ mod tests {
         let first = env.process(-20.0);
         // A single sample shouldn't have reached the target yet with a
         // real (non-zero) attack time.
-        assert!(first > -20.0 && first < 0.0, "expected gradual attack, got {first} after one sample");
+        assert!(
+            first > -20.0 && first < 0.0,
+            "expected gradual attack, got {first} after one sample"
+        );
         // Many samples later it should have converged close to target.
         let mut last = first;
         for _ in 0..48_000 {
             last = env.process(-20.0);
         }
-        assert!((last - -20.0).abs() < 0.01, "expected convergence to target after 1s, got {last}");
+        assert!(
+            (last - -20.0).abs() < 0.01,
+            "expected convergence to target after 1s, got {last}"
+        );
     }
 
     #[test]
@@ -794,13 +924,19 @@ mod tests {
             // 10ms
             after_attack = env.process(-20.0);
         }
-        assert!(after_attack < -15.0, "fast attack should have nearly reached -20dB within 10ms, got {after_attack}");
+        assert!(
+            after_attack < -15.0,
+            "fast attack should have nearly reached -20dB within 10ms, got {after_attack}"
+        );
         let mut after_release = after_attack;
         for _ in 0..480 {
             // another 10ms, now releasing back toward 0
             after_release = env.process(0.0);
         }
-        assert!(after_release < -15.0, "slow (1s) release shouldn't have moved much in 10ms, got {after_release}");
+        assert!(
+            after_release < -15.0,
+            "slow (1s) release shouldn't have moved much in 10ms, got {after_release}"
+        );
     }
 
     // --- LevelDetector ------------------------------------------------------
@@ -824,7 +960,10 @@ mod tests {
             let s = 0.5 * (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate).sin();
             level = d.process(s);
         }
-        assert!((level - 0.3536).abs() < 0.02, "expected RMS detector to settle near 0.3536, got {level}");
+        assert!(
+            (level - 0.3536).abs() < 0.02,
+            "expected RMS detector to settle near 0.3536, got {level}"
+        );
     }
 
     #[test]
@@ -873,23 +1012,36 @@ mod tests {
 
     #[test]
     fn makeup_gain_manual_mode_returns_the_manual_value_verbatim() {
-        let m = MakeupGain { manual_db: 6.0, auto: false };
+        let m = MakeupGain {
+            manual_db: 6.0,
+            auto: false,
+        };
         let c = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
         assert_eq!(m.resolve_db(&c), 6.0);
     }
 
     #[test]
     fn makeup_gain_auto_mode_is_half_the_reduction_at_0dbfs() {
-        let m = MakeupGain { manual_db: 0.0, auto: true };
+        let m = MakeupGain {
+            manual_db: 0.0,
+            auto: true,
+        };
         let c = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
         // gain_db(0.0) for this curve is -15.0 (see the hard-knee test
         // above) -> auto makeup should be +7.5dB.
-        assert!((m.resolve_db(&c) - 7.5).abs() < 1e-4, "got {}", m.resolve_db(&c));
+        assert!(
+            (m.resolve_db(&c) - 7.5).abs() < 1e-4,
+            "got {}",
+            m.resolve_db(&c)
+        );
     }
 
     #[test]
     fn makeup_gain_auto_mode_is_zero_for_expand() {
-        let m = MakeupGain { manual_db: 0.0, auto: true };
+        let m = MakeupGain {
+            manual_db: 0.0,
+            auto: true,
+        };
         let e = GainComputer::new(GainMode::Expand, -30.0, 4.0, 0.0);
         assert_eq!(m.resolve_db(&e), 0.0);
     }
@@ -929,7 +1081,10 @@ mod tests {
     fn db_linear_round_trips() {
         for db in [-40.0_f32, -12.0, -6.0, 0.0, 6.0] {
             let round_tripped = linear_to_db(db_to_linear(db));
-            assert!((round_tripped - db).abs() < 1e-3, "got {round_tripped} for {db}dB");
+            assert!(
+                (round_tripped - db).abs() < 1e-3,
+                "got {round_tripped} for {db}dB"
+            );
         }
         assert_eq!(db_to_linear(0.0), 1.0);
     }
@@ -1010,8 +1165,15 @@ mod tests {
         p.computer = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
         p.set_envelope_times(0.0, 0.0, sample_rate); // instant, so one call already reflects the target
         let (gl, gr) = p.process_stereo(1.0, 1.0); // 0dBFS on both channels
-        assert!(gl.gain_db < -1.0, "expected real gain reduction at 0dBFS into a -20dB threshold, got {}", gl.gain_db);
-        assert!((gl.gain_db - gr.gain_db).abs() < 1e-3, "identical input on both channels should reduce identically");
+        assert!(
+            gl.gain_db < -1.0,
+            "expected real gain reduction at 0dBFS into a -20dB threshold, got {}",
+            gl.gain_db
+        );
+        assert!(
+            (gl.gain_db - gr.gain_db).abs() < 1e-3,
+            "identical input on both channels should reduce identically"
+        );
         assert!((gl.gain_linear - db_to_linear(gl.gain_db)).abs() < 1e-5);
     }
 

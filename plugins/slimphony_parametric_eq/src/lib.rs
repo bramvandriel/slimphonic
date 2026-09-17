@@ -64,16 +64,26 @@ use clap_abi::*;
 /// naming table, so a fresh instance starts with a sensible spread
 /// across the spectrum instead of 7 bands stacked at one frequency.
 const BAND_COUNT: usize = 7;
-const DEFAULT_BAND_FREQS_HZ: [f32; BAND_COUNT] = [40.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 10_000.0];
-const BAND_ZONE_NAMES: [&str; BAND_COUNT] = ["Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air"];
+const DEFAULT_BAND_FREQS_HZ: [f32; BAND_COUNT] =
+    [40.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 10_000.0];
+const BAND_ZONE_NAMES: [&str; BAND_COUNT] = [
+    "Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air",
+];
 /// This plugin's own default *type* per band on a fresh instance — the
 /// user's own spec: a high-pass "bookend" to clear sub-bass rumble, a
 /// low-pass "bookend" to clear air/hiss, a shelf for the presence
 /// region, and plain surgical/tonal Peaking for everything in between —
 /// a sensible general-purpose starting template rather than every band
 /// defaulting to Peaking regardless of its own zone.
-const DEFAULT_BAND_KINDS: [FilterKind; BAND_COUNT] =
-    [FilterKind::HighPass, FilterKind::Peaking, FilterKind::Peaking, FilterKind::Peaking, FilterKind::Peaking, FilterKind::HighShelf, FilterKind::LowPass];
+const DEFAULT_BAND_KINDS: [FilterKind; BAND_COUNT] = [
+    FilterKind::HighPass,
+    FilterKind::Peaking,
+    FilterKind::Peaking,
+    FilterKind::Peaking,
+    FilterKind::Peaking,
+    FilterKind::HighShelf,
+    FilterKind::LowPass,
+];
 
 /// Upper bound on frames-per-block this plugin ever expects — matches
 /// `effects::MAX_BLOCK_FRAMES` on the host side (`src/effects.rs`), so
@@ -122,8 +132,15 @@ enum BandType {
 /// on it (same "the enum's numeric encoding is part of the save
 /// format, don't reorder it" rule `plugins/slimphony_triadic_synth`'s own
 /// `Waveform` follows).
-const FILTER_KIND_ORDER: [FilterKind; 7] =
-    [FilterKind::LowPass, FilterKind::HighPass, FilterKind::BandPass, FilterKind::Notch, FilterKind::Peaking, FilterKind::LowShelf, FilterKind::HighShelf];
+const FILTER_KIND_ORDER: [FilterKind; 7] = [
+    FilterKind::LowPass,
+    FilterKind::HighPass,
+    FilterKind::BandPass,
+    FilterKind::Notch,
+    FilterKind::Peaking,
+    FilterKind::LowShelf,
+    FilterKind::HighShelf,
+];
 
 impl BandType {
     fn from_param_value(v: f64) -> Self {
@@ -141,7 +158,12 @@ impl BandType {
     fn to_param_value(self) -> f64 {
         match self {
             BandType::Off => 0.0,
-            BandType::Filter(kind) => 1.0 + FILTER_KIND_ORDER.iter().position(|&k| k == kind).unwrap_or(0) as f64,
+            BandType::Filter(kind) => {
+                1.0 + FILTER_KIND_ORDER
+                    .iter()
+                    .position(|&k| k == kind)
+                    .unwrap_or(0) as f64
+            }
         }
     }
 
@@ -166,7 +188,10 @@ impl BandType {
     /// headless/phase-2 use).
     #[allow(dead_code)]
     fn shows_slope(self) -> bool {
-        matches!(self, BandType::Filter(FilterKind::LowPass) | BandType::Filter(FilterKind::HighPass))
+        matches!(
+            self,
+            BandType::Filter(FilterKind::LowPass) | BandType::Filter(FilterKind::HighPass)
+        )
     }
 }
 
@@ -199,9 +224,15 @@ const PARAM_MODE: u32 = 1002;
 /// `linear_phase::PRECISION_IR_LENS` (`0`=Low/lowest latency,
 /// `2`=High/highest). Has no effect in Standard mode.
 const PARAM_PRECISION: u32 = 1003;
-const GLOBAL_PARAM_IDS: [u32; 4] = [PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_MODE, PARAM_PRECISION];
+const GLOBAL_PARAM_IDS: [u32; 4] = [
+    PARAM_INPUT_GAIN,
+    PARAM_OUTPUT_GAIN,
+    PARAM_MODE,
+    PARAM_PRECISION,
+];
 
-const TOTAL_PARAM_COUNT: u32 = (BAND_COUNT as u32) * BAND_SLOT_COUNT + GLOBAL_PARAM_IDS.len() as u32;
+const TOTAL_PARAM_COUNT: u32 =
+    (BAND_COUNT as u32) * BAND_SLOT_COUNT + GLOBAL_PARAM_IDS.len() as u32;
 
 /// Turns a flat `0..TOTAL_PARAM_COUNT` index (what `clap.params.count`/
 /// `get_info` iterate over) into the actual parameter id at that
@@ -213,7 +244,9 @@ fn param_id_at_index(index: u32) -> Option<u32> {
         let slot = index % BAND_SLOT_COUNT;
         Some(band_param_id(band, slot))
     } else {
-        GLOBAL_PARAM_IDS.get((index - BAND_COUNT as u32 * BAND_SLOT_COUNT) as usize).copied()
+        GLOBAL_PARAM_IDS
+            .get((index - BAND_COUNT as u32 * BAND_SLOT_COUNT) as usize)
+            .copied()
     }
 }
 
@@ -347,7 +380,9 @@ impl PluginInstance {
         Self {
             host,
             sample_rate: 48_000.0,
-            band_params: std::array::from_fn(|i| BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])),
+            band_params: std::array::from_fn(|i| {
+                BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
+            }),
             input_gain_db: AtomicF32::new(0.0),
             output_gain_db: AtomicF32::new(0.0),
             bands_l: None,
@@ -391,8 +426,20 @@ impl PluginInstance {
                     BandType::Off => FilterKind::Peaking, // inert while Off — see `process`'s own bypass check
                     BandType::Filter(k) => k,
                 };
-                let stages = p.slope_stages.get().round().clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
-                EqBand::new(kind, p.freq_hz.get(), p.gain_db.get(), p.q.get().max(0.01), stages, sample_rate as f32, SMOOTHING_TIME_CONSTANT_MS)
+                let stages =
+                    p.slope_stages
+                        .get()
+                        .round()
+                        .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
+                EqBand::new(
+                    kind,
+                    p.freq_hz.get(),
+                    p.gain_db.get(),
+                    p.q.get().max(0.01),
+                    stages,
+                    sample_rate as f32,
+                    SMOOTHING_TIME_CONSTANT_MS,
+                )
             })
             .collect()
     }
@@ -424,19 +471,32 @@ impl PluginInstance {
     /// actually changed, via `any_band_needs_oversampling`).
     fn rebuild_bands_for_current_oversampling_state(&mut self) {
         self.oversampling_active = self.any_band_needs_oversampling();
-        let rate = if self.oversampling_active { self.sample_rate * 2.0 } else { self.sample_rate };
+        let rate = if self.oversampling_active {
+            self.sample_rate * 2.0
+        } else {
+            self.sample_rate
+        };
         self.bands_l = Some(self.build_bands_at_rate(rate));
         self.bands_r = Some(self.build_bands_at_rate(rate));
         self.oversample_l.reset();
         self.oversample_r.reset();
         for i in 0..BAND_COUNT {
-            self.last_band_type[i] = BandType::from_param_value(self.band_params[i].band_type.get() as f64);
-            self.last_slope_stages[i] = self.band_params[i].slope_stages.get().round().clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
+            self.last_band_type[i] =
+                BandType::from_param_value(self.band_params[i].band_type.get() as f64);
+            self.last_slope_stages[i] = self.band_params[i]
+                .slope_stages
+                .get()
+                .round()
+                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
+                as usize;
         }
     }
 
     fn selected_precision_index(&self) -> usize {
-        self.precision.get().round().clamp(0.0, (linear_phase::PRECISION_IR_LENS.len() - 1) as f32) as usize
+        self.precision
+            .get()
+            .round()
+            .clamp(0.0, (linear_phase::PRECISION_IR_LENS.len() - 1) as f32) as usize
     }
 
     /// (Re)builds `linear_phase_l`/`_r` for `linear_phase_precision_
@@ -449,8 +509,16 @@ impl PluginInstance {
     /// called for this rare, discrete transition, never per block.
     fn rebuild_linear_phase_channels(&mut self) {
         let ir_len = linear_phase::PRECISION_IR_LENS[self.linear_phase_precision_index];
-        self.linear_phase_l = Some(LinearPhaseChannel::new(ir_len, linear_phase::CHUNK, MAX_BLOCK_FRAMES));
-        self.linear_phase_r = Some(LinearPhaseChannel::new(ir_len, linear_phase::CHUNK, MAX_BLOCK_FRAMES));
+        self.linear_phase_l = Some(LinearPhaseChannel::new(
+            ir_len,
+            linear_phase::CHUNK,
+            MAX_BLOCK_FRAMES,
+        ));
+        self.linear_phase_r = Some(LinearPhaseChannel::new(
+            ir_len,
+            linear_phase::CHUNK,
+            MAX_BLOCK_FRAMES,
+        ));
         self.lp_window = linear_phase::blackman_harris_window(ir_len);
         self.lp_ir_scratch = vec![0.0; ir_len];
         self.lp_design_scratch = vec![0.0; ir_len];
@@ -477,10 +545,21 @@ impl PluginInstance {
                 freq_hz: p.freq_hz.get(),
                 gain_db: p.gain_db.get(),
                 q: p.q.get().max(0.01),
-                stage_count: p.slope_stages.get().round().clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize,
+                stage_count: p
+                    .slope_stages
+                    .get()
+                    .round()
+                    .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
+                    as usize,
             }
         });
-        linear_phase::design_impulse_response(&bands, self.sample_rate as f32, &self.lp_window[..ir_len], &mut self.lp_ir_scratch[..ir_len], &mut self.lp_design_scratch[..ir_len]);
+        linear_phase::design_impulse_response(
+            &bands,
+            self.sample_rate as f32,
+            &self.lp_window[..ir_len],
+            &mut self.lp_ir_scratch[..ir_len],
+            &mut self.lp_design_scratch[..ir_len],
+        );
         if initial {
             if let Some(ch) = &mut self.linear_phase_l {
                 ch.set_initial_impulse_response(&self.lp_ir_scratch[..ir_len]);
@@ -506,7 +585,9 @@ impl PluginInstance {
     /// need it," not "both could be active at once").
     fn current_latency_samples(&self) -> u32 {
         if self.linear_phase_active {
-            linear_phase::total_latency_samples(linear_phase::PRECISION_IR_LENS[self.linear_phase_precision_index])
+            linear_phase::total_latency_samples(
+                linear_phase::PRECISION_IR_LENS[self.linear_phase_precision_index],
+            )
         } else if self.oversampling_active {
             OVERSAMPLE_LATENCY_SAMPLES
         } else {
@@ -536,7 +617,9 @@ impl PluginInstance {
             return;
         }
         let band = (param_id / 10) as usize;
-        let Some(p) = self.band_params.get(band) else { return };
+        let Some(p) = self.band_params.get(band) else {
+            return;
+        };
         match param_id % 10 {
             SLOT_TYPE => p.band_type.set(value as f32),
             SLOT_FREQ => p.freq_hz.set(value as f32),
@@ -590,7 +673,11 @@ fn decode_band_event(param_id: u32, sample_offset: usize, value: f64) -> Option<
         SLOT_Q => ParamEventKind::Q,
         _ => return None,
     };
-    Some(ParamEvent { sample_offset, kind, value: value as f32 })
+    Some(ParamEvent {
+        sample_offset,
+        kind,
+        value: value as f32,
+    })
 }
 
 // ============================================================
@@ -611,7 +698,12 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0);
     inst.rebuild_bands_for_current_oversampling_state();
@@ -666,7 +758,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (events.size)(proc.in_events);
         for i in 0..n {
             let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -676,7 +771,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 match ev.param_id % 10 {
                     SLOT_TYPE | SLOT_SLOPE => type_or_slope_changed[band] = true,
                     _ => {
-                        if let Some(e) = decode_band_event(ev.param_id, (*header).time as usize, ev.value) {
+                        if let Some(e) =
+                            decode_band_event(ev.param_id, (*header).time as usize, ev.value)
+                        {
                             band_events[band].push(e);
                         }
                     }
@@ -694,7 +791,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             continue;
         }
         let band_type = BandType::from_param_value(inst.band_params[band].band_type.get() as f64);
-        let stages = inst.band_params[band].slope_stages.get().round().clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
+        let stages = inst.band_params[band]
+            .slope_stages
+            .get()
+            .round()
+            .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
         inst.last_band_type[band] = band_type;
         inst.last_slope_stages[band] = stages;
         if let BandType::Filter(kind) = band_type {
@@ -712,10 +813,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let latency_before = inst.current_latency_samples();
 
     let mode_is_linear = inst.mode.get() >= 0.5;
-    let any_band_param_changed = type_or_slope_changed.iter().any(|&c| c) || band_events.iter().any(|events| !events.is_empty());
+    let any_band_param_changed = type_or_slope_changed.iter().any(|&c| c)
+        || band_events.iter().any(|events| !events.is_empty());
     if mode_is_linear {
         let selected_precision = inst.selected_precision_index();
-        if !inst.linear_phase_active || inst.linear_phase_precision_index != selected_precision || inst.linear_phase_l.is_none() {
+        if !inst.linear_phase_active
+            || inst.linear_phase_precision_index != selected_precision
+            || inst.linear_phase_l.is_none()
+        {
             inst.linear_phase_precision_index = selected_precision;
             inst.rebuild_linear_phase_channels();
         } else if any_band_param_changed {
@@ -754,7 +859,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let input = &*proc.audio_inputs;
     let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2 || output.channel_count < 2 || input.data32.is_null() || output.data32.is_null() {
+    if input.channel_count < 2
+        || output.channel_count < 2
+        || input.data32.is_null()
+        || output.data32.is_null()
+    {
         return CLAP_PROCESS_CONTINUE;
     }
     let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
@@ -795,21 +904,33 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
 
         let os_len = frame_count * 2;
-        inst.oversample_l.upsample(out_l, &mut inst.os_scratch_l[..os_len]);
-        inst.oversample_r.upsample(out_r, &mut inst.os_scratch_r[..os_len]);
+        inst.oversample_l
+            .upsample(out_l, &mut inst.os_scratch_l[..os_len]);
+        inst.oversample_r
+            .upsample(out_r, &mut inst.os_scratch_r[..os_len]);
 
         if let (Some(bands_l), Some(bands_r)) = (&mut inst.bands_l, &mut inst.bands_r) {
             for band in 0..BAND_COUNT {
                 if inst.last_band_type[band] == BandType::Off {
                     continue;
                 }
-                biquad::process_block(&mut bands_l[band], &mut inst.os_scratch_l[..os_len], &band_events[band]);
-                biquad::process_block(&mut bands_r[band], &mut inst.os_scratch_r[..os_len], &band_events[band]);
+                biquad::process_block(
+                    &mut bands_l[band],
+                    &mut inst.os_scratch_l[..os_len],
+                    &band_events[band],
+                );
+                biquad::process_block(
+                    &mut bands_r[band],
+                    &mut inst.os_scratch_r[..os_len],
+                    &band_events[band],
+                );
             }
         }
 
-        inst.oversample_l.downsample(&inst.os_scratch_l[..os_len], out_l);
-        inst.oversample_r.downsample(&inst.os_scratch_r[..os_len], out_r);
+        inst.oversample_l
+            .downsample(&inst.os_scratch_l[..os_len], out_l);
+        inst.oversample_r
+            .downsample(&inst.os_scratch_r[..os_len], out_r);
     } else if let (Some(bands_l), Some(bands_r)) = (&mut inst.bands_l, &mut inst.bands_r) {
         for band in 0..BAND_COUNT {
             if inst.last_band_type[band] == BandType::Off {
@@ -845,7 +966,10 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -879,7 +1003,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bo
     1
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if index != 0 || info.is_null() {
         return false;
     }
@@ -893,7 +1022,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.params
@@ -903,8 +1035,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(id) = param_id_at_index(index) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(id) = param_id_at_index(index) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -913,7 +1051,14 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     info.cookie = std::ptr::null_mut();
 
     if id == PARAM_INPUT_GAIN || id == PARAM_OUTPUT_GAIN {
-        write_c_string(&mut info.name, if id == PARAM_INPUT_GAIN { "Input Gain" } else { "Output Gain" });
+        write_c_string(
+            &mut info.name,
+            if id == PARAM_INPUT_GAIN {
+                "Input Gain"
+            } else {
+                "Output Gain"
+            },
+        );
         write_c_string(&mut info.module, "");
         info.flags = CLAP_PARAM_IS_AUTOMATABLE;
         info.min_value = GAIN_MIN_DB;
@@ -941,7 +1086,9 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     }
 
     let band = (id / 10) as usize;
-    let Some(zone) = BAND_ZONE_NAMES.get(band) else { return false };
+    let Some(zone) = BAND_ZONE_NAMES.get(band) else {
+        return false;
+    };
     write_c_string(&mut info.module, zone);
     match id % 10 {
         SLOT_TYPE => {
@@ -984,7 +1131,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -995,11 +1146,21 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = if param_id == PARAM_INPUT_GAIN || param_id == PARAM_OUTPUT_GAIN {
         format!("{value:+.1} dB")
     } else if param_id == PARAM_MODE {
-        if value >= 0.5 { "Linear Phase".to_string() } else { "Standard".to_string() }
+        if value >= 0.5 {
+            "Linear Phase".to_string()
+        } else {
+            "Standard".to_string()
+        }
     } else if param_id == PARAM_PRECISION {
         let index = (value.round() as usize).min(linear_phase::PRECISION_IR_LENS.len() - 1);
         let ir_len = linear_phase::PRECISION_IR_LENS[index];
@@ -1028,13 +1189,23 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
     // Accepts a plain leading number ("6", "-3.5dB", "1200 Hz", ...) —
     // good enough for a host's generic type-a-value box; this plugin's
     // own future GUI (phase 3) won't route through text entry at all
     // for most of these (drag/scroll on the graph instead).
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -1044,7 +1215,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -1061,8 +1236,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state — a small fixed-layout binary format: a magic+version
@@ -1091,7 +1272,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -1102,7 +1287,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for index in 0..TOTAL_PARAM_COUNT {
@@ -1150,7 +1337,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -1173,7 +1363,14 @@ const FEATURE_EQ: &CStr = c"equalizer";
 /// would need its own `unsafe impl Sync` for no real benefit over
 /// just building it here once).
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_EQ.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_EQ.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -1192,7 +1389,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -1204,8 +1404,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -1227,7 +1433,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, h
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -1247,4 +1457,9 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 /// `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};

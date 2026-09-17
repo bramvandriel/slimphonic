@@ -52,7 +52,15 @@ pub trait Instrument: Send {
     /// `output` (never overwriting) so it composes with anything else the
     /// track mixes in. `gain_l`/`gain_r` are the track's own gain/pan,
     /// already resolved by the mixer.
-    fn render(&mut self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32, transport: &TransportInfo);
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        transport: &TransportInfo,
+    );
     /// Immediately silences every voice — used by transport Stop so
     /// nothing keeps ringing (release tails included) after playback
     /// stops, while leaving the instrument ready for fresh input right

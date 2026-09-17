@@ -34,7 +34,10 @@ pub struct Compressor {
 
 impl Compressor {
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, envelope_db: SILENCE_FLOOR_DB }
+        Self {
+            sample_rate,
+            envelope_db: SILENCE_FLOOR_DB,
+        }
     }
 
     /// Back to a cold, silent start — same "no stale state carried
@@ -79,18 +82,36 @@ impl Compressor {
     /// replacing the input outright — real "glue" compression is
     /// almost always used this way, not fully in-line.
     #[allow(clippy::too_many_arguments)]
-    pub fn process_stereo(&mut self, l: &mut f32, r: &mut f32, threshold_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, makeup_db: f32, mix: f32) {
+    pub fn process_stereo(
+        &mut self,
+        l: &mut f32,
+        r: &mut f32,
+        threshold_db: f32,
+        ratio: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        makeup_db: f32,
+        mix: f32,
+    ) {
         let dry_l = *l;
         let dry_r = *r;
 
         let peak = dry_l.abs().max(dry_r.abs());
-        let input_db = if peak > 0.0 { (20.0 * peak.log10()).max(SILENCE_FLOOR_DB) } else { SILENCE_FLOOR_DB };
+        let input_db = if peak > 0.0 {
+            (20.0 * peak.log10()).max(SILENCE_FLOOR_DB)
+        } else {
+            SILENCE_FLOOR_DB
+        };
 
         // Rising toward a louder input uses the attack time constant;
         // falling back down toward a quieter one uses release — the
         // standard asymmetric peak-follower shape every compressor
         // needs (fast to react to a transient, slower to let go).
-        let coeff = if input_db > self.envelope_db { self.smoothing_coeff(attack_ms) } else { self.smoothing_coeff(release_ms) };
+        let coeff = if input_db > self.envelope_db {
+            self.smoothing_coeff(attack_ms)
+        } else {
+            self.smoothing_coeff(release_ms)
+        };
         self.envelope_db = input_db + coeff * (self.envelope_db - input_db);
 
         let ratio = ratio.max(1.0);
@@ -134,7 +155,10 @@ mod tests {
             comp.process_stereo(&mut l, &mut r, -12.0, 4.0, 5.0, 50.0, 0.0, 1.0);
             last_l = l;
         }
-        assert!((last_l - 0.01).abs() < 1e-4, "a signal that never crosses threshold should pass through at unity gain, got {last_l}");
+        assert!(
+            (last_l - 0.01).abs() < 1e-4,
+            "a signal that never crosses threshold should pass through at unity gain, got {last_l}"
+        );
     }
 
     #[test]
@@ -157,7 +181,10 @@ mod tests {
         let over_db = input_db - threshold_db;
         let expected_reduction_db = over_db - over_db / ratio;
         let expected_amp = input_amp * 10f32.powf(-expected_reduction_db / 20.0);
-        assert!((l - expected_amp).abs() < 0.01, "expected settled output near {expected_amp}, got {l}");
+        assert!(
+            (l - expected_amp).abs() < 0.01,
+            "expected settled output near {expected_amp}, got {l}"
+        );
         assert_eq!(l, r, "a mono-fed signal should stay stereo-linked (identical gain reduction on both channels)");
     }
 
@@ -187,7 +214,11 @@ mod tests {
             let mut r = start_amp;
             comp.process_stereo(&mut l, &mut r, -100.0, 1.0, attack_ms, 500.0, 0.0, 1.0);
         }
-        assert!((comp.envelope_db() - start_db).abs() < 0.1, "envelope should have settled near {start_db}dB, got {}", comp.envelope_db());
+        assert!(
+            (comp.envelope_db() - start_db).abs() < 0.1,
+            "envelope should have settled near {start_db}dB, got {}",
+            comp.envelope_db()
+        );
 
         // Now step to `target_db` for exactly one attack time constant.
         let target_amp = 10f32.powf(target_db / 20.0);
@@ -214,6 +245,9 @@ mod tests {
         }
         // A fully-wet run should differ from the dry input once the
         // envelope has had time to react to a loud, above-threshold tone.
-        assert!(comp_wet.envelope_db > -20.0, "envelope should have risen above threshold for a sustained 0dBFS tone");
+        assert!(
+            comp_wet.envelope_db > -20.0,
+            "envelope should have risen above threshold for a sustained 0dBFS tone"
+        );
     }
 }

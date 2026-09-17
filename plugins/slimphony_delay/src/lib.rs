@@ -53,7 +53,9 @@
 
 mod dsp;
 
-use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, MAX_LOWPASS_HIGHPASS_Q};
+use biquad::{
+    Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, MAX_LOWPASS_HIGHPASS_Q,
+};
 use clap_abi::*;
 use dsp::{soft_clip, DelayLine, Diffuser, Lfo};
 use std::ffi::{c_char, c_void, CStr};
@@ -206,7 +208,8 @@ struct Channel {
 
 impl Channel {
     fn new(sample_rate: f32, lfo_initial_phase: f32) -> Self {
-        let capacity = (((TIME_MAX_MS + MAX_MOD_DEPTH_MS) / 1000.0) as f32 * sample_rate).ceil() as usize + 8;
+        let capacity =
+            (((TIME_MAX_MS + MAX_MOD_DEPTH_MS) / 1000.0) as f32 * sample_rate).ceil() as usize + 8;
         Self {
             delay: DelayLine::new(capacity),
             low_cut: Biquad::new(BiquadCoeffs::default()),
@@ -296,11 +299,21 @@ impl PluginInstance {
         let sr = self.sample_rate as f32;
         self.left = Channel::new(sr, 0.0);
         self.right = Channel::new(sr, std::f32::consts::FRAC_PI_2);
-        self.mix_smoother = OnePoleSmoother::new((self.mix_pct.get() / 100.0).clamp(0.0, 1.0), MIX_SMOOTH_MS, sr);
+        self.mix_smoother = OnePoleSmoother::new(
+            (self.mix_pct.get() / 100.0).clamp(0.0, 1.0),
+            MIX_SMOOTH_MS,
+            sr,
+        );
         self.left.time_smoother.snap(self.time_target_samples(true));
-        self.right.time_smoother.snap(self.time_target_samples(false));
-        self.left.feedback_smoother.snap((self.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.right.feedback_smoother.snap((self.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.right
+            .time_smoother
+            .snap(self.time_target_samples(false));
+        self.left
+            .feedback_smoother
+            .snap((self.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.right
+            .feedback_smoother
+            .snap((self.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
     }
 
     fn deactivate(&mut self) {
@@ -316,12 +329,23 @@ impl PluginInstance {
     fn time_target_samples(&self, is_left: bool) -> f32 {
         let synced = self.sync.get() >= 0.5;
         let seconds = if synced {
-            let division_index = (if is_left { self.division_l.get() } else { self.division_r.get() }).round().clamp(0.0, (DIVISIONS.len() - 1) as f32) as usize;
+            let division_index = (if is_left {
+                self.division_l.get()
+            } else {
+                self.division_r.get()
+            })
+            .round()
+            .clamp(0.0, (DIVISIONS.len() - 1) as f32) as usize;
             let quarter_note_multiplier = DIVISIONS[division_index].1;
             let quarter_note_secs = 60.0 / self.tempo_bpm.max(1.0);
             quarter_note_multiplier as f64 * quarter_note_secs
         } else {
-            (if is_left { self.time_l_ms.get() } else { self.time_r_ms.get() }) as f64 / 1000.0
+            (if is_left {
+                self.time_l_ms.get()
+            } else {
+                self.time_r_ms.get()
+            }) as f64
+                / 1000.0
         };
         (seconds.clamp(TIME_MIN_MS / 1000.0, TIME_MAX_MS / 1000.0) * self.sample_rate) as f32
     }
@@ -380,11 +404,20 @@ impl PluginInstance {
         let sr = self.sample_rate as f32;
         let ping_pong = self.ping_pong.get() >= 0.5;
 
-        self.left.time_smoother.set_target(self.time_target_samples(true));
-        self.right.time_smoother.set_target(self.time_target_samples(false));
-        self.left.feedback_smoother.set_target((self.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.right.feedback_smoother.set_target((self.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.mix_smoother.set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        self.left
+            .time_smoother
+            .set_target(self.time_target_samples(true));
+        self.right
+            .time_smoother
+            .set_target(self.time_target_samples(false));
+        self.left
+            .feedback_smoother
+            .set_target((self.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.right
+            .feedback_smoother
+            .set_target((self.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.mix_smoother
+            .set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
         // Tone filter coefficients: recomputed once per block (not
         // smoothed sample-by-sample) — a "shape the repeats" tone
@@ -393,10 +426,33 @@ impl PluginInstance {
         // machinery than this knob's actual use case calls for. Kept
         // at least 10Hz apart so Low Cut can never be dialed above High
         // Cut into a degenerate/silent band.
-        let low_cut_hz = self.low_cut_hz.get().clamp(LOW_CUT_MIN_HZ as f32, LOW_CUT_MAX_HZ as f32);
-        let high_cut_hz = self.high_cut_hz.get().clamp(HIGH_CUT_MIN_HZ as f32, HIGH_CUT_MAX_HZ as f32).max(low_cut_hz + 10.0);
-        let hp_coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::HighPass, freq_hz: low_cut_hz, gain_db: 0.0, q: MAX_LOWPASS_HIGHPASS_Q }, sr);
-        let lp_coeffs = BiquadCoeffs::from_params(&FilterParams { kind: FilterKind::LowPass, freq_hz: high_cut_hz, gain_db: 0.0, q: MAX_LOWPASS_HIGHPASS_Q }, sr);
+        let low_cut_hz = self
+            .low_cut_hz
+            .get()
+            .clamp(LOW_CUT_MIN_HZ as f32, LOW_CUT_MAX_HZ as f32);
+        let high_cut_hz = self
+            .high_cut_hz
+            .get()
+            .clamp(HIGH_CUT_MIN_HZ as f32, HIGH_CUT_MAX_HZ as f32)
+            .max(low_cut_hz + 10.0);
+        let hp_coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::HighPass,
+                freq_hz: low_cut_hz,
+                gain_db: 0.0,
+                q: MAX_LOWPASS_HIGHPASS_Q,
+            },
+            sr,
+        );
+        let lp_coeffs = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::LowPass,
+                freq_hz: high_cut_hz,
+                gain_db: 0.0,
+                q: MAX_LOWPASS_HIGHPASS_Q,
+            },
+            sr,
+        );
         self.left.low_cut.set_coeffs(hp_coeffs);
         self.right.low_cut.set_coeffs(hp_coeffs);
         self.left.high_cut.set_coeffs(lp_coeffs);
@@ -404,13 +460,24 @@ impl PluginInstance {
 
         let drive = (self.drive_pct.get() / 100.0).clamp(0.0, 1.0);
         let diffusion = (self.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
-        let mod_rate_hz = self.mod_rate_hz.get().clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        let mod_depth_samples = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0) * (MAX_MOD_DEPTH_MS as f32 / 1000.0) * sr;
+        let mod_rate_hz = self
+            .mod_rate_hz
+            .get()
+            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
+        let mod_depth_samples = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0)
+            * (MAX_MOD_DEPTH_MS as f32 / 1000.0)
+            * sr;
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
-            let base_delay_l = self.left.time_smoother.tick_rate_limited(MAX_TIME_SLEW_PER_SAMPLE);
-            let base_delay_r = self.right.time_smoother.tick_rate_limited(MAX_TIME_SLEW_PER_SAMPLE);
+            let base_delay_l = self
+                .left
+                .time_smoother
+                .tick_rate_limited(MAX_TIME_SLEW_PER_SAMPLE);
+            let base_delay_r = self
+                .right
+                .time_smoother
+                .tick_rate_limited(MAX_TIME_SLEW_PER_SAMPLE);
             let lfo_l = self.left.lfo.tick(mod_rate_hz, sr);
             let lfo_r = self.right.lfo.tick(mod_rate_hz, sr);
             // A minimum floor well above 0 — both for interpolation
@@ -425,7 +492,10 @@ impl PluginInstance {
             let raw_r = self.right.delay.read(eff_delay_r);
 
             let filtered_l = self.left.high_cut.process(self.left.low_cut.process(raw_l));
-            let filtered_r = self.right.high_cut.process(self.right.low_cut.process(raw_r));
+            let filtered_r = self
+                .right
+                .high_cut
+                .process(self.right.low_cut.process(raw_r));
 
             let diffused_l = self.left.diffuser.process(filtered_l, diffusion);
             let diffused_r = self.right.diffuser.process(filtered_r, diffusion);
@@ -486,7 +556,12 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     instance_of(plugin).activate(sample_rate);
     true
 }
@@ -519,7 +594,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (events.size)(proc.in_events);
         for i in 0..n {
             let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -539,7 +617,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let input = &*proc.audio_inputs;
     let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2 || output.channel_count < 2 || input.data32.is_null() || output.data32.is_null() {
+    if input.channel_count < 2
+        || output.channel_count < 2
+        || input.data32.is_null()
+        || output.data32.is_null()
+    {
         return CLAP_PROCESS_CONTINUE;
     }
     let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
@@ -551,7 +633,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -583,7 +668,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bo
     1
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if index != 0 || info.is_null() {
         return false;
     }
@@ -597,7 +687,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.params
@@ -607,8 +700,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(id) = param_id_at_index(index) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(id) = param_id_at_index(index) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -745,7 +844,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -756,16 +859,35 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = match param_id {
-        PARAM_SYNC => if value >= 0.5 { "Synced".to_string() } else { "Free".to_string() },
+        PARAM_SYNC => {
+            if value >= 0.5 {
+                "Synced".to_string()
+            } else {
+                "Free".to_string()
+            }
+        }
         PARAM_TIME_L_MS | PARAM_TIME_R_MS => format!("{value:.0} ms"),
         PARAM_DIVISION_L | PARAM_DIVISION_R => {
             let index = (value.round() as usize).min(DIVISIONS.len() - 1);
             DIVISIONS[index].0.to_string()
         }
-        PARAM_FEEDBACK_L | PARAM_FEEDBACK_R | PARAM_DRIVE | PARAM_MOD_DEPTH | PARAM_DIFFUSION | PARAM_MIX => format!("{value:.0}%"),
-        PARAM_PING_PONG => if value >= 0.5 { "On".to_string() } else { "Off".to_string() },
+        PARAM_FEEDBACK_L | PARAM_FEEDBACK_R | PARAM_DRIVE | PARAM_MOD_DEPTH | PARAM_DIFFUSION
+        | PARAM_MIX => format!("{value:.0}%"),
+        PARAM_PING_PONG => {
+            if value >= 0.5 {
+                "On".to_string()
+            } else {
+                "Off".to_string()
+            }
+        }
         PARAM_LOW_CUT_HZ | PARAM_HIGH_CUT_HZ => format!("{value:.0} Hz"),
         PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
         _ => return false,
@@ -780,12 +902,22 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
     // Accepts a plain leading number ("50", "1200 Hz", "35%", ...) —
     // good enough for a host's generic type-a-value box, same as the
     // Parametric EQ's own `params_text_to_value`.
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -795,7 +927,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -812,8 +948,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state — same small fixed-layout binary format as the Parametric
@@ -841,7 +983,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -852,7 +998,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for index in 0..TOTAL_PARAM_COUNT {
@@ -888,7 +1036,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -903,7 +1054,14 @@ const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_DELAY: &CStr = c"delay";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_DELAY.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_DELAY.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -922,7 +1080,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -930,8 +1091,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    _host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -953,7 +1120,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -972,7 +1143,12 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 /// `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};
 
 // ============================================================
 // Plugin-level behavior tests — pure Rust, no CLAP FFI needed, since
@@ -1018,7 +1194,17 @@ mod tests {
         // snaps straight to it (see `instance_with_params`'s own doc
         // comment) instead of needing a multi-thousand-sample glide to
         // settle before the impulse this test measures.
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_SYNC, 0.0), (PARAM_MIX, 100.0), (PARAM_FEEDBACK_L, 0.0), (PARAM_FEEDBACK_R, 0.0), (PARAM_TIME_L_MS, 10.0), (PARAM_TIME_R_MS, 10.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_SYNC, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_FEEDBACK_L, 0.0),
+                (PARAM_FEEDBACK_R, 0.0),
+                (PARAM_TIME_L_MS, 10.0),
+                (PARAM_TIME_R_MS, 10.0),
+            ],
+        );
 
         let mut in_block = vec![0.0f32; 1024];
         in_block[0] = 1.0;
@@ -1026,7 +1212,12 @@ mod tests {
         let mut out_r = vec![0.0f32; 1024];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
 
-        let peak_index = out_l.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|(i, _)| i).unwrap();
+        let peak_index = out_l
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i)
+            .unwrap();
         // 480 samples +/- a few for the smoother's own tiny settling
         // window and the tone filters' group delay.
         assert!((470..=495).contains(&peak_index), "expected the repeat's peak within a few samples of the 480-sample (10ms @ 48kHz) target, got index {peak_index}");
@@ -1034,7 +1225,17 @@ mod tests {
 
     #[test]
     fn feedback_produces_multiple_decaying_repeats() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_SYNC, 0.0), (PARAM_MIX, 100.0), (PARAM_FEEDBACK_L, 50.0), (PARAM_FEEDBACK_R, 50.0), (PARAM_TIME_L_MS, 5.0), (PARAM_TIME_R_MS, 5.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_SYNC, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_FEEDBACK_L, 50.0),
+                (PARAM_FEEDBACK_R, 50.0),
+                (PARAM_TIME_L_MS, 5.0),
+                (PARAM_TIME_R_MS, 5.0),
+            ],
+        );
 
         let mut in_block = vec![0.0f32; 8192];
         in_block[0] = 1.0;
@@ -1044,11 +1245,19 @@ mod tests {
 
         // Three repeats, each roughly 240 samples apart, each smaller
         // than the last (50% feedback).
-        let window = |center: usize| out_l[center.saturating_sub(20)..(center + 20).min(out_l.len())].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+        let window = |center: usize| {
+            out_l[center.saturating_sub(20)..(center + 20).min(out_l.len())]
+                .iter()
+                .cloned()
+                .fold(0.0f32, |m, s| m.max(s.abs()))
+        };
         let peak1 = window(240);
         let peak2 = window(480);
         let peak3 = window(720);
-        assert!(peak1 > 0.3, "expected a clear first repeat near sample 240, got peak {peak1}");
+        assert!(
+            peak1 > 0.3,
+            "expected a clear first repeat near sample 240, got peak {peak1}"
+        );
         assert!(peak2 > 0.05 && peak2 < peak1, "expected a smaller second repeat near sample 480, got peak {peak2} (first was {peak1})");
         assert!(peak3 > 0.0 && peak3 < peak2, "expected an even smaller third repeat near sample 720, got peak {peak3} (second was {peak2})");
     }
@@ -1069,7 +1278,12 @@ mod tests {
         let mut out_r = vec![0.0f32; 512];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
         for i in 0..512 {
-            assert!((out_l[i] - in_block[i]).abs() < 1e-4, "at 0% mix the output should equal the dry input, sample {i}: {} vs {}", out_l[i], in_block[i]);
+            assert!(
+                (out_l[i] - in_block[i]).abs() < 1e-4,
+                "at 0% mix the output should equal the dry input, sample {i}: {} vs {}",
+                out_l[i],
+                in_block[i]
+            );
         }
     }
 
@@ -1093,17 +1307,33 @@ mod tests {
         // 0%/100% extremes (identical filter chain either way) is what
         // actually isolates the mix law's own contribution.
         let peak_at = |mix: f64| {
-            let mut inst = instance_with_params(48_000.0, &[(PARAM_SYNC, 0.0), (PARAM_MIX, mix), (PARAM_FEEDBACK_L, 0.0), (PARAM_FEEDBACK_R, 0.0), (PARAM_TIME_L_MS, 5.0), (PARAM_TIME_R_MS, 5.0)]);
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_SYNC, 0.0),
+                    (PARAM_MIX, mix),
+                    (PARAM_FEEDBACK_L, 0.0),
+                    (PARAM_FEEDBACK_R, 0.0),
+                    (PARAM_TIME_L_MS, 5.0),
+                    (PARAM_TIME_R_MS, 5.0),
+                ],
+            );
             let mut in_block = vec![0.0f32; 2048];
             in_block[0] = 1.0;
             let mut out_l = vec![0.0f32; 2048];
             let mut out_r = vec![0.0f32; 2048];
             inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
-            let dry_peak = out_l[..50].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+            let dry_peak = out_l[..50]
+                .iter()
+                .cloned()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
             // 5ms @ 48kHz = 240 samples; a small window around it for
             // the delay-time smoother's own tiny settling/
             // interpolation slop.
-            let wet_peak = out_l[220..260].iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()));
+            let wet_peak = out_l[220..260]
+                .iter()
+                .cloned()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
             (dry_peak, wet_peak)
         };
 
@@ -1150,13 +1380,26 @@ mod tests {
         // Index 5 is "1/4" in `DIVISIONS` — one full quarter note.
         inst.apply_param_value(PARAM_DIVISION_L, 5.0);
         let samples = inst.time_target_samples(true);
-        assert!((samples - 24_000.0).abs() < 1.0, "1/4 note at 120bpm @ 48kHz should be exactly 24000 samples, got {samples}");
+        assert!(
+            (samples - 24_000.0).abs() < 1.0,
+            "1/4 note at 120bpm @ 48kHz should be exactly 24000 samples, got {samples}"
+        );
     }
 
     #[test]
     fn ping_pong_crosses_the_feedback_path_between_channels() {
-        let mut inst =
-            instance_with_params(48_000.0, &[(PARAM_SYNC, 0.0), (PARAM_MIX, 100.0), (PARAM_PING_PONG, 1.0), (PARAM_FEEDBACK_L, 90.0), (PARAM_FEEDBACK_R, 90.0), (PARAM_TIME_L_MS, 5.0), (PARAM_TIME_R_MS, 5.0)]);
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_SYNC, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_PING_PONG, 1.0),
+                (PARAM_FEEDBACK_L, 90.0),
+                (PARAM_FEEDBACK_R, 90.0),
+                (PARAM_TIME_L_MS, 5.0),
+                (PARAM_TIME_R_MS, 5.0),
+            ],
+        );
 
         // An impulse on the left channel only.
         let mut in_l = vec![0.0f32; 4096];

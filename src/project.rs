@@ -130,9 +130,18 @@ pub enum EffectSlotData {
 impl EffectSlotData {
     pub fn sidechain_source_track_index(&self) -> Option<usize> {
         match self {
-            EffectSlotData::Ladspa { sidechain_source_track_index, .. }
-            | EffectSlotData::Clap { sidechain_source_track_index, .. }
-            | EffectSlotData::Vst3 { sidechain_source_track_index, .. } => *sidechain_source_track_index,
+            EffectSlotData::Ladspa {
+                sidechain_source_track_index,
+                ..
+            }
+            | EffectSlotData::Clap {
+                sidechain_source_track_index,
+                ..
+            }
+            | EffectSlotData::Vst3 {
+                sidechain_source_track_index,
+                ..
+            } => *sidechain_source_track_index,
         }
     }
 }
@@ -284,10 +293,19 @@ pub enum ParameterOwnerData {
     /// This DAW's own built-in Volume (`param_index` `0`) or Pan (`1`)
     /// knob — see `parameters::ParameterOwner::TrackStrip`'s own doc
     /// comment for why that mapping is fixed.
-    TrackStrip { track_index: usize },
-    Instrument { track_index: usize },
-    TrackEffect { track_index: usize, slot_index: usize },
-    MasterEffect { slot_index: usize },
+    TrackStrip {
+        track_index: usize,
+    },
+    Instrument {
+        track_index: usize,
+    },
+    TrackEffect {
+        track_index: usize,
+        slot_index: usize,
+    },
+    MasterEffect {
+        slot_index: usize,
+    },
 }
 
 /// A track's loaded instrument — every instrument, bundled (Sampler,
@@ -352,10 +370,15 @@ pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBu
         return Ok(source.to_path_buf());
     }
 
-    let file_name = source.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let file_name = source
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
     let mut dest = samples_dir.join(file_name);
     if dest.exists() && !same_file_content(source, &dest).unwrap_or(false) {
-        let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("sample");
+        let stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sample");
         let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
         let mut n = 1;
         loop {
@@ -389,9 +412,14 @@ pub fn relative_to(project_dir: &Path, path: &Path) -> String {
 
 /// Deletes every file in `<project_dir>/samples/` that isn't in `keep`
 /// (absolute, canonicalized paths). Returns how many files were removed.
-pub fn cleanup_unused_samples(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
+pub fn cleanup_unused_samples(
+    project_dir: &Path,
+    keep: &std::collections::HashSet<PathBuf>,
+) -> usize {
     let samples_dir = project_dir.join("samples");
-    let Ok(entries) = std::fs::read_dir(&samples_dir) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(&samples_dir) else {
+        return 0;
+    };
     let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -416,7 +444,9 @@ pub fn cleanup_unused_samples(project_dir: &Path, keep: &std::collections::HashS
 /// many files were removed.
 pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
     let midi_dir = project_dir.join("midi");
-    let Ok(entries) = std::fs::read_dir(&midi_dir) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(&midi_dir) else {
+        return 0;
+    };
     let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -459,15 +489,36 @@ mod tests {
                 id: 1,
                 name: "Bass Loop".to_string(),
                 midi_file: "midi/Bass Loop.mid".to_string(),
-                automation_lanes: vec![MidiAutomationLaneData { target: MidiAutomationTargetData::Cc { number: 74 }, instances: vec![AutomationInstanceData { clip_id: 1, start_beat: 1.0 }] }],
+                automation_lanes: vec![MidiAutomationLaneData {
+                    target: MidiAutomationTargetData::Cc { number: 74 },
+                    instances: vec![AutomationInstanceData {
+                        clip_id: 1,
+                        start_beat: 1.0,
+                    }],
+                }],
             }],
-            sample_library: vec![SampleLibraryData { id: 1, name: "Kick".to_string(), path: "samples/kick.wav".to_string(), natural_length_beats: 2.0 }],
+            sample_library: vec![SampleLibraryData {
+                id: 1,
+                name: "Kick".to_string(),
+                path: "samples/kick.wav".to_string(),
+                natural_length_beats: 2.0,
+            }],
             automation_library: vec![AutomationLibraryData {
                 id: 1,
                 name: "Fade".to_string(),
                 points: vec![
-                    AutomationPointData { id: 1, time_beats: 0.0, value: 0.0, tension: 0.0 },
-                    AutomationPointData { id: 2, time_beats: 4.0, value: 100.0, tension: 0.5 },
+                    AutomationPointData {
+                        id: 1,
+                        time_beats: 0.0,
+                        value: 0.0,
+                        tension: 0.0,
+                    },
+                    AutomationPointData {
+                        id: 2,
+                        time_beats: 4.0,
+                        value: 100.0,
+                        tension: 0.5,
+                    },
                 ],
                 length_beats: 4.0,
             }],
@@ -481,8 +532,18 @@ mod tests {
                     muted: true,
                     solo: false,
                     kind: "instrument".to_string(),
-                    midi_instances: vec![MidiInstanceData { midi_id: 1, start_beat: 0.0, trim_start: 0.0, length: Some(4.0) }],
-                    sample_instances: vec![SampleInstanceData { sample_id: 1, start_beat: 8.0, trim_start: 0.0, length_beats: 2.0 }],
+                    midi_instances: vec![MidiInstanceData {
+                        midi_id: 1,
+                        start_beat: 0.0,
+                        trim_start: 0.0,
+                        length: Some(4.0),
+                    }],
+                    sample_instances: vec![SampleInstanceData {
+                        sample_id: 1,
+                        start_beat: 8.0,
+                        trim_start: 0.0,
+                        length_beats: 2.0,
+                    }],
                     automation_target: None,
                     automation_instances: Vec::new(),
                     instrument: InstrumentData::Clap {
@@ -493,7 +554,10 @@ mod tests {
                         sample_path: Some("samples/kick.wav".to_string()),
                     },
                     effects: Vec::new(),
-                    route_targets: vec![RouteEdgeData { target: RouteTargetData::Master, gain: 100.0 }],
+                    route_targets: vec![RouteEdgeData {
+                        target: RouteTargetData::Master,
+                        gain: 100.0,
+                    }],
                 },
                 TrackData {
                     name: "Automation".to_string(),
@@ -507,11 +571,20 @@ mod tests {
                     sample_instances: Vec::new(),
                     // Targets track 0 (the Sampler above) by position —
                     // see `AutomationTargetData`'s own doc comment.
-                    automation_target: Some(AutomationTargetData { owner: ParameterOwnerData::TrackStrip { track_index: 0 }, param_index: 0 }),
-                    automation_instances: vec![AutomationInstanceData { clip_id: 1, start_beat: 0.0 }],
+                    automation_target: Some(AutomationTargetData {
+                        owner: ParameterOwnerData::TrackStrip { track_index: 0 },
+                        param_index: 0,
+                    }),
+                    automation_instances: vec![AutomationInstanceData {
+                        clip_id: 1,
+                        start_beat: 0.0,
+                    }],
                     instrument: InstrumentData::Empty,
                     effects: Vec::new(),
-                    route_targets: vec![RouteEdgeData { target: RouteTargetData::Master, gain: 100.0 }],
+                    route_targets: vec![RouteEdgeData {
+                        target: RouteTargetData::Master,
+                        gain: 100.0,
+                    }],
                 },
             ],
         };
@@ -531,7 +604,10 @@ mod tests {
             MidiAutomationTargetData::Cc { number } => assert_eq!(*number, 74),
             _ => panic!("expected Cc{{number: 74}}"),
         }
-        assert_eq!(read_back.midi_library[0].automation_lanes[0].instances[0].clip_id, 1);
+        assert_eq!(
+            read_back.midi_library[0].automation_lanes[0].instances[0].clip_id,
+            1
+        );
         assert_eq!(read_back.sample_library.len(), 1);
         assert_eq!(read_back.sample_library[0].name, "Kick");
         assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
@@ -555,11 +631,19 @@ mod tests {
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
         match &read_back.tracks[1].automation_target {
-            Some(AutomationTargetData { owner: ParameterOwnerData::TrackStrip { track_index }, param_index: 0 }) => assert_eq!(*track_index, 0),
+            Some(AutomationTargetData {
+                owner: ParameterOwnerData::TrackStrip { track_index },
+                param_index: 0,
+            }) => assert_eq!(*track_index, 0),
             other => panic!("expected TrackStrip{{track_index: 0}}, param_index 0, got {other:?}"),
         }
         match &read_back.tracks[0].instrument {
-            InstrumentData::Clap { sample_path, params, plugin_id, .. } => {
+            InstrumentData::Clap {
+                sample_path,
+                params,
+                plugin_id,
+                ..
+            } => {
                 assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));
                 assert_eq!(plugin_id, "com.slimphony.sampler");
                 assert!((params[0].1 - 0.2).abs() < 0.001);
@@ -586,7 +670,10 @@ mod tests {
         assert_eq!(copied_a, dir.join("samples/kick.wav"));
 
         let copied_b = copy_into_samples(&dir, &source_b).unwrap();
-        assert_ne!(copied_b, copied_a, "different content with the same filename must not collide");
+        assert_ne!(
+            copied_b, copied_a,
+            "different content with the same filename must not collide"
+        );
         assert!(copied_b.exists());
 
         // Re-copying the same source again should be a no-op, not create a
@@ -595,7 +682,11 @@ mod tests {
         assert_eq!(copied_a_again, copied_a);
 
         let entries: Vec<_> = std::fs::read_dir(dir.join("samples")).unwrap().collect();
-        assert_eq!(entries.len(), 2, "expected exactly two distinct files in samples/");
+        assert_eq!(
+            entries.len(),
+            2,
+            "expected exactly two distinct files in samples/"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&outside).ok();
@@ -614,8 +705,12 @@ mod tests {
     #[test]
     fn effect_slot_data_vst3_round_trips() {
         let slot = EffectSlotData::Vst3 {
-            so_path: "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so".to_string(),
-            class_id: [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84],
+            so_path:
+                "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so"
+                    .to_string(),
+            class_id: [
+                171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84,
+            ],
             display_name: "Surge XT Effects".to_string(),
             params: vec![("Mix".to_string(), 0.75)],
             bypassed: true,
@@ -624,15 +719,31 @@ mod tests {
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
         match read_back {
-            EffectSlotData::Vst3 { so_path, class_id, display_name, params, bypassed, sidechain_source_track_index } => {
-                assert_eq!(so_path, "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so");
-                assert_eq!(class_id, [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]);
+            EffectSlotData::Vst3 {
+                so_path,
+                class_id,
+                display_name,
+                params,
+                bypassed,
+                sidechain_source_track_index,
+            } => {
+                assert_eq!(
+                    so_path,
+                    "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so"
+                );
+                assert_eq!(
+                    class_id,
+                    [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]
+                );
                 assert_eq!(display_name, "Surge XT Effects");
                 assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
                 assert!(bypassed);
                 assert_eq!(sidechain_source_track_index, Some(2));
             }
-            other => panic!("expected Vst3 slot data, got a differently-tagged variant: {}", serde_json::to_string(&other).unwrap()),
+            other => panic!(
+                "expected Vst3 slot data, got a differently-tagged variant: {}",
+                serde_json::to_string(&other).unwrap()
+            ),
         }
     }
 }

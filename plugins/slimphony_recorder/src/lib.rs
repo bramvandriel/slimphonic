@@ -82,7 +82,14 @@ const PARAM_PUNCH_IN_ENABLED: u32 = 2;
 const PARAM_PUNCH_IN_BEAT: u32 = 3;
 const PARAM_PUNCH_OUT_ENABLED: u32 = 4;
 const PARAM_PUNCH_OUT_BEAT: u32 = 5;
-const PARAM_IDS: [u32; 6] = [PARAM_ARM, PARAM_INPUT_MODE, PARAM_PUNCH_IN_ENABLED, PARAM_PUNCH_IN_BEAT, PARAM_PUNCH_OUT_ENABLED, PARAM_PUNCH_OUT_BEAT];
+const PARAM_IDS: [u32; 6] = [
+    PARAM_ARM,
+    PARAM_INPUT_MODE,
+    PARAM_PUNCH_IN_ENABLED,
+    PARAM_PUNCH_IN_BEAT,
+    PARAM_PUNCH_OUT_ENABLED,
+    PARAM_PUNCH_OUT_BEAT,
+];
 /// Generous upper bound for a punch point, in beats — at 120 BPM this is
 /// roughly 8 hours of song position, far past any real use, just a
 /// finite `clap.params` range rather than `f64::MAX`.
@@ -146,7 +153,12 @@ impl WavFile {
     fn create(path: &std::path::Path, channels: u16, sample_rate: u32) -> std::io::Result<Self> {
         let mut file = File::create(path)?;
         Self::write_header(&mut file, channels, sample_rate, 0)?;
-        Ok(Self { file, channels, sample_rate, frames_written: 0 })
+        Ok(Self {
+            file,
+            channels,
+            sample_rate,
+            frames_written: 0,
+        })
     }
 
     /// Writes (or re-writes, from the start) the full 44-byte header —
@@ -155,7 +167,12 @@ impl WavFile {
     /// file. Leaves the file cursor right after the header; callers that
     /// call this mid-recording (`flush_header`) must restore the cursor
     /// themselves afterward.
-    fn write_header(file: &mut File, channels: u16, sample_rate: u32, frames: u64) -> std::io::Result<()> {
+    fn write_header(
+        file: &mut File,
+        channels: u16,
+        sample_rate: u32,
+        frames: u64,
+    ) -> std::io::Result<()> {
         let block_align: u16 = channels * (WAV_BITS_PER_SAMPLE / 8);
         let byte_rate: u32 = sample_rate * block_align as u32;
         let data_size = frames.saturating_mul(block_align as u64);
@@ -207,7 +224,12 @@ impl WavFile {
     /// rather than a file whose header claims zero data until a clean
     /// `finalize()` that never happens.
     fn flush_header(&mut self) -> std::io::Result<()> {
-        Self::write_header(&mut self.file, self.channels, self.sample_rate, self.frames_written)?;
+        Self::write_header(
+            &mut self.file,
+            self.channels,
+            self.sample_rate,
+            self.frames_written,
+        )?;
         self.file.seek(SeekFrom::End(0))?;
         Ok(())
     }
@@ -393,11 +415,19 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
         // instead of silently vanishing. See `CaptureShared`'s own doc
         // comment for the full reasoning.
         loop {
-            if applied_starts == applied_stops && applied_starts < shared.start_count.load(Ordering::Acquire) {
+            if applied_starts == applied_stops
+                && applied_starts < shared.start_count.load(Ordering::Acquire)
+            {
                 let dir = shared.output_dir.lock().unwrap().clone();
                 let _ = std::fs::create_dir_all(&dir);
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-                let path = dir.join(format!("Recording {}.{:03}.wav", now.as_secs(), now.subsec_millis()));
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                let path = dir.join(format!(
+                    "Recording {}.{:03}.wav",
+                    now.as_secs(),
+                    now.subsec_millis()
+                ));
                 let channels = shared.take_channels.load(Ordering::Relaxed) as u16;
                 let sample_rate = shared.take_sample_rate.load(Ordering::Relaxed);
                 match WavFile::create(&path, channels.max(1), sample_rate.max(1)) {
@@ -412,7 +442,9 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
                 }
                 since_last_flush = std::time::Instant::now();
                 applied_starts += 1;
-            } else if applied_stops < applied_starts && applied_stops < shared.stop_count.load(Ordering::Acquire) {
+            } else if applied_stops < applied_starts
+                && applied_stops < shared.stop_count.load(Ordering::Acquire)
+            {
                 // Drain whatever's queued for *this* take before
                 // finalizing it — both so the last fraction of a second
                 // isn't dropped, and (when a start and stop are being
@@ -442,12 +474,19 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
         // itself already refuses to bump `capture_count` in that case,
         // but re-checking here costs nothing and keeps this loop honest
         // even if that ever changes).
-        if current_file.is_none() && applied_captures < shared.capture_count.load(Ordering::Acquire) {
+        if current_file.is_none() && applied_captures < shared.capture_count.load(Ordering::Acquire)
+        {
             let snapshot = take_pre_roll(&shared);
             let dir = shared.output_dir.lock().unwrap().clone();
             let _ = std::fs::create_dir_all(&dir);
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            let path = dir.join(format!("Capture {}.{:03}.wav", now.as_secs(), now.subsec_millis()));
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let path = dir.join(format!(
+                "Capture {}.{:03}.wav",
+                now.as_secs(),
+                now.subsec_millis()
+            ));
             let sample_rate = shared.sample_rate.load(Ordering::Relaxed);
             if let Ok(mut file) = WavFile::create(&path, 2, sample_rate.max(1)) {
                 if !snapshot.is_empty() {
@@ -537,7 +576,10 @@ impl PluginInstance {
         });
         let writer_thread = {
             let shared = shared.clone();
-            std::thread::Builder::new().name("slimphony-recorder-writer".to_string()).spawn(move || writer_thread_body(shared)).ok()
+            std::thread::Builder::new()
+                .name("slimphony-recorder-writer".to_string())
+                .spawn(move || writer_thread_body(shared))
+                .ok()
         };
         Self {
             sample_rate: 48_000,
@@ -585,8 +627,12 @@ impl PluginInstance {
     /// queue or a single "current target" flag.
     fn start_take(&mut self) {
         let mode = InputMode::from_param_value(self.input_mode.get());
-        self.shared.take_channels.store(mode.channels() as u32, Ordering::Relaxed);
-        self.shared.take_sample_rate.store(self.sample_rate, Ordering::Relaxed);
+        self.shared
+            .take_channels
+            .store(mode.channels() as u32, Ordering::Relaxed);
+        self.shared
+            .take_sample_rate
+            .store(self.sample_rate, Ordering::Relaxed);
         self.shared.frames_captured.store(0, Ordering::Relaxed);
         // Reset per take, same as `frames_captured` — an overrun from
         // one take (a one-off scheduling hiccup, or the writer thread's
@@ -638,10 +684,17 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as u32;
-    inst.shared.sample_rate.store(inst.sample_rate, Ordering::Relaxed);
+    inst.shared
+        .sample_rate
+        .store(inst.sample_rate, Ordering::Relaxed);
     true
 }
 
@@ -663,7 +716,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (events.size)(proc.in_events);
         for i in 0..n {
             let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -686,7 +742,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // `HAS_BEATS_TIMELINE` is the flag `src/clap_host.rs::Effect::
         // set_transport` always sets alongside it, so this is really
         // just defensive against some other, future host that doesn't.
-        let beats = if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 { t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR } else { 0.0 };
+        let beats = if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 {
+            t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR
+        } else {
+            0.0
+        };
         (playing, beats)
     } else {
         (false, 0.0)
@@ -697,7 +757,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let input = &*proc.audio_inputs;
     let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2 || output.channel_count < 2 || input.data32.is_null() || output.data32.is_null() {
+    if input.channel_count < 2
+        || output.channel_count < 2
+        || input.data32.is_null()
+        || output.data32.is_null()
+    {
         return CLAP_PROCESS_CONTINUE;
     }
     let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
@@ -745,8 +809,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // `song_pos_beats` is just as block-boundary-quantized as `is_
     // playing` is.
     let armed = inst.arm.get() >= 0.5;
-    let punch_in_ok = inst.punch_in_enabled.get() < 0.5 || song_pos_beats >= inst.punch_in_beat.get() as f64;
-    let punch_out_ok = inst.punch_out_enabled.get() < 0.5 || song_pos_beats < inst.punch_out_beat.get() as f64;
+    let punch_in_ok =
+        inst.punch_in_enabled.get() < 0.5 || song_pos_beats >= inst.punch_in_beat.get() as f64;
+    let punch_out_ok =
+        inst.punch_out_enabled.get() < 0.5 || song_pos_beats < inst.punch_out_beat.get() as f64;
     let should_record = armed && is_playing && punch_in_ok && punch_out_ok;
     if should_record != inst.was_recording {
         if should_record {
@@ -755,7 +821,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.stop_take();
         }
         inst.was_recording = should_record;
-        inst.shared.is_recording.store(should_record, Ordering::Relaxed);
+        inst.shared
+            .is_recording
+            .store(should_record, Ordering::Relaxed);
     }
 
     if should_record {
@@ -782,7 +850,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         match inst.shared.ring.try_lock() {
             Ok(mut ring) if ring.len() + inst.scratch.len() <= RING_CAPACITY_FRAMES * 2 => {
                 ring.extend(inst.scratch.iter().copied());
-                inst.shared.frames_captured.fetch_add(frame_count as u64, Ordering::Relaxed);
+                inst.shared
+                    .frames_captured
+                    .fetch_add(frame_count as u64, Ordering::Relaxed);
             }
             _ => {
                 inst.shared.overrun_count.fetch_add(1, Ordering::Relaxed);
@@ -816,7 +886,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bo
     1
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if index != 0 || info.is_null() {
         return false;
     }
@@ -830,7 +905,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.params — Arm, Input Mode
@@ -840,8 +918,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_IDS.len() as u32
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(&id) = PARAM_IDS.get(index as usize) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(&id) = PARAM_IDS.get(index as usize) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -897,7 +981,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -908,7 +996,13 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = match param_id {
         PARAM_ARM => {
             if value >= 0.5 {
@@ -917,7 +1011,9 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
                 "Off".to_string()
             }
         }
-        PARAM_INPUT_MODE => InputMode::from_param_value(value as f32).label().to_string(),
+        PARAM_INPUT_MODE => InputMode::from_param_value(value as f32)
+            .label()
+            .to_string(),
         PARAM_PUNCH_IN_ENABLED | PARAM_PUNCH_OUT_ENABLED => {
             if value >= 0.5 {
                 "On".to_string()
@@ -938,9 +1034,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -950,7 +1056,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -967,15 +1077,24 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // com.slimphony.recorder.status / .control — see `crates/clap_abi`'s
 // own doc comment on these two extensions for why they exist.
 // ============================================================
 
-unsafe extern "C" fn recorder_status_get(plugin: *const ClapPlugin, out: *mut ClapRecorderStatus) -> bool {
+unsafe extern "C" fn recorder_status_get(
+    plugin: *const ClapPlugin,
+    out: *mut ClapRecorderStatus,
+) -> bool {
     if out.is_null() {
         return false;
     }
@@ -1001,9 +1120,15 @@ unsafe extern "C" fn recorder_status_get(plugin: *const ClapPlugin, out: *mut Cl
     true
 }
 
-unsafe extern "C" fn recorder_status_get_last_take_path(plugin: *const ClapPlugin, out_buf: *mut u8, out_size: u32) -> u32 {
+unsafe extern "C" fn recorder_status_get_last_take_path(
+    plugin: *const ClapPlugin,
+    out_buf: *mut u8,
+    out_size: u32,
+) -> u32 {
     let inst = instance_of(plugin);
-    let Some(path) = inst.shared.last_take_path.lock().unwrap().clone() else { return 0 };
+    let Some(path) = inst.shared.last_take_path.lock().unwrap().clone() else {
+        return 0;
+    };
     let text = path.to_string_lossy();
     let bytes = text.as_bytes();
     if !out_buf.is_null() && out_size > 0 {
@@ -1014,14 +1139,23 @@ unsafe extern "C" fn recorder_status_get_last_take_path(plugin: *const ClapPlugi
     bytes.len() as u32
 }
 
-static RECORDER_STATUS_EXT: ClapPluginRecorderStatus = ClapPluginRecorderStatus { get: recorder_status_get, get_last_take_path: recorder_status_get_last_take_path };
+static RECORDER_STATUS_EXT: ClapPluginRecorderStatus = ClapPluginRecorderStatus {
+    get: recorder_status_get,
+    get_last_take_path: recorder_status_get_last_take_path,
+};
 
-unsafe extern "C" fn recorder_control_set_output_dir(plugin: *const ClapPlugin, path: *const u8, len: u32) -> bool {
+unsafe extern "C" fn recorder_control_set_output_dir(
+    plugin: *const ClapPlugin,
+    path: *const u8,
+    len: u32,
+) -> bool {
     if path.is_null() {
         return false;
     }
     let bytes = std::slice::from_raw_parts(path, len as usize);
-    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
     let inst = instance_of(plugin);
     *inst.shared.output_dir.lock().unwrap() = PathBuf::from(text);
     true
@@ -1036,9 +1170,15 @@ unsafe extern "C" fn recorder_control_capture_now(plugin: *const ClapPlugin) -> 
     true
 }
 
-static RECORDER_CONTROL_EXT: ClapPluginRecorderControl = ClapPluginRecorderControl { set_output_dir: recorder_control_set_output_dir, capture_now: recorder_control_capture_now };
+static RECORDER_CONTROL_EXT: ClapPluginRecorderControl = ClapPluginRecorderControl {
+    set_output_dir: recorder_control_set_output_dir,
+    capture_now: recorder_control_capture_now,
+};
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -1070,7 +1210,14 @@ const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_UTILITY: &CStr = c"utility";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_UTILITY.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_UTILITY.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -1089,7 +1236,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -1097,8 +1247,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    _host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -1120,7 +1276,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -1139,4 +1299,9 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 /// `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};

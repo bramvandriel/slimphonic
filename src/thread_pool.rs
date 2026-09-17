@@ -44,7 +44,11 @@ impl ThreadPool {
     /// in as one more), at least 1 so a single-core box still gets a
     /// working pool.
     pub fn new() -> Self {
-        let worker_count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .saturating_sub(1)
+            .max(1);
         let shared = Arc::new(Shared {
             generation: AtomicU32::new(0),
             exec: AtomicUsize::new(0),
@@ -63,7 +67,10 @@ impl ThreadPool {
                         // Same real-time class as the audio thread: it waits
                         // on these workers, so an ordinary-priority worker
                         // would be a priority-inversion hazard.
-                        crate::audio::raise_thread_priority_sync(crate::audio::current_thread_id(), "clap.thread-pool worker");
+                        crate::audio::raise_thread_priority_sync(
+                            crate::audio::current_thread_id(),
+                            "clap.thread-pool worker",
+                        );
                         crate::audio::enable_flush_denormals();
                         worker_loop(&shared)
                     })
@@ -79,7 +86,12 @@ impl ThreadPool {
     /// promises. `plugin_ptr`/`exec` cross threads as plain integers;
     /// `clap.thread-pool` requires the plugin to make `exec` safe to
     /// call from any thread for the duration of this call.
-    pub fn execute(&self, plugin_ptr: *const ClapPlugin, exec: unsafe extern "C" fn(*const ClapPlugin, u32), num_tasks: u32) {
+    pub fn execute(
+        &self,
+        plugin_ptr: *const ClapPlugin,
+        exec: unsafe extern "C" fn(*const ClapPlugin, u32),
+        num_tasks: u32,
+    ) {
         if num_tasks == 0 {
             return;
         }
@@ -139,7 +151,8 @@ fn run_available_tasks(s: &Shared) {
             break;
         }
         // Reconstructed from the integer stored in `execute`.
-        let exec: unsafe extern "C" fn(*const ClapPlugin, u32) = unsafe { std::mem::transmute(exec) };
+        let exec: unsafe extern "C" fn(*const ClapPlugin, u32) =
+            unsafe { std::mem::transmute(exec) };
         unsafe { exec(plugin_ptr, i) };
         s.remaining.fetch_sub(1, Ordering::AcqRel);
     }
@@ -148,7 +161,9 @@ fn run_available_tasks(s: &Shared) {
 fn worker_loop(shared: &Arc<Shared>) {
     let mut seen = shared.generation.load(Ordering::Acquire);
     loop {
-        while shared.generation.load(Ordering::Acquire) == seen && !shared.shutdown.load(Ordering::Acquire) {
+        while shared.generation.load(Ordering::Acquire) == seen
+            && !shared.shutdown.load(Ordering::Acquire)
+        {
             std::thread::park();
         }
         if shared.shutdown.load(Ordering::Acquire) {
@@ -187,8 +202,15 @@ mod tests {
         *SEEN_MASK.lock().unwrap() = vec![false; 37];
         let pool = ThreadPool::new();
         pool.execute(std::ptr::null(), counting_exec, 37);
-        assert_eq!(HITS.load(Ordering::SeqCst), 37, "every task should run exactly once");
-        assert!(SEEN_MASK.lock().unwrap().iter().all(|&seen| seen), "every task index 0..37 should have been seen");
+        assert_eq!(
+            HITS.load(Ordering::SeqCst),
+            37,
+            "every task should run exactly once"
+        );
+        assert!(
+            SEEN_MASK.lock().unwrap().iter().all(|&seen| seen),
+            "every task index 0..37 should have been seen"
+        );
     }
 
     #[test]

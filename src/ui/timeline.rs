@@ -42,7 +42,10 @@ pub(crate) struct TimelineView {
 
 impl TimelineView {
     pub(crate) fn new(visible_bars: f32, scroll_beats: f32, beats_per_bar: f32) -> Self {
-        Self { visible_beats: (visible_bars * beats_per_bar).max(0.01), scroll_beats }
+        Self {
+            visible_beats: (visible_bars * beats_per_bar).max(0.01),
+            scroll_beats,
+        }
     }
     pub(crate) fn beat_to_x(&self, rect: egui::Rect, beat: f32) -> f32 {
         span_to_x(rect, beat, self.scroll_beats, self.visible_beats)
@@ -74,8 +77,17 @@ pub(crate) fn x_to_span(rect: egui::Rect, x: f32, scroll: f32, visible: f32) -> 
 /// `total` are counted in — see this module's own doc comment. Zooms
 /// around whatever's currently under the pointer, so that point stays
 /// fixed on screen rather than the view recentering underneath you.
-pub(crate) fn apply_span_zoom_gesture(ctx: &egui::Context, area: egui::Rect, total: f32, min_visible: f32, visible: &mut f32, scroll: &mut f32) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+pub(crate) fn apply_span_zoom_gesture(
+    ctx: &egui::Context,
+    area: egui::Rect,
+    total: f32,
+    min_visible: f32,
+    visible: &mut f32,
+    scroll: &mut f32,
+) {
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
     if !area.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
         return;
     }
@@ -95,8 +107,16 @@ pub(crate) fn apply_span_zoom_gesture(ctx: &egui::Context, area: egui::Rect, tot
 
 /// Middle-mouse-drag panning, generalized the same way as
 /// [`apply_span_zoom_gesture`] — see this module's own doc comment.
-pub(crate) fn apply_span_pan_gesture(ctx: &egui::Context, area: egui::Rect, total: f32, visible: f32, scroll: &mut f32) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+pub(crate) fn apply_span_pan_gesture(
+    ctx: &egui::Context,
+    area: egui::Rect,
+    total: f32,
+    visible: f32,
+    scroll: &mut f32,
+) {
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
     if !area.contains(pos) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
         return;
     }
@@ -125,14 +145,28 @@ pub(crate) fn apply_timeline_zoom(
 ) {
     let total_beats = total_bars * beats_per_bar;
     let mut visible_beats = (*visible_bars * beats_per_bar).max(0.01);
-    apply_span_zoom_gesture(ctx, area, total_beats, min_bars * beats_per_bar, &mut visible_beats, scroll_beats);
+    apply_span_zoom_gesture(
+        ctx,
+        area,
+        total_beats,
+        min_bars * beats_per_bar,
+        &mut visible_beats,
+        scroll_beats,
+    );
     *visible_bars = visible_beats / beats_per_bar;
 }
 
 /// Middle-mouse-drag panning: while the pointer is over `area` and the
 /// middle button is held, dragging scrolls the timeline horizontally —
 /// the mouse becomes a "grab the timeline and pull" hand tool.
-pub(crate) fn apply_timeline_pan(ctx: &egui::Context, area: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
+pub(crate) fn apply_timeline_pan(
+    ctx: &egui::Context,
+    area: egui::Rect,
+    total_bars: f32,
+    beats_per_bar: f32,
+    visible_bars: f32,
+    scroll_beats: &mut f32,
+) {
     let total_beats = total_bars * beats_per_bar;
     let visible_beats = (visible_bars * beats_per_bar).max(0.01);
     apply_span_pan_gesture(ctx, area, total_beats, visible_beats, scroll_beats);
@@ -143,7 +177,12 @@ pub(crate) fn apply_timeline_pan(ctx: &egui::Context, area: egui::Rect, total_ba
 /// motion cue an animated effect would otherwise give, without actually
 /// animating anything: a handful of thin strokes in the playhead's own
 /// color, each a little more transparent than the last.
-pub(crate) fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f32, color: egui::Color32) {
+pub(crate) fn draw_playhead_fade(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    x: f32,
+    color: egui::Color32,
+) {
     const FADE_WIDTH: f32 = 14.0;
     const STEPS: i32 = 10;
     for i in 0..STEPS {
@@ -153,17 +192,29 @@ pub(crate) fn draw_playhead_fade(painter: &egui::Painter, rect: egui::Rect, x: f
             break;
         }
         let alpha = (1.0 - t) * 0.5;
-        painter.line_segment([egui::pos2(fx, rect.top()), egui::pos2(fx, rect.bottom())], egui::Stroke::new(1.0_f32, color.gamma_multiply(alpha)));
+        painter.line_segment(
+            [egui::pos2(fx, rect.top()), egui::pos2(fx, rect.bottom())],
+            egui::Stroke::new(1.0_f32, color.gamma_multiply(alpha)),
+        );
     }
 }
 
-pub(crate) fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_beats: f32, view: TimelineView, playing: bool) {
+pub(crate) fn draw_playhead(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    playhead_beats: f32,
+    view: TimelineView,
+    playing: bool,
+) {
     let x = view.beat_to_x(rect, playhead_beats);
     let color = theme::palette().playhead;
     if playing {
         draw_playhead_fade(painter, rect, x, color);
     }
-    painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0_f32, color));
+    painter.line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        egui::Stroke::new(2.0_f32, color),
+    );
 }
 
 /// The ruler above the track rows: bar numbers plus the playhead. Click
@@ -172,7 +223,16 @@ pub(crate) fn draw_playhead(painter: &egui::Painter, rect: egui::Rect, playhead_
 /// — no longer a fixed constant, so a longer song draws more bar
 /// lines instead of the ruler silently running out partway through it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32, total_bars: u32, view: TimelineView, playhead_beats: f32, playing: bool, visuals: &egui::Visuals) -> Option<f32> {
+pub(crate) fn draw_ruler(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    time_sig_num: u32,
+    total_bars: u32,
+    view: TimelineView,
+    playhead_beats: f32,
+    playing: bool,
+    visuals: &egui::Visuals,
+) -> Option<f32> {
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let mut seek_to = None;
     if response.clicked() || response.dragged() {
@@ -187,7 +247,10 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32,
     for bar in 0..=total_bars {
         let beat = (bar * beats_per_bar) as f32;
         let x = view.beat_to_x(rect, beat);
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, visuals.text_color()));
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, visuals.text_color()),
+        );
         if bar < total_bars {
             painter.text(
                 egui::pos2(x + 3.0, rect.top() + 2.0),
@@ -211,7 +274,14 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, time_sig_num: u32,
 /// separate source of truth, so all of them stay perfectly in sync.
 /// `id_salt` keeps multiple scrollbars (one per Sampler window, say)
 /// from colliding on id.
-pub(crate) fn draw_span_scrollbar(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, rect: egui::Rect, total: f32, visible: f32, scroll: &mut f32) {
+pub(crate) fn draw_span_scrollbar(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    rect: egui::Rect,
+    total: f32,
+    visible: f32,
+    scroll: &mut f32,
+) {
     let total = total.max(0.01);
     let visible = visible.clamp(0.01, total);
     let id = ui.id().with(id_salt);
@@ -222,10 +292,17 @@ pub(crate) fn draw_span_scrollbar(ui: &mut egui::Ui, id_salt: impl std::hash::Ha
     const MIN_THUMB_FRAC: f32 = 0.03;
     let thumb_frac = (visible / total).max(MIN_THUMB_FRAC);
     let max_scroll = (total - visible).max(0.0);
-    let start_frac = if max_scroll > 0.0 { (*scroll / max_scroll * (1.0 - thumb_frac)).clamp(0.0, 1.0 - thumb_frac) } else { 0.0 };
+    let start_frac = if max_scroll > 0.0 {
+        (*scroll / max_scroll * (1.0 - thumb_frac)).clamp(0.0, 1.0 - thumb_frac)
+    } else {
+        0.0
+    };
     let thumb_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + start_frac * rect.width(), rect.top()),
-        egui::pos2(rect.left() + (start_frac + thumb_frac) * rect.width(), rect.bottom()),
+        egui::pos2(
+            rect.left() + (start_frac + thumb_frac) * rect.width(),
+            rect.bottom(),
+        ),
     );
 
     if response.dragged() {
@@ -237,8 +314,13 @@ pub(crate) fn draw_span_scrollbar(ui: &mut egui::Ui, id_salt: impl std::hash::Ha
         // scrollbars use for a track click (as opposed to a page-by-
         // page step).
         if let Some(pos) = response.interact_pointer_pos() {
-            let clicked_frac = ((pos.x - rect.left()) / rect.width().max(1.0) - thumb_frac / 2.0).clamp(0.0, 1.0 - thumb_frac);
-            *scroll = if max_scroll > 0.0 { clicked_frac / (1.0 - thumb_frac).max(0.0001) * max_scroll } else { 0.0 };
+            let clicked_frac = ((pos.x - rect.left()) / rect.width().max(1.0) - thumb_frac / 2.0)
+                .clamp(0.0, 1.0 - thumb_frac);
+            *scroll = if max_scroll > 0.0 {
+                clicked_frac / (1.0 - thumb_frac).max(0.0001) * max_scroll
+            } else {
+                0.0
+            };
         }
     }
 
@@ -259,7 +341,14 @@ pub(crate) fn draw_span_scrollbar(ui: &mut egui::Ui, id_salt: impl std::hash::Ha
 /// Tracks pane and piano roll — added for both, which had no visual
 /// indication of scroll position/range at all before this — purely
 /// gesture-driven, blind panning.
-pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, total_bars: f32, beats_per_bar: f32, visible_bars: f32, scroll_beats: &mut f32) {
+pub(crate) fn draw_horizontal_scrollbar(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    total_bars: f32,
+    beats_per_bar: f32,
+    visible_bars: f32,
+    scroll_beats: &mut f32,
+) {
     let total_beats = total_bars * beats_per_bar;
     let visible_beats = visible_bars * beats_per_bar;
     let id_salt = ("h_scrollbar", rect.min.x as i32, rect.min.y as i32);
@@ -271,8 +360,14 @@ pub(crate) fn draw_horizontal_scrollbar(ui: &mut egui::Ui, rect: egui::Rect, tot
 /// same `GRID_OPTIONS` list, same label format. `id_salt` keeps the two
 /// instances' egui ids distinct; `width` lets the (narrower) top-bar call
 /// site keep its existing fixed width while the piano roll auto-sizes.
-pub(crate) fn grid_division_combo(ui: &mut egui::Ui, id_salt: &str, width: Option<f32>, division: &mut u32) {
-    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(crate::grid_option_label(*division));
+pub(crate) fn grid_division_combo(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: Option<f32>,
+    division: &mut u32,
+) {
+    let mut combo =
+        egui::ComboBox::from_id_salt(id_salt).selected_text(crate::grid_option_label(*division));
     if let Some(width) = width {
         combo = combo.width(width);
     }

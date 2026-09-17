@@ -101,7 +101,9 @@ impl ParameterOwner {
     /// automation when its target track is deleted).
     pub(crate) fn track_id(&self) -> Option<u64> {
         match self {
-            ParameterOwner::TrackStrip(id) | ParameterOwner::Instrument(id) | ParameterOwner::TrackEffect(id, _) => Some(*id),
+            ParameterOwner::TrackStrip(id)
+            | ParameterOwner::Instrument(id)
+            | ParameterOwner::TrackEffect(id, _) => Some(*id),
             ParameterOwner::MasterEffect(_) => None,
         }
     }
@@ -208,7 +210,12 @@ pub(crate) fn track_pan(track: &Track) -> Parameter {
 /// parameters` walks below (a track's instrument, a track's own effect-
 /// chain slots, Master's own effect-chain slots) so the four call sites
 /// can't drift out of sync with each other.
-fn push_plugin_params(params: &mut Vec<Parameter>, owner: ParameterOwner, label_prefix: &str, controls: &[effects::EffectControl]) {
+fn push_plugin_params(
+    params: &mut Vec<Parameter>,
+    owner: ParameterOwner,
+    label_prefix: &str,
+    controls: &[effects::EffectControl],
+) {
     for (index, ctl) in controls.iter().enumerate() {
         params.push(Parameter {
             id: ParameterId::PluginParam(owner, index),
@@ -234,7 +241,10 @@ fn push_plugin_params(params: &mut Vec<Parameter>, owner: ParameterOwner, label_
 /// here is still listed regardless, since a `Track`'s own `TrackHandle`
 /// and instrument/effect slots exist independent of whether the audio
 /// engine itself came up.
-pub(crate) fn list_parameters(tracks: &[Track], master_effects: Option<&effects::EffectChain>) -> Vec<Parameter> {
+pub(crate) fn list_parameters(
+    tracks: &[Track],
+    master_effects: Option<&effects::EffectChain>,
+) -> Vec<Parameter> {
     let mut params = Vec::new();
     for track in tracks {
         params.push(track_volume(track));
@@ -245,12 +255,22 @@ pub(crate) fn list_parameters(tracks: &[Track], master_effects: Option<&effects:
             InstrumentSlot::Empty => None,
         };
         if let Some(controls) = instrument_controls {
-            push_plugin_params(&mut params, ParameterOwner::Instrument(track.id), &track.name, controls);
+            push_plugin_params(
+                &mut params,
+                ParameterOwner::Instrument(track.id),
+                &track.name,
+                controls,
+            );
         }
         {
             let slots = track.track.effects.slots.lock_ignore_poison();
             for slot in slots.iter() {
-                push_plugin_params(&mut params, ParameterOwner::TrackEffect(track.id, slot.id), &format!("{} — {}", track.name, slot.display_name), &slot.controls);
+                push_plugin_params(
+                    &mut params,
+                    ParameterOwner::TrackEffect(track.id, slot.id),
+                    &format!("{} — {}", track.name, slot.display_name),
+                    &slot.controls,
+                );
             }
         }
     }
@@ -258,7 +278,12 @@ pub(crate) fn list_parameters(tracks: &[Track], master_effects: Option<&effects:
         {
             let slots = master_effects.slots.lock_ignore_poison();
             for slot in slots.iter() {
-                push_plugin_params(&mut params, ParameterOwner::MasterEffect(slot.id), &format!("Master — {}", slot.display_name), &slot.controls);
+                push_plugin_params(
+                    &mut params,
+                    ParameterOwner::MasterEffect(slot.id),
+                    &format!("Master — {}", slot.display_name),
+                    &slot.controls,
+                );
             }
         }
     }
@@ -345,7 +370,12 @@ thread_local! {
 /// somehow changes in the same frame — doesn't normally happen, a user
 /// only drives one widget at a time.
 pub(crate) fn record_control_touch(control: &effects::EffectControl) {
-    PENDING_TOUCH.with(|cell| *cell.borrow_mut() = Some(PendingTouch::Control(Arc::downgrade(&control.value), control.name.clone())));
+    PENDING_TOUCH.with(|cell| {
+        *cell.borrow_mut() = Some(PendingTouch::Control(
+            Arc::downgrade(&control.value),
+            control.name.clone(),
+        ))
+    });
 }
 
 /// Called directly from `ui/mixer.rs`'s own track volume/pan knobs the
@@ -380,8 +410,15 @@ pub(crate) fn take_pending_touch() -> Option<PendingTouch> {
 /// (the name `record_control_touch` captured directly off the control,
 /// before any of that could happen) is always returned regardless, so
 /// the caller still has *something* human-readable to show even then.
-pub(crate) fn resolve_control_touch(tracks: &[Track], master_effects: &effects::EffectChain, weak: &Weak<atomic_value::AtomicF32>, fallback_name: &str) -> (Option<ParameterId>, String) {
-    let Some(cell) = weak.upgrade() else { return (None, fallback_name.to_string()) };
+pub(crate) fn resolve_control_touch(
+    tracks: &[Track],
+    master_effects: &effects::EffectChain,
+    weak: &Weak<atomic_value::AtomicF32>,
+    fallback_name: &str,
+) -> (Option<ParameterId>, String) {
+    let Some(cell) = weak.upgrade() else {
+        return (None, fallback_name.to_string());
+    };
     for track in tracks {
         let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
             InstrumentSlot::Clap(handle) => Some(&handle.controls),
@@ -389,15 +426,36 @@ pub(crate) fn resolve_control_touch(tracks: &[Track], master_effects: &effects::
             InstrumentSlot::Empty => None,
         };
         if let Some(controls) = instrument_controls {
-            if let Some((index, ctl)) = controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
-                return (Some(ParameterId::PluginParam(ParameterOwner::Instrument(track.id), index)), format!("{} — {}", track.name, ctl.name));
+            if let Some((index, ctl)) = controls
+                .iter()
+                .enumerate()
+                .find(|(_, c)| Arc::ptr_eq(&c.value, &cell))
+            {
+                return (
+                    Some(ParameterId::PluginParam(
+                        ParameterOwner::Instrument(track.id),
+                        index,
+                    )),
+                    format!("{} — {}", track.name, ctl.name),
+                );
             }
         }
         {
             let slots = track.track.effects.slots.lock_ignore_poison();
             for slot in slots.iter() {
-                if let Some((index, ctl)) = slot.controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
-                    return (Some(ParameterId::PluginParam(ParameterOwner::TrackEffect(track.id, slot.id), index)), format!("{} — {} — {}", track.name, slot.display_name, ctl.name));
+                if let Some((index, ctl)) = slot
+                    .controls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| Arc::ptr_eq(&c.value, &cell))
+                {
+                    return (
+                        Some(ParameterId::PluginParam(
+                            ParameterOwner::TrackEffect(track.id, slot.id),
+                            index,
+                        )),
+                        format!("{} — {} — {}", track.name, slot.display_name, ctl.name),
+                    );
                 }
             }
         }
@@ -405,8 +463,19 @@ pub(crate) fn resolve_control_touch(tracks: &[Track], master_effects: &effects::
     {
         let slots = master_effects.slots.lock_ignore_poison();
         for slot in slots.iter() {
-            if let Some((index, ctl)) = slot.controls.iter().enumerate().find(|(_, c)| Arc::ptr_eq(&c.value, &cell)) {
-                return (Some(ParameterId::PluginParam(ParameterOwner::MasterEffect(slot.id), index)), format!("Master — {} — {}", slot.display_name, ctl.name));
+            if let Some((index, ctl)) = slot
+                .controls
+                .iter()
+                .enumerate()
+                .find(|(_, c)| Arc::ptr_eq(&c.value, &cell))
+            {
+                return (
+                    Some(ParameterId::PluginParam(
+                        ParameterOwner::MasterEffect(slot.id),
+                        index,
+                    )),
+                    format!("Master — {} — {}", slot.display_name, ctl.name),
+                );
             }
         }
     }

@@ -68,7 +68,11 @@ const SLOTS_PER_PAD: usize = 4;
 const CHOKE_ON_RELEASE_BASE_ID: usize = PAD_COUNT * SLOTS_PER_PAD + 2;
 
 fn choke_group_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> u8 {
-    handle.controls[pad * SLOTS_PER_PAD + 3].value.get().round().clamp(0.0, 255.0) as u8
+    handle.controls[pad * SLOTS_PER_PAD + 3]
+        .value
+        .get()
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
@@ -78,7 +82,9 @@ fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphony.
 /// drumkit.pad` extension (`clap_host::ClapInstrument::load_drum_pad`).
 fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
-    let ok = track.with_clap_instrument_mut(|inst| inst.load_drum_pad(pad as u32, path)).unwrap_or(false);
+    let ok = track
+        .with_clap_instrument_mut(|inst| inst.load_drum_pad(pad as u32, path))
+        .unwrap_or(false);
     if ok {
         track.invalidate_note_names();
     }
@@ -88,7 +94,9 @@ fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> b
 /// Overrides `pad`'s own display name — see `crates/clap_abi`'s own
 /// `set_pad_name` doc comment.
 fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) -> bool {
-    let ok = track.with_clap_instrument_mut(|inst| inst.set_drum_pad_name(pad as u32, name)).unwrap_or(false);
+    let ok = track
+        .with_clap_instrument_mut(|inst| inst.set_drum_pad_name(pad as u32, name))
+        .unwrap_or(false);
     if ok {
         track.invalidate_note_names();
     }
@@ -105,7 +113,9 @@ fn default_drumkit_browse_dir() -> PathBuf {
     if project_default.is_dir() {
         return project_default;
     }
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Subdirectories and `.sfz`/`.idf` files directly inside `dir`,
@@ -118,7 +128,10 @@ fn drumkit_browse_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
             let path = entry.path();
             if path.is_dir() {
                 dirs.push(path);
-            } else if matches!(path.extension().and_then(|e| e.to_str()), Some("sfz") | Some("idf")) {
+            } else if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("sfz") | Some("idf")
+            ) {
                 files.push(path);
             }
         }
@@ -138,13 +151,31 @@ fn drumkit_browse_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// clicking either one imports the same real kit. Returns a status
 /// message ready to show the user.
 fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
-    let Some(dir) = picked.parent() else { return "Couldn't resolve that file's own folder.".to_string() };
+    let Some(dir) = picked.parent() else {
+        return "Couldn't resolve that file's own folder.".to_string();
+    };
     let (_, files) = drumkit_browse_entries(dir);
-    let sfz_files: Vec<&PathBuf> = files.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sfz")).collect();
-    let sfz_path = sfz_files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.to_lowercase().contains("full_kit"))).or(sfz_files.first()).map(|p| (*p).clone());
-    let idf_path = files.iter().find(|p| p.extension().and_then(|e| e.to_str()) == Some("idf")).cloned();
+    let sfz_files: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sfz"))
+        .collect();
+    let sfz_path = sfz_files
+        .iter()
+        .find(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_lowercase().contains("full_kit"))
+        })
+        .or(sfz_files.first())
+        .map(|p| (*p).clone());
+    let idf_path = files
+        .iter()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("idf"))
+        .cloned();
 
-    let Some(sfz_path) = sfz_path else { return "No .sfz file found in that folder — nothing to import.".to_string() };
+    let Some(sfz_path) = sfz_path else {
+        return "No .sfz file found in that folder — nothing to import.".to_string();
+    };
     let names = idf_path.as_deref().map(idf::parse_file).unwrap_or_default();
 
     // `parse_file`, not `parse` — resolves `#include`/`#define` first,
@@ -160,7 +191,9 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
         if region.sample.is_empty() {
             continue;
         }
-        let Some(key) = region.key.or(region.lokey) else { continue };
+        let Some(key) = region.key.or(region.lokey) else {
+            continue;
+        };
         let this_vel = region.hivel.unwrap_or(127);
         match by_key.iter_mut().find(|(k, _)| *k == key) {
             Some((_, existing)) => {
@@ -191,8 +224,15 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
         }
     }
 
-    let idf_note = if idf_path.is_some() { format!(", {named} named from the .idf") } else { String::new() };
-    format!("Loaded {loaded} pad(s) from {}{idf_note}.", sfz_path.file_name().unwrap_or_default().to_string_lossy())
+    let idf_note = if idf_path.is_some() {
+        format!(", {named} named from the .idf")
+    } else {
+        String::new()
+    };
+    format!(
+        "Loaded {loaded} pad(s) from {}{idf_note}.",
+        sfz_path.file_name().unwrap_or_default().to_string_lossy()
+    )
 }
 
 /// This frame's own OS-level file drag-and-drop state, captured once
@@ -215,7 +255,11 @@ struct DragState {
 
 impl DragState {
     fn capture(ctx: &egui::Context) -> Self {
-        ctx.input(|i| Self { pos: i.pointer.hover_pos(), hovering: !i.raw.hovered_files.is_empty(), dropped_path: i.raw.dropped_files.first().and_then(|f| f.path.clone()) })
+        ctx.input(|i| Self {
+            pos: i.pointer.hover_pos(),
+            hovering: !i.raw.hovered_files.is_empty(),
+            dropped_path: i.raw.dropped_files.first().and_then(|f| f.path.clone()),
+        })
     }
 }
 
@@ -226,7 +270,11 @@ impl DragState {
 /// grid (unchanged), a "Pad settings" pane (title + separator only, no
 /// content yet), and an "Output" pane (title + separator + Glue/Warmth
 /// as label-left/knob-right rows).
-pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>) {
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+) {
     draw_kit_browser_button(ui, track);
     ui.add_space(4.0);
 
@@ -242,20 +290,24 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
     // per-panel flag in this file. Defaults to pad 1 rather than "none"
     // so the pane is never empty on first open.
     let selected_id = ui.id().with("drumkit_selected_pad");
-    let mut selected_pad = ui.memory(|m| m.data.get_temp::<usize>(selected_id)).unwrap_or(0);
+    let mut selected_pad = ui
+        .memory(|m| m.data.get_temp::<usize>(selected_id))
+        .unwrap_or(0);
 
     ui.horizontal(|ui| {
-        egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize)).spacing([PAD_SPACING, PAD_SPACING]).show(ui, |ui| {
-            for row in 0..4 {
-                for col in 0..4 {
-                    let pad = row * 4 + col;
-                    if draw_pad(ui, handle, track, pad, &drag, &names, selected_pad == pad) {
-                        selected_pad = pad;
+        egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize))
+            .spacing([PAD_SPACING, PAD_SPACING])
+            .show(ui, |ui| {
+                for row in 0..4 {
+                    for col in 0..4 {
+                        let pad = row * 4 + col;
+                        if draw_pad(ui, handle, track, pad, &drag, &names, selected_pad == pad) {
+                            selected_pad = pad;
+                        }
                     }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
-        });
+            });
         draw_pad_settings_pane(ui, handle, track, selected_pad, &names);
         draw_output_pane(ui, handle);
     });
@@ -271,13 +323,31 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
 /// `draw_pad`'s own selection ring uses.
 const CHOKE_GROUP_BUTTON_SIZE: f32 = 22.0;
 
-fn choke_group_button(ui: &mut egui::Ui, color: egui::Color32, letter: char, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(CHOKE_GROUP_BUTTON_SIZE, CHOKE_GROUP_BUTTON_SIZE), egui::Sense::click());
-    let border = if selected { egui::Stroke::new(2.0_f32, egui::Color32::from_gray(230)) } else { egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)) };
+fn choke_group_button(
+    ui: &mut egui::Ui,
+    color: egui::Color32,
+    letter: char,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(CHOKE_GROUP_BUTTON_SIZE, CHOKE_GROUP_BUTTON_SIZE),
+        egui::Sense::click(),
+    );
+    let border = if selected {
+        egui::Stroke::new(2.0_f32, egui::Color32::from_gray(230))
+    } else {
+        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20))
+    };
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, color);
     painter.rect_stroke(rect, 4.0, border);
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, letter.to_string(), egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter.to_string(),
+        egui::FontId::proportional(12.0),
+        egui::Color32::WHITE,
+    );
     response
 }
 
@@ -287,8 +357,16 @@ fn choke_group_button(ui: &mut egui::Ui, color: egui::Color32, letter: char, sel
 /// stacked top-to-bottom as a list. Replaces what used to be a per-pad
 /// right-click popup; the grid itself (`draw_pad`) no longer owns any
 /// of this.
-fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) {
-    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OPTIONS_PANE_WIDTH), |ui| pad_settings_contents(ui, handle, track, pad, names));
+fn draw_pad_settings_pane(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    names: &[crate::clap_host::ClapNoteNameEntry],
+) {
+    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OPTIONS_PANE_WIDTH), |ui| {
+        pad_settings_contents(ui, handle, track, pad, names)
+    });
 }
 
 /// This pane's actual content, split out from `draw_pad_settings_pane`
@@ -296,7 +374,13 @@ fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>,
 /// comment) can measure this exact function instead of a second,
 /// possibly-drifting copy — same shape `triadic_synth_ui.rs`'s own
 /// `unison_contents`/`envelope_contents` use for the identical reason.
-fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) {
+fn pad_settings_contents(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    names: &[crate::clap_host::ClapNoteNameEntry],
+) {
     // `ui.vertical` is load-bearing, not decorative: `styled_pane`'s
     // content `Ui` inherits its *layout direction* from whichever `Ui`
     // called it (`UiBuilder::layout`'s own doc comment — it's only ever
@@ -381,20 +465,37 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
 /// Samples tab uses) is the far more relevant default for *this*
 /// dialog; falls back to the home directory if none are configured.
 fn default_sample_browse_dir() -> PathBuf {
-    crate::settings::load_sample_libraries().into_iter().next().map(|lib| lib.path).filter(|p| p.is_dir()).unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")))
+    crate::settings::load_sample_libraries()
+        .into_iter()
+        .next()
+        .map(|lib| lib.path)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+        })
 }
 
-fn draw_pad_sample_loader(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>, pad: usize, current_name: &str) {
+fn draw_pad_sample_loader(
+    ui: &mut egui::Ui,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    current_name: &str,
+) {
     let open_id = ui.id().with(("drumkit_pad_load_open", pad));
     let dir_id = ui.id().with(("drumkit_pad_load_dir", pad));
     let status_id = ui.id().with(("drumkit_pad_load_status", pad));
-    let mut open = ui.memory(|m| m.data.get_temp::<bool>(open_id)).unwrap_or(false);
+    let mut open = ui
+        .memory(|m| m.data.get_temp::<bool>(open_id))
+        .unwrap_or(false);
 
     ui.horizontal(|ui| {
         if ui.button("Load Sample…").clicked() {
             open = !open;
         }
-        ui.weak(truncate_label(current_name, 16)).on_hover_text(current_name);
+        ui.weak(truncate_label(current_name, 16))
+            .on_hover_text(current_name);
     });
     ui.memory_mut(|m| m.data.insert_temp(open_id, open));
     if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
@@ -409,62 +510,99 @@ fn draw_pad_sample_loader(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHand
     // own independent viewport, not one shared/colliding id (same
     // reasoning as `draw_kit_browser_button`'s own viewport id, just
     // one level more specific since this one is per-pad).
-    let viewport_id = egui::ViewportId::from_hash_of(("drumkit_pad_sample_browser", Arc::as_ptr(track) as usize, pad));
-    let builder = egui::ViewportBuilder::default().with_title(format!("Load Sample — Pad {}", pad + 1)).with_inner_size([380.0, 520.0]);
-    let mut current_dir = ui.memory(|m| m.data.get_temp::<PathBuf>(dir_id)).unwrap_or_else(default_sample_browse_dir);
+    let viewport_id = egui::ViewportId::from_hash_of((
+        "drumkit_pad_sample_browser",
+        Arc::as_ptr(track) as usize,
+        pad,
+    ));
+    let builder = egui::ViewportBuilder::default()
+        .with_title(format!("Load Sample — Pad {}", pad + 1))
+        .with_inner_size([380.0, 520.0]);
+    let mut current_dir = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+        .unwrap_or_else(default_sample_browse_dir);
     let mut picked: Option<PathBuf> = None;
     let mut close_requested = false;
 
-    ui.ctx().show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                    if let Some(parent) = current_dir.parent() {
-                        current_dir = parent.to_path_buf();
+    ui.ctx()
+        .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                        if let Some(parent) = current_dir.parent() {
+                            current_dir = parent.to_path_buf();
+                        }
                     }
-                }
-                let dir_name = current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| current_dir.display().to_string());
-                ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(current_dir.display().to_string());
-            });
-            ui.separator();
+                    let dir_name = current_dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| current_dir.display().to_string());
+                    ui.add(egui::Label::new(dir_name).truncate())
+                        .on_hover_text(current_dir.display().to_string());
+                });
+                ui.separator();
 
-            let mut dirs: Vec<PathBuf> = Vec::new();
-            let mut files: Vec<PathBuf> = Vec::new();
-            if let Ok(read_dir) = std::fs::read_dir(&current_dir) {
-                for entry in read_dir.flatten() {
-                    let entry_path = entry.path();
-                    if entry_path.is_dir() {
-                        dirs.push(entry_path);
-                    } else if super::file_browser::is_supported_audio_file(&entry_path) {
-                        files.push(entry_path);
+                let mut dirs: Vec<PathBuf> = Vec::new();
+                let mut files: Vec<PathBuf> = Vec::new();
+                if let Ok(read_dir) = std::fs::read_dir(&current_dir) {
+                    for entry in read_dir.flatten() {
+                        let entry_path = entry.path();
+                        if entry_path.is_dir() {
+                            dirs.push(entry_path);
+                        } else if super::file_browser::is_supported_audio_file(&entry_path) {
+                            files.push(entry_path);
+                        }
                     }
                 }
+                dirs.sort();
+                files.sort();
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .id_salt(("drumkit_sample_browse_scroll", pad))
+                    .show(ui, |ui| {
+                        for dir in &dirs {
+                            let name = dir
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!("📁 {}", truncate_label(&name, 40)),
+                                )
+                                .on_hover_text(&name)
+                                .clicked()
+                            {
+                                current_dir = dir.clone();
+                            }
+                        }
+                        if dirs.is_empty() && files.is_empty() {
+                            ui.weak("No supported audio files here.");
+                        }
+                        for file in &files {
+                            let name = file
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!("🎵 {}", truncate_label(&name, 40)),
+                                )
+                                .clicked()
+                            {
+                                picked = Some(file.clone());
+                            }
+                        }
+                    });
+            });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close_requested = true;
             }
-            dirs.sort();
-            files.sort();
-
-            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("drumkit_sample_browse_scroll", pad)).show(ui, |ui| {
-                for dir in &dirs {
-                    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    if ui.selectable_label(false, format!("📁 {}", truncate_label(&name, 40))).on_hover_text(&name).clicked() {
-                        current_dir = dir.clone();
-                    }
-                }
-                if dirs.is_empty() && files.is_empty() {
-                    ui.weak("No supported audio files here.");
-                }
-                for file in &files {
-                    let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    if ui.selectable_label(false, format!("🎵 {}", truncate_label(&name, 40))).clicked() {
-                        picked = Some(file.clone());
-                    }
-                }
-            });
         });
-        if ctx.input(|i| i.viewport().close_requested()) {
-            close_requested = true;
-        }
-    });
 
     ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
     if let Some(path) = picked {
@@ -474,9 +612,15 @@ fn draw_pad_sample_loader(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHand
         // own decoder rejects, ...) looked identical to nothing having
         // happened at all.
         let status = if load_pad(track, pad, &path.display().to_string()) {
-            format!("Loaded {}.", path.file_name().unwrap_or_default().to_string_lossy())
+            format!(
+                "Loaded {}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
         } else {
-            format!("Failed to load {}.", path.file_name().unwrap_or_default().to_string_lossy())
+            format!(
+                "Failed to load {}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
         };
         ui.memory_mut(|m| m.data.insert_temp(status_id, status));
         close_requested = true;
@@ -521,7 +665,9 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     let open_id = ui.id().with("drumkit_browser_open");
     let dir_id = ui.id().with("drumkit_browser_dir");
     let status_id = ui.id().with("drumkit_browser_status");
-    let mut open = ui.memory(|m| m.data.get_temp::<bool>(open_id)).unwrap_or(false);
+    let mut open = ui
+        .memory(|m| m.data.get_temp::<bool>(open_id))
+        .unwrap_or(false);
 
     ui.horizontal(|ui| {
         if ui.button("Browse for a Drum Kit…").clicked() {
@@ -539,53 +685,88 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     // Salted with `track`'s own pointer — two different Drum Kit
     // tracks' editors can each have this dialog open at once, and each
     // needs its own independent viewport, not one shared/colliding id.
-    let viewport_id = egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
-    let builder = egui::ViewportBuilder::default().with_title("Browse for a Drum Kit").with_inner_size([380.0, 520.0]);
-    let mut current_dir = ui.memory(|m| m.data.get_temp::<PathBuf>(dir_id)).unwrap_or_else(default_drumkit_browse_dir);
+    let viewport_id =
+        egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
+    let builder = egui::ViewportBuilder::default()
+        .with_title("Browse for a Drum Kit")
+        .with_inner_size([380.0, 520.0]);
+    let mut current_dir = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+        .unwrap_or_else(default_drumkit_browse_dir);
     let mut new_status: Option<String> = None;
     let mut close_requested = false;
 
-    ui.ctx().show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                    if let Some(parent) = current_dir.parent() {
-                        current_dir = parent.to_path_buf();
+    ui.ctx()
+        .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+                        if let Some(parent) = current_dir.parent() {
+                            current_dir = parent.to_path_buf();
+                        }
                     }
-                }
-                let dir_name = current_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| current_dir.display().to_string());
-                ui.add(egui::Label::new(dir_name).truncate()).on_hover_text(current_dir.display().to_string());
-            });
-            ui.separator();
+                    let dir_name = current_dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| current_dir.display().to_string());
+                    ui.add(egui::Label::new(dir_name).truncate())
+                        .on_hover_text(current_dir.display().to_string());
+                });
+                ui.separator();
 
-            let (dirs, files) = drumkit_browse_entries(&current_dir);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("drumkit_browse_scroll").show(ui, |ui| {
-                for dir in &dirs {
-                    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    if ui.selectable_label(false, format!("📁 {}", truncate_label(&name, 40))).on_hover_text(&name).clicked() {
-                        current_dir = dir.clone();
-                    }
-                }
-                if dirs.is_empty() && files.is_empty() {
-                    ui.weak("Nothing here.");
-                }
-                for file in &files {
-                    let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    // Clicking either an .sfz or an .idf imports the
-                    // same kit — `import_kit_from_dir` resolves both
-                    // from whichever file's own directory was clicked,
-                    // see that function's own doc comment.
-                    if ui.selectable_label(false, format!("🥁 {}", truncate_label(&name, 40))).on_hover_text("Click to import the kit this file belongs to").clicked() {
-                        new_status = Some(import_kit_from_dir(track, file));
-                        close_requested = true;
-                    }
-                }
+                let (dirs, files) = drumkit_browse_entries(&current_dir);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .id_salt("drumkit_browse_scroll")
+                    .show(ui, |ui| {
+                        for dir in &dirs {
+                            let name = dir
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!("📁 {}", truncate_label(&name, 40)),
+                                )
+                                .on_hover_text(&name)
+                                .clicked()
+                            {
+                                current_dir = dir.clone();
+                            }
+                        }
+                        if dirs.is_empty() && files.is_empty() {
+                            ui.weak("Nothing here.");
+                        }
+                        for file in &files {
+                            let name = file
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            // Clicking either an .sfz or an .idf imports the
+                            // same kit — `import_kit_from_dir` resolves both
+                            // from whichever file's own directory was clicked,
+                            // see that function's own doc comment.
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!("🥁 {}", truncate_label(&name, 40)),
+                                )
+                                .on_hover_text("Click to import the kit this file belongs to")
+                                .clicked()
+                            {
+                                new_status = Some(import_kit_from_dir(track, file));
+                                close_requested = true;
+                            }
+                        }
+                    });
             });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close_requested = true;
+            }
         });
-        if ctx.input(|i| i.viewport().close_requested()) {
-            close_requested = true;
-        }
-    });
 
     ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
     if let Some(status) = new_status {
@@ -622,10 +803,19 @@ fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> 
 /// `draw_pad_settings_pane` now; this function only draws the cell
 /// itself (color, press-preview, drag target, selection ring) and the
 /// hover tooltip.
-fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, pad: usize, drag: &DragState, names: &[crate::clap_host::ClapNoteNameEntry], is_selected: bool) -> bool {
+fn draw_pad(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    drag: &DragState,
+    names: &[crate::clap_host::ClapNoteNameEntry],
+    is_selected: bool,
+) -> bool {
     let choke_group = choke_group_of(handle, pad);
     let color = name_color::choke_group_color(choke_group);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
 
     let note = FIRST_PAD_NOTE + pad as u8;
 
@@ -657,7 +847,11 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     // the trigger logic below (see `mouse_down`'s own comment for why
     // that specifically must not happen).
     let is_pressed = mouse_down || track.is_note_active(note);
-    let fill = if is_pressed { color.gamma_multiply(0.55) } else { color };
+    let fill = if is_pressed {
+        color.gamma_multiply(0.55)
+    } else {
+        color
+    };
 
     // Drag-and-drop: this pad is the *target* exactly when the pointer
     // (mid-drag, or right at the moment of drop) sits inside its own
@@ -678,12 +872,22 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     };
 
     let pad_label = pad_grid_label(pad, names);
-    let label_font_size = if pad_label.chars().count() <= 2 { 15.0 } else { 11.0 };
+    let label_font_size = if pad_label.chars().count() <= 2 {
+        15.0
+    } else {
+        11.0
+    };
 
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, border);
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, pad_label, egui::FontId::proportional(label_font_size), egui::Color32::WHITE);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        pad_label,
+        egui::FontId::proportional(label_font_size),
+        egui::Color32::WHITE,
+    );
 
     if is_drag_target {
         if let Some(path) = &drag.dropped_path {
@@ -691,7 +895,10 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
         }
     }
     let sample_hint = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
-    let response = response.on_hover_text(format!("Pad {} — {sample_hint}\nClick to select. Drag a sample file here to load it.", pad + 1));
+    let response = response.on_hover_text(format!(
+        "Pad {} — {sample_hint}\nClick to select. Drag a sample file here to load it.",
+        pad + 1
+    ));
 
     // Press-and-hold preview — same shape every other bundled
     // instrument's own Test Note button already uses, just per-pad and
@@ -702,7 +909,9 @@ fn draw_pad(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<c
     // not the one `draw_instrument_panel`'s own callers pass everyone
     // else.
     let held_id = ui.id().with(("drumkit_pad_held", pad));
-    let was_held = ui.memory(|m| m.data.get_temp::<bool>(held_id)).unwrap_or(false);
+    let was_held = ui
+        .memory(|m| m.data.get_temp::<bool>(held_id))
+        .unwrap_or(false);
     if mouse_down {
         if !was_held {
             track.note_on(note, 100);
@@ -741,8 +950,26 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
         ui.vertical(|ui| {
             ui.strong("Output");
             ui.separator();
-            right_aligned_knob(ui, "Glue", "drumkit_glue", &handle.controls[64], KnobSize::M, KnobFormat::Percent { hundred_percent_at: 100.0 });
-            right_aligned_knob(ui, "Warmth", "drumkit_warmth", &handle.controls[65], KnobSize::M, KnobFormat::Percent { hundred_percent_at: 100.0 });
+            right_aligned_knob(
+                ui,
+                "Glue",
+                "drumkit_glue",
+                &handle.controls[64],
+                KnobSize::M,
+                KnobFormat::Percent {
+                    hundred_percent_at: 100.0,
+                },
+            );
+            right_aligned_knob(
+                ui,
+                "Warmth",
+                "drumkit_warmth",
+                &handle.controls[65],
+                KnobSize::M,
+                KnobFormat::Percent {
+                    hundred_percent_at: 100.0,
+                },
+            );
         });
     });
 }
@@ -765,18 +992,40 @@ mod pad_settings_height_check {
     /// already in use, not all 16.
     #[test]
     fn pad_settings_content_fits_within_side_pane_height() {
-        let controls: Vec<effects::EffectControl> = (0..82).map(|i| effects::EffectControl::new(format!("c{i}"), Arc::new(crate::atomic_value::AtomicF32::new(0.0)), 0.0, 1.0, 0.0)).collect();
+        let controls: Vec<effects::EffectControl> = (0..82)
+            .map(|i| {
+                effects::EffectControl::new(
+                    format!("c{i}"),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
+            .collect();
         controls[3].value.set(1.0); // pad 0 -> choke group 1 ("A")
         controls[SLOTS_PER_PAD + 3].value.set(1.0); // pad 1 -> choke group 1 ("A")
         controls[2 * SLOTS_PER_PAD + 3].value.set(2.0); // pad 2 -> choke group 2 ("B")
-        let handle = Arc::new(ClapInstrumentHandle { plugin_path: PathBuf::new(), plugin_id: "probe".to_string(), display_name: "probe".to_string(), controls, sample_path: Mutex::new(None) });
+        let handle = Arc::new(ClapInstrumentHandle {
+            plugin_path: PathBuf::new(),
+            plugin_id: "probe".to_string(),
+            display_name: "probe".to_string(),
+            controls,
+            sample_path: Mutex::new(None),
+        });
         let track = crate::audio::TrackHandle::new(1);
         let ctx = egui::Context::default();
         let mut rect = egui::Rect::NOTHING;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-                let (r, ()) = styled_pane(&mut probe, 0.0, Some(OPTIONS_PANE_WIDTH), |ui| pad_settings_contents(ui, &handle, &track, 0, &[]));
+                let mut probe = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(ui.available_rect_before_wrap())
+                        .invisible(),
+                );
+                let (r, ()) = styled_pane(&mut probe, 0.0, Some(OPTIONS_PANE_WIDTH), |ui| {
+                    pad_settings_contents(ui, &handle, &track, 0, &[])
+                });
                 rect = r;
             });
         });
@@ -790,7 +1039,12 @@ mod pad_grid_label_tests {
     use crate::clap_host::ClapNoteNameEntry;
 
     fn entry(pad: usize, name: &str) -> ClapNoteNameEntry {
-        ClapNoteNameEntry { name: name.to_string(), port: -1, key: FIRST_PAD_NOTE as i16 + pad as i16, channel: -1 }
+        ClapNoteNameEntry {
+            name: name.to_string(),
+            port: -1,
+            key: FIRST_PAD_NOTE as i16 + pad as i16,
+            channel: -1,
+        }
     }
 
     #[test]
@@ -819,7 +1073,13 @@ mod pad_grid_label_tests {
     fn a_long_pad_name_gets_truncated_to_fit_the_tile() {
         let names = [entry(0, "Deep808KickDrum")];
         let label = pad_grid_label(0, &names);
-        assert!(label.chars().count() <= 6, "expected a hard-truncated label, got {label:?}");
-        assert!(label.ends_with('…'), "expected the truncated label to end with an ellipsis, got {label:?}");
+        assert!(
+            label.chars().count() <= 6,
+            "expected a hard-truncated label, got {label:?}"
+        );
+        assert!(
+            label.ends_with('…'),
+            "expected the truncated label to end with an ellipsis, got {label:?}"
+        );
     }
 }

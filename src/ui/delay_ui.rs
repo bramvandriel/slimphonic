@@ -66,8 +66,11 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::widgets::{
+    knob_ui, labeled_knob_control_sized, pill_button_sized, pill_row, styled_pane, KnobFormat,
+    KnobSize,
+};
 use crate::effects;
-use super::widgets::{knob_ui, labeled_knob_control_sized, pill_button_sized, pill_row, styled_pane, KnobFormat, KnobSize};
 
 /// Mirrors, but deliberately doesn't import, `plugins/slimphony_delay/
 /// src/lib.rs`'s own `DIVISIONS` table — a cdylib isn't meant to be
@@ -76,7 +79,10 @@ use super::widgets::{knob_ui, labeled_knob_control_sized, pill_button_sized, pil
 /// KIND_ORDER` mirror already does for the EQ plugin. Never reorder
 /// without reordering it there too — a saved project's stored index
 /// depends on it.
-const DIVISION_LABELS: [&str; 13] = ["1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T"];
+const DIVISION_LABELS: [&str; 13] = [
+    "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16",
+    "1/16T",
+];
 
 const ROW_GAP: f32 = 3.0;
 
@@ -108,12 +114,18 @@ const FILTER_KNOB_WIDTH_FACTOR: f32 = 3.0;
 /// Depth" (~71px measured, the widest of that pane's own four labels).
 const CHARACTER_KNOB_WIDTH_FACTOR: f32 = 3.8;
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
 fn percent_format() -> KnobFormat {
-    KnobFormat::Raw { decimals: 0, suffix: "%" }
+    KnobFormat::Raw {
+        decimals: 0,
+        suffix: "%",
+    }
 }
 
 /// Row 2's own two pane widths, derived from Row 1's three measured
@@ -182,7 +194,11 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // own row-height matching; see this module's own doc comment for
     // why every probe here salts with `PROBE_SALT`.
     let time_rect = {
-        let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
         draw_time_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT))
     };
     let time_width = time_rect.width();
@@ -193,23 +209,49 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // which is what was actually making them uneven) — same probe-then-
     // force technique Filter below already uses against Feedback.
     let feedback_rect = {
-        let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_feedback_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT), time_rect.height())
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        draw_feedback_pane(
+            &mut probe,
+            c_probe,
+            salt.wrapping_add(PROBE_SALT),
+            time_rect.height(),
+        )
     };
     // Filter's own width is measured *with* `min_height` already forced
     // to Feedback's height, so this is the exact same call the real
     // draw makes below — no risk of a second, slightly different probe
     // drifting from what's actually drawn.
     let filter_width = {
-        let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        draw_filter_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT), feedback_rect.height()).width()
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        draw_filter_pane(
+            &mut probe,
+            c_probe,
+            salt.wrapping_add(PROBE_SALT),
+            feedback_rect.height(),
+        )
+        .width()
     };
     let character_height = {
-        let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).invisible());
-        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| character_contents(ui, c_probe, salt.wrapping_add(PROBE_SALT)));
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
+            character_contents(ui, c_probe, salt.wrapping_add(PROBE_SALT))
+        });
         rect.height()
     };
-    let (character_width, output_width) = row_two_widths(time_width, feedback_rect.width(), filter_width);
+    let (character_width, output_width) =
+        row_two_widths(time_width, feedback_rect.width(), filter_width);
 
     egui::ScrollArea::both()
         .show(ui, |ui| {
@@ -241,7 +283,14 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
             pill_row(ui, sync, &["Free", "Sync"]);
             let is_synced = sync.value.get() >= 0.5;
 
-            let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (find(c, "Time L"), find(c, "Div L"), find(c, "Time R"), find(c, "Div R")) else { return };
+            let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (
+                find(c, "Time L"),
+                find(c, "Div L"),
+                find(c, "Time R"),
+                find(c, "Div R"),
+            ) else {
+                return;
+            };
             ui.horizontal(|ui| {
                 time_knob(ui, "Time L", (salt, "time_l"), time_l, div_l, is_synced);
                 time_knob(ui, "Time R", (salt, "time_r"), time_r, div_r, is_synced);
@@ -290,15 +339,36 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
 /// NoteDivision(&DIVISION_LABELS)` — used to fall back to a bare index
 /// number while actually dragging (only the persistent label below was
 /// the friendly name), reported directly.
-fn time_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, time_control: &effects::EffectControl, division_control: &effects::EffectControl, is_synced: bool) {
-    let desired = egui::vec2(KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR, ui.available_height());
+fn time_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    time_control: &effects::EffectControl,
+    division_control: &effects::EffectControl,
+    is_synced: bool,
+) {
+    let desired = egui::vec2(
+        KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR,
+        ui.available_height(),
+    );
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
         let id = egui::Id::new(salt);
         let value_text = if is_synced {
             let raw_id = id.with("raw_division");
-            let mut v = ui.memory(|m| m.data.get_temp(raw_id)).unwrap_or_else(|| division_control.value.get());
-            knob_ui(ui, id, &mut v, division_control.min, division_control.max, KnobSize::L, division_control.default, KnobFormat::NoteDivision(&DIVISION_LABELS));
+            let mut v = ui
+                .memory(|m| m.data.get_temp(raw_id))
+                .unwrap_or_else(|| division_control.value.get());
+            knob_ui(
+                ui,
+                id,
+                &mut v,
+                division_control.min,
+                division_control.max,
+                KnobSize::L,
+                division_control.default,
+                KnobFormat::NoteDivision(&DIVISION_LABELS),
+            );
             ui.memory_mut(|m| m.data.insert_temp(raw_id, v));
             let snapped = v.round().clamp(division_control.min, division_control.max);
             division_control.value.set(snapped);
@@ -306,7 +376,19 @@ fn time_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, time_co
             DIVISION_LABELS[idx].to_string()
         } else {
             let mut v = time_control.value.get();
-            knob_ui(ui, id, &mut v, time_control.min, time_control.max, KnobSize::L, time_control.default, KnobFormat::Raw { decimals: 0, suffix: " ms" });
+            knob_ui(
+                ui,
+                id,
+                &mut v,
+                time_control.min,
+                time_control.max,
+                KnobSize::L,
+                time_control.default,
+                KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: " ms",
+                },
+            );
             time_control.value.set(v);
             format!("{v:.0} ms")
         };
@@ -331,7 +413,12 @@ const PING_PONG_PILL_WIDTH: f32 = 64.0;
 /// `min_height` — see `draw_panel_contents`'s own doc comment: forced to
 /// the Time pane's own height, per the user's own "Feedback pane gets
 /// as high as the Time pane" call.
-fn draw_feedback_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32) -> egui::Rect {
+fn draw_feedback_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> egui::Rect {
     styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
             ui.strong("Feedback");
@@ -343,10 +430,26 @@ fn draw_feedback_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
             }
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Feedback L") {
-                    labeled_knob_control_sized(ui, "L", (salt, "fb_l"), ctrl, KnobSize::L, percent_format(), FEEDBACK_KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "L",
+                        (salt, "fb_l"),
+                        ctrl,
+                        KnobSize::L,
+                        percent_format(),
+                        FEEDBACK_KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Feedback R") {
-                    labeled_knob_control_sized(ui, "R", (salt, "fb_r"), ctrl, KnobSize::L, percent_format(), FEEDBACK_KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "R",
+                        (salt, "fb_r"),
+                        ctrl,
+                        KnobSize::L,
+                        percent_format(),
+                        FEEDBACK_KNOB_WIDTH_FACTOR,
+                    );
                 }
             });
         });
@@ -358,15 +461,42 @@ fn draw_feedback_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
 /// side-by-side row. `min_height` — see `draw_panel_contents`'s own doc
 /// comment: forced to the Feedback pane's own height, per the user's
 /// own "Filter pane gets as high as the Feedback pane" call.
-fn draw_filter_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32) -> egui::Rect {
+fn draw_filter_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> egui::Rect {
     styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
             ui.strong("Filter");
             if let Some(ctrl) = find(c, "High Cut") {
-                labeled_knob_control_sized(ui, "High Cut", (salt, "highcut"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " Hz" }, FILTER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "High Cut",
+                    (salt, "highcut"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: " Hz",
+                    },
+                    FILTER_KNOB_WIDTH_FACTOR,
+                );
             }
             if let Some(ctrl) = find(c, "Low Cut") {
-                labeled_knob_control_sized(ui, "Low Cut", (salt, "lowcut"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " Hz" }, FILTER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Low Cut",
+                    (salt, "lowcut"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: " Hz",
+                    },
+                    FILTER_KNOB_WIDTH_FACTOR,
+                );
             }
         });
     })
@@ -376,8 +506,16 @@ fn draw_filter_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
 /// `width`/`min_height` — see `draw_panel_contents`'s own doc comment:
 /// forced to Time+Feedback's combined width and Character's own natural
 /// height respectively, per the user's own alignment calls.
-fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32, width: f32) {
-    styled_pane(ui, min_height, Some(width), |ui| character_contents(ui, c, salt));
+fn draw_character_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+    width: f32,
+) {
+    styled_pane(ui, min_height, Some(width), |ui| {
+        character_contents(ui, c, salt)
+    });
 }
 
 /// Split out from `draw_character_pane` so `draw_panel`'s own up-front
@@ -393,18 +531,53 @@ fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
         // keeps it roughly in line with its neighbors.
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Drive") {
-                labeled_knob_control_sized(ui, "Drive", (salt, "drive"), ctrl, KnobSize::M, percent_format(), CHARACTER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Drive",
+                    (salt, "drive"),
+                    ctrl,
+                    KnobSize::M,
+                    percent_format(),
+                    CHARACTER_KNOB_WIDTH_FACTOR,
+                );
             }
             if let Some(ctrl) = find(c, "Diffusion") {
-                labeled_knob_control_sized(ui, "Diffusion", (salt, "diffusion"), ctrl, KnobSize::M, percent_format(), CHARACTER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Diffusion",
+                    (salt, "diffusion"),
+                    ctrl,
+                    KnobSize::M,
+                    percent_format(),
+                    CHARACTER_KNOB_WIDTH_FACTOR,
+                );
             }
         });
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Mod Rate") {
-                labeled_knob_control_sized(ui, "Mod Rate", (salt, "modrate"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: " Hz" }, CHARACTER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Mod Rate",
+                    (salt, "modrate"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 2,
+                        suffix: " Hz",
+                    },
+                    CHARACTER_KNOB_WIDTH_FACTOR,
+                );
             }
             if let Some(ctrl) = find(c, "Mod Depth") {
-                labeled_knob_control_sized(ui, "Mod Depth", (salt, "moddepth"), ctrl, KnobSize::M, percent_format(), CHARACTER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Mod Depth",
+                    (salt, "moddepth"),
+                    ctrl,
+                    KnobSize::M,
+                    percent_format(),
+                    CHARACTER_KNOB_WIDTH_FACTOR,
+                );
             }
         });
     });
@@ -414,7 +587,13 @@ fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
 /// forced to Filter's own width (so Output aligns directly under it)
 /// and Character's own natural height, per the user's own alignment
 /// calls.
-fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32, width: f32) {
+fn draw_output_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+    width: f32,
+) {
     styled_pane(ui, min_height, Some(width), |ui| {
         ui.vertical(|ui| {
             ui.strong("Output");
@@ -431,7 +610,15 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
                 // "Output" title above stays left-aligned, same as
                 // every other pane's own title.
                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                    labeled_knob_control_sized(ui, "Mix", (salt, "mix"), ctrl, KnobSize::L, percent_format(), 1.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Mix",
+                        (salt, "mix"),
+                        ctrl,
+                        KnobSize::L,
+                        percent_format(),
+                        1.0,
+                    );
                 });
             }
         });
@@ -465,7 +652,15 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Mix", 0.0, 100.0, 30.0),
     ]
     .into_iter()
-    .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
+    .map(|(name, min, max, default)| {
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(default)),
+            min,
+            max,
+            default,
+        )
+    })
     .collect()
 }
 
@@ -603,8 +798,14 @@ mod width_ballooning_regression_probe {
                 filter_h = filter_rect.height();
             });
         });
-        assert_eq!(feedback_h, time_h, "Feedback pane should be forced to exactly Time's own height");
-        assert_eq!(filter_h, time_h, "Filter pane should be forced to exactly Time's own height (via Feedback)");
+        assert_eq!(
+            feedback_h, time_h,
+            "Feedback pane should be forced to exactly Time's own height"
+        );
+        assert_eq!(
+            filter_h, time_h,
+            "Filter pane should be forced to exactly Time's own height (via Feedback)"
+        );
     }
 
     /// Regression guard for the two column-alignment calls ("Character
@@ -616,12 +817,23 @@ mod width_ballooning_regression_probe {
     #[test]
     fn row_two_widths_align_character_and_output_under_row_one() {
         let (time_width, feedback_width, filter_width) = (120.0_f32, 80.0_f32, 60.0_f32);
-        let (character_width, output_width) = row_two_widths(time_width, feedback_width, filter_width);
-        assert_eq!(character_width, time_width + feedback_width + ROW_GAP, "Character should span Time+Feedback's own combined width");
-        assert_eq!(output_width, filter_width, "Output should take Filter's own width so it aligns directly under it");
+        let (character_width, output_width) =
+            row_two_widths(time_width, feedback_width, filter_width);
+        assert_eq!(
+            character_width,
+            time_width + feedback_width + ROW_GAP,
+            "Character should span Time+Feedback's own combined width"
+        );
+        assert_eq!(
+            output_width, filter_width,
+            "Output should take Filter's own width so it aligns directly under it"
+        );
         let row2_second_pane_start = character_width + ROW_GAP;
         let row1_third_pane_start = time_width + ROW_GAP + feedback_width + ROW_GAP;
-        assert_eq!(row2_second_pane_start, row1_third_pane_start, "Output's own left edge must land exactly on Filter's own left edge");
+        assert_eq!(
+            row2_second_pane_start, row1_third_pane_start,
+            "Output's own left edge must land exactly on Filter's own left edge"
+        );
     }
 
     /// Regression guard for the exact bug the user reported and
@@ -641,10 +853,19 @@ mod width_ballooning_regression_probe {
         ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                time_knob(ui, "Time L", 1, find(&controls, "Time L").unwrap(), div_l, true);
+                time_knob(
+                    ui,
+                    "Time L",
+                    1,
+                    find(&controls, "Time L").unwrap(),
+                    div_l,
+                    true,
+                );
             });
         });
-        let raw_after: f32 = ctx.memory(|m| m.data.get_temp(raw_id)).expect("time_knob should keep its own raw position in memory");
+        let raw_after: f32 = ctx
+            .memory(|m| m.data.get_temp(raw_id))
+            .expect("time_knob should keep its own raw position in memory");
         assert_eq!(raw_after, 3.5, "the knob's own continuous position must not be rounded away just because Sync mode snaps the plugin-facing value");
         assert_eq!(div_l.value.get(), 4.0, "the plugin-facing Div L value should still be the rounded snap of the raw position (3.5 rounds to 4)");
     }
@@ -662,7 +883,14 @@ mod width_ballooning_regression_probe {
             let ctx = egui::Context::default();
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    time_knob(ui, "Time L", 1, find(&controls, "Time L").unwrap(), div_l, true);
+                    time_knob(
+                        ui,
+                        "Time L",
+                        1,
+                        find(&controls, "Time L").unwrap(),
+                        div_l,
+                        true,
+                    );
                 });
             });
             let after = div_l.value.get();

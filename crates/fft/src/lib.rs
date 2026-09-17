@@ -47,7 +47,10 @@ pub fn precompute_twiddles(n: usize) -> Vec<(f32, f32)> {
 pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     assert_eq!(n, im.len(), "fft_in_place: re/im length mismatch");
-    assert!(n.is_power_of_two(), "fft_in_place: length must be a power of two");
+    assert!(
+        n.is_power_of_two(),
+        "fft_in_place: length must be a power of two"
+    );
     if n <= 1 {
         return;
     }
@@ -60,12 +63,22 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
 /// this exact `re.len()`) instead of recomputing `cos`/`sin` every call.
 pub fn fft_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
     let n = re.len();
-    assert_eq!(n, im.len(), "fft_in_place_with_twiddles: re/im length mismatch");
-    assert!(n.is_power_of_two(), "fft_in_place_with_twiddles: length must be a power of two");
+    assert_eq!(
+        n,
+        im.len(),
+        "fft_in_place_with_twiddles: re/im length mismatch"
+    );
+    assert!(
+        n.is_power_of_two(),
+        "fft_in_place_with_twiddles: length must be a power of two"
+    );
     if n <= 1 {
         return;
     }
-    assert!(twiddles.len() >= n / 2, "fft_in_place_with_twiddles: twiddle table too small for this FFT size");
+    assert!(
+        twiddles.len() >= n / 2,
+        "fft_in_place_with_twiddles: twiddle table too small for this FFT size"
+    );
     fft_butterflies(re, im, twiddles);
 }
 
@@ -95,7 +108,10 @@ fn fft_butterflies(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
                 let (wr, wi) = twiddles[k * stride];
                 let i_even = start + k;
                 let i_odd = start + k + half;
-                let (odd_re, odd_im) = (re[i_odd] * wr - im[i_odd] * wi, re[i_odd] * wi + im[i_odd] * wr);
+                let (odd_re, odd_im) = (
+                    re[i_odd] * wr - im[i_odd] * wi,
+                    re[i_odd] * wi + im[i_odd] * wr,
+                );
                 re[i_odd] = re[i_even] - odd_re;
                 im[i_odd] = im[i_even] - odd_im;
                 re[i_even] += odd_re;
@@ -114,7 +130,9 @@ pub fn hann_window(n: usize) -> Vec<f32> {
     if n <= 1 {
         return vec![1.0; n];
     }
-    (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect()
+    (0..n)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos())
+        .collect()
 }
 
 /// Windows `samples` (must be the same length as `window`), runs an
@@ -125,7 +143,11 @@ pub fn hann_window(n: usize) -> Vec<f32> {
 /// window's own "coherent gain" (its mean value) otherwise attenuates
 /// every bin by a window-dependent, musically meaningless amount.
 pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
-    assert_eq!(samples.len(), window.len(), "magnitude_spectrum_db: samples/window length mismatch");
+    assert_eq!(
+        samples.len(),
+        window.len(),
+        "magnitude_spectrum_db: samples/window length mismatch"
+    );
     let n = samples.len();
     let mut re: Vec<f32> = samples.iter().zip(window).map(|(s, w)| s * w).collect();
     let mut im = vec![0.0; n];
@@ -172,7 +194,11 @@ pub fn ifft_real_in_place(re: &mut [f32], im: &mut [f32]) {
 /// — see that function's own doc comment for when to prefer it.
 pub fn ifft_real_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
     let n = re.len();
-    assert_eq!(n, im.len(), "ifft_real_in_place_with_twiddles: re/im length mismatch");
+    assert_eq!(
+        n,
+        im.len(),
+        "ifft_real_in_place_with_twiddles: re/im length mismatch"
+    );
     for x in im.iter_mut() {
         *x = -*x;
     }
@@ -220,13 +246,25 @@ mod tests {
     #[test]
     fn matches_a_naive_dft_on_random_input() {
         let n = 64;
-        let mut re: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+        let mut re: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract())
+            .collect();
         let mut im = vec![0.0; n];
         let (expected_re, expected_im) = dft_naive(&re, &im);
         fft_in_place(&mut re, &mut im);
         for i in 0..n {
-            assert!((re[i] - expected_re[i]).abs() < 1e-2, "re[{i}]: {} vs {}", re[i], expected_re[i]);
-            assert!((im[i] - expected_im[i]).abs() < 1e-2, "im[{i}]: {} vs {}", im[i], expected_im[i]);
+            assert!(
+                (re[i] - expected_re[i]).abs() < 1e-2,
+                "re[{i}]: {} vs {}",
+                re[i],
+                expected_re[i]
+            );
+            assert!(
+                (im[i] - expected_im[i]).abs() < 1e-2,
+                "im[{i}]: {} vs {}",
+                im[i],
+                expected_im[i]
+            );
         }
     }
 
@@ -238,7 +276,12 @@ mod tests {
         fft_in_place(&mut re, &mut im);
         assert!((re[0] - n as f32).abs() < 1e-3);
         for i in 1..n {
-            assert!(re[i].abs() < 1e-3 && im[i].abs() < 1e-3, "bin {i} should be ~0, got ({}, {})", re[i], im[i]);
+            assert!(
+                re[i].abs() < 1e-3 && im[i].abs() < 1e-3,
+                "bin {i} should be ~0, got ({}, {})",
+                re[i],
+                im[i]
+            );
         }
     }
 
@@ -246,11 +289,18 @@ mod tests {
     fn a_pure_tone_peaks_at_its_own_bin() {
         let n = 1024;
         let bin = 40; // an exact bin frequency, so no spectral leakage to worry about
-        let samples: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * bin as f32 * i as f32 / n as f32).sin()).collect();
+        let samples: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::TAU * bin as f32 * i as f32 / n as f32).sin())
+            .collect();
         let window = hann_window(n);
         let spectrum_db = magnitude_spectrum_db(&samples, &window);
 
-        let peak_bin = spectrum_db.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).map(|(i, _)| i).unwrap();
+        let peak_bin = spectrum_db
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .map(|(i, _)| i)
+            .unwrap();
         assert_eq!(peak_bin, bin);
         // Every bin outside the Hann window's own main lobe (which
         // spreads energy into the immediate neighbors on either side of
@@ -258,7 +308,11 @@ mod tests {
         // from the peak.
         for (i, &db) in spectrum_db.iter().enumerate() {
             if i.abs_diff(bin) > 2 {
-                assert!(db < spectrum_db[bin] - 20.0, "bin {i} ({db:.1}dB) too close to the peak ({:.1}dB)", spectrum_db[bin]);
+                assert!(
+                    db < spectrum_db[bin] - 20.0,
+                    "bin {i} ({db:.1}dB) too close to the peak ({:.1}dB)",
+                    spectrum_db[bin]
+                );
             }
         }
     }
@@ -267,10 +321,16 @@ mod tests {
     fn a_full_scale_tone_reads_close_to_zero_db_at_its_bin() {
         let n = 2048;
         let bin = 100;
-        let samples: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * bin as f32 * i as f32 / n as f32).sin()).collect();
+        let samples: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::TAU * bin as f32 * i as f32 / n as f32).sin())
+            .collect();
         let window = hann_window(n);
         let spectrum_db = magnitude_spectrum_db(&samples, &window);
-        assert!((spectrum_db[bin]).abs() < 1.0, "expected ~0dB at the tone's own bin, got {:.2}dB", spectrum_db[bin]);
+        assert!(
+            (spectrum_db[bin]).abs() < 1.0,
+            "expected ~0dB at the tone's own bin, got {:.2}dB",
+            spectrum_db[bin]
+        );
     }
 
     #[test]
@@ -295,20 +355,29 @@ mod tests {
     #[test]
     fn ifft_of_fft_recovers_the_original_real_signal() {
         let n = 64;
-        let original: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+        let original: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract())
+            .collect();
         let mut re = original.clone();
         let mut im = vec![0.0; n];
         fft_in_place(&mut re, &mut im);
         ifft_real_in_place(&mut re, &mut im);
         for i in 0..n {
-            assert!((re[i] - original[i]).abs() < 1e-3, "sample {i}: got {}, expected {}", re[i], original[i]);
+            assert!(
+                (re[i] - original[i]).abs() < 1e-3,
+                "sample {i}: got {}, expected {}",
+                re[i],
+                original[i]
+            );
         }
     }
 
     #[test]
     fn precomputed_twiddles_give_the_same_result_as_the_plain_fft() {
         let n = 256;
-        let samples: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+        let samples: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract())
+            .collect();
 
         let mut re_plain = samples.clone();
         let mut im_plain = vec![0.0; n];
@@ -320,22 +389,39 @@ mod tests {
         fft_in_place_with_twiddles(&mut re_table, &mut im_table, &twiddles);
 
         for i in 0..n {
-            assert!((re_plain[i] - re_table[i]).abs() < 1e-3, "re[{i}]: {} vs {}", re_plain[i], re_table[i]);
-            assert!((im_plain[i] - im_table[i]).abs() < 1e-3, "im[{i}]: {} vs {}", im_plain[i], im_table[i]);
+            assert!(
+                (re_plain[i] - re_table[i]).abs() < 1e-3,
+                "re[{i}]: {} vs {}",
+                re_plain[i],
+                re_table[i]
+            );
+            assert!(
+                (im_plain[i] - im_table[i]).abs() < 1e-3,
+                "im[{i}]: {} vs {}",
+                im_plain[i],
+                im_table[i]
+            );
         }
     }
 
     #[test]
     fn ifft_with_precomputed_twiddles_recovers_the_original_real_signal() {
         let n = 64;
-        let original: Vec<f32> = (0..n).map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract()).collect();
+        let original: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 12.9898).sin() * 43_758.547).fract())
+            .collect();
         let twiddles = precompute_twiddles(n);
         let mut re = original.clone();
         let mut im = vec![0.0; n];
         fft_in_place_with_twiddles(&mut re, &mut im, &twiddles);
         ifft_real_in_place_with_twiddles(&mut re, &mut im, &twiddles);
         for i in 0..n {
-            assert!((re[i] - original[i]).abs() < 1e-3, "sample {i}: got {}, expected {}", re[i], original[i]);
+            assert!(
+                (re[i] - original[i]).abs() < 1e-3,
+                "sample {i}: got {}, expected {}",
+                re[i],
+                original[i]
+            );
         }
     }
 
@@ -359,7 +445,11 @@ mod tests {
         // Even-symmetric around 0 (equivalently, around n/2 after a
         // circular shift): sample i and sample (n - i) must match.
         for i in 1..n / 2 {
-            assert!((re[i] - re[n - i]).abs() < 1e-4, "expected an even-symmetric time-domain result at {i} vs {}", n - i);
+            assert!(
+                (re[i] - re[n - i]).abs() < 1e-4,
+                "expected an even-symmetric time-domain result at {i} vs {}",
+                n - i
+            );
         }
     }
 

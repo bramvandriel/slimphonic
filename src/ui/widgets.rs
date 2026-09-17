@@ -16,8 +16,8 @@ use eframe::egui;
 
 use crate::effects;
 use crate::metering;
-use crate::parameters;
 use crate::name_color;
+use crate::parameters;
 use crate::theme;
 use crate::ClapInstrumentHandle;
 use dynamics_core::{GainComputer, GainMode};
@@ -67,9 +67,14 @@ impl KnobSize {
 ///   LFO Rate knobs would read as meaningless percentages otherwise.
 #[derive(Clone, Copy)]
 pub(crate) enum KnobFormat {
-    Percent { hundred_percent_at: f32 },
+    Percent {
+        hundred_percent_at: f32,
+    },
     SecondsFromMs,
-    Raw { decimals: usize, suffix: &'static str },
+    Raw {
+        decimals: usize,
+        suffix: &'static str,
+    },
     /// A stepped knob whose whole-number positions each name a musical
     /// note division ("1/8", "1/4.", "1/16T", ...) rather than reading
     /// as a bare step index — pulled out as its own `KnobFormat`
@@ -90,13 +95,17 @@ pub(crate) enum KnobFormat {
 /// mixer output, Master volume/pan) — all already stored directly in
 /// percent-like units where 100.0 means unity/center, so this is what
 /// every one of them passes as its own `KnobFormat`.
-pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent { hundred_percent_at: 100.0 };
+pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent {
+    hundred_percent_at: 100.0,
+};
 
 impl KnobFormat {
     /// The live/drag popup's text, unit suffix included.
     pub(crate) fn display(self, value: f32) -> String {
         match self {
-            KnobFormat::Percent { hundred_percent_at } => format!("{:.0}%", percent_of(value, hundred_percent_at)),
+            KnobFormat::Percent { hundred_percent_at } => {
+                format!("{:.0}%", percent_of(value, hundred_percent_at))
+            }
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
             KnobFormat::Raw { decimals, suffix } => format!("{value:.decimals$}{suffix}"),
             KnobFormat::NoteDivision(labels) => note_division_label(labels, value).to_string(),
@@ -107,7 +116,9 @@ impl KnobFormat {
     /// no unit suffix (the user types a bare number back).
     fn editable(self, value: f32) -> String {
         match self {
-            KnobFormat::Percent { hundred_percent_at } => format!("{:.0}", percent_of(value, hundred_percent_at)),
+            KnobFormat::Percent { hundred_percent_at } => {
+                format!("{:.0}", percent_of(value, hundred_percent_at))
+            }
             KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
             KnobFormat::Raw { decimals, .. } => format!("{value:.decimals$}"),
             // Typing an exact division name back in isn't supported —
@@ -164,14 +175,19 @@ mod knob_format_tests {
     fn zero_to_one_style_percent_scales_up_by_a_hundred() {
         // A CLAP param stored 0.0..=1.0 (Sustain, oscillator Level) --
         // its own max (1.0) is what counts as 100%.
-        let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
+        let format = KnobFormat::Percent {
+            hundred_percent_at: 1.0,
+        };
         assert_eq!(format.display(0.7), "70%");
         assert_eq!(format.display(1.0), "100%");
     }
 
     #[test]
     fn note_division_shows_the_label_not_the_raw_index() {
-        const LABELS: [&str; 13] = ["1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T"];
+        const LABELS: [&str; 13] = [
+            "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.",
+            "1/16", "1/16T",
+        ];
         let format = KnobFormat::NoteDivision(&LABELS);
         assert_eq!(format.display(0.0), "1/1");
         assert_eq!(format.display(8.0), "1/8");
@@ -181,24 +197,41 @@ mod knob_format_tests {
         // to the nearest real entry rather than panicking on an
         // out-of-bounds index.
         assert_eq!(format.display(7.6), "1/8");
-        assert_eq!(format.display(-3.0), "1/1", "clamps below the table's own start");
-        assert_eq!(format.display(99.0), "1/16T", "clamps past the table's own end");
+        assert_eq!(
+            format.display(-3.0),
+            "1/1",
+            "clamps below the table's own start"
+        );
+        assert_eq!(
+            format.display(99.0),
+            "1/16T",
+            "clamps past the table's own end"
+        );
     }
 
     #[test]
     fn symmetric_tension_range_maps_to_signed_percent() {
-        let format = KnobFormat::Percent { hundred_percent_at: 1.0 };
+        let format = KnobFormat::Percent {
+            hundred_percent_at: 1.0,
+        };
         assert_eq!(format.display(-0.5), "-50%");
         assert_eq!(format.display(-1.0), "-100%");
     }
 
     #[test]
     fn raw_shows_the_value_unscaled_with_its_own_suffix() {
-        let format = KnobFormat::Raw { decimals: 0, suffix: " st" };
+        let format = KnobFormat::Raw {
+            decimals: 0,
+            suffix: " st",
+        };
         assert_eq!(format.display(-12.0), "-12 st");
         assert_eq!(format.editable(-12.0), "-12");
         assert_eq!(format.parse("7", -24.0, 24.0), Some(7.0));
-        assert_eq!(format.parse("999", -24.0, 24.0), Some(24.0), "still clamps like every other format");
+        assert_eq!(
+            format.parse("999", -24.0, 24.0),
+            Some(24.0),
+            "still clamps like every other format"
+        );
     }
 
     #[test]
@@ -220,8 +253,14 @@ mod knob_format_tests {
 
     #[test]
     fn parsing_seconds_converts_back_to_milliseconds_and_clamps() {
-        assert_eq!(KnobFormat::SecondsFromMs.parse("2.50", 0.0, 5000.0), Some(2500.0));
-        assert_eq!(KnobFormat::SecondsFromMs.parse("999", 0.0, 5000.0), Some(5000.0));
+        assert_eq!(
+            KnobFormat::SecondsFromMs.parse("2.50", 0.0, 5000.0),
+            Some(2500.0)
+        );
+        assert_eq!(
+            KnobFormat::SecondsFromMs.parse("999", 0.0, 5000.0),
+            Some(5000.0)
+        );
     }
 
     #[test]
@@ -232,7 +271,9 @@ mod knob_format_tests {
 
     #[test]
     fn a_zero_hundred_percent_reference_does_not_divide_by_zero() {
-        let format = KnobFormat::Percent { hundred_percent_at: 0.0 };
+        let format = KnobFormat::Percent {
+            hundred_percent_at: 0.0,
+        };
         assert_eq!(format.display(5.0), "0%");
     }
 }
@@ -301,7 +342,9 @@ fn adsr_time_to_t(value: f32, min: f32, max: f32) -> f32 {
     if max <= min {
         return 0.0;
     }
-    ((value - min) / (max - min)).clamp(0.0, 1.0).powf(1.0 / ADSR_TIME_CURVE_EXPONENT)
+    ((value - min) / (max - min))
+        .clamp(0.0, 1.0)
+        .powf(1.0 / ADSR_TIME_CURVE_EXPONENT)
 }
 
 /// The knob's own 0..1 rotation/drag position `t` -> `value` (in
@@ -384,7 +427,10 @@ mod adsr_time_curve_tests {
         for value in [0.0, 80.0, 2000.0, 10_000.0, 32_000.0] {
             let t = adsr_time_to_t(value, min, max);
             let back = adsr_time_from_t(t, min, max);
-            assert!((back - value).abs() < 1.0, "round trip drifted: {value} -> t={t} -> {back}");
+            assert!(
+                (back - value).abs() < 1.0,
+                "round trip drifted: {value} -> t={t} -> {back}"
+            );
         }
     }
 
@@ -411,10 +457,29 @@ mod adsr_time_curve_tests {
 /// the knob's diameter — `KnobSize::L` for a normal knob, `S`/`M` for a
 /// smaller secondary one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: KnobSize, default: f32, format: KnobFormat) -> egui::Response {
+pub(crate) fn knob_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    knob_at_rect(ui, rect, id, value, min, max, default, format, ui.visuals().extreme_bg_color)
+    knob_at_rect(
+        ui,
+        rect,
+        id,
+        value,
+        min,
+        max,
+        default,
+        format,
+        ui.visuals().extreme_bg_color,
+    )
 }
 
 /// Picks the largest of `KnobSize::L`/`M`/`S` that fits within
@@ -424,7 +489,10 @@ pub(crate) fn knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32
 /// selection itself can be unit-tested without a live `egui::Ui`.
 #[allow(dead_code)] // groundwork for `adaptive_knob_ui` — see its own doc comment
 fn pick_knob_size(available: f32) -> KnobSize {
-    [KnobSize::L, KnobSize::M, KnobSize::S].into_iter().find(|s| s.px() <= available).unwrap_or(KnobSize::S)
+    [KnobSize::L, KnobSize::M, KnobSize::S]
+        .into_iter()
+        .find(|s| s.px() <= available)
+        .unwrap_or(KnobSize::S)
 }
 
 /// Like `knob_ui`, but auto-picks its own size (see `pick_knob_size`)
@@ -437,7 +505,15 @@ fn pick_knob_size(available: f32) -> KnobSize {
 /// future effect-slot or clip-inspector layout that can get visually
 /// tight.
 #[allow(dead_code)]
-pub(crate) fn adaptive_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, default: f32, format: KnobFormat) -> egui::Response {
+pub(crate) fn adaptive_knob_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    format: KnobFormat,
+) -> egui::Response {
     let size = pick_knob_size(ui.available_size().min_elem());
     knob_ui(ui, id, value, min, max, size, default, format)
 }
@@ -503,7 +579,18 @@ fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
 /// unmistakable, unstable warning rather than just a different static
 /// color.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: KnobSize, default: f32, format: KnobFormat, vu_fill: Option<egui::Color32>, clipping: bool) -> egui::Response {
+pub(crate) fn vu_knob_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+    vu_fill: Option<egui::Color32>,
+    clipping: bool,
+) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let fill = vu_fill.unwrap_or(ui.visuals().extreme_bg_color);
@@ -515,9 +602,13 @@ pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: 
         // tint peeking out from behind the ring.
         let time = ui.input(|i| i.time);
         if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
-            ui.painter().circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
+            ui.painter()
+                .circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0)));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0),
+            ));
     }
     response
 }
@@ -530,20 +621,34 @@ pub(crate) fn vu_knob_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, min: 
 /// paint. `fill` is the current color (the caller computes it — e.g.
 /// `name_color::cpu_load_color`), `overloaded` drives the same irregular
 /// white flicker `vu_knob_ui`'s `clipping` flag does.
-pub(crate) fn vu_light_ui(ui: &mut egui::Ui, id: egui::Id, size: KnobSize, fill: egui::Color32, overloaded: bool) -> egui::Response {
+pub(crate) fn vu_light_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    size: KnobSize,
+    fill: egui::Color32,
+    overloaded: bool,
+) -> egui::Response {
     let size = size.px();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let center = rect.center();
     let radius = rect.width() / 2.0 - 1.5;
     let painter = ui.painter();
     painter.circle_filled(center, radius, fill);
-    painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
+    painter.circle_stroke(
+        center,
+        radius,
+        egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+    );
     if overloaded {
         let time = ui.input(|i| i.time);
         if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
-            ui.painter().circle_filled(center, radius, egui::Color32::WHITE);
+            ui.painter()
+                .circle_filled(center, radius, egui::Color32::WHITE);
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0)));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0),
+            ));
     }
     response
 }
@@ -556,7 +661,11 @@ mod vu_clip_flicker_tests {
     fn is_deterministic_for_the_same_inputs() {
         let hz = VU_CLIP_FLICKER_HZ;
         for t in [0.0, 0.123, 0.5, 1.777] {
-            assert_eq!(vu_clip_flicker_on(t, 0.0, hz), vu_clip_flicker_on(t, 0.0, hz), "the same (time, phase, hz) must always agree with itself");
+            assert_eq!(
+                vu_clip_flicker_on(t, 0.0, hz),
+                vu_clip_flicker_on(t, 0.0, hz),
+                "the same (time, phase, hz) must always agree with itself"
+            );
         }
     }
 
@@ -580,7 +689,10 @@ mod vu_clip_flicker_tests {
             }
             prev = cur;
         }
-        assert!(transitions as f64 > hz, "expected more than {hz} transitions/sec from the combined wave, got {transitions}");
+        assert!(
+            transitions as f64 > hz,
+            "expected more than {hz} transitions/sec from the combined wave, got {transitions}"
+        );
     }
 
     #[test]
@@ -593,7 +705,8 @@ mod vu_clip_flicker_tests {
         let hz = VU_CLIP_FLICKER_HZ;
         let period = 1.0 / hz;
         let reference = vu_clip_flicker_on(0.01, 0.0, hz);
-        let differs = (1..20).any(|k| vu_clip_flicker_on(0.01 + period * k as f64, 0.0, hz) != reference);
+        let differs =
+            (1..20).any(|k| vu_clip_flicker_on(0.01 + period * k as f64, 0.0, hz) != reference);
         assert!(differs, "expected the flicker pattern to eventually drift out of sync with the primary wave's own period");
     }
 
@@ -620,7 +733,10 @@ mod vu_clip_flicker_tests {
         assert_eq!(p1, p2, "the same id must always produce the same phase");
 
         let p3 = vu_clip_flicker_phase(egui::Id::new(("mixer_vol", 2)));
-        assert_ne!(p1, p3, "different ids should (almost always) land on different phases");
+        assert_ne!(
+            p1, p3,
+            "different ids should (almost always) land on different phases"
+        );
         assert!((0.0..1.0).contains(&p1) && (0.0..1.0).contains(&p3));
     }
 }
@@ -657,10 +773,32 @@ fn nested_knob_ui(
     let outer_size = outer_size.px();
     let inner_size = inner_size.px();
     let fill = ui.visuals().extreme_bg_color;
-    let (outer_rect, _) = ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
-    let outer_response = knob_at_rect(ui, outer_rect, outer_id, outer_value, outer_min, outer_max, outer_default, outer_format, fill);
-    let inner_rect = egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
-    let inner_response = knob_at_rect(ui, inner_rect, inner_id, inner_value, inner_min, inner_max, inner_default, inner_format, fill);
+    let (outer_rect, _) =
+        ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
+    let outer_response = knob_at_rect(
+        ui,
+        outer_rect,
+        outer_id,
+        outer_value,
+        outer_min,
+        outer_max,
+        outer_default,
+        outer_format,
+        fill,
+    );
+    let inner_rect =
+        egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
+    let inner_response = knob_at_rect(
+        ui,
+        inner_rect,
+        inner_id,
+        inner_value,
+        inner_min,
+        inner_max,
+        inner_default,
+        inner_format,
+        fill,
+    );
     (outer_response, inner_response)
 }
 
@@ -681,7 +819,17 @@ fn nested_knob_ui(
 /// one now (previously only some did), so a plain, unfilled knob no
 /// longer exists in this app.
 #[allow(clippy::too_many_arguments)]
-fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f32, min: f32, max: f32, default: f32, format: KnobFormat, fill: egui::Color32) -> egui::Response {
+fn knob_at_rect(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    format: KnobFormat,
+    fill: egui::Color32,
+) -> egui::Response {
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let mut show_value_popup = false;
 
@@ -714,7 +862,10 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
     // same reason `ui/mixer.rs`'s routing endpoint checks this by hand
     // rather than trusting it) — check the raw pointer event against
     // this widget's own rect instead.
-    let right_clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p));
+    let right_clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| rect.contains(p));
 
     let editing_id = id.with("editing");
     let buf_id = id.with("buf");
@@ -735,11 +886,13 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let text_response = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(44.0));
+                    let text_response =
+                        ui.add(egui::TextEdit::singleline(&mut buf).desired_width(44.0));
                     if just_opened {
                         text_response.request_focus();
                     }
-                    let confirmed = text_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let confirmed =
+                        text_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
                     if confirmed {
                         if let Some(v) = format.parse(&buf, min, max) {
@@ -773,7 +926,10 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
                     // it, a value string wider than whatever width this
                     // floating `Area` happened to remember from a
                     // previous, shorter reading wraps to a second line.
-                    ui.add(egui::Label::new(format.display(*value)).wrap_mode(egui::TextWrapMode::Extend));
+                    ui.add(
+                        egui::Label::new(format.display(*value))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    );
                 });
             });
     }
@@ -806,7 +962,10 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
     let sweep = std::f32::consts::PI * 1.5;
     let angle = start_angle + t * sweep;
     let dir = egui::vec2(angle.cos(), angle.sin());
-    painter.line_segment([center, center + dir * radius * 0.85], egui::Stroke::new(2.0_f32, color));
+    painter.line_segment(
+        [center, center + dir * radius * 0.85],
+        egui::Stroke::new(2.0_f32, color),
+    );
 
     response
 }
@@ -820,7 +979,16 @@ fn knob_at_rect(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, value: &mut f
 /// opt-in convenience this host applies by name-matching — not a CLAP
 /// convention of any kind — so a third-party plugin using different
 /// names just gets sliders for everything, same as before.
-pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = ["Attack", "Attack Tension", "Hold", "Decay", "Decay Tension", "Sustain", "Release", "Release Tension"];
+pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = [
+    "Attack",
+    "Attack Tension",
+    "Hold",
+    "Decay",
+    "Decay Tension",
+    "Sustain",
+    "Release",
+    "Release Tension",
+];
 
 /// Which words `draw_adsr_knob_cluster` labels its 5 knob-slots with —
 /// `Full` everywhere it's always lived, `Short` added for TriadicSynth's own
@@ -858,7 +1026,14 @@ impl AdsrLabels {
 /// plateau at full level, Sustain a flat held level), so they stay plain
 /// knobs. Driven by whichever `EffectControl`s `indices` (into
 /// `handle.controls`, in `ADSR_PARAM_NAMES` order) point at.
-pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, indices: &[usize], salt: usize, labels: AdsrLabels, width_factor: f32) {
+pub(crate) fn draw_adsr_knob_cluster(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    indices: &[usize],
+    salt: usize,
+    labels: AdsrLabels,
+    width_factor: f32,
+) {
     const ADSR_KNOB_SPACING: f32 = 3.0;
     let tension_size = KnobSize::S;
     let words = labels.words();
@@ -876,7 +1051,15 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             true,
             width_factor,
         );
-        labeled_knob_control_sized(ui, words[1], (salt, "hold"), &handle.controls[indices[2]], KnobSize::L, KnobFormat::SecondsFromMs, width_factor);
+        labeled_knob_control_sized(
+            ui,
+            words[1],
+            (salt, "hold"),
+            &handle.controls[indices[2]],
+            KnobSize::L,
+            KnobFormat::SecondsFromMs,
+            width_factor,
+        );
         nested_knob_control(
             ui,
             words[2],
@@ -889,7 +1072,15 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
             false,
             width_factor,
         );
-        labeled_knob_control_sized(ui, words[3], (salt, "sus"), &handle.controls[indices[5]], KnobSize::L, percent_of_control(&handle.controls[indices[5]]), width_factor);
+        labeled_knob_control_sized(
+            ui,
+            words[3],
+            (salt, "sus"),
+            &handle.controls[indices[5]],
+            KnobSize::L,
+            percent_of_control(&handle.controls[indices[5]]),
+            width_factor,
+        );
         nested_knob_control(
             ui,
             words[4],
@@ -912,7 +1103,9 @@ pub(crate) fn draw_adsr_knob_cluster(ui: &mut egui::Ui, handle: &Arc<ClapInstrum
 /// comment for why volume/pan-style host knobs use a fixed `100.0`
 /// instead of this.
 pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat {
-    KnobFormat::Percent { hundred_percent_at: control.max }
+    KnobFormat::Percent {
+        hundred_percent_at: control.max,
+    }
 }
 
 /// `salt` is anything `egui::Id::new` accepts — most call sites pass a
@@ -939,7 +1132,15 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
 /// label-width need should ever be able to do to a different panel's
 /// window. Pass `1.0` explicitly for a label that's genuinely no wider
 /// than the knob.
-pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat, width_factor: f32) {
+pub(crate) fn labeled_knob_control_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    width_factor: f32,
+) {
     // `vertical_centered` (== `Layout::top_down(Align::Center)`) needs a
     // cross-axis reference frame to center within, and when it isn't
     // handed one explicitly it defaults to `available_rect_before_wrap`
@@ -958,7 +1159,16 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
         let mut v = control.value.get();
-        let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+        let resp = knob_ui(
+            ui,
+            egui::Id::new(salt),
+            &mut v,
+            control.min,
+            control.max,
+            size,
+            control.default,
+            format,
+        );
         if resp.changed() {
             parameters::record_control_touch(control);
         }
@@ -1010,7 +1220,12 @@ pub(crate) const PILL_SPACING: f32 = 2.0;
 /// to just size to content) height-matches every box sharing that
 /// target; `fixed_width`, when given, forces an exact width rather than
 /// sizing to content.
-pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Option<f32>, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Rect, R) {
+pub(crate) fn styled_pane<R>(
+    ui: &mut egui::Ui,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
     let margin = egui::Margin::same(PANE_MARGIN);
     let bg_idx = ui.painter().add(egui::Shape::Noop);
     let outer_bounds = ui.available_rect_before_wrap();
@@ -1032,8 +1247,15 @@ pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Op
         final_rect.max.x = final_rect.min.x + w;
     }
 
-    ui.painter().set(bg_idx, egui::Shape::rect_filled(final_rect, 2.0, ui.visuals().widgets.noninteractive.bg_fill));
-    ui.painter().rect_stroke(final_rect, 2.0, egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color));
+    ui.painter().set(
+        bg_idx,
+        egui::Shape::rect_filled(final_rect, 2.0, ui.visuals().widgets.noninteractive.bg_fill),
+    );
+    ui.painter().rect_stroke(
+        final_rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+    );
     ui.allocate_rect(final_rect, egui::Sense::hover());
 
     (final_rect, ret)
@@ -1053,7 +1275,11 @@ pub(crate) fn styled_pane<R>(ui: &mut egui::Ui, min_height: f32, fixed_width: Op
 /// `add_space` sidesteps that mechanism entirely: it only ever reports
 /// the space actually used, content overflow included, never
 /// manufacturing extra.
-pub(crate) fn push_to_floor(ui: &mut egui::Ui, content_height: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn push_to_floor(
+    ui: &mut egui::Ui,
+    content_height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
     let gap = (ui.available_height() - content_height - 1.0).max(0.0);
     ui.add_space(gap);
     add_contents(ui);
@@ -1072,8 +1298,14 @@ pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui
 /// shared `PILL_WIDTH` — for the rare pill whose own label is too long
 /// to fit `PILL_WIDTH` (the Delay's own "Ping-Pong" toggle, which used
 /// to go label-less specifically because it didn't fit).
-pub(crate) fn pill_button_sized(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
+pub(crate) fn pill_button_sized(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
     let visuals = ui.visuals().clone();
     let bg = if selected {
         visuals.selection.bg_fill
@@ -1082,12 +1314,26 @@ pub(crate) fn pill_button_sized(ui: &mut egui::Ui, text: &str, selected: bool, w
     } else {
         visuals.extreme_bg_color
     };
-    let stroke_color = if selected { visuals.selection.stroke.color } else { visuals.widgets.inactive.fg_stroke.color };
-    let text_color = if selected { visuals.selection.stroke.color } else { visuals.text_color() };
+    let stroke_color = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.widgets.inactive.fg_stroke.color
+    };
+    let text_color = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
     painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.0), text_color);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(10.0),
+        text_color,
+    );
     response
 }
 
@@ -1111,7 +1357,14 @@ pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labe
 /// [`labeled_knob_control`]'s usual label-above-knob stacking — for a
 /// panel that wants its knobs reading as "label: value" inline instead
 /// of stacked.
-pub(crate) fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std::hash::Hash, control: &effects::EffectControl, size: KnobSize, format: KnobFormat) {
+pub(crate) fn right_aligned_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+) {
     ui.horizontal(|ui| {
         // An empty label skips reserving space for one entirely (used
         // when a pane's own title already names the knob, so a second
@@ -1122,7 +1375,16 @@ pub(crate) fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std:
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut v = control.value.get();
-            let resp = knob_ui(ui, egui::Id::new(salt), &mut v, control.min, control.max, size, control.default, format);
+            let resp = knob_ui(
+                ui,
+                egui::Id::new(salt),
+                &mut v,
+                control.min,
+                control.max,
+                size,
+                control.default,
+                format,
+            );
             if resp.changed() {
                 parameters::record_control_touch(control);
             }
@@ -1213,7 +1475,11 @@ fn nested_knob_control(
         outer_resp.on_hover_text(outer_label);
         inner_resp.on_hover_text(inner_label);
         outer_control.value.set(outer_v);
-        inner_control.value.set(if reverse_inner { inner_control.min + inner_control.max - inner_v } else { inner_v });
+        inner_control.value.set(if reverse_inner {
+            inner_control.min + inner_control.max - inner_v
+        } else {
+            inner_v
+        });
     });
 }
 
@@ -1244,7 +1510,12 @@ fn nested_knob_control(
 /// needing a second, materialized buffer just to draw from.
 /// `bucket_count == 0` or `frame_count == 0` both return an empty
 /// `Vec`.
-pub(crate) fn compute_waveform_peaks_with(frame_count: usize, channels: u16, bucket_count: usize, read: impl Fn(usize, i64) -> f32) -> Vec<(f32, f32)> {
+pub(crate) fn compute_waveform_peaks_with(
+    frame_count: usize,
+    channels: u16,
+    bucket_count: usize,
+    read: impl Fn(usize, i64) -> f32,
+) -> Vec<(f32, f32)> {
     let channels = channels.max(1) as usize;
     if bucket_count == 0 || frame_count == 0 {
         return Vec::new();
@@ -1252,7 +1523,9 @@ pub(crate) fn compute_waveform_peaks_with(frame_count: usize, channels: u16, buc
     (0..bucket_count)
         .map(|b| {
             let start = b * frame_count / bucket_count;
-            let end = ((b + 1) * frame_count / bucket_count).max(start + 1).min(frame_count);
+            let end = ((b + 1) * frame_count / bucket_count)
+                .max(start + 1)
+                .min(frame_count);
             let mut lo = 0.0f32;
             let mut hi = 0.0f32;
             for frame in start..end {
@@ -1280,8 +1553,13 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Respons
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let visuals = ui.visuals();
-    ui.painter().rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color));
+    ui.painter()
+        .rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color),
+    );
     response
 }
 
@@ -1290,7 +1568,12 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Respons
 /// [`waveform_frame_ui`] call) — the layerable half of drawing a
 /// waveform, so a caller can stack more than one trace (a dim original
 /// behind an edit-applied "effective" one) into the same plot rect.
-pub(crate) fn waveform_peaks_ui(ui: &mut egui::Ui, rect: egui::Rect, peaks: &[(f32, f32)], color: egui::Color32) {
+pub(crate) fn waveform_peaks_ui(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    peaks: &[(f32, f32)],
+    color: egui::Color32,
+) {
     if peaks.is_empty() {
         return;
     }
@@ -1309,7 +1592,14 @@ pub(crate) fn waveform_peaks_ui(ui: &mut egui::Ui, rect: egui::Rect, peaks: &[(f
         let x1 = rect.left() + (i + 1) as f32 * rect.width() / peaks.len() as f32;
         let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
         let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
-        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y_top.min(y_bot).min(mid_y)), egui::pos2(x1, y_top.max(y_bot).max(mid_y))), 0.0, color);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x0, y_top.min(y_bot).min(mid_y)),
+                egui::pos2(x1, y_top.max(y_bot).max(mid_y)),
+            ),
+            0.0,
+            color,
+        );
     }
 }
 
@@ -1318,9 +1608,20 @@ pub(crate) fn waveform_peaks_ui(ui: &mut egui::Ui, rect: egui::Rect, peaks: &[(f
 /// [`waveform_marker_ui`] (no drag handle, nothing for a caller to
 /// react to). Reusable by anything with a "where is this currently
 /// playing" position to show over a waveform.
-pub(crate) fn waveform_playhead_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, position: f32, color: egui::Color32) {
+pub(crate) fn waveform_playhead_ui(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    position: f32,
+    color: egui::Color32,
+) {
     let x = plot_rect.left() + position.clamp(0.0, 1.0) * plot_rect.width();
-    ui.painter().line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(2.0f32, color));
+    ui.painter().line_segment(
+        [
+            egui::pos2(x, plot_rect.top()),
+            egui::pos2(x, plot_rect.bottom()),
+        ],
+        egui::Stroke::new(2.0f32, color),
+    );
 }
 
 /// One draggable vertical marker line at normalized position `*pos`
@@ -1334,12 +1635,25 @@ pub(crate) fn waveform_playhead_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, pos
 /// something moved. Used for the Sampler's Loop Start/End; reusable for
 /// any other single-point marker over a waveform (a Recorder's trim
 /// handles, later).
-pub(crate) fn waveform_marker_ui(ui: &mut egui::Ui, id: egui::Id, plot_rect: egui::Rect, pos: &mut f32, color: egui::Color32, label: &str) -> bool {
+pub(crate) fn waveform_marker_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    plot_rect: egui::Rect,
+    pos: &mut f32,
+    color: egui::Color32,
+    label: &str,
+) -> bool {
     const HANDLE_SIZE: f32 = 8.0;
     let x = plot_rect.left() + pos.clamp(0.0, 1.0) * plot_rect.width();
     let handle_center = egui::pos2(x, plot_rect.top() + HANDLE_SIZE * 0.5);
-    let grab_rect = egui::Rect::from_center_size(handle_center, egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()));
-    let response = ui.interact(grab_rect, id, egui::Sense::drag()).on_hover_text(label).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let grab_rect = egui::Rect::from_center_size(
+        handle_center,
+        egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()),
+    );
+    let response = ui
+        .interact(grab_rect, id, egui::Sense::drag())
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
 
     let mut changed = false;
     if response.dragged() {
@@ -1352,10 +1666,24 @@ pub(crate) fn waveform_marker_ui(ui: &mut egui::Ui, id: egui::Id, plot_rect: egu
     }
 
     let painter = ui.painter();
-    let stroke_color = if response.hovered() || response.dragged() { ui.visuals().strong_text_color() } else { color };
-    painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.5f32, stroke_color));
+    let stroke_color = if response.hovered() || response.dragged() {
+        ui.visuals().strong_text_color()
+    } else {
+        color
+    };
+    painter.line_segment(
+        [
+            egui::pos2(x, plot_rect.top()),
+            egui::pos2(x, plot_rect.bottom()),
+        ],
+        egui::Stroke::new(1.5f32, stroke_color),
+    );
     painter.add(egui::Shape::convex_polygon(
-        vec![egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()), egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()), egui::pos2(x, plot_rect.top() + HANDLE_SIZE)],
+        vec![
+            egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()),
+            egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()),
+            egui::pos2(x, plot_rect.top() + HANDLE_SIZE),
+        ],
         stroke_color,
         egui::Stroke::NONE,
     ));
@@ -1366,9 +1694,21 @@ pub(crate) fn waveform_marker_ui(ui: &mut egui::Ui, id: egui::Id, plot_rect: egu
 /// order) — the Sampler's loop-crossfade region, drawn once, under the
 /// markers/waveform bars. Also reusable for any other "highlight this
 /// span of a waveform" need.
-pub(crate) fn waveform_region_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, from: f32, to: f32, color: egui::Color32) {
+pub(crate) fn waveform_region_ui(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    from: f32,
+    to: f32,
+    color: egui::Color32,
+) {
     let (lo, hi) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
-    let rect = egui::Rect::from_min_max(egui::pos2(plot_rect.left() + lo * plot_rect.width(), plot_rect.top()), egui::pos2(plot_rect.left() + hi * plot_rect.width(), plot_rect.bottom()));
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(plot_rect.left() + lo * plot_rect.width(), plot_rect.top()),
+        egui::pos2(
+            plot_rect.left() + hi * plot_rect.width(),
+            plot_rect.bottom(),
+        ),
+    );
     ui.painter().rect_filled(rect, 0.0, color);
 }
 
@@ -1393,7 +1733,11 @@ pub(crate) fn heat_color(t: f32) -> egui::Color32 {
         if t <= t1 {
             let local = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
             let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * local).round() as u8;
-            return egui::Color32::from_rgb(lerp(c0.r(), c1.r()), lerp(c0.g(), c1.g()), lerp(c0.b(), c1.b()));
+            return egui::Color32::from_rgb(
+                lerp(c0.r(), c1.r()),
+                lerp(c0.g(), c1.g()),
+                lerp(c0.b(), c1.b()),
+            );
         }
     }
     STOPS[STOPS.len() - 1].1
@@ -1410,7 +1754,12 @@ pub(crate) fn heat_color(t: f32) -> egui::Color32 {
 /// pulled out here once the Recorder's own take waveform needed the same
 /// "whole-file fraction vs. on-screen fraction" conversion for its
 /// selection markers.
-pub(crate) fn whole_frac_to_visible_frac(whole_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
+pub(crate) fn whole_frac_to_visible_frac(
+    whole_frac: f32,
+    total_secs: f32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) -> f32 {
     if total_secs <= 0.0 {
         return whole_frac;
     }
@@ -1421,7 +1770,12 @@ pub(crate) fn whole_frac_to_visible_frac(whole_frac: f32, total_secs: f32, scrol
 /// The inverse of [`whole_frac_to_visible_frac`] — used to write a
 /// dragged marker's new on-screen position back into whichever control
 /// stores it as a fraction of the whole file.
-pub(crate) fn visible_frac_to_whole_frac(visible_frac: f32, total_secs: f32, scroll_secs: f32, visible_secs: f32) -> f32 {
+pub(crate) fn visible_frac_to_whole_frac(
+    visible_frac: f32,
+    total_secs: f32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) -> f32 {
     if total_secs <= 0.0 {
         return visible_frac;
     }
@@ -1438,7 +1792,14 @@ pub(crate) fn visible_frac_to_whole_frac(visible_frac: f32, total_secs: f32, scr
 /// Sampler's own waveform view and the Recorder's take view — both are
 /// "here's a chunk of audio, here's where the beat grid falls across
 /// it," with no per-panel state of their own.
-pub(crate) fn draw_tempo_grid(ui: &mut egui::Ui, plot_rect: egui::Rect, tempo_bpm: f32, beats_per_bar: u32, scroll_secs: f32, visible_secs: f32) {
+pub(crate) fn draw_tempo_grid(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) {
     if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
         return;
     }
@@ -1456,17 +1817,45 @@ pub(crate) fn draw_tempo_grid(ui: &mut egui::Ui, plot_rect: egui::Rect, tempo_bp
             if beat % beats_per_bar as i64 == 0 {
                 continue; // bar lines below are drawn more prominently
             }
-            let x = super::timeline::span_to_x(plot_rect, beat as f32 * secs_per_beat, scroll_secs, visible_secs);
-            painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)));
+            let x = super::timeline::span_to_x(
+                plot_rect,
+                beat as f32 * secs_per_beat,
+                scroll_secs,
+                visible_secs,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(x, plot_rect.top()),
+                    egui::pos2(x, plot_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)),
+            );
         }
     }
 
     let first_bar = (scroll_secs / secs_per_bar).floor() as i64;
     let last_bar = ((scroll_secs + visible_secs) / secs_per_bar).ceil() as i64;
     for bar in first_bar.max(0)..=last_bar.max(0) {
-        let x = super::timeline::span_to_x(plot_rect, bar as f32 * secs_per_bar, scroll_secs, visible_secs);
-        painter.line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6)));
-        painter.text(egui::pos2(x + 2.0, plot_rect.top() + 1.0), egui::Align2::LEFT_TOP, format!("{}", bar + 1), egui::FontId::proportional(9.0), visuals.weak_text_color());
+        let x = super::timeline::span_to_x(
+            plot_rect,
+            bar as f32 * secs_per_bar,
+            scroll_secs,
+            visible_secs,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x, plot_rect.top()),
+                egui::pos2(x, plot_rect.bottom()),
+            ],
+            egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6)),
+        );
+        painter.text(
+            egui::pos2(x + 2.0, plot_rect.top() + 1.0),
+            egui::Align2::LEFT_TOP,
+            format!("{}", bar + 1),
+            egui::FontId::proportional(9.0),
+            visuals.weak_text_color(),
+        );
     }
 }
 
@@ -1482,7 +1871,12 @@ pub(crate) fn draw_tempo_grid(ui: &mut egui::Ui, plot_rect: egui::Rect, tempo_bp
 /// a nonlinear axis, unlike scaling `drag_delta` by a fixed per-pixel
 /// ratio — re-derives the domain value at the new screen position
 /// rather than trying to convert the delta itself.
-pub(crate) fn drag_axis_value(current_screen: f32, delta: f32, screen_range: std::ops::RangeInclusive<f32>, to_domain: impl Fn(f32) -> f32) -> f32 {
+pub(crate) fn drag_axis_value(
+    current_screen: f32,
+    delta: f32,
+    screen_range: std::ops::RangeInclusive<f32>,
+    to_domain: impl Fn(f32) -> f32,
+) -> f32 {
     to_domain((current_screen + delta).clamp(*screen_range.start(), *screen_range.end()))
 }
 
@@ -1515,14 +1909,21 @@ pub(crate) fn drag_point_2d<T: Copy + PartialEq + Send + Sync + 'static>(
     candidates: impl Iterator<Item = (T, egui::Pos2)>,
 ) -> Option<T> {
     let grabbed_key = id.with("drag_point_2d_grabbed");
-    let Some(press_pos) = ui.input(|i| i.pointer.press_origin()).filter(|p| canvas_rect.contains(*p)) else {
+    let Some(press_pos) = ui
+        .input(|i| i.pointer.press_origin())
+        .filter(|p| canvas_rect.contains(*p))
+    else {
         ui.memory_mut(|m| m.data.remove::<T>(grabbed_key));
         return None;
     };
     if let Some(grabbed) = ui.memory(|m| m.data.get_temp::<T>(grabbed_key)) {
         return Some(grabbed);
     }
-    let hit = candidates.map(|(item, pos)| (item, pos.distance(press_pos))).filter(|&(_, d)| d <= hit_test_radius).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(item, _)| item);
+    let hit = candidates
+        .map(|(item, pos)| (item, pos.distance(press_pos)))
+        .filter(|&(_, d)| d <= hit_test_radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(item, _)| item);
     if let Some(item) = hit {
         ui.memory_mut(|m| m.data.insert_temp(grabbed_key, item));
     }
@@ -1614,14 +2015,26 @@ pub(crate) fn transfer_curve_graph(
     while grid_db <= db_max {
         let x = to_x(grid_db);
         let y = to_y(grid_db);
-        ui.painter().line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, grid_color));
-        ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(1.0_f32, grid_color));
+        ui.painter().line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, grid_color),
+        );
+        ui.painter().line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            egui::Stroke::new(1.0_f32, grid_color),
+        );
         grid_db += GRID_STEP_DB;
     }
 
     // The unity diagonal — the baseline reference every researched
     // dynamics-plugin transfer graph draws the real curve against.
-    ui.painter().line_segment([egui::pos2(to_x(db_min), to_y(db_min)), egui::pos2(to_x(db_max), to_y(db_max))], egui::Stroke::new(1.0_f32, weak_text_color));
+    ui.painter().line_segment(
+        [
+            egui::pos2(to_x(db_min), to_y(db_min)),
+            egui::pos2(to_x(db_max), to_y(db_max)),
+        ],
+        egui::Stroke::new(1.0_f32, weak_text_color),
+    );
 
     // The curve itself, one segment per pixel column — cheap enough (a
     // few hundred `gain_db` calls) to just recompute every frame, same
@@ -1635,7 +2048,10 @@ pub(crate) fn transfer_curve_graph(
             egui::pos2(to_x(x_db), to_y(output_db(x_db)))
         })
         .collect();
-    ui.painter().add(egui::Shape::line(curve_points, egui::Stroke::new(2.0_f32, accent)));
+    ui.painter().add(egui::Shape::line(
+        curve_points,
+        egui::Stroke::new(2.0_f32, accent),
+    ));
 
     // Threshold handle sits on the curve directly above/below the
     // threshold itself; the ratio handle sits on the curve at the far
@@ -1643,18 +2059,41 @@ pub(crate) fn transfer_curve_graph(
     // end; Expand: the quiet end) — the point where the curve's own
     // slope is most visibly "ratio", same place a user's eye already
     // goes to judge how strong the effect is.
-    let threshold_pos = egui::pos2(to_x(computer.threshold_db), to_y(output_db(computer.threshold_db)));
-    let ratio_x_db = if computer.mode == GainMode::Compress { db_max } else { db_min };
+    let threshold_pos = egui::pos2(
+        to_x(computer.threshold_db),
+        to_y(output_db(computer.threshold_db)),
+    );
+    let ratio_x_db = if computer.mode == GainMode::Compress {
+        db_max
+    } else {
+        db_min
+    };
     let ratio_pos = egui::pos2(to_x(ratio_x_db), to_y(output_db(ratio_x_db)));
 
-    let grabbed = drag_point_2d(ui, id.with("handle"), rect, 14.0, [(TransferCurveHandle::Threshold, threshold_pos), (TransferCurveHandle::Ratio, ratio_pos)].into_iter());
+    let grabbed = drag_point_2d(
+        ui,
+        id.with("handle"),
+        rect,
+        14.0,
+        [
+            (TransferCurveHandle::Threshold, threshold_pos),
+            (TransferCurveHandle::Ratio, ratio_pos),
+        ]
+        .into_iter(),
+    );
 
     let mut changed = false;
     if response.dragged() {
         let delta = response.drag_delta();
         match grabbed {
             Some(TransferCurveHandle::Threshold) => {
-                let new_threshold = drag_axis_value(threshold_pos.x, delta.x, rect.left()..=rect.right(), x_to_db).clamp(*threshold_range.start(), *threshold_range.end());
+                let new_threshold = drag_axis_value(
+                    threshold_pos.x,
+                    delta.x,
+                    rect.left()..=rect.right(),
+                    x_to_db,
+                )
+                .clamp(*threshold_range.start(), *threshold_range.end());
                 if (new_threshold - computer.threshold_db).abs() > f32::EPSILON {
                     computer.threshold_db = new_threshold;
                     changed = true;
@@ -1665,8 +2104,13 @@ pub(crate) fn transfer_curve_graph(
                 // Compress curve bending down-right; up, for an Expand
                 // curve bending down-left) increases ratio — toward it
                 // decreases.
-                let away_from_diagonal = if computer.mode == GainMode::Compress { delta.y } else { -delta.y };
-                let new_ratio = (computer.ratio + away_from_diagonal / RATIO_DRAG_PIXELS_PER_UNIT).clamp(*ratio_range.start(), *ratio_range.end());
+                let away_from_diagonal = if computer.mode == GainMode::Compress {
+                    delta.y
+                } else {
+                    -delta.y
+                };
+                let new_ratio = (computer.ratio + away_from_diagonal / RATIO_DRAG_PIXELS_PER_UNIT)
+                    .clamp(*ratio_range.start(), *ratio_range.end());
                 if (new_ratio - computer.ratio).abs() > f32::EPSILON {
                     computer.ratio = new_ratio;
                     changed = true;
@@ -1676,10 +2120,13 @@ pub(crate) fn transfer_curve_graph(
         }
     }
 
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    ui.painter()
+        .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
     for (pos, weight) in [(threshold_pos, 1.0), (ratio_pos, 0.7)] {
-        ui.painter().circle_filled(pos, 4.0, accent.gamma_multiply(weight));
-        ui.painter().circle_stroke(pos, 4.0, egui::Stroke::new(1.0_f32, strong_text_color));
+        ui.painter()
+            .circle_filled(pos, 4.0, accent.gamma_multiply(weight));
+        ui.painter()
+            .circle_stroke(pos, 4.0, egui::Stroke::new(1.0_f32, strong_text_color));
     }
 
     changed
@@ -1708,13 +2155,25 @@ const GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND: f32 = 40.0;
 /// own explicit requirement on this. `max_db` is how much reduction
 /// reads as "full" (the bar's own dB range is `0.0..=max_db`, unlike a
 /// level VU meter's dB-below-full-scale range).
-pub(crate) fn gain_reduction_meter(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, gain_reduction_db: f32, max_db: f32, dt_seconds: f32) {
+pub(crate) fn gain_reduction_meter(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    size: egui::Vec2,
+    gain_reduction_db: f32,
+    max_db: f32,
+    dt_seconds: f32,
+) {
     // `PeakHold` is built for "louder is bigger" — gain reduction is
     // "more negative is more active," so it's held/decayed on the
     // *positive* magnitude of the reduction instead, then mapped back.
     let held_reduction_db = ui
         .memory_mut(|m| {
-            let hold = m.data.get_temp_mut_or_insert_with(id, || metering::PeakHold::new(GAIN_REDUCTION_METER_HOLD_SECONDS, GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND));
+            let hold = m.data.get_temp_mut_or_insert_with(id, || {
+                metering::PeakHold::new(
+                    GAIN_REDUCTION_METER_HOLD_SECONDS,
+                    GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND,
+                )
+            });
             hold.update(-gain_reduction_db, dt_seconds)
         })
         .max(0.0);
@@ -1722,16 +2181,31 @@ pub(crate) fn gain_reduction_meter(ui: &mut egui::Ui, id: egui::Id, size: egui::
 
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let visuals = ui.visuals();
-    ui.painter().rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color));
+    ui.painter()
+        .rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+    );
     if fraction > 0.0 {
         // Fills from the *top* down — a gain-reduction meter reads as
         // "how far it's pulled down from nothing," the mirror of a
         // level meter's own "how far it's filled up from silence."
-        let filled = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + rect.height() * fraction));
-        ui.painter().rect_filled(filled, 2.0, theme::palette().mute_active);
+        let filled = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.max.x, rect.min.y + rect.height() * fraction),
+        );
+        ui.painter()
+            .rect_filled(filled, 2.0, theme::palette().mute_active);
     }
-    ui.painter().text(rect.center_top() + egui::vec2(0.0, 2.0), egui::Align2::CENTER_TOP, format!("-{held_reduction_db:.1} dB"), egui::FontId::proportional(9.0), visuals.strong_text_color());
+    ui.painter().text(
+        rect.center_top() + egui::vec2(0.0, 2.0),
+        egui::Align2::CENTER_TOP,
+        format!("-{held_reduction_db:.1} dB"),
+        egui::FontId::proportional(9.0),
+        visuals.strong_text_color(),
+    );
 }
 
 /// How many of the most recent mono-downmixed samples a [`dynamics_
@@ -1750,7 +2224,11 @@ const DYNAMICS_WAVEFORM_WINDOW_SAMPLES: usize = 8192;
 /// sees exactly what's being pulled down/gated out in context, not just
 /// an abstract meter. Same trace colors `ui/sampler_ui.rs` already
 /// established for "dim original behind an accent-color edited trace."
-pub(crate) fn dynamics_waveform_overlay_ui(ui: &mut egui::Ui, height: f32, tap: &effects::SpectrumTap) {
+pub(crate) fn dynamics_waveform_overlay_ui(
+    ui: &mut egui::Ui,
+    height: f32,
+    tap: &effects::SpectrumTap,
+) {
     let mut pre = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
     let mut post = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
     {
@@ -1765,10 +2243,30 @@ pub(crate) fn dynamics_waveform_overlay_ui(ui: &mut egui::Ui, height: f32, tap: 
     let response = waveform_frame_ui(ui, height);
     let rect = response.rect;
     let bucket_count = (rect.width().round() as usize).max(1);
-    let pre_peaks = compute_waveform_peaks_with(DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 1, bucket_count, |_ch, frame| pre[frame as usize]);
-    let post_peaks = compute_waveform_peaks_with(DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 1, bucket_count, |_ch, frame| post[frame as usize]);
-    waveform_peaks_ui(ui, rect, &pre_peaks, name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2));
-    waveform_peaks_ui(ui, rect, &post_peaks, ui.visuals().widgets.inactive.fg_stroke.color);
+    let pre_peaks = compute_waveform_peaks_with(
+        DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+        1,
+        bucket_count,
+        |_ch, frame| pre[frame as usize],
+    );
+    let post_peaks = compute_waveform_peaks_with(
+        DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+        1,
+        bucket_count,
+        |_ch, frame| post[frame as usize],
+    );
+    waveform_peaks_ui(
+        ui,
+        rect,
+        &pre_peaks,
+        name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2),
+    );
+    waveform_peaks_ui(
+        ui,
+        rect,
+        &post_peaks,
+        ui.visuals().widgets.inactive.fg_stroke.color,
+    );
 }
 
 // ============================================================
@@ -1798,7 +2296,12 @@ pub(crate) struct EnvelopePoint {
 /// actually does, tensions included. `total_secs <= 0.0` or
 /// `sample_count < 2` both return an empty `Vec` (nothing meaningful to
 /// plot).
-pub(crate) fn envelope_curve_points(params: resampling::AdsrParams, total_secs: f32, release_at_secs: f32, sample_count: usize) -> Vec<EnvelopePoint> {
+pub(crate) fn envelope_curve_points(
+    params: resampling::AdsrParams,
+    total_secs: f32,
+    release_at_secs: f32,
+    sample_count: usize,
+) -> Vec<EnvelopePoint> {
     if total_secs <= 0.0 || sample_count < 2 {
         return Vec::new();
     }
@@ -1814,7 +2317,10 @@ pub(crate) fn envelope_curve_points(params: resampling::AdsrParams, total_secs: 
                 env.note_off();
                 released = true;
             }
-            EnvelopePoint { x, level: env.advance() }
+            EnvelopePoint {
+                x,
+                level: env.advance(),
+            }
         })
         .collect()
 }
@@ -1830,12 +2336,27 @@ pub(crate) fn envelope_curve_points(params: resampling::AdsrParams, total_secs: 
 /// Clipped to `plot_rect` (same as `draw_tempo_grid`'s own painter) so
 /// an out-of-range portion is cropped clean at the box's own edge
 /// rather than bleeding into whatever UI sits alongside it.
-pub(crate) fn envelope_curve_overlay_ui(ui: &mut egui::Ui, plot_rect: egui::Rect, points: &[EnvelopePoint], color: egui::Color32) {
+pub(crate) fn envelope_curve_overlay_ui(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    points: &[EnvelopePoint],
+    color: egui::Color32,
+) {
     if points.len() < 2 {
         return;
     }
-    let pts: Vec<egui::Pos2> = points.iter().map(|p| egui::pos2(plot_rect.left() + p.x * plot_rect.width(), plot_rect.bottom() - p.level.clamp(0.0, 1.0) * plot_rect.height())).collect();
-    ui.painter().with_clip_rect(plot_rect).add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
+    let pts: Vec<egui::Pos2> = points
+        .iter()
+        .map(|p| {
+            egui::pos2(
+                plot_rect.left() + p.x * plot_rect.width(),
+                plot_rect.bottom() - p.level.clamp(0.0, 1.0) * plot_rect.height(),
+            )
+        })
+        .collect();
+    ui.painter()
+        .with_clip_rect(plot_rect)
+        .add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
 }
 
 /// A slider over a MIDI note number, its drag handle only — no value
@@ -1845,9 +2366,16 @@ pub(crate) fn envelope_curve_overlay_ui(ui: &mut egui::Ui, plot_rect: egui::Rect
 /// handle currently sits. First built for the Sampler's own Root Key,
 /// kept generic here for any future control that means a MIDI note (a
 /// filter's key-tracking root, an arpeggiator's range, ...).
-pub(crate) fn note_name_slider_ui(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32) -> egui::Response {
+pub(crate) fn note_name_slider_ui(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+) -> egui::Response {
     let response = ui.add(egui::Slider::new(value, min..=max).show_value(false));
-    ui.label(crate::piano_roll::note_name(value.round().clamp(0.0, 127.0) as u8));
+    ui.label(crate::piano_roll::note_name(
+        value.round().clamp(0.0, 127.0) as u8,
+    ));
     response
 }
 
@@ -1865,27 +2393,60 @@ mod envelope_curve_points_tests {
 
     #[test]
     fn reaches_full_level_after_attack_and_holds_until_release() {
-        let params = AdsrParams { attack_secs: 0.1, hold_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.2, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.2,
+            ..Default::default()
+        };
         let points = envelope_curve_points(params, 1.0, 0.8, 100);
         // Well after attack, well before release: should be at (or very
         // near) full level.
         let mid = &points[50]; // x ~= 0.5s
-        assert!(mid.level > 0.95, "expected near-full level mid-sustain, got {}", mid.level);
+        assert!(
+            mid.level > 0.95,
+            "expected near-full level mid-sustain, got {}",
+            mid.level
+        );
     }
 
     #[test]
     fn drops_toward_zero_after_release_point() {
-        let params = AdsrParams { attack_secs: 0.01, hold_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.05, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.01,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.05,
+            ..Default::default()
+        };
         let points = envelope_curve_points(params, 1.0, 0.5, 200);
         let last = points.last().unwrap();
-        assert!(last.level < 0.1, "expected the envelope to have released to near-silence by the end, got {}", last.level);
+        assert!(
+            last.level < 0.1,
+            "expected the envelope to have released to near-silence by the end, got {}",
+            last.level
+        );
     }
 
     #[test]
     fn starts_near_zero_with_a_slow_attack() {
-        let params = AdsrParams { attack_secs: 0.5, hold_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.1, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.5,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.1,
+            ..Default::default()
+        };
         let points = envelope_curve_points(params, 1.0, 0.9, 100);
-        assert!(points[0].level < 0.1, "expected a slow attack to start near silence, got {}", points[0].level);
+        assert!(
+            points[0].level < 0.1,
+            "expected a slow attack to start near silence, got {}",
+            points[0].level
+        );
     }
 }
 
@@ -1902,7 +2463,9 @@ mod waveform_peaks_tests {
     fn peaks_of(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
         let channels_n = channels.max(1) as usize;
         let frame_count = samples.len() / channels_n;
-        compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| samples[frame as usize * channels_n + ch])
+        compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| {
+            samples[frame as usize * channels_n + ch]
+        })
     }
 
     #[test]
@@ -1953,9 +2516,23 @@ mod width_ballooning_regression_probe {
     fn synthetic_adsr_handle() -> Arc<ClapInstrumentHandle> {
         let controls = ADSR_PARAM_NAMES
             .iter()
-            .map(|name| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(0.5)), 0.0, 1.0, 0.5))
+            .map(|name| {
+                effects::EffectControl::new(
+                    name.to_string(),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+                    0.0,
+                    1.0,
+                    0.5,
+                )
+            })
             .collect();
-        Arc::new(ClapInstrumentHandle { plugin_path: PathBuf::new(), plugin_id: "probe".to_string(), display_name: "probe".to_string(), controls, sample_path: Mutex::new(None) })
+        Arc::new(ClapInstrumentHandle {
+            plugin_path: PathBuf::new(),
+            plugin_id: "probe".to_string(),
+            display_name: "probe".to_string(),
+            controls,
+            sample_path: Mutex::new(None),
+        })
     }
 
     /// Regression guard for a real bug: `labeled_knob_control`/
@@ -1996,6 +2573,9 @@ mod width_ballooning_regression_probe {
                     .width();
             });
         });
-        assert!(width < 300.0, "ADSR cluster ballooned to the container's width instead of its own content: {width}px");
+        assert!(
+            width < 300.0,
+            "ADSR cluster ballooned to the container's width instead of its own content: {width}px"
+        );
     }
 }

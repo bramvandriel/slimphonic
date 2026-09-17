@@ -95,8 +95,18 @@ impl PlaybackSource for [f32] {
 /// - `coarse_semitones`: caller's responsibility to clamp to the
 ///   documented ±48 range; this function applies whatever it's given.
 /// - `fine_cents`: likewise, documented ±100 range.
-pub fn playback_ratio(played_note: i32, root_key: i32, keyboard_tracking: bool, coarse_semitones: f32, fine_cents: f32) -> f32 {
-    let semitones_from_root = if keyboard_tracking { (played_note - root_key) as f32 } else { 0.0 };
+pub fn playback_ratio(
+    played_note: i32,
+    root_key: i32,
+    keyboard_tracking: bool,
+    coarse_semitones: f32,
+    fine_cents: f32,
+) -> f32 {
+    let semitones_from_root = if keyboard_tracking {
+        (played_note - root_key) as f32
+    } else {
+        0.0
+    };
     let total_semitones = semitones_from_root + coarse_semitones + fine_cents / 100.0;
     2f32.powf(total_semitones / 12.0)
 }
@@ -126,7 +136,11 @@ pub enum InterpolationQuality {
 /// clamping to an edge sample — a voice playing off the end of its
 /// source should fade to silence, not repeat its last sample forever.
 #[inline]
-pub fn nearest_interpolate<S: PlaybackSource + ?Sized>(source: &S, pos: f64, release_anchor: Option<i64>) -> f32 {
+pub fn nearest_interpolate<S: PlaybackSource + ?Sized>(
+    source: &S,
+    pos: f64,
+    release_anchor: Option<i64>,
+) -> f32 {
     source.read(pos.round() as i64, release_anchor)
 }
 
@@ -145,7 +159,11 @@ pub fn nearest_interpolate<S: PlaybackSource + ?Sized>(source: &S, pos: f64, rel
 /// an edge sample (unless `source` is itself a looping wrapper, in
 /// which case that's its own concern, not this function's).
 #[inline]
-pub fn cubic_interpolate<S: PlaybackSource + ?Sized>(source: &S, pos: f64, release_anchor: Option<i64>) -> f32 {
+pub fn cubic_interpolate<S: PlaybackSource + ?Sized>(
+    source: &S,
+    pos: f64,
+    release_anchor: Option<i64>,
+) -> f32 {
     let i0 = pos.floor() as i64;
     let t = (pos - i0 as f64) as f32;
 
@@ -210,7 +228,13 @@ fn blackman(d: f32, half_width: f32) -> f32 {
 /// precomputed/polyphase table instead; that optimization is
 /// deliberately left for when this is actually wired into the CLAP
 /// plugin (phase 4), not built speculatively here.
-pub fn sinc_interpolate<S: PlaybackSource + ?Sized>(source: &S, pos: f64, cutoff_scale: f32, half_width: usize, release_anchor: Option<i64>) -> f32 {
+pub fn sinc_interpolate<S: PlaybackSource + ?Sized>(
+    source: &S,
+    pos: f64,
+    cutoff_scale: f32,
+    half_width: usize,
+    release_anchor: Option<i64>,
+) -> f32 {
     let cutoff_scale = cutoff_scale.clamp(f32::EPSILON, 1.0);
     let half_width_f = half_width as f32;
     let i0 = pos.floor() as i64;
@@ -270,7 +294,16 @@ pub struct AdsrParams {
 
 impl Default for AdsrParams {
     fn default() -> Self {
-        Self { attack_secs: 0.005, attack_tension: 0.0, hold_secs: 0.0, decay_secs: 0.05, decay_tension: 0.0, sustain_level: 1.0, release_secs: 0.05, release_tension: 0.0 }
+        Self {
+            attack_secs: 0.005,
+            attack_tension: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.05,
+            decay_tension: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.05,
+            release_tension: 0.0,
+        }
     }
 }
 
@@ -320,7 +353,14 @@ pub struct AdsrEnvelope {
 
 impl AdsrEnvelope {
     pub fn new(params: AdsrParams, sample_rate: f32) -> Self {
-        Self { params, dt: 1.0 / sample_rate.max(1.0), stage: AdsrStage::Attack, elapsed: 0.0, level: 0.0, release_start_level: 0.0 }
+        Self {
+            params,
+            dt: 1.0 / sample_rate.max(1.0),
+            stage: AdsrStage::Attack,
+            elapsed: 0.0,
+            level: 0.0,
+            release_start_level: 0.0,
+        }
     }
 
     /// Moves the envelope into its Release stage from wherever it
@@ -442,10 +482,21 @@ pub fn anti_alias_cutoff_hz(playback_ratio: f32, sample_rate: f32) -> f32 {
 /// the loop wrapper once (e.g. when a note is triggered, or once per
 /// loaded sample if cached), then build the loop wrapper on top of the
 /// filtered result — never the other way around.
-pub fn band_limited_copy<S: PlaybackSource + ?Sized>(source: &S, cutoff_hz: f32, sample_rate: f32) -> Vec<f32> {
-    let params = FilterParams { kind: FilterKind::LowPass, freq_hz: cutoff_hz, gain_db: 0.0, q: biquad::MAX_LOWPASS_HIGHPASS_Q };
+pub fn band_limited_copy<S: PlaybackSource + ?Sized>(
+    source: &S,
+    cutoff_hz: f32,
+    sample_rate: f32,
+) -> Vec<f32> {
+    let params = FilterParams {
+        kind: FilterKind::LowPass,
+        freq_hz: cutoff_hz,
+        gain_db: 0.0,
+        q: biquad::MAX_LOWPASS_HIGHPASS_Q,
+    };
     let mut filter = BiquadCascade::new(BiquadCoeffs::from_params(&params, sample_rate), 2);
-    (0..source.len() as i64).map(|i| filter.process(source.read(i, None))).collect()
+    (0..source.len() as i64)
+        .map(|i| filter.process(source.read(i, None)))
+        .collect()
 }
 
 pub struct Voice {
@@ -489,8 +540,25 @@ pub struct Voice {
 
 impl Voice {
     #[allow(clippy::too_many_arguments)]
-    fn new(note: u8, note_id: i64, playback_ratio: f32, envelope: AdsrEnvelope, age: u64, start_frame: f64, gain: f32) -> Self {
-        Self { note, note_id, playhead: start_frame, playback_ratio, envelope, release_started_at: None, age, gain }
+    fn new(
+        note: u8,
+        note_id: i64,
+        playback_ratio: f32,
+        envelope: AdsrEnvelope,
+        age: u64,
+        start_frame: f64,
+        gain: f32,
+    ) -> Self {
+        Self {
+            note,
+            note_id,
+            playhead: start_frame,
+            playback_ratio,
+            envelope,
+            release_started_at: None,
+            age,
+            gain,
+        }
     }
 
     pub fn is_finished(&self, source_len: usize) -> bool {
@@ -545,13 +613,24 @@ impl Voice {
     /// with [`anti_alias_cutoff_hz`] + [`band_limited_copy`] before
     /// calling this if `quality` is [`InterpolationQuality::Cubic`] and
     /// `playback_ratio > 1.0`.
-    pub fn render<S: PlaybackSource + ?Sized>(&mut self, source: &S, quality: InterpolationQuality, out: &mut [f32]) {
+    pub fn render<S: PlaybackSource + ?Sized>(
+        &mut self,
+        source: &S,
+        quality: InterpolationQuality,
+        out: &mut [f32],
+    ) {
         let cutoff_scale = self.cutoff_scale();
         for slot in out.iter_mut() {
             if self.is_finished(source.len()) {
                 break;
             }
-            let raw = Self::read_at(source, self.playhead, quality, cutoff_scale, self.release_started_at);
+            let raw = Self::read_at(
+                source,
+                self.playhead,
+                quality,
+                cutoff_scale,
+                self.release_started_at,
+            );
             *slot += raw * self.envelope.advance() * self.gain;
             self.playhead += self.playback_ratio as f64;
         }
@@ -570,15 +649,34 @@ impl Voice {
     /// "mix into this buffer" read. A stereo signal's left and right
     /// channels share one time axis; this is what keeps them sharing
     /// the one playhead that actually represents it.
-    pub fn render_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(&mut self, left: &L, right: &R, quality: InterpolationQuality, out_l: &mut [f32], out_r: &mut [f32]) {
+    pub fn render_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &mut self,
+        left: &L,
+        right: &R,
+        quality: InterpolationQuality,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         let cutoff_scale = self.cutoff_scale();
         let n = out_l.len().min(out_r.len());
         for i in 0..n {
             if self.is_finished(left.len()) {
                 break;
             }
-            let raw_l = Self::read_at(left, self.playhead, quality, cutoff_scale, self.release_started_at);
-            let raw_r = Self::read_at(right, self.playhead, quality, cutoff_scale, self.release_started_at);
+            let raw_l = Self::read_at(
+                left,
+                self.playhead,
+                quality,
+                cutoff_scale,
+                self.release_started_at,
+            );
+            let raw_r = Self::read_at(
+                right,
+                self.playhead,
+                quality,
+                cutoff_scale,
+                self.release_started_at,
+            );
             let env = self.envelope.advance();
             out_l[i] += raw_l * env * self.gain;
             out_r[i] += raw_r * env * self.gain;
@@ -595,11 +693,19 @@ impl Voice {
     }
 
     #[inline]
-    fn read_at<S: PlaybackSource + ?Sized>(source: &S, pos: f64, quality: InterpolationQuality, cutoff_scale: f32, release_anchor: Option<i64>) -> f32 {
+    fn read_at<S: PlaybackSource + ?Sized>(
+        source: &S,
+        pos: f64,
+        quality: InterpolationQuality,
+        cutoff_scale: f32,
+        release_anchor: Option<i64>,
+    ) -> f32 {
         match quality {
             InterpolationQuality::None => nearest_interpolate(source, pos, release_anchor),
             InterpolationQuality::Cubic => cubic_interpolate(source, pos, release_anchor),
-            InterpolationQuality::Sinc => sinc_interpolate(source, pos, cutoff_scale, 8, release_anchor),
+            InterpolationQuality::Sinc => {
+                sinc_interpolate(source, pos, cutoff_scale, 8, release_anchor)
+            }
         }
     }
 }
@@ -616,7 +722,12 @@ pub struct VoicePool {
 
 impl VoicePool {
     pub fn new(capacity: usize, sample_rate: f32) -> Self {
-        Self { voices: Vec::with_capacity(capacity), capacity, sample_rate, next_age: 0 }
+        Self {
+            voices: Vec::with_capacity(capacity),
+            capacity,
+            sample_rate,
+            next_age: 0,
+        }
     }
 
     pub fn active_voice_count(&self) -> usize {
@@ -630,7 +741,10 @@ impl VoicePool {
     /// rendering a block that mixes several simultaneously-pitched
     /// voices through the cubic path.
     pub fn max_active_playback_ratio(&self) -> Option<f32> {
-        self.voices.iter().map(|v| v.playback_ratio).fold(None, |acc, r| Some(acc.map_or(r, |a: f32| a.max(r))))
+        self.voices
+            .iter()
+            .map(|v| v.playback_ratio)
+            .fold(None, |acc, r| Some(acc.map_or(r, |a: f32| a.max(r))))
     }
 
     /// The most recently triggered active voice's own raw playhead and
@@ -640,7 +754,10 @@ impl VoicePool {
     /// indicator, not meant to represent every simultaneously-playing
     /// voice in a chord.
     pub fn newest_voice_playhead(&self) -> Option<(f64, Option<i64>)> {
-        self.voices.iter().max_by_key(|v| v.age).map(|v| (v.playhead(), v.release_started_at()))
+        self.voices
+            .iter()
+            .max_by_key(|v| v.age)
+            .map(|v| (v.playhead(), v.release_started_at()))
     }
 
     /// Triggers a new voice. If every voice slot is already in use,
@@ -651,7 +768,14 @@ impl VoicePool {
     /// MIDI/CLAP note-on would typically pass its own normalized
     /// `0.0..=1.0` velocity straight through here (see [`Voice::gain`]'s
     /// own doc comment for the real gap this fixes).
-    pub fn note_on(&mut self, note: u8, note_id: i64, playback_ratio: f32, envelope_params: AdsrParams, gain: f32) {
+    pub fn note_on(
+        &mut self,
+        note: u8,
+        note_id: i64,
+        playback_ratio: f32,
+        envelope_params: AdsrParams,
+        gain: f32,
+    ) {
         self.note_on_at(note, note_id, playback_ratio, envelope_params, 0.0, gain);
     }
 
@@ -662,16 +786,33 @@ impl VoicePool {
     /// section 6's `PARAM_START_OFFSET`-equivalent mechanism, ported
     /// from the old C Sampler's identical "Start Offset" param).
     #[allow(clippy::too_many_arguments)]
-    pub fn note_on_at(&mut self, note: u8, note_id: i64, playback_ratio: f32, envelope_params: AdsrParams, start_frame: f64, gain: f32) {
+    pub fn note_on_at(
+        &mut self,
+        note: u8,
+        note_id: i64,
+        playback_ratio: f32,
+        envelope_params: AdsrParams,
+        start_frame: f64,
+        gain: f32,
+    ) {
         if self.voices.len() >= self.capacity {
-            if let Some((steal_idx, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age) {
+            if let Some((steal_idx, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age)
+            {
                 self.voices.remove(steal_idx);
             }
         }
         let envelope = AdsrEnvelope::new(envelope_params, self.sample_rate);
         let age = self.next_age;
         self.next_age += 1;
-        self.voices.push(Voice::new(note, note_id, playback_ratio, envelope, age, start_frame, gain));
+        self.voices.push(Voice::new(
+            note,
+            note_id,
+            playback_ratio,
+            envelope,
+            age,
+            start_frame,
+            gain,
+        ));
     }
 
     /// Releases every currently-active voice matching `note` (a voice
@@ -705,7 +846,12 @@ impl VoicePool {
     /// clear once, up front), reading from `source`, then drops any
     /// voice that finished (envelope reached Idle, or played off the
     /// end of `source`) during this block.
-    pub fn render<S: PlaybackSource + ?Sized>(&mut self, source: &S, quality: InterpolationQuality, out: &mut [f32]) {
+    pub fn render<S: PlaybackSource + ?Sized>(
+        &mut self,
+        source: &S,
+        quality: InterpolationQuality,
+        out: &mut [f32],
+    ) {
         self.render_and_collect_finished(source, quality, out);
     }
 
@@ -715,7 +861,12 @@ impl VoicePool {
     /// per CLAP's cooperative voice-lifetime model. Plain [`Self::render`]
     /// is just this with the result discarded, for callers (this crate's
     /// own tests, anything not talking to a host) that don't care.
-    pub fn render_and_collect_finished<S: PlaybackSource + ?Sized>(&mut self, source: &S, quality: InterpolationQuality, out: &mut [f32]) -> Vec<(u8, i64)> {
+    pub fn render_and_collect_finished<S: PlaybackSource + ?Sized>(
+        &mut self,
+        source: &S,
+        quality: InterpolationQuality,
+        out: &mut [f32],
+    ) -> Vec<(u8, i64)> {
         for voice in &mut self.voices {
             voice.render(source, quality, out);
         }
@@ -727,12 +878,22 @@ impl VoicePool {
     /// instead of just calling [`Self::render`] twice (once per
     /// channel): that would double-advance every voice's playhead and
     /// envelope.
-    pub fn render_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(&mut self, left: &L, right: &R, quality: InterpolationQuality, out_l: &mut [f32], out_r: &mut [f32]) {
+    pub fn render_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &mut self,
+        left: &L,
+        right: &R,
+        quality: InterpolationQuality,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         self.render_stereo_and_collect_finished(left, right, quality, out_l, out_r);
     }
 
     /// Stereo counterpart of [`Self::render_and_collect_finished`].
-    pub fn render_stereo_and_collect_finished<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+    pub fn render_stereo_and_collect_finished<
+        L: PlaybackSource + ?Sized,
+        R: PlaybackSource + ?Sized,
+    >(
         &mut self,
         left: &L,
         right: &R,
@@ -816,7 +977,10 @@ mod tests {
             let pos = step as f64 * 0.1 + 2.0;
             let got = cubic_interpolate(&src[..], pos, None);
             let expected = pos as f32 * 0.5;
-            assert!((got - expected).abs() < 1e-3, "pos={pos} got={got} expected={expected}");
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "pos={pos} got={got} expected={expected}"
+            );
         }
     }
 
@@ -825,7 +989,11 @@ mod tests {
         let src = [0.0, 1.0, -1.0, 2.0, 0.5, -0.5];
         for i in 0..src.len() {
             let got = cubic_interpolate(&src[..], i as f64, None);
-            assert!((got - src[i]).abs() < 1e-5, "i={i} got={got} expected={}", src[i]);
+            assert!(
+                (got - src[i]).abs() < 1e-5,
+                "i={i} got={got} expected={}",
+                src[i]
+            );
         }
     }
 
@@ -838,7 +1006,11 @@ mod tests {
             // reproduce the source exactly, same as any finite-support
             // FIR interpolator — expected, not a bug.
             let got = sinc_interpolate(&src[..], i as f64, 1.0, 8, None);
-            assert!((got - src[i]).abs() < 0.05, "i={i} got={got} expected={}", src[i]);
+            assert!(
+                (got - src[i]).abs() < 0.05,
+                "i={i} got={got} expected={}",
+                src[i]
+            );
         }
     }
 
@@ -893,37 +1065,64 @@ mod tests {
                 let tension = -1.0 + 2.0 * si as f32 / TENSION_STEPS as f32;
                 let got = envelope_curve(t, tension);
                 let expected = adsr_h_envelope_curve(t, tension);
-                assert!((got - expected).abs() < 1e-4, "t={t} tension={tension}: got {got}, expected {expected} (adsr.h formula)");
+                assert!(
+                    (got - expected).abs() < 1e-4,
+                    "t={t} tension={tension}: got {got}, expected {expected} (adsr.h formula)"
+                );
             }
         }
     }
 
     #[test]
     fn adsr_hold_stage_keeps_full_level_before_decay_starts() {
-        let params = AdsrParams { attack_secs: 0.001, hold_secs: 0.01, decay_secs: 0.001, sustain_level: 0.0, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.001,
+            hold_secs: 0.01,
+            decay_secs: 0.001,
+            sustain_level: 0.0,
+            ..Default::default()
+        };
         let mut env = AdsrEnvelope::new(params, 1000.0);
         // 1 sample to finish Attack, then several more comfortably inside
         // the 10ms Hold plateau (1 sample = 1ms at this sample rate).
         for _ in 0..5 {
             let level = env.advance();
-            assert!((level - 1.0).abs() < 1e-4, "expected full level throughout Hold, got {level}");
+            assert!(
+                (level - 1.0).abs() < 1e-4,
+                "expected full level throughout Hold, got {level}"
+            );
         }
     }
 
     #[test]
     fn adsr_reaches_full_level_after_attack_and_decay() {
-        let params = AdsrParams { attack_secs: 0.01, decay_secs: 0.01, sustain_level: 0.6, release_secs: 0.02, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.01,
+            decay_secs: 0.01,
+            sustain_level: 0.6,
+            release_secs: 0.02,
+            ..Default::default()
+        };
         let mut env = AdsrEnvelope::new(params, 1000.0);
         let mut level = 0.0;
         for _ in 0..40 {
             level = env.advance();
         }
-        assert!((level - 0.6).abs() < 0.01, "expected settled sustain ~0.6, got {level}");
+        assert!(
+            (level - 0.6).abs() < 0.01,
+            "expected settled sustain ~0.6, got {level}"
+        );
     }
 
     #[test]
     fn adsr_note_off_releases_to_silence_and_finishes() {
-        let params = AdsrParams { attack_secs: 0.001, decay_secs: 0.001, sustain_level: 0.8, release_secs: 0.01, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.001,
+            decay_secs: 0.001,
+            sustain_level: 0.8,
+            release_secs: 0.01,
+            ..Default::default()
+        };
         let mut env = AdsrEnvelope::new(params, 1000.0);
         for _ in 0..10 {
             env.advance();
@@ -942,7 +1141,13 @@ mod tests {
 
     #[test]
     fn adsr_note_off_before_attack_completes_has_no_discontinuity() {
-        let params = AdsrParams { attack_secs: 1.0, decay_secs: 0.1, sustain_level: 0.8, release_secs: 0.1, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 1.0,
+            decay_secs: 0.1,
+            sustain_level: 0.8,
+            release_secs: 0.1,
+            ..Default::default()
+        };
         let mut env = AdsrEnvelope::new(params, 1000.0);
         let mut last = 0.0;
         for _ in 0..5 {
@@ -952,7 +1157,10 @@ mod tests {
         let next = env.advance();
         // Release starts from wherever Attack had gotten to, not from
         // sustain_level — so the very next sample shouldn't jump.
-        assert!((next - last).abs() < 0.05, "release introduced a jump: {last} -> {next}");
+        assert!(
+            (next - last).abs() < 0.05,
+            "release introduced a jump: {last} -> {next}"
+        );
     }
 
     // --- VoicePool: polyphony and stealing --------------------------------
@@ -961,7 +1169,13 @@ mod tests {
     fn note_on_at_starts_the_voice_playhead_at_the_given_frame() {
         let source: Vec<f32> = (0..20).map(|i| i as f32).collect();
         let mut pool = VoicePool::new(1, 1000.0);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
         pool.note_on_at(60, 0, 1.0, sustained, 5.0, 1.0);
         let mut out = vec![0.0f32; 4];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
@@ -975,14 +1189,27 @@ mod tests {
         // unambiguous, not a lucky sample value.
         let source = [1.0f32; 20];
         let mut pool = VoicePool::new(4, 1000.0);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 1.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut warm_up = vec![0.0f32; 2];
         pool.render(&source[..], InterpolationQuality::None, &mut warm_up);
-        assert!(warm_up.iter().all(|&s| s != 0.0), "sanity check: the voice should be audible before choking it");
+        assert!(
+            warm_up.iter().all(|&s| s != 0.0),
+            "sanity check: the voice should be audible before choking it"
+        );
 
         pool.choke(60);
-        assert_eq!(pool.active_voice_count(), 0, "choke should remove the voice outright, not just start its release");
+        assert_eq!(
+            pool.active_voice_count(),
+            0,
+            "choke should remove the voice outright, not just start its release"
+        );
 
         let mut out = vec![1.0f32; 4]; // pre-fill with a non-zero sentinel so a no-op render would be caught too
         out.fill(0.0);
@@ -993,11 +1220,21 @@ mod tests {
     #[test]
     fn choke_only_removes_the_matching_note() {
         let mut pool = VoicePool::new(4, 1000.0);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 1.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, sustained, 1.0);
         pool.note_on(64, 1, 1.0, sustained, 1.0);
         pool.choke(60);
-        assert_eq!(pool.active_voice_count(), 1, "choking note 60 should leave note 64's own voice untouched");
+        assert_eq!(
+            pool.active_voice_count(),
+            1,
+            "choking note 60 should leave note 64's own voice untouched"
+        );
     }
 
     #[test]
@@ -1018,7 +1255,13 @@ mod tests {
     #[test]
     fn voice_pool_render_removes_finished_voices() {
         let mut pool = VoicePool::new(4, 1000.0);
-        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.001,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, params, 1.0);
         pool.note_off(60, true);
         let source = vec![0.0f32; 100];
@@ -1026,7 +1269,11 @@ mod tests {
         for _ in 0..10 {
             pool.render(&source[..], InterpolationQuality::Cubic, &mut out);
         }
-        assert_eq!(pool.active_voice_count(), 0, "voice should have finished its release and been dropped");
+        assert_eq!(
+            pool.active_voice_count(),
+            0,
+            "voice should have finished its release and been dropped"
+        );
     }
 
     #[test]
@@ -1039,7 +1286,13 @@ mod tests {
         // explicit ask) leaves the voice playing at full level past
         // note-off instead.
         let mut pool = VoicePool::new(4, 1000.0);
-        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.001,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, params, 1.0);
         pool.note_off(60, false);
         // Long enough that the voice's own playhead can't reach the end
@@ -1050,7 +1303,11 @@ mod tests {
         for _ in 0..10 {
             pool.render(&source[..], InterpolationQuality::Cubic, &mut out);
         }
-        assert_eq!(pool.active_voice_count(), 1, "an ungated note-off must not choke the voice -- it should keep playing at full level");
+        assert_eq!(
+            pool.active_voice_count(),
+            1,
+            "an ungated note-off must not choke the voice -- it should keep playing at full level"
+        );
     }
 
     #[test]
@@ -1060,11 +1317,21 @@ mod tests {
         // the key lifted so it can stop wrapping -- that must keep
         // working regardless of whether the envelope itself reacts.
         let mut pool = VoicePool::new(4, 1000.0);
-        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.001, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.001,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, params, 1.0);
         pool.note_off(60, false);
         let (_, released) = pool.newest_voice_playhead().unwrap();
-        assert_eq!(released, Some(0), "release point must still be recorded even when the envelope itself isn't gated");
+        assert_eq!(
+            released,
+            Some(0),
+            "release point must still be recorded even when the envelope itself isn't gated"
+        );
     }
 
     #[test]
@@ -1077,11 +1344,23 @@ mod tests {
         // voice) would make: double-advancing the shared playhead.
         let source: Vec<f32> = (0..20).map(|i| i as f32).collect();
         let mut pool = VoicePool::new(1, 1000.0);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut out_l = vec![0.0f32; 10];
         let mut out_r = vec![0.0f32; 10];
-        pool.render_stereo(&source[..], &source[..], InterpolationQuality::None, &mut out_l, &mut out_r);
+        pool.render_stereo(
+            &source[..],
+            &source[..],
+            InterpolationQuality::None,
+            &mut out_l,
+            &mut out_r,
+        );
         let expected: Vec<f32> = (0..10).map(|i| i as f32).collect();
         assert_eq!(out_l, expected);
         assert_eq!(out_r, expected);
@@ -1102,7 +1381,13 @@ mod tests {
     fn newest_voice_playhead_tracks_the_most_recently_triggered_voice() {
         let mut pool = VoicePool::new(4, 1000.0);
         assert_eq!(pool.newest_voice_playhead(), None);
-        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, params, 1.0);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 10];
@@ -1114,7 +1399,10 @@ mod tests {
         // A second, newer voice takes over as "newest".
         pool.note_on(64, 1, 1.0, params, 1.0);
         let (second_playhead, _) = pool.newest_voice_playhead().unwrap();
-        assert_eq!(second_playhead, 0.0, "the just-triggered voice should now be reported, not the older one");
+        assert_eq!(
+            second_playhead, 0.0,
+            "the just-triggered voice should now be reported, not the older one"
+        );
 
         pool.note_off(64, true);
         let (_, released) = pool.newest_voice_playhead().unwrap();
@@ -1124,14 +1412,24 @@ mod tests {
     #[test]
     fn render_and_collect_finished_reports_note_and_note_id() {
         let mut pool = VoicePool::new(4, 1000.0);
-        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0001, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0001,
+            ..Default::default()
+        };
         pool.note_on(64, 42, 1.0, params, 1.0);
         pool.note_off(64, true);
         let source = vec![0.0f32; 100];
         let mut out = vec![0.0f32; 50];
         let mut all_finished = Vec::new();
         for _ in 0..10 {
-            all_finished.extend(pool.render_and_collect_finished(&source[..], InterpolationQuality::Cubic, &mut out));
+            all_finished.extend(pool.render_and_collect_finished(
+                &source[..],
+                InterpolationQuality::Cubic,
+                &mut out,
+            ));
         }
         assert_eq!(all_finished, vec![(64u8, 42i64)]);
     }
@@ -1155,7 +1453,13 @@ mod tests {
     impl SineGen {
         fn new(freq_hz: f32, sample_rate: f32) -> Self {
             let (step_im, step_re) = (2.0 * PI * freq_hz / sample_rate).sin_cos();
-            Self { re: 1.0, im: 0.0, step_re, step_im, sample_count: 0 }
+            Self {
+                re: 1.0,
+                im: 0.0,
+                step_re,
+                step_im,
+                sample_count: 0,
+            }
         }
 
         fn fill(&mut self, out: &mut [f32]) {
@@ -1196,7 +1500,12 @@ mod tests {
     /// just asks "how much energy survives *anywhere*," which is exactly
     /// the question that matters for whether the aliasing was actually
     /// suppressed.
-    fn peak_spectrum_db_for_unrepresentable_pitch_up(source_freq_hz: f32, playback_ratio_value: f32, quality: InterpolationQuality, sample_rate: f32) -> f32 {
+    fn peak_spectrum_db_for_unrepresentable_pitch_up(
+        source_freq_hz: f32,
+        playback_ratio_value: f32,
+        quality: InterpolationQuality,
+        sample_rate: f32,
+    ) -> f32 {
         const FFT_LEN: usize = 4096;
         // Generate enough source material that a voice playing at
         // `playback_ratio_value` still fills the whole analysis window
@@ -1207,7 +1516,13 @@ mod tests {
         SineGen::new(source_freq_hz, sample_rate).fill(&mut source);
 
         let mut pool = VoicePool::new(1, sample_rate);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, playback_ratio_value, sustained, 1.0);
 
         // Cubic quality at ratio > 1 now requires the caller to
@@ -1215,13 +1530,14 @@ mod tests {
         // `band_limited_copy`'s own doc comment for why `resampling`
         // can't safely do this internally for every kind of source.
         let filtered;
-        let render_source: &[f32] = if quality == InterpolationQuality::Cubic && playback_ratio_value > 1.0 {
-            let cutoff = anti_alias_cutoff_hz(playback_ratio_value, sample_rate);
-            filtered = band_limited_copy(&source[..], cutoff, sample_rate);
-            &filtered
-        } else {
-            &source
-        };
+        let render_source: &[f32] =
+            if quality == InterpolationQuality::Cubic && playback_ratio_value > 1.0 {
+                let cutoff = anti_alias_cutoff_hz(playback_ratio_value, sample_rate);
+                filtered = band_limited_copy(&source[..], cutoff, sample_rate);
+                &filtered
+            } else {
+                &source
+            };
 
         let mut out = vec![0.0f32; FFT_LEN];
         pool.render(render_source, quality, &mut out);
@@ -1229,7 +1545,10 @@ mod tests {
         let window = fft::hann_window(FFT_LEN);
         let spectrum = fft::magnitude_spectrum_db(&out, &window);
         let guard_bins = 4;
-        spectrum[guard_bins..].iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+        spectrum[guard_bins..]
+            .iter()
+            .cloned()
+            .fold(f32::NEG_INFINITY, f32::max)
     }
 
     /// Source tone just under the source's own Nyquist (valid on its
@@ -1248,15 +1567,30 @@ mod tests {
         // nowhere legitimate to go post-shift must still show up at
         // close to full scale *somewhere* in the spectrum, or this test
         // methodology isn't actually measuring aliasing.
-        let peak = peak_spectrum_db_for_unrepresentable_pitch_up(ALIAS_TEST_SOURCE_FREQ, ALIAS_TEST_RATIO, InterpolationQuality::None, ALIAS_TEST_SAMPLE_RATE);
+        let peak = peak_spectrum_db_for_unrepresentable_pitch_up(
+            ALIAS_TEST_SOURCE_FREQ,
+            ALIAS_TEST_RATIO,
+            InterpolationQuality::None,
+            ALIAS_TEST_SAMPLE_RATE,
+        );
         eprintln!("[None] peak={peak:.1}dB");
         assert!(peak > -6.0, "nearest-neighbor should show strong (near full-scale) aliased energy with no anti-aliasing at all, got {peak:.1}dB");
     }
 
     #[test]
     fn cubic_with_anti_alias_filter_suppresses_aliasing_at_high_pitch_ratio() {
-        let none_peak = peak_spectrum_db_for_unrepresentable_pitch_up(ALIAS_TEST_SOURCE_FREQ, ALIAS_TEST_RATIO, InterpolationQuality::None, ALIAS_TEST_SAMPLE_RATE);
-        let cubic_peak = peak_spectrum_db_for_unrepresentable_pitch_up(ALIAS_TEST_SOURCE_FREQ, ALIAS_TEST_RATIO, InterpolationQuality::Cubic, ALIAS_TEST_SAMPLE_RATE);
+        let none_peak = peak_spectrum_db_for_unrepresentable_pitch_up(
+            ALIAS_TEST_SOURCE_FREQ,
+            ALIAS_TEST_RATIO,
+            InterpolationQuality::None,
+            ALIAS_TEST_SAMPLE_RATE,
+        );
+        let cubic_peak = peak_spectrum_db_for_unrepresentable_pitch_up(
+            ALIAS_TEST_SOURCE_FREQ,
+            ALIAS_TEST_RATIO,
+            InterpolationQuality::Cubic,
+            ALIAS_TEST_SAMPLE_RATE,
+        );
         eprintln!("[Cubic] peak={cubic_peak:.1}dB (nearest-neighbor peak was {none_peak:.1}dB)");
         assert!(
             cubic_peak < none_peak - 15.0,
@@ -1306,11 +1640,21 @@ mod tests {
     fn forever_looping_source_never_finishes_on_length_alone() {
         let source = FakeForeverLoopingSource { loop_len: 8 };
         let mut pool = VoicePool::new(1, 1000.0);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut out = vec![0.0f32; 10_000];
         pool.render(&source, InterpolationQuality::None, &mut out);
-        assert_eq!(pool.active_voice_count(), 1, "a held, looping voice should never finish just from running past its loop length");
+        assert_eq!(
+            pool.active_voice_count(),
+            1,
+            "a held, looping voice should never finish just from running past its loop length"
+        );
     }
 
     #[test]
@@ -1322,13 +1666,22 @@ mod tests {
         // (this test is about `release_anchor` threading, not envelope
         // shape — that's the ADSR tests' job) — so `out2` should track
         // the fake source's raw index-as-value output almost exactly.
-        let params = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 1000.0, ..Default::default() };
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 1000.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, params, 1.0);
 
         // No release yet: reads keep wrapping into [0, 8) forever.
         let mut out = vec![0.0f32; 20];
         pool.render(&source, InterpolationQuality::None, &mut out);
-        assert!(out.iter().all(|&v| (0.0..8.0).contains(&v)), "unreleased voice should stay wrapped inside the loop: {out:?}");
+        assert!(
+            out.iter().all(|&v| (0.0..8.0).contains(&v)),
+            "unreleased voice should stay wrapped inside the loop: {out:?}"
+        );
 
         // Release right after those 20 samples (raw playhead is now
         // 20.0) and keep rendering: from here on, reads should continue
@@ -1345,8 +1698,18 @@ mod tests {
 
     #[test]
     fn sinc_suppresses_aliasing_at_high_pitch_ratio() {
-        let none_peak = peak_spectrum_db_for_unrepresentable_pitch_up(ALIAS_TEST_SOURCE_FREQ, ALIAS_TEST_RATIO, InterpolationQuality::None, ALIAS_TEST_SAMPLE_RATE);
-        let sinc_peak = peak_spectrum_db_for_unrepresentable_pitch_up(ALIAS_TEST_SOURCE_FREQ, ALIAS_TEST_RATIO, InterpolationQuality::Sinc, ALIAS_TEST_SAMPLE_RATE);
+        let none_peak = peak_spectrum_db_for_unrepresentable_pitch_up(
+            ALIAS_TEST_SOURCE_FREQ,
+            ALIAS_TEST_RATIO,
+            InterpolationQuality::None,
+            ALIAS_TEST_SAMPLE_RATE,
+        );
+        let sinc_peak = peak_spectrum_db_for_unrepresentable_pitch_up(
+            ALIAS_TEST_SOURCE_FREQ,
+            ALIAS_TEST_RATIO,
+            InterpolationQuality::Sinc,
+            ALIAS_TEST_SAMPLE_RATE,
+        );
         eprintln!("[Sinc] peak={sinc_peak:.1}dB (nearest-neighbor peak was {none_peak:.1}dB)");
         assert!(
             sinc_peak < none_peak - 15.0,

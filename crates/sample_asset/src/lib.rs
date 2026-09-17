@@ -81,7 +81,12 @@ pub struct SampleAsset {
 
 impl SampleAsset {
     pub fn new(channels: u16, sample_rate: u32, data: Vec<f32>) -> Self {
-        Self { channels, sample_rate, data, edits: SampleEdits::default() }
+        Self {
+            channels,
+            sample_rate,
+            data,
+            edits: SampleEdits::default(),
+        }
     }
 
     /// The number of frames (one frame == one sample per channel) —
@@ -118,8 +123,15 @@ impl SampleAsset {
     /// field mutation itself so toggling `reverse`/`swap_stereo` (which
     /// need no cache) doesn't pay for a whole-buffer scan.
     pub fn recompute_caches(&mut self) {
-        self.edits.dc_offset = if self.edits.remove_dc_offset { Some(self.measure_dc_offset()) } else { None };
-        self.edits.normalize_gain = self.edits.normalize.map(|mode| self.compute_normalize_gain(mode));
+        self.edits.dc_offset = if self.edits.remove_dc_offset {
+            Some(self.measure_dc_offset())
+        } else {
+            None
+        };
+        self.edits.normalize_gain = self
+            .edits
+            .normalize
+            .map(|mode| self.compute_normalize_gain(mode));
     }
 
     /// Mean sample value per channel (up to stereo — `plans/
@@ -143,7 +155,11 @@ impl SampleAsset {
             }
         }
         let mean0 = (sums[0] / n as f64) as f32;
-        let mean1 = if channels >= 2 { (sums[1] / n as f64) as f32 } else { mean0 };
+        let mean1 = if channels >= 2 {
+            (sums[1] / n as f64) as f32
+        } else {
+            mean0
+        };
         (mean0, mean1)
     }
 
@@ -162,8 +178,16 @@ impl SampleAsset {
         // a mono sample) should read the same data channel 0 does, not
         // an out-of-range/shifted index into the interleaved buffer.
         let channel = if self.channels == 1 { 0 } else { channel };
-        let src_channel = if self.edits.swap_stereo && self.channels == 2 { 1 - channel } else { channel };
-        let src_frame = if self.edits.reverse { n - 1 - frame } else { frame };
+        let src_channel = if self.edits.swap_stereo && self.channels == 2 {
+            1 - channel
+        } else {
+            channel
+        };
+        let src_frame = if self.edits.reverse {
+            n - 1 - frame
+        } else {
+            frame
+        };
         let idx = src_frame as usize * self.channels as usize + src_channel;
         let mut v = self.data[idx];
         if self.edits.remove_dc_offset {
@@ -227,7 +251,11 @@ impl SampleAsset {
                         count += 1;
                     }
                 }
-                let rms = if count > 0 { (sum_sq / count as f64).sqrt() as f32 } else { 0.0 };
+                let rms = if count > 0 {
+                    (sum_sq / count as f64).sqrt() as f32
+                } else {
+                    0.0
+                };
                 if rms < 1e-9 {
                     1.0
                 } else {
@@ -291,7 +319,12 @@ pub struct LoopSettings {
 
 impl Default for LoopSettings {
     fn default() -> Self {
-        Self { mode: LoopMode::Off, start: 0, end: 0, crossfade_len: 0 }
+        Self {
+            mode: LoopMode::Off,
+            start: 0,
+            end: 0,
+            crossfade_len: 0,
+        }
     }
 }
 
@@ -315,7 +348,12 @@ pub fn equal_power_crossfade_gains(t: f32) -> (f32, f32) {
 /// applied. Returns `from` unchanged if nothing qualifies within range —
 /// `plans/G.BetterSampler.md` section 4's "snap to nearest zero
 /// crossing" quick action.
-pub fn snap_to_zero_crossing(asset: &SampleAsset, channel: usize, from: usize, search_radius: usize) -> usize {
+pub fn snap_to_zero_crossing(
+    asset: &SampleAsset,
+    channel: usize,
+    from: usize,
+    search_radius: usize,
+) -> usize {
     let n = asset.frame_count() as i64;
     let crosses = |i: i64| -> bool {
         // Out-of-range reads are defined as silence (`read_edited`'s own
@@ -372,7 +410,8 @@ impl LoopedSampleSource<'_> {
         if i < end {
             i
         } else {
-            self.loop_settings.start as i64 + (i - self.loop_settings.start as i64).rem_euclid(self.loop_len())
+            self.loop_settings.start as i64
+                + (i - self.loop_settings.start as i64).rem_euclid(self.loop_len())
         }
     }
 
@@ -392,7 +431,9 @@ impl LoopedSampleSource<'_> {
             let fade_pos = into_fade as f32 / crossfade_len as f32;
             let (gain_out, gain_in) = equal_power_crossfade_gains(fade_pos);
             let outgoing = self.asset.read_edited(self.channel, wrapped);
-            let incoming = self.asset.read_edited(self.channel, ls.start as i64 + into_fade);
+            let incoming = self
+                .asset
+                .read_edited(self.channel, ls.start as i64 + into_fade);
             outgoing * gain_out + incoming * gain_in
         } else {
             self.asset.read_edited(self.channel, wrapped)
@@ -478,7 +519,9 @@ impl PlaybackSource for LoopedSampleSource<'_> {
                 // asset's real end — `read_edited`'s own out-of-range
                 // contract). `wrapped_index` does the same offset
                 // arithmetic this branch used to inline directly.
-                Some(_) => self.asset.read_edited(self.channel, self.wrapped_index(i, release_anchor)),
+                Some(_) => self
+                    .asset
+                    .read_edited(self.channel, self.wrapped_index(i, release_anchor)),
             },
         }
     }
@@ -522,7 +565,9 @@ fn clamp_range(start: usize, end: usize, frame_count: usize) -> Option<(usize, u
 pub fn apply_gain_range(data: &mut [f32], channels: u16, start: usize, end: usize, gain_db: f32) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let Some((start, end)) = clamp_range(start, end, frame_count) else {
+        return;
+    };
     let gain = db_to_linear(gain_db);
     for frame in &mut data[start * channels..end * channels] {
         *frame *= gain;
@@ -543,14 +588,29 @@ pub enum FadeDirection {
 /// silence, not two overlapping signals the way `equal_power_crossfade_
 /// gains` guards against (that function's own doc comment) — a linear
 /// fade-to-silence has no "dip in the middle" problem to begin with.
-pub fn apply_fade_range(data: &mut [f32], channels: u16, start: usize, end: usize, direction: FadeDirection) {
+pub fn apply_fade_range(
+    data: &mut [f32],
+    channels: u16,
+    start: usize,
+    end: usize,
+    direction: FadeDirection,
+) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let Some((start, end)) = clamp_range(start, end, frame_count) else {
+        return;
+    };
     let span = (end - start).max(1) as f32;
-    for (i, frame) in data[start * channels..end * channels].chunks_mut(channels).enumerate() {
+    for (i, frame) in data[start * channels..end * channels]
+        .chunks_mut(channels)
+        .enumerate()
+    {
         let t = i as f32 / span;
-        let gain = if direction == FadeDirection::In { t } else { 1.0 - t };
+        let gain = if direction == FadeDirection::In {
+            t
+        } else {
+            1.0 - t
+        };
         for s in frame {
             *s *= gain;
         }
@@ -561,7 +621,9 @@ pub fn apply_fade_range(data: &mut [f32], channels: u16, start: usize, end: usiz
 pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let Some((start, end)) = clamp_range(start, end, frame_count) else {
+        return;
+    };
     for s in &mut data[start * channels..end * channels] {
         *s = 0.0;
     }
@@ -573,7 +635,9 @@ pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) 
 pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let Some((start, end)) = clamp_range(start, end, frame_count) else {
+        return;
+    };
     let region = &mut data[start * channels..end * channels];
     let frames = region.len() / channels;
     for i in 0..frames / 2 {
@@ -589,7 +653,9 @@ pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) 
 pub fn delete_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else { return };
+    let Some((start, end)) = clamp_range(start, end, frame_count) else {
+        return;
+    };
     data.drain(start * channels..end * channels);
 }
 
@@ -660,8 +726,16 @@ mod tests {
         let mut data = vec![1.0, 1.0, 1.0, 1.0];
         apply_gain_range(&mut data, 1, 1, 3, -6.0206);
         assert!((data[0] - 1.0).abs() < 1e-6);
-        assert!((data[1] - 0.5).abs() < 1e-3, "expected ~0.5, got {}", data[1]);
-        assert!((data[2] - 0.5).abs() < 1e-3, "expected ~0.5, got {}", data[2]);
+        assert!(
+            (data[1] - 0.5).abs() < 1e-3,
+            "expected ~0.5, got {}",
+            data[1]
+        );
+        assert!(
+            (data[2] - 0.5).abs() < 1e-3,
+            "expected ~0.5, got {}",
+            data[2]
+        );
         assert!((data[3] - 1.0).abs() < 1e-6);
     }
 
@@ -670,7 +744,10 @@ mod tests {
         let mut data = vec![1.0; 4];
         apply_fade_range(&mut data, 1, 0, 4, FadeDirection::In);
         assert_eq!(data[0], 0.0, "fade-in should start at silence");
-        assert!(data[1] < data[2] && data[2] < data[3], "should ramp up monotonically: {data:?}");
+        assert!(
+            data[1] < data[2] && data[2] < data[3],
+            "should ramp up monotonically: {data:?}"
+        );
     }
 
     #[test]
@@ -863,24 +940,54 @@ mod tests {
     #[test]
     fn forward_loop_plays_prelude_once_then_wraps() {
         let asset = mono_asset(&[9.0, 10.0, 11.0, 12.0, 13.0], 1000); // prelude [0,2), loop [2,5)
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::Forward, start: 2, end: 5, crossfade_len: 0 } };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::Forward,
+                start: 2,
+                end: 5,
+                crossfade_len: 0,
+            },
+        };
         let got: Vec<f32> = (0..9).map(|i| source.read(i, None)).collect();
         // 0,1 = prelude; 2,3,4 = first loop pass; 2,3,4 = second pass; 2 = third pass start
-        assert_eq!(got, vec![9.0, 10.0, 11.0, 12.0, 13.0, 11.0, 12.0, 13.0, 11.0]);
+        assert_eq!(
+            got,
+            vec![9.0, 10.0, 11.0, 12.0, 13.0, 11.0, 12.0, 13.0, 11.0]
+        );
     }
 
     #[test]
     fn forward_loop_never_finishes_on_length() {
         let asset = mono_asset(&[1.0], 1000);
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::Forward, start: 0, end: 1, crossfade_len: 0 } };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::Forward,
+                start: 0,
+                end: 1,
+                crossfade_len: 0,
+            },
+        };
         assert_eq!(source.len(), i64::MAX as usize);
     }
 
     #[test]
     fn forward_loop_crossfade_matches_hard_jump_at_start_and_end_of_fade_window() {
         let asset = mono_asset(&[100.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 1000); // loop [1,7), crossfade 2
-        let ls = LoopSettings { mode: LoopMode::Forward, start: 1, end: 7, crossfade_len: 2 };
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: ls };
+        let ls = LoopSettings {
+            mode: LoopMode::Forward,
+            start: 1,
+            end: 7,
+            crossfade_len: 2,
+        };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: ls,
+        };
         // Just before the fade window (index 4, value 3.0): unaffected.
         assert_eq!(source.read(4, None), 3.0);
         // At the very start of the fade window (index 5, fade_pos=0):
@@ -891,7 +998,10 @@ mod tests {
         let blended = source.read(6, None);
         let outgoing = 5.0;
         let incoming = asset.read_edited(0, 1); // loop start's own value = 1.0
-        assert!(blended > incoming.min(outgoing) && blended < incoming.max(outgoing), "blended={blended} should sit strictly between {incoming} and {outgoing}");
+        assert!(
+            blended > incoming.min(outgoing) && blended < incoming.max(outgoing),
+            "blended={blended} should sit strictly between {incoming} and {outgoing}"
+        );
     }
 
     // --- LoopedSampleSource: PingPong -----------------------------------------
@@ -899,10 +1009,22 @@ mod tests {
     #[test]
     fn pingpong_loop_reverses_direction_at_boundaries() {
         let asset = mono_asset(&[0.0, 1.0, 2.0, 3.0], 1000); // loop [0,4)
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::PingPong, start: 0, end: 4, crossfade_len: 0 } };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::PingPong,
+                start: 0,
+                end: 4,
+                crossfade_len: 0,
+            },
+        };
         let got: Vec<f32> = (0..12).map(|i| source.read(i, None)).collect();
         // Forward 0,1,2,3 then back 2,1,0 then forward 1,2,3 then back 2,1,0
-        assert_eq!(got, vec![0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0]);
+        assert_eq!(
+            got,
+            vec![0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0]
+        );
     }
 
     // --- LoopedSampleSource: UntilRelease --------------------------------------
@@ -911,8 +1033,17 @@ mod tests {
     fn until_release_loops_while_held_then_plays_the_tail() {
         // Loop region [0,3) = [10,20,30]; natural tail after it = [40,50].
         let asset = mono_asset(&[10.0, 20.0, 30.0, 40.0, 50.0], 1000);
-        let ls = LoopSettings { mode: LoopMode::UntilRelease, start: 0, end: 3, crossfade_len: 0 };
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: ls };
+        let ls = LoopSettings {
+            mode: LoopMode::UntilRelease,
+            start: 0,
+            end: 3,
+            crossfade_len: 0,
+        };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: ls,
+        };
 
         // Held: keeps looping [10,20,30] indefinitely.
         let held: Vec<f32> = (0..7).map(|i| source.read(i, None)).collect();
@@ -932,16 +1063,38 @@ mod tests {
     #[test]
     fn wrapped_index_matches_forward_loop_reads() {
         let asset = mono_asset(&[9.0, 10.0, 11.0, 12.0, 13.0], 1000);
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::Forward, start: 2, end: 5, crossfade_len: 0 } };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::Forward,
+                start: 2,
+                end: 5,
+                crossfade_len: 0,
+            },
+        };
         for i in 0..9 {
-            assert_eq!(source.wrapped_index(i, None), source.wrap_forward(i), "i={i}");
+            assert_eq!(
+                source.wrapped_index(i, None),
+                source.wrap_forward(i),
+                "i={i}"
+            );
         }
     }
 
     #[test]
     fn wrapped_index_matches_pingpong_reads() {
         let asset = mono_asset(&[0.0, 1.0, 2.0, 3.0], 1000);
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::PingPong, start: 0, end: 4, crossfade_len: 0 } };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::PingPong,
+                start: 0,
+                end: 4,
+                crossfade_len: 0,
+            },
+        };
         let expected_values = [0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0];
         for (i, &expected) in expected_values.iter().enumerate() {
             let idx = source.wrapped_index(i as i64, None);
@@ -952,9 +1105,20 @@ mod tests {
     #[test]
     fn wrapped_index_continues_linearly_after_release_in_until_release_mode() {
         let asset = mono_asset(&[10.0, 20.0, 30.0, 40.0, 50.0], 1000);
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: LoopSettings { mode: LoopMode::UntilRelease, start: 0, end: 3, crossfade_len: 0 } };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::UntilRelease,
+                start: 0,
+                end: 3,
+                crossfade_len: 0,
+            },
+        };
         let anchor = 7i64;
-        let indices: Vec<i64> = (7..12).map(|i| source.wrapped_index(i, Some(anchor))).collect();
+        let indices: Vec<i64> = (7..12)
+            .map(|i| source.wrapped_index(i, Some(anchor)))
+            .collect();
         assert_eq!(indices, vec![1, 2, 3, 4, 5]);
     }
 
@@ -963,16 +1127,38 @@ mod tests {
     #[test]
     fn voice_pool_plays_a_forward_loop_indefinitely_while_held() {
         let asset = mono_asset(&[1.0, 2.0, 3.0, 4.0], 1000.0 as u32);
-        let ls = LoopSettings { mode: LoopMode::Forward, start: 0, end: 4, crossfade_len: 0 };
-        let source = LoopedSampleSource { asset: &asset, channel: 0, loop_settings: ls };
+        let ls = LoopSettings {
+            mode: LoopMode::Forward,
+            start: 0,
+            end: 4,
+            crossfade_len: 0,
+        };
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: ls,
+        };
 
         let mut pool = VoicePool::new(1, 1000.0);
-        let sustained = AdsrParams { attack_secs: 0.0, decay_secs: 0.0, sustain_level: 1.0, release_secs: 0.0, ..Default::default() };
+        let sustained = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
         pool.note_on(60, 0, 1.0, sustained);
         let mut out = vec![0.0f32; 100];
         pool.render(&source, InterpolationQuality::None, &mut out);
-        assert_eq!(pool.active_voice_count(), 1, "a held, looping voice should never finish on its own");
+        assert_eq!(
+            pool.active_voice_count(),
+            1,
+            "a held, looping voice should never finish on its own"
+        );
         // Every rendered sample should be one of the loop's own values.
-        assert!(out.iter().all(|&v| [1.0, 2.0, 3.0, 4.0].contains(&v)), "{out:?}");
+        assert!(
+            out.iter().all(|&v| [1.0, 2.0, 3.0, 4.0].contains(&v)),
+            "{out:?}"
+        );
     }
 }

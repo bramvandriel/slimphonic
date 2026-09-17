@@ -34,12 +34,21 @@ use crate::atomic_value::AtomicF32;
 /// persist even once the schema gained a field for it.
 #[derive(Clone)]
 pub enum EffectSource {
-    Ladspa { path: PathBuf, index: u64 },
-    Clap { path: PathBuf, plugin_id: String },
+    Ladspa {
+        path: PathBuf,
+        index: u64,
+    },
+    Clap {
+        path: PathBuf,
+        plugin_id: String,
+    },
     /// `vst3_host`'s own first pass — see that module's own doc
     /// comment for scope. `class_id` is the plugin's own raw 16-byte
     /// VST3 `TUID`, the same identity `createInstance` itself needs.
-    Vst3 { so_path: PathBuf, class_id: [u8; 16] },
+    Vst3 {
+        so_path: PathBuf,
+        class_id: [u8; 16],
+    },
 }
 
 impl EffectSource {
@@ -91,7 +100,13 @@ pub trait Effect: Send {
     /// that lands) overrides this, so LADSPA and any CLAP/VST3 plugin
     /// with no declared second port keep paying nothing for this
     /// existing, same reasoning as `set_transport`'s own default.
-    fn process_with_sidechain(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>, channels: usize, sample_rate: u32) {
+    fn process_with_sidechain(
+        &mut self,
+        buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        channels: usize,
+        sample_rate: u32,
+    ) {
         let _ = sidechain;
         self.process(buffer, channels, sample_rate);
     }
@@ -107,7 +122,12 @@ pub trait Effect: Send {
     /// CLAP effect — not just first-party ones — can use the standard
     /// `clap.process`'s own `transport` field for this, the same way
     /// `ClapInstrument::render` already does.
-    fn set_transport(&mut self, _transport: &crate::instrument::TransportInfo, _playhead_samples: u64) {}
+    fn set_transport(
+        &mut self,
+        _transport: &crate::instrument::TransportInfo,
+        _playhead_samples: u64,
+    ) {
+    }
     /// Lets a caller downcast back to the concrete type behind this
     /// trait object — same pattern `instrument::Instrument::as_any_mut`
     /// already establishes, for the same reason: the bundled Recorder
@@ -177,7 +197,14 @@ pub struct EffectControl {
 
 impl EffectControl {
     pub fn new(name: String, value: Arc<AtomicF32>, min: f32, max: f32, default: f32) -> Self {
-        Self { name, value, min, max, default, user_controlled: Arc::new(AtomicBool::new(false)) }
+        Self {
+            name,
+            value,
+            min,
+            max,
+            default,
+            user_controlled: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn is_user_controlled(&self) -> bool {
@@ -200,7 +227,8 @@ impl EffectControl {
     /// `&EffectControl` (see that type's own doc comment).
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.is_user_controlled() {
-            self.value.set(self.min + value_percent / 100.0 * (self.max - self.min));
+            self.value
+                .set(self.min + value_percent / 100.0 * (self.max - self.min));
         }
     }
 
@@ -215,7 +243,12 @@ impl EffectControl {
     /// place `EffectControl` itself isn't reachable and a plain `Arc`-cell
     /// bundle has to cross that boundary instead.
     pub fn cell(&self) -> ParamCell {
-        ParamCell { value: self.value.clone(), user_controlled: self.user_controlled.clone(), min: self.min, max: self.max }
+        ParamCell {
+            value: self.value.clone(),
+            user_controlled: self.user_controlled.clone(),
+            min: self.min,
+            max: self.max,
+        }
     }
 }
 
@@ -234,7 +267,8 @@ impl ParamCell {
     /// instead of a full `&EffectControl`.
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.user_controlled.load(Ordering::Relaxed) {
-            self.value.set(self.min + value_percent / 100.0 * (self.max - self.min));
+            self.value
+                .set(self.min + value_percent / 100.0 * (self.max - self.min));
         }
     }
 }
@@ -358,11 +392,26 @@ pub struct EffectSlot {
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl EffectSlot {
-    pub fn new(display_name: String, source: EffectSource, controls: Vec<EffectControl>, mut processor: Box<dyn Effect>, spectrum_tap: Option<Arc<SpectrumTap>>) -> Arc<Self> {
-        let (readouts, has_sidechain_port, preset_load_supported, context_menu_supported) = match processor.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>() {
-            Some(clap) => (clap.readouts(), clap.has_sidechain_port(), clap.preset_load_supported(), clap.context_menu_supported()),
-            None => (Arc::new(Default::default()), false, false, false),
-        };
+    pub fn new(
+        display_name: String,
+        source: EffectSource,
+        controls: Vec<EffectControl>,
+        mut processor: Box<dyn Effect>,
+        spectrum_tap: Option<Arc<SpectrumTap>>,
+    ) -> Arc<Self> {
+        let (readouts, has_sidechain_port, preset_load_supported, context_menu_supported) =
+            match processor
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapEffect>()
+            {
+                Some(clap) => (
+                    clap.readouts(),
+                    clap.has_sidechain_port(),
+                    clap.preset_load_supported(),
+                    clap.context_menu_supported(),
+                ),
+                None => (Arc::new(Default::default()), false, false, false),
+            };
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
@@ -394,8 +443,10 @@ impl EffectSlot {
     }
 
     pub fn set_sidechain_source(&self, id: Option<u64>) {
-        self.sidechain_source.store(id.unwrap_or(NO_SIDECHAIN_SOURCE), Ordering::Relaxed);
-        self.sidechain_source_cleared.store(false, Ordering::Relaxed);
+        self.sidechain_source
+            .store(id.unwrap_or(NO_SIDECHAIN_SOURCE), Ordering::Relaxed);
+        self.sidechain_source_cleared
+            .store(false, Ordering::Relaxed);
     }
 
     /// Runs `f` against this slot's own processor if (and only if) it's
@@ -406,9 +457,14 @@ impl EffectSlot {
     /// used by the GUI to reach the bundled Recorder's own custom
     /// extensions (arm status, output directory), which have no meaning
     /// for the generic `Effect` trait every other slot also implements.
-    pub fn with_clap_effect_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R) -> Option<R> {
+    pub fn with_clap_effect_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R,
+    ) -> Option<R> {
         let mut guard = self.processor.lock_ignore_poison();
-        let clap_effect = guard.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>()?;
+        let clap_effect = guard
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapEffect>()?;
         Some(f(clap_effect))
     }
 
@@ -419,9 +475,14 @@ impl EffectSlot {
     /// plugin code under this call, and this is the exact same `Mutex`
     /// the audio thread's own `try_lock()` needs every block to run
     /// this slot's DSP.
-    pub fn try_with_clap_effect_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R) -> Option<R> {
+    pub fn try_with_clap_effect_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R,
+    ) -> Option<R> {
         let mut guard = self.processor.try_lock_ignore_poison().ok()?;
-        let clap_effect = guard.as_any_mut().downcast_mut::<crate::clap_host::ClapEffect>()?;
+        let clap_effect = guard
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapEffect>()?;
         Some(f(clap_effect))
     }
 
@@ -482,7 +543,11 @@ pub struct SpectrumRing {
 
 impl SpectrumRing {
     fn new() -> Self {
-        Self { data: vec![0.0; SPECTRUM_RING_CAPACITY], write_pos: 0, filled: 0 }
+        Self {
+            data: vec![0.0; SPECTRUM_RING_CAPACITY],
+            write_pos: 0,
+            filled: 0,
+        }
     }
 
     fn push(&mut self, sample: f32) {
@@ -520,7 +585,10 @@ pub struct SpectrumTap {
 
 impl SpectrumTap {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { pre: Mutex::new(SpectrumRing::new()), post: Mutex::new(SpectrumRing::new()) })
+        Arc::new(Self {
+            pre: Mutex::new(SpectrumRing::new()),
+            post: Mutex::new(SpectrumRing::new()),
+        })
     }
 }
 
@@ -544,7 +612,9 @@ pub struct EffectChain {
 
 impl EffectChain {
     pub fn new() -> Self {
-        Self { slots: Mutex::new(Vec::new()) }
+        Self {
+            slots: Mutex::new(Vec::new()),
+        }
     }
 
     /// This chain's own total reported latency, in samples — the sum of
@@ -559,11 +629,18 @@ impl EffectChain {
     /// that same staleness for the routing graph it rebuilds every
     /// block.
     pub fn total_latency_samples(&self) -> u32 {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else { return 0 };
+        let Ok(slots) = self.slots.try_lock_ignore_poison() else {
+            return 0;
+        };
         slots
             .iter()
             .filter(|slot| !slot.bypassed.load(Ordering::Relaxed))
-            .filter_map(|slot| slot.processor.try_lock_ignore_poison().ok().map(|p| p.latency_samples()))
+            .filter_map(|slot| {
+                slot.processor
+                    .try_lock_ignore_poison()
+                    .ok()
+                    .map(|p| p.latency_samples())
+            })
             .sum()
     }
 
@@ -576,7 +653,9 @@ impl EffectChain {
     /// rather than blocking the audio thread, same staleness the
     /// routing graph itself already accepts.
     pub fn for_each_sidechain_source(&self, mut f: impl FnMut(u64)) {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else { return };
+        let Ok(slots) = self.slots.try_lock_ignore_poison() else {
+            return;
+        };
         for id in slots.iter().filter_map(|slot| slot.sidechain_source()) {
             f(id);
         }
@@ -614,7 +693,11 @@ impl EffectChain {
             // wall-clock available" metric `audio::mix_callback`'s own
             // whole-callback CPU meter computes, just measured per plugin
             // instead of for the whole block.
-            let budget_secs = buffer.len().checked_div(channels).map(|frames| frames as f64 / sample_rate.max(1) as f64).unwrap_or(0.0);
+            let budget_secs = buffer
+                .len()
+                .checked_div(channels)
+                .map(|frames| frames as f64 / sample_rate.max(1) as f64)
+                .unwrap_or(0.0);
             for slot in slots.iter() {
                 if slot.bypassed.load(Ordering::Relaxed) {
                     // Not actually in the signal path right now — 0%,
@@ -627,12 +710,15 @@ impl EffectChain {
                 }
                 if let Ok(mut processor) = slot.processor.try_lock_ignore_poison() {
                     processor.set_transport(transport, playhead_samples);
-                    let has_sidechain = slot.sidechain_source().is_some_and(|id| sidechain_lookup(id, sidechain_scratch));
+                    let has_sidechain = slot
+                        .sidechain_source()
+                        .is_some_and(|id| sidechain_lookup(id, sidechain_scratch));
                     let sidechain = has_sidechain.then_some(sidechain_scratch.as_slice());
                     let call_start = std::time::Instant::now();
                     processor.process_with_sidechain(buffer, sidechain, channels, sample_rate);
                     if budget_secs > 0.0 {
-                        slot.cpu_load.set((call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
+                        slot.cpu_load
+                            .set((call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
                     }
                 }
                 if let Some(tap) = &slot.spectrum_tap {
@@ -659,7 +745,13 @@ mod sidechain_tests {
     }
     impl Effect for RecordingEffect {
         fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-        fn process_with_sidechain(&mut self, _buffer: &mut [f32], sidechain: Option<&[f32]>, _channels: usize, _sample_rate: u32) {
+        fn process_with_sidechain(
+            &mut self,
+            _buffer: &mut [f32],
+            sidechain: Option<&[f32]>,
+            _channels: usize,
+            _sample_rate: u32,
+        ) {
             *self.last_sidechain.lock_ignore_poison() = sidechain.map(|s| s.to_vec());
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -676,8 +768,15 @@ mod sidechain_tests {
     }
     impl Effect for LenRecordingEffect {
         fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-        fn process_with_sidechain(&mut self, _buffer: &mut [f32], sidechain: Option<&[f32]>, _channels: usize, _sample_rate: u32) {
-            self.last_sidechain_len.store(sidechain.map(|s| s.len()).unwrap_or(0), Ordering::Relaxed);
+        fn process_with_sidechain(
+            &mut self,
+            _buffer: &mut [f32],
+            sidechain: Option<&[f32]>,
+            _channels: usize,
+            _sample_rate: u32,
+        ) {
+            self.last_sidechain_len
+                .store(sidechain.map(|s| s.len()).unwrap_or(0), Ordering::Relaxed);
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -686,7 +785,16 @@ mod sidechain_tests {
 
     fn chain_with_sidechain_slot(processor: Box<dyn Effect>, sidechain_source: u64) -> EffectChain {
         let chain = EffectChain::new();
-        let slot = EffectSlot::new("Test".to_string(), EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, Vec::new(), processor, None);
+        let slot = EffectSlot::new(
+            "Test".to_string(),
+            EffectSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            processor,
+            None,
+        );
         slot.set_sidechain_source(Some(sidechain_source));
         chain.slots.lock_ignore_poison().push(slot);
         chain
@@ -694,9 +802,17 @@ mod sidechain_tests {
 
     #[test]
     fn sidechain_slice_reaches_the_processor_with_the_right_values() {
-        let effect = RecordingEffect { last_sidechain: Mutex::new(None) };
+        let effect = RecordingEffect {
+            last_sidechain: Mutex::new(None),
+        };
         let chain = chain_with_sidechain_slot(Box::new(effect), 42);
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
         let source_signal = vec![0.5f32; 8];
@@ -708,25 +824,72 @@ mod sidechain_tests {
             scratch.extend_from_slice(&source_signal);
             true
         };
-        chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+        chain.process(
+            &mut buffer,
+            2,
+            48_000,
+            &transport,
+            0,
+            &mut scratch,
+            &mut lookup,
+        );
 
         let slots = chain.slots.lock_ignore_poison();
-        let captured = slots[0].processor.lock_ignore_poison().as_any_mut().downcast_mut::<RecordingEffect>().unwrap().last_sidechain.lock_ignore_poison().clone();
-        assert_eq!(captured, Some(vec![0.5f32; 8]), "expected the exact sidechain samples the lookup provided to reach the processor");
+        let captured = slots[0]
+            .processor
+            .lock_ignore_poison()
+            .as_any_mut()
+            .downcast_mut::<RecordingEffect>()
+            .unwrap()
+            .last_sidechain
+            .lock_ignore_poison()
+            .clone();
+        assert_eq!(
+            captured,
+            Some(vec![0.5f32; 8]),
+            "expected the exact sidechain samples the lookup provided to reach the processor"
+        );
     }
 
     #[test]
     fn no_sidechain_source_means_the_processor_sees_none() {
-        let effect = RecordingEffect { last_sidechain: Mutex::new(None) };
+        let effect = RecordingEffect {
+            last_sidechain: Mutex::new(None),
+        };
         let chain = EffectChain::new();
-        let slot = EffectSlot::new("Test".to_string(), EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, Vec::new(), Box::new(effect), None);
+        let slot = EffectSlot::new(
+            "Test".to_string(),
+            EffectSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(effect),
+            None,
+        );
         // No `set_sidechain_source` call — this slot never asks for one.
         chain.slots.lock_ignore_poison().push(slot);
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
-        let mut lookup = |_id: u64, _scratch: &mut Vec<f32>| -> bool { panic!("the lookup must never be called for a slot with no sidechain_source") };
-        chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+        let mut lookup = |_id: u64, _scratch: &mut Vec<f32>| -> bool {
+            panic!("the lookup must never be called for a slot with no sidechain_source")
+        };
+        chain.process(
+            &mut buffer,
+            2,
+            48_000,
+            &transport,
+            0,
+            &mut scratch,
+            &mut lookup,
+        );
     }
 
     /// The actual point of `plans/P.Sidechain.md`'s own follow-up fix:
@@ -741,9 +904,17 @@ mod sidechain_tests {
     /// code by inspection alone.
     #[test]
     fn sidechain_scratch_reuse_allocates_nothing_after_the_first_call() {
-        let effect = LenRecordingEffect { last_sidechain_len: AtomicUsize::new(0) };
+        let effect = LenRecordingEffect {
+            last_sidechain_len: AtomicUsize::new(0),
+        };
         let chain = chain_with_sidechain_slot(Box::new(effect), 7);
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
         let source_signal = vec![0.25f32; 1024];
         let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
             if id != 7 {
@@ -762,7 +933,15 @@ mod sidechain_tests {
         // below (this is the exact one-time cost `track_scratch`'s own
         // resize-once pattern already accepts elsewhere).
         let mut buffer = vec![0.0f32; 1024];
-        chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+        chain.process(
+            &mut buffer,
+            2,
+            48_000,
+            &transport,
+            0,
+            &mut scratch,
+            &mut lookup,
+        );
 
         let before = crate::alloc_tracking::thread_alloc_count();
         for _ in 0..50 {
@@ -772,7 +951,15 @@ mod sidechain_tests {
             // here would contaminate the very count this test exists
             // to check.
             buffer.fill(0.0);
-            chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, &mut lookup);
+            chain.process(
+                &mut buffer,
+                2,
+                48_000,
+                &transport,
+                0,
+                &mut scratch,
+                &mut lookup,
+            );
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated calls with a stable block size — the reused sidechain_scratch buffer should never need to grow again after the first call");

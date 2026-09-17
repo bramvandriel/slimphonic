@@ -71,7 +71,9 @@ fn resolve_includes(path: &std::path::Path, depth: usize) -> String {
     if depth > MAX_INCLUDE_DEPTH {
         return String::new();
     }
-    let Ok(text) = std::fs::read_to_string(path) else { return String::new() };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
     let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let mut out = String::new();
     for line in text.lines() {
@@ -153,7 +155,10 @@ pub fn parse(text: &str) -> Vec<SfzRegion> {
     let mut group_opcodes: Vec<(String, String)> = Vec::new();
 
     for (idx, tag) in tags.iter().enumerate() {
-        let content_end = tags.get(idx + 1).map(|t| t.header_start).unwrap_or(cleaned.len());
+        let content_end = tags
+            .get(idx + 1)
+            .map(|t| t.header_start)
+            .unwrap_or(cleaned.len());
         let content = &cleaned[tag.header_end..content_end];
         let opcodes = tokenize_opcodes(content);
         match tag.name.as_str() {
@@ -188,10 +193,16 @@ fn find_tags(text: &str) -> Vec<TagPos> {
     let mut i = 0;
     while let Some(rel) = text[i..].find('<') {
         let start = i + rel;
-        let Some(rel_end) = text[start..].find('>') else { break };
+        let Some(rel_end) = text[start..].find('>') else {
+            break;
+        };
         let end = start + rel_end + 1;
         let name = text[start + 1..end - 1].trim().to_lowercase();
-        tags.push(TagPos { name, header_start: start, header_end: end });
+        tags.push(TagPos {
+            name,
+            header_start: start,
+            header_end: end,
+        });
         i = end;
     }
     tags
@@ -202,7 +213,10 @@ fn find_tags(text: &str) -> Vec<TagPos> {
 /// essentially never quoted in practice), an accepted simplification
 /// for this crate's own minimal scope.
 fn strip_line_comments(text: &str) -> String {
-    text.lines().map(|line| line.find("//").map(|idx| &line[..idx]).unwrap_or(line)).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .map(|line| line.find("//").map(|idx| &line[..idx]).unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Splits one tag's own content into `(opcode, value)` pairs.
@@ -455,7 +469,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sfz_compose_test_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sfz")).unwrap();
         std::fs::write(dir.join("keymap.sfz"), "#define $KICK_KEY 36").unwrap();
-        std::fs::write(dir.join("sfz").join("kick_hit.sfz"), "<region>\nsample=$SAMPLE_DIR/hit.wav\nhivel=127").unwrap();
+        std::fs::write(
+            dir.join("sfz").join("kick_hit.sfz"),
+            "<region>\nsample=$SAMPLE_DIR/hit.wav\nhivel=127",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("kick.sfz"),
             "#include \"keymap.sfz\"\n#define $SAMPLE_DIR samples/kick\n<group>\nkey=$KICK_KEY\n#include \"sfz/kick_hit.sfz\"",

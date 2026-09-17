@@ -53,8 +53,13 @@
 //! Slimphony itself won't exercise that path until the host gains
 //! matching support — a follow-up noted in that plan, not done here.
 
-use resampling::{anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool};
-use sample_asset::{LoopMode, LoopSettings, LoopedSampleSource, NormalizeMode, SampleAsset, SampleAssetChannel, SampleEdits};
+use resampling::{
+    anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool,
+};
+use sample_asset::{
+    LoopMode, LoopSettings, LoopedSampleSource, NormalizeMode, SampleAsset, SampleAssetChannel,
+    SampleEdits,
+};
 use std::ffi::{c_char, c_void, CStr};
 // Raw FFI struct/vtable layout (including the plugin-side `AtomicF32`
 // parameter cell) lives in `crates/clap_abi` — see that crate's own
@@ -233,7 +238,11 @@ fn build_default_tone_asset() -> SampleAsset {
             // doesn't end in an audible click when a voice plays it to
             // its natural end (e.g. `LoopMode::Off`, a fast release).
             let fade_start = n - (DEFAULT_TONE_SAMPLE_RATE as usize / 20);
-            let fade = if i > fade_start { 1.0 - (i - fade_start) as f32 / (n - fade_start) as f32 } else { 1.0 };
+            let fade = if i > fade_start {
+                1.0 - (i - fade_start) as f32 / (n - fade_start) as f32
+            } else {
+                1.0
+            };
             (2.0 * std::f32::consts::PI * DEFAULT_TONE_HZ * t).sin() * 0.5 * fade
         })
         .collect();
@@ -259,16 +268,32 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
     let mut hint = Hint::new();
-    if let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+    {
         hint.with_extension(ext);
     }
 
-    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).map_err(|e| format!("unrecognized audio format: {e}"))?;
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| format!("unrecognized audio format: {e}"))?;
     let mut format = probed.format;
 
-    let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no supported audio track found in this file")?;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or("no supported audio track found in this file")?;
     let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| e.to_string())?;
 
     let mut interleaved: Vec<f32> = Vec::new();
     let mut src_rate: Option<u32> = None;
@@ -337,7 +362,12 @@ struct BandLimitCache {
     filtered_r: SampleAsset,
 }
 
-fn build_band_limited_asset(asset: &SampleAsset, channel: usize, cutoff_hz: f32, sample_rate: f32) -> SampleAsset {
+fn build_band_limited_asset(
+    asset: &SampleAsset,
+    channel: usize,
+    cutoff_hz: f32,
+    sample_rate: f32,
+) -> SampleAsset {
     let raw = SampleAssetChannel { asset, channel };
     let filtered = band_limited_copy(&raw, cutoff_hz, sample_rate);
     SampleAsset::new(1, asset.sample_rate, filtered)
@@ -350,17 +380,34 @@ fn build_band_limited_asset(asset: &SampleAsset, channel: usize, cutoff_hz: f32,
 /// still holding a separate `&mut inst.voice_pool` borrow afterward —
 /// Rust's disjoint-field-borrow analysis only sees through direct field
 /// paths like that, not through an opaque `&mut self` method boundary.
-fn ensure_band_limit_cache<'a>(cache: &'a mut Option<BandLimitCache>, asset: &SampleAsset, asset_generation: u64, cutoff_hz: f32, right_channel: usize) -> (&'a SampleAsset, &'a SampleAsset) {
+fn ensure_band_limit_cache<'a>(
+    cache: &'a mut Option<BandLimitCache>,
+    asset: &SampleAsset,
+    asset_generation: u64,
+    cutoff_hz: f32,
+    right_channel: usize,
+) -> (&'a SampleAsset, &'a SampleAsset) {
     let quantized_cutoff = (cutoff_hz / CUTOFF_QUANTIZE_HZ).round() * CUTOFF_QUANTIZE_HZ;
     let stale = match cache.as_ref() {
-        Some(c) => c.asset_generation != asset_generation || c.edits != asset.edits || (c.cutoff_hz - quantized_cutoff).abs() > f32::EPSILON,
+        Some(c) => {
+            c.asset_generation != asset_generation
+                || c.edits != asset.edits
+                || (c.cutoff_hz - quantized_cutoff).abs() > f32::EPSILON
+        }
         None => true,
     };
     if stale {
         let sample_rate = asset.sample_rate as f32;
         let filtered_l = build_band_limited_asset(asset, 0, quantized_cutoff, sample_rate);
-        let filtered_r = build_band_limited_asset(asset, right_channel, quantized_cutoff, sample_rate);
-        *cache = Some(BandLimitCache { asset_generation, edits: asset.edits, cutoff_hz: quantized_cutoff, filtered_l, filtered_r });
+        let filtered_r =
+            build_band_limited_asset(asset, right_channel, quantized_cutoff, sample_rate);
+        *cache = Some(BandLimitCache {
+            asset_generation,
+            edits: asset.edits,
+            cutoff_hz: quantized_cutoff,
+            filtered_l,
+            filtered_r,
+        });
     }
     let c = cache.as_ref().unwrap();
     (&c.filtered_l, &c.filtered_r)
@@ -499,7 +546,16 @@ impl PluginInstance {
             // its own. Kept in the struct literal anyway so this stays
             // a real, complete `AdsrParams` rather than a half-filled
             // one relying on a field nothing reads.
-            return AdsrParams { attack_secs: 0.001, attack_tension: 0.0, hold_secs: 0.0, decay_secs: 0.001, decay_tension: 0.0, sustain_level: 1.0, release_secs: 0.005, release_tension: 0.0 };
+            return AdsrParams {
+                attack_secs: 0.001,
+                attack_tension: 0.0,
+                hold_secs: 0.0,
+                decay_secs: 0.001,
+                decay_tension: 0.0,
+                sustain_level: 1.0,
+                release_secs: 0.005,
+                release_tension: 0.0,
+            };
         }
         AdsrParams {
             attack_secs: self.attack.get().max(0.0) / 1000.0,
@@ -525,7 +581,13 @@ impl PluginInstance {
     /// this correction belongs here, at the one place that knows both
     /// rates.
     fn playback_ratio_for_note(&self, key: i32) -> f32 {
-        let tuning_ratio = resampling::playback_ratio(key, self.root_key.get().round() as i32, self.keyboard_tracking.get() >= 0.5, self.coarse_tune.get().round(), self.fine_tune.get());
+        let tuning_ratio = resampling::playback_ratio(
+            key,
+            self.root_key.get().round() as i32,
+            self.keyboard_tracking.get() >= 0.5,
+            self.coarse_tune.get().round(),
+            self.fine_tune.get(),
+        );
         let sample_rate_ratio = self.asset.sample_rate as f32 / self.sample_rate as f32;
         tuning_ratio * sample_rate_ratio
     }
@@ -545,10 +607,19 @@ impl PluginInstance {
         }
         let mode = loop_mode_from_param(self.loop_mode.get());
         let start = (self.loop_start.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize;
-        let end = ((self.loop_end.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize).max(start + 1).min(frame_count);
+        let end = ((self.loop_end.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize)
+            .max(start + 1)
+            .min(frame_count);
         let loop_len = end - start;
-        let crossfade = ((self.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64) as usize).min(max_crossfade_len(loop_len));
-        LoopSettings { mode, start, end, crossfade_len: crossfade }
+        let crossfade = ((self.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64)
+            as usize)
+            .min(max_crossfade_len(loop_len));
+        LoopSettings {
+            mode,
+            start,
+            end,
+            crossfade_len: crossfade,
+        }
     }
 
     /// Applies this instance's edit-toggle params to `self.asset.edits`
@@ -662,10 +733,19 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0);
-    let capacity = inst.polyphony.get().round().clamp(1.0, MAX_POLYPHONY as f32) as usize;
+    let capacity = inst
+        .polyphony
+        .get()
+        .round()
+        .clamp(1.0, MAX_POLYPHONY as f32) as usize;
     inst.voice_pool = VoicePool::new(capacity, inst.sample_rate as f32);
     inst.voice_pool_capacity = capacity;
     true
@@ -696,7 +776,13 @@ unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8
         return;
     }
     let ev = ClapEventNote {
-        header: ClapEventHeader { size: std::mem::size_of::<ClapEventNote>() as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_NOTE_END, flags: 0 },
+        header: ClapEventHeader {
+            size: std::mem::size_of::<ClapEventNote>() as u32,
+            time,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type: CLAP_EVENT_NOTE_END,
+            flags: 0,
+        },
         note_id: note_id.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
         port_index: 0,
         channel: 0,
@@ -715,7 +801,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
     // A `PARAM_POLYPHONY` change needs a fresh `VoicePool` (its capacity
     // is fixed at construction) — checked once per block, not per event.
-    let capacity = inst.polyphony.get().round().clamp(1.0, MAX_POLYPHONY as f32) as usize;
+    let capacity = inst
+        .polyphony
+        .get()
+        .round()
+        .clamp(1.0, MAX_POLYPHONY as f32) as usize;
     if capacity != inst.voice_pool_capacity {
         inst.voice_pool = VoicePool::new(capacity, inst.sample_rate as f32);
         inst.voice_pool_capacity = capacity;
@@ -746,8 +836,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // used to be read off the event and immediately discarded, so
         // every triggered voice played back at the same fixed level
         // regardless of velocity.
-        NoteOn { key: u8, note_id: i64, velocity: f32 },
-        NoteOff { key: u8 },
+        NoteOn {
+            key: u8,
+            note_id: i64,
+            velocity: f32,
+        },
+        NoteOff {
+            key: u8,
+        },
         Choke,
     }
     let mut segments: Vec<(u32, Pending)> = Vec::new();
@@ -773,7 +869,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         // because a well-behaved host would ever send
                         // something outside that range.
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                        segments.push(((*header).time, Pending::NoteOn { key: ev.key as u8, note_id: ev.note_id as i64, velocity }));
+                        segments.push((
+                            (*header).time,
+                            Pending::NoteOn {
+                                key: ev.key as u8,
+                                note_id: ev.note_id as i64,
+                                velocity,
+                            },
+                        ));
                     }
                 }
                 CLAP_EVENT_NOTE_OFF => {
@@ -810,19 +913,38 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let time = time.min(frame_count as u32);
         if time > cursor {
             let mut finished = Vec::new();
-            render_segment(inst, interp_quality, loop_settings, out_l, out_r, cursor as usize, time as usize, &mut finished);
-            finished_notes.extend(finished.into_iter().map(|(note, note_id)| (time, note, note_id)));
+            render_segment(
+                inst,
+                interp_quality,
+                loop_settings,
+                out_l,
+                out_r,
+                cursor as usize,
+                time as usize,
+                &mut finished,
+            );
+            finished_notes.extend(
+                finished
+                    .into_iter()
+                    .map(|(note, note_id)| (time, note, note_id)),
+            );
         }
         match pending {
-            Pending::NoteOn { key, note_id, velocity } => {
+            Pending::NoteOn {
+                key,
+                note_id,
+                velocity,
+            } => {
                 let ratio = inst.playback_ratio_for_note(key as i32);
                 let envelope = inst.envelope_params();
                 // Read once, at the moment of note-on, same as the old
                 // C Sampler's identical mechanism (`PARAM_START_OFFSET`'s
                 // own doc comment) — a later change to this param
                 // doesn't retroactively move a voice already playing.
-                let start_frame = inst.start_offset.get().clamp(0.0, 1.0) as f64 * inst.asset.frame_count() as f64;
-                inst.voice_pool.note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
+                let start_frame = inst.start_offset.get().clamp(0.0, 1.0) as f64
+                    * inst.asset.frame_count() as f64;
+                inst.voice_pool
+                    .note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
             }
             // Ungated (`gate: false`) whenever the "Envelope" toggle is
             // off (see `envelope_params`'s own doc comment) -- a
@@ -831,7 +953,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             // end. `release_started_at` is still recorded either way
             // (`VoicePool::note_off`'s own doc comment), so `LoopMode::
             // UntilRelease` keeps working regardless of this toggle.
-            Pending::NoteOff { key } => inst.voice_pool.note_off(key, inst.envelope_active.get() >= 0.5),
+            Pending::NoteOff { key } => inst
+                .voice_pool
+                .note_off(key, inst.envelope_active.get() >= 0.5),
             Pending::Choke => {
                 inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
             }
@@ -840,12 +964,30 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     if (cursor as usize) < frame_count {
         let mut finished = Vec::new();
-        render_segment(inst, interp_quality, loop_settings, out_l, out_r, cursor as usize, frame_count, &mut finished);
-        finished_notes.extend(finished.into_iter().map(|(note, note_id)| (frame_count as u32, note, note_id)));
+        render_segment(
+            inst,
+            interp_quality,
+            loop_settings,
+            out_l,
+            out_r,
+            cursor as usize,
+            frame_count,
+            &mut finished,
+        );
+        finished_notes.extend(
+            finished
+                .into_iter()
+                .map(|(note, note_id)| (frame_count as u32, note, note_id)),
+        );
     }
 
     for (time, note, note_id) in finished_notes {
-        send_note_end(proc.out_events, time.min(frame_count.saturating_sub(1) as u32), note, note_id);
+        send_note_end(
+            proc.out_events,
+            time.min(frame_count.saturating_sub(1) as u32),
+            note,
+            note_id,
+        );
     }
 
     let gain = db_to_linear(inst.output_gain_db.get());
@@ -887,7 +1029,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 /// stricter cutoff than it strictly needs); revisit with one filtered
 /// copy per distinct ratio if that turns out to audibly matter.
 #[allow(clippy::too_many_arguments)]
-fn render_segment(inst: &mut PluginInstance, quality: InterpolationQuality, loop_settings: LoopSettings, out_l: &mut [f32], out_r: &mut [f32], start: usize, end: usize, finished_notes: &mut Vec<(u8, i64)>) {
+fn render_segment(
+    inst: &mut PluginInstance,
+    quality: InterpolationQuality,
+    loop_settings: LoopSettings,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    start: usize,
+    end: usize,
+    finished_notes: &mut Vec<(u8, i64)>,
+) {
     if start >= end {
         return;
     }
@@ -896,15 +1047,49 @@ fn render_segment(inst: &mut PluginInstance, quality: InterpolationQuality, loop
 
     if quality == InterpolationQuality::Cubic && max_ratio > 1.0 {
         let cutoff = anti_alias_cutoff_hz(max_ratio, inst.sample_rate as f32);
-        let (filtered_l_asset, filtered_r_asset) = ensure_band_limit_cache(&mut inst.band_limit_cache, &inst.asset, inst.asset_generation, cutoff, right_channel);
-        let left = LoopedSampleSource { asset: filtered_l_asset, channel: 0, loop_settings };
-        let right = LoopedSampleSource { asset: filtered_r_asset, channel: 0, loop_settings };
-        let finished = inst.voice_pool.render_stereo_and_collect_finished(&left, &right, InterpolationQuality::Cubic, &mut out_l[start..end], &mut out_r[start..end]);
+        let (filtered_l_asset, filtered_r_asset) = ensure_band_limit_cache(
+            &mut inst.band_limit_cache,
+            &inst.asset,
+            inst.asset_generation,
+            cutoff,
+            right_channel,
+        );
+        let left = LoopedSampleSource {
+            asset: filtered_l_asset,
+            channel: 0,
+            loop_settings,
+        };
+        let right = LoopedSampleSource {
+            asset: filtered_r_asset,
+            channel: 0,
+            loop_settings,
+        };
+        let finished = inst.voice_pool.render_stereo_and_collect_finished(
+            &left,
+            &right,
+            InterpolationQuality::Cubic,
+            &mut out_l[start..end],
+            &mut out_r[start..end],
+        );
         finished_notes.extend(finished);
     } else {
-        let left = LoopedSampleSource { asset: &inst.asset, channel: 0, loop_settings };
-        let right = LoopedSampleSource { asset: &inst.asset, channel: right_channel, loop_settings };
-        let finished = inst.voice_pool.render_stereo_and_collect_finished(&left, &right, quality, &mut out_l[start..end], &mut out_r[start..end]);
+        let left = LoopedSampleSource {
+            asset: &inst.asset,
+            channel: 0,
+            loop_settings,
+        };
+        let right = LoopedSampleSource {
+            asset: &inst.asset,
+            channel: right_channel,
+            loop_settings,
+        };
+        let finished = inst.voice_pool.render_stereo_and_collect_finished(
+            &left,
+            &right,
+            quality,
+            &mut out_l[start..end],
+            &mut out_r[start..end],
+        );
         finished_notes.extend(finished);
     }
 }
@@ -921,7 +1106,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: boo
     }
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if is_input || index != 0 || info.is_null() {
         return false;
     }
@@ -935,7 +1125,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     true
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.note-ports — one input note port, CLAP dialect preferred, MIDI
@@ -951,7 +1144,12 @@ unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool
     }
 }
 
-unsafe extern "C" fn note_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapNotePortInfo) -> bool {
+unsafe extern "C" fn note_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapNotePortInfo,
+) -> bool {
     if !is_input || index != 0 || info.is_null() {
         return false;
     }
@@ -963,7 +1161,10 @@ unsafe extern "C" fn note_ports_get(_plugin: *const ClapPlugin, index: u32, is_i
     true
 }
 
-static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts { count: note_ports_count, get: note_ports_get };
+static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
+    count: note_ports_count,
+    get: note_ports_get,
+};
 
 // ============================================================
 // clap.voice-info
@@ -981,22 +1182,33 @@ unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVo
     true
 }
 
-static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo { get: voice_info_get };
+static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
+    get: voice_info_get,
+};
 
 // ============================================================
 // com.slimphony.sampler.playhead — see ClapPluginSamplerPlayhead's own
 // doc comment.
 // ============================================================
 
-unsafe extern "C" fn sampler_playhead_get(plugin: *const ClapPlugin, out_position: *mut f32) -> bool {
+unsafe extern "C" fn sampler_playhead_get(
+    plugin: *const ClapPlugin,
+    out_position: *mut f32,
+) -> bool {
     let inst = instance_of(plugin);
-    let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else { return false };
+    let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else {
+        return false;
+    };
     let frame_count = inst.asset.frame_count();
     if frame_count == 0 {
         return false;
     }
     let loop_settings = inst.loop_settings();
-    let source = LoopedSampleSource { asset: &inst.asset, channel: 0, loop_settings };
+    let source = LoopedSampleSource {
+        asset: &inst.asset,
+        channel: 0,
+        loop_settings,
+    };
     let wrapped = source.wrapped_index(raw_playhead.round() as i64, release_anchor);
     if wrapped < 0 || wrapped as usize >= frame_count {
         // Past the sample's real end (an UntilRelease tail that's fully
@@ -1010,7 +1222,9 @@ unsafe extern "C" fn sampler_playhead_get(plugin: *const ClapPlugin, out_positio
     true
 }
 
-static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhead { get: sampler_playhead_get };
+static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhead {
+    get: sampler_playhead_get,
+};
 
 // ============================================================
 // clap.params
@@ -1020,8 +1234,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_IDS.len() as u32
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(&id) = PARAM_IDS.get(index as usize) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(&id) = PARAM_IDS.get(index as usize) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -1031,14 +1251,44 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     write_c_string(&mut info.module, "");
 
     let (name, flags, min, max, default): (&str, u32, f64, f64, f64) = match id {
-        PARAM_ROOT_KEY => ("Root Key", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 127.0, DEFAULT_ROOT_KEY as f64),
-        PARAM_KEYBOARD_TRACKING => ("Keyboard Tracking", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 1.0, 1.0),
-        PARAM_COARSE_TUNE => ("Coarse Tune", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, -48.0, 48.0, 0.0),
+        PARAM_ROOT_KEY => (
+            "Root Key",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            127.0,
+            DEFAULT_ROOT_KEY as f64,
+        ),
+        PARAM_KEYBOARD_TRACKING => (
+            "Keyboard Tracking",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            1.0,
+            1.0,
+        ),
+        PARAM_COARSE_TUNE => (
+            "Coarse Tune",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            -48.0,
+            48.0,
+            0.0,
+        ),
         PARAM_FINE_TUNE => ("Fine Tune", CLAP_PARAM_IS_AUTOMATABLE, -100.0, 100.0, 0.0),
         // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc — `plans/
         // G.BetterSampler.md` section 2's own three-way choice.
-        PARAM_INTERP_QUALITY => ("Interpolation", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 2.0, 1.0),
-        PARAM_POLYPHONY => ("Polyphony", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 1.0, MAX_POLYPHONY, DEFAULT_POLYPHONY),
+        PARAM_INTERP_QUALITY => (
+            "Interpolation",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            2.0,
+            1.0,
+        ),
+        PARAM_POLYPHONY => (
+            "Polyphony",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            1.0,
+            MAX_POLYPHONY,
+            DEFAULT_POLYPHONY,
+        ),
         // Attack/Hold/Decay/Release are in **milliseconds**, not
         // seconds — matching the old C Sampler's own `attack_ms`/etc.
         // convention, which `src/ui/widgets.rs`'s shared
@@ -1059,7 +1309,13 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
         PARAM_RELEASE => ("Release", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 50.0),
         PARAM_RELEASE_TENSION => ("Release Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
         // 0=Off, 1=Forward, 2=PingPong, 3=UntilRelease.
-        PARAM_LOOP_MODE => ("Loop Mode", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 3.0, 0.0),
+        PARAM_LOOP_MODE => (
+            "Loop Mode",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            3.0,
+            0.0,
+        ),
         // Normalized 0..1 fraction of the *currently loaded* sample's
         // length, not a raw frame index — a fixed CLAP param range can't
         // depend on which sample happens to be loaded, so loop editing
@@ -1071,21 +1327,51 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
         PARAM_LOOP_START => ("Loop Start", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
         PARAM_LOOP_END => ("Loop End", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 1.0),
         PARAM_LOOP_CROSSFADE => ("Loop Crossfade", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
-        PARAM_REVERSE => ("Reverse", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 1.0, 0.0),
-        PARAM_SWAP_STEREO => ("Swap Stereo", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 1.0, 0.0),
-        PARAM_REMOVE_DC => ("Remove DC Offset", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 1.0, 0.0),
+        PARAM_REVERSE => (
+            "Reverse",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            1.0,
+            0.0,
+        ),
+        PARAM_SWAP_STEREO => (
+            "Swap Stereo",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            1.0,
+            0.0,
+        ),
+        PARAM_REMOVE_DC => (
+            "Remove DC Offset",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            1.0,
+            0.0,
+        ),
         // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS) — fixed targets
         // rather than a separate target-dB param, keeping this phase's
         // param count reasonable; revisit if the GUI (phase 5) wants
         // user-adjustable targets.
-        PARAM_NORMALIZE_MODE => ("Normalize", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 2.0, 0.0),
+        PARAM_NORMALIZE_MODE => (
+            "Normalize",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            2.0,
+            0.0,
+        ),
         PARAM_OUTPUT_GAIN => ("Output Gain", CLAP_PARAM_IS_AUTOMATABLE, -12.0, 6.0, 0.0),
         // Normally driven only by `set_param_by_name` right before a
         // note-on (`PARAM_START_OFFSET`'s own doc comment), same as the
         // old C Sampler's identical param — still a normal automatable
         // continuous param from the host/CLAP-event point of view.
         PARAM_START_OFFSET => ("Start Offset", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
-        PARAM_ENVELOPE_ACTIVE => ("Envelope", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 0.0, 1.0, 0.0),
+        PARAM_ENVELOPE_ACTIVE => (
+            "Envelope",
+            CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
+            0.0,
+            1.0,
+            0.0,
+        ),
         _ => return false,
     };
     write_c_string(&mut info.name, name);
@@ -1096,7 +1382,11 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     let inst = instance_of(plugin);
     match inst.param_value(param_id) {
         Some(v) => {
@@ -1107,20 +1397,46 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = match param_id {
         PARAM_ROOT_KEY => format!("{}", value.round() as i32),
-        PARAM_KEYBOARD_TRACKING | PARAM_REVERSE | PARAM_SWAP_STEREO | PARAM_REMOVE_DC | PARAM_ENVELOPE_ACTIVE => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+        PARAM_KEYBOARD_TRACKING
+        | PARAM_REVERSE
+        | PARAM_SWAP_STEREO
+        | PARAM_REMOVE_DC
+        | PARAM_ENVELOPE_ACTIVE => if value >= 0.5 { "On" } else { "Off" }.to_string(),
         PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
         PARAM_FINE_TUNE => format!("{value:+.0} ct"),
-        PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"].get(value.round() as usize).copied().unwrap_or("?").to_string(),
+        PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]
+            .get(value.round() as usize)
+            .copied()
+            .unwrap_or("?")
+            .to_string(),
         PARAM_POLYPHONY => format!("{}", value.round() as i32),
         PARAM_ATTACK | PARAM_HOLD | PARAM_DECAY | PARAM_RELEASE => format!("{value:.1} ms"),
-        PARAM_ATTACK_TENSION | PARAM_DECAY_TENSION | PARAM_RELEASE_TENSION => format!("{value:+.2}"),
+        PARAM_ATTACK_TENSION | PARAM_DECAY_TENSION | PARAM_RELEASE_TENSION => {
+            format!("{value:+.2}")
+        }
         PARAM_SUSTAIN => format!("{:.0}%", value * 100.0),
-        PARAM_LOOP_MODE => ["Off", "Forward", "Ping-Pong", "Until Release"].get(value.round() as usize).copied().unwrap_or("?").to_string(),
-        PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_START_OFFSET => format!("{:.1}%", value * 100.0),
-        PARAM_NORMALIZE_MODE => ["Off", "Peak", "RMS"].get(value.round() as usize).copied().unwrap_or("?").to_string(),
+        PARAM_LOOP_MODE => ["Off", "Forward", "Ping-Pong", "Until Release"]
+            .get(value.round() as usize)
+            .copied()
+            .unwrap_or("?")
+            .to_string(),
+        PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_START_OFFSET => {
+            format!("{:.1}%", value * 100.0)
+        }
+        PARAM_NORMALIZE_MODE => ["Off", "Peak", "RMS"]
+            .get(value.round() as usize)
+            .copied()
+            .unwrap_or("?")
+            .to_string(),
         PARAM_OUTPUT_GAIN => format!("{value:+.1} dB"),
         _ => return false,
     };
@@ -1134,9 +1450,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -1146,7 +1472,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -1163,8 +1493,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     }
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // clap.state — magic+version header, every param's f64 value in
@@ -1193,7 +1529,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -1204,7 +1544,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for &id in &PARAM_IDS {
@@ -1214,7 +1556,9 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
         }
     }
     let path_bytes = inst.sample_path.as_deref().unwrap_or("").as_bytes();
-    if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes()) || !stream_write_all(stream, path_bytes) {
+    if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
+        || !stream_write_all(stream, path_bytes)
+    {
         return false;
     }
     true
@@ -1234,13 +1578,22 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 /// so the resulting `SampleAsset`'s `sample_rate` is simply this
 /// plugin's own current session rate, not something the blob itself
 /// carries.
-unsafe fn state_load_raw_pcm(inst: &mut PluginInstance, stream: *const ClapIStream, frame_count: u32) -> bool {
+unsafe fn state_load_raw_pcm(
+    inst: &mut PluginInstance,
+    stream: *const ClapIStream,
+    frame_count: u32,
+) -> bool {
     let frame_count = frame_count as usize;
     let mut byte_buf = vec![0u8; frame_count * 2 * 4];
     if !stream_read_exact(stream, &mut byte_buf) {
         return false;
     }
-    let data: Vec<f32> = byte_buf.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
+    let data: Vec<f32> = byte_buf
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
+        .collect();
     inst.asset = SampleAsset::new(2, inst.sample_rate.max(1.0) as u32, data);
     inst.asset_generation += 1;
     inst.sample_path = None;
@@ -1287,7 +1640,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         if !stream_read_exact(stream, &mut path_buf) {
             return false;
         }
-        let Ok(path) = String::from_utf8(path_buf) else { return false };
+        let Ok(path) = String::from_utf8(path_buf) else {
+            return false;
+        };
         match load_audio_file(&path) {
             Ok(asset) => {
                 inst.asset = asset;
@@ -1308,9 +1663,15 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -1339,12 +1700,20 @@ const PLUGIN_ID: &CStr = c"com.slimphony.sampler";
 const PLUGIN_NAME: &CStr = c"Slimphony Sampler";
 const PLUGIN_VENDOR: &CStr = c"Slimphony";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"Sample playback instrument with loop points and non-destructive edits";
+const PLUGIN_DESCRIPTION: &CStr =
+    c"Sample playback instrument with loop points and non-destructive edits";
 const FEATURE_INSTRUMENT: &CStr = c"instrument";
 const FEATURE_SAMPLER: &CStr = c"sampler";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_INSTRUMENT.as_ptr(), FEATURE_SAMPLER.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_INSTRUMENT.as_ptr(),
+            FEATURE_SAMPLER.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -1363,7 +1732,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -1371,8 +1743,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -1394,7 +1772,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, h
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -1414,7 +1796,12 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 /// `.clap` file — a `static`, not a function, per the CLAP spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1435,7 +1822,10 @@ mod tests {
         // Exactly `loop_len` is the one genuinely degenerate case (see
         // this function's own doc comment) — must never be reachable.
         for loop_len in [0usize, 1, 2, 8, 1000] {
-            assert!(max_crossfade_len(loop_len) < loop_len.max(1), "loop_len={loop_len}");
+            assert!(
+                max_crossfade_len(loop_len) < loop_len.max(1),
+                "loop_len={loop_len}"
+            );
         }
     }
 }

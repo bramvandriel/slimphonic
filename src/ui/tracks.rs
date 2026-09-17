@@ -5,25 +5,44 @@
 
 use eframe::egui;
 
+use super::timeline::{
+    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
+    TimelineView, OVERSCROLL_BARS,
+};
+use super::widgets::knob_ui;
 use crate::app_midi::{first_instance_of, tracks_placing};
 use crate::ui::KnobSize;
 use crate::{
-    automation, blend_color, instance_notes, instrument_viewport_id, name_color, parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
-    theme, truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE,
-    LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
-    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    automation, blend_color, instance_notes, instrument_viewport_id, name_color, parameters,
+    piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
+    truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, DragPayload, InstrumentKind,
+    InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip, SlimphonyApp, Track,
+    KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS,
+    REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
-use super::widgets::knob_ui;
-use super::timeline::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler, TimelineView, OVERSCROLL_BARS};
 
 /// Which instance (if any) on this lane a beat position falls within.
-fn hit_test_midi_instance(instances: &[MidiClipInstance], beat: f32, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Option<u64> {
-    instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.effective_length(midi_library, beats_per_bar)).map(|c| c.id)
+fn hit_test_midi_instance(
+    instances: &[MidiClipInstance],
+    beat: f32,
+    midi_library: &[piano_roll::MidiClip],
+    beats_per_bar: f32,
+) -> Option<u64> {
+    instances
+        .iter()
+        .find(|c| {
+            beat >= c.start_beat
+                && beat < c.start_beat + c.effective_length(midi_library, beats_per_bar)
+        })
+        .map(|c| c.id)
 }
 
 /// Same idea as `hit_test_midi_instance`, for a Sample track's lane.
 fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Option<u64> {
-    instances.iter().find(|c| beat >= c.start_beat && beat < c.start_beat + c.length_beats).map(|c| c.id)
+    instances
+        .iter()
+        .find(|c| beat >= c.start_beat && beat < c.start_beat + c.length_beats)
+        .map(|c| c.id)
 }
 
 /// Whether `track_kind` accepts a lane-drop of `payload` — a Sample
@@ -38,9 +57,13 @@ fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Opti
 /// kind decide.
 fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) -> bool {
     match payload {
-        DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => track_kind == crate::TrackKind::Instrument,
+        DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
+            track_kind == crate::TrackKind::Instrument
+        }
         DragPayload::SampleInstance { .. } => track_kind == crate::TrackKind::Sample,
-        DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => track_kind == crate::TrackKind::Automation,
+        DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => {
+            track_kind == crate::TrackKind::Automation
+        }
         _ => true,
     }
 }
@@ -49,10 +72,19 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
 /// is needed (unlike `hit_test_sample_instance`) since an instance's own
 /// on-lane length is always its referenced library clip's `length_beats`,
 /// not something the instance carries directly.
-pub(crate) fn hit_test_automation_instance(instances: &[AutomationClipInstance], beat: f32, automation_library: &[automation::AutomationLibraryClip]) -> Option<u64> {
+pub(crate) fn hit_test_automation_instance(
+    instances: &[AutomationClipInstance],
+    beat: f32,
+    automation_library: &[automation::AutomationLibraryClip],
+) -> Option<u64> {
     instances
         .iter()
-        .find(|c| automation_library.iter().find(|lib| lib.id == c.clip_id).is_some_and(|lib| beat >= c.start_beat && beat < c.start_beat + lib.length_beats))
+        .find(|c| {
+            automation_library
+                .iter()
+                .find(|lib| lib.id == c.clip_id)
+                .is_some_and(|lib| beat >= c.start_beat && beat < c.start_beat + lib.length_beats)
+        })
         .map(|c| c.id)
 }
 
@@ -63,8 +95,20 @@ pub(crate) fn hit_test_automation_instance(instances: &[AutomationClipInstance],
 /// edge/body hit-testing math lives — a MIDI instance's "length" just
 /// costs an extra library lookup (`effective_length`) to arrive at
 /// before it gets there.
-fn hit_test_sample_instance_edges(instances: &[SampleClipInstance], view: TimelineView, rect: egui::Rect, pos: egui::Pos2) -> Option<InstanceHit> {
-    hit_test_edges_generic(instances.iter().map(|inst| (inst.id, inst.start_beat, inst.length_beats)), view, rect, pos)
+fn hit_test_sample_instance_edges(
+    instances: &[SampleClipInstance],
+    view: TimelineView,
+    rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<InstanceHit> {
+    hit_test_edges_generic(
+        instances
+            .iter()
+            .map(|inst| (inst.id, inst.start_beat, inst.length_beats)),
+        view,
+        rect,
+        pos,
+    )
 }
 
 /// The shared edge/body hit-test core behind both
@@ -72,7 +116,12 @@ fn hit_test_sample_instance_edges(instances: &[SampleClipInstance], view: Timeli
 /// (Sample) — each just adapts its own instance list into plain
 /// `(id, start_beat, length)` triples first, since that's genuinely all
 /// this math needs regardless of which kind of clip it's testing.
-fn hit_test_edges_generic(items: impl Iterator<Item = (u64, f32, f32)>, view: TimelineView, rect: egui::Rect, pos: egui::Pos2) -> Option<InstanceHit> {
+fn hit_test_edges_generic(
+    items: impl Iterator<Item = (u64, f32, f32)>,
+    view: TimelineView,
+    rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<InstanceHit> {
     const EDGE_PX: f32 = 6.0;
     let items: Vec<(u64, f32, f32)> = items.collect();
     // Edges first, checked directly in pixel space across every instance
@@ -92,7 +141,10 @@ fn hit_test_edges_generic(items: impl Iterator<Item = (u64, f32, f32)>, view: Ti
         }
     }
     let beat = view.x_to_beat(rect, pos.x);
-    items.into_iter().find(|&(_, start, length)| beat >= start && beat < start + length).map(|(id, _, _)| InstanceHit::Body(id))
+    items
+        .into_iter()
+        .find(|&(_, start, length)| beat >= start && beat < start + length)
+        .map(|(id, _, _)| InstanceHit::Body(id))
 }
 
 /// What part of an instance the pointer landed on — decides whether a
@@ -106,8 +158,26 @@ enum InstanceHit {
 /// Hit-tests `pos` against `instances`, including a small pixel tolerance
 /// around each instance's edges so a resize drag is easy to grab —
 /// mirrors the piano roll's own note-edge tolerance.
-fn hit_test_instance_edges(instances: &[MidiClipInstance], view: TimelineView, rect: egui::Rect, pos: egui::Pos2, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Option<InstanceHit> {
-    hit_test_edges_generic(instances.iter().map(|inst| (inst.id, inst.start_beat, inst.effective_length(midi_library, beats_per_bar))), view, rect, pos)
+fn hit_test_instance_edges(
+    instances: &[MidiClipInstance],
+    view: TimelineView,
+    rect: egui::Rect,
+    pos: egui::Pos2,
+    midi_library: &[piano_roll::MidiClip],
+    beats_per_bar: f32,
+) -> Option<InstanceHit> {
+    hit_test_edges_generic(
+        instances.iter().map(|inst| {
+            (
+                inst.id,
+                inst.start_beat,
+                inst.effective_length(midi_library, beats_per_bar),
+            )
+        }),
+        view,
+        rect,
+        pos,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -137,7 +207,12 @@ struct InstanceDragState {
 /// `(start_beat, trim_start, length)`. Extracted out of the drag
 /// handler specifically so it's unit-testable without a live egui
 /// context/pointer — see `resize_tests` below.
-fn resize_left_result(state: &InstanceDragState, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> (f32, f32, f32) {
+fn resize_left_result(
+    state: &InstanceDragState,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) -> (f32, f32, f32) {
     // Capped at `orig_length`, not just floored at 0 — a clip shorter
     // than one grid division (a sample trimmed down elsewhere, say)
     // would otherwise make `orig_length - min_len` fall below
@@ -148,8 +223,13 @@ fn resize_left_result(state: &InstanceDragState, delta_beats: f32, grid_division
     let min_len = (1.0 / grid_division.max(1) as f32).min(state.orig_length.max(0.0));
     let raw_start = state.orig_start_beat + delta_beats;
     let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
-    let applied_delta = (snapped_start - state.orig_start_beat).clamp(-state.orig_trim_start, state.orig_length - min_len);
-    (state.orig_start_beat + applied_delta, state.orig_trim_start + applied_delta, state.orig_length - applied_delta)
+    let applied_delta = (snapped_start - state.orig_start_beat)
+        .clamp(-state.orig_trim_start, state.orig_length - min_len);
+    (
+        state.orig_start_beat + applied_delta,
+        state.orig_trim_start + applied_delta,
+        state.orig_length - applied_delta,
+    )
 }
 
 /// Pure resize math for trimming/extending an instance's right edge.
@@ -158,7 +238,13 @@ fn resize_left_result(state: &InstanceDragState, delta_beats: f32, grid_division
 /// minus the trim offset — computing that is the caller's job since it
 /// needs the MIDI library lookup; this function only does the
 /// beat/snap/clamp arithmetic. Returns the new `length`.
-fn resize_right_result(state: &InstanceDragState, delta_beats: f32, grid_division: u32, snap_enabled: bool, max_length: f32) -> f32 {
+fn resize_right_result(
+    state: &InstanceDragState,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+    max_length: f32,
+) -> f32 {
     // Capped at `max_length`, not just at 0 — a sample clip trimmed
     // deep enough from the left that its remaining natural content is
     // shorter than one grid division (`max_length < min_len`) would
@@ -193,8 +279,16 @@ enum PickedInstrument {
     /// button, which opens the same instrument list one level deeper
     /// (see the name-click handling in `draw_tracks_view`).
     EmptyInstrument,
-    Clap { path: std::path::PathBuf, plugin_id: String, name: String },
-    Vst3 { so_path: std::path::PathBuf, class_id: [u8; 16], name: String },
+    Clap {
+        path: std::path::PathBuf,
+        plugin_id: String,
+        name: String,
+    },
+    Vst3 {
+        so_path: std::path::PathBuf,
+        class_id: [u8; 16],
+        name: String,
+    },
 }
 
 /// The one instrument-picker menu — Bus and Sample track quick-adds up
@@ -210,7 +304,12 @@ enum PickedInstrument {
 /// stays an Instrument track from that gesture; Bus/Sample tracks are
 /// added and removed through other routes, per the add-track slot's own
 /// "+ Add" menu below).
-fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], show_bus_and_sample: bool, mut on_pick: impl FnMut(PickedInstrument)) {
+fn instrument_picker_ui(
+    ui: &mut egui::Ui,
+    available_plugins: &[AnyPluginInfo],
+    show_bus_and_sample: bool,
+    mut on_pick: impl FnMut(PickedInstrument),
+) {
     ui.set_min_width(160.0);
     if show_bus_and_sample {
         if ui.button(InstrumentKind::Bus.label()).clicked() {
@@ -227,13 +326,21 @@ fn instrument_picker_ui(ui: &mut egui::Ui, available_plugins: &[AnyPluginInfo], 
         match plugin {
             AnyPluginInfo::Clap(info) => {
                 if ui.button(&info.name).clicked() {
-                    on_pick(PickedInstrument::Clap { path: info.path.clone(), plugin_id: info.plugin_id.clone(), name: info.name.clone() });
+                    on_pick(PickedInstrument::Clap {
+                        path: info.path.clone(),
+                        plugin_id: info.plugin_id.clone(),
+                        name: info.name.clone(),
+                    });
                     ui.close_menu();
                 }
             }
             AnyPluginInfo::Vst3(info) => {
                 if ui.button(&info.name).clicked() {
-                    on_pick(PickedInstrument::Vst3 { so_path: info.so_path.clone(), class_id: info.class_id, name: info.name.clone() });
+                    on_pick(PickedInstrument::Vst3 {
+                        so_path: info.so_path.clone(),
+                        class_id: info.class_id,
+                        name: info.name.clone(),
+                    });
                     ui.close_menu();
                 }
             }
@@ -314,11 +421,19 @@ fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
 /// the highlight-when-selected behavior itself, same spirit as
 /// `draw_lane` owning the shared timeline instead of each kind drawing
 /// its own.
-fn draw_track_name_button(ui: &mut egui::Ui, selected: bool, highlight: egui::Color32, label: &str) -> egui::Response {
+fn draw_track_name_button(
+    ui: &mut egui::Ui,
+    selected: bool,
+    highlight: egui::Color32,
+    label: &str,
+) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().selection.bg_fill = highlight;
         ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
-        ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::SelectableLabel::new(selected, label))
+        ui.add_sized(
+            [NAME_COL_WIDTH, KNOB_SIZE],
+            egui::SelectableLabel::new(selected, label),
+        )
     })
     .inner
 }
@@ -331,7 +446,12 @@ fn draw_track_name_button(ui: &mut egui::Ui, selected: bool, highlight: egui::Co
 /// ends cleanly after Remove Track, no stray empty separator). Same
 /// spirit as `draw_track_name_button`: one shared primitive, instead of
 /// each kind wiring its own copy of Rename/Remove.
-fn draw_track_context_menu(response: &egui::Response, on_rename: impl FnOnce(), on_remove: impl FnOnce(), extra: impl FnOnce(&mut egui::Ui)) {
+fn draw_track_context_menu(
+    response: &egui::Response,
+    on_rename: impl FnOnce(),
+    on_remove: impl FnOnce(),
+    extra: impl FnOnce(&mut egui::Ui),
+) {
     response.context_menu(|ui| {
         if ui.button("Rename").clicked() {
             on_rename();
@@ -406,12 +526,20 @@ fn draw_lane(
     // Fine snap-grid subdivisions, drawn first (and fainter) so the beat
     // and bar lines drawn on top of them stay the visually dominant ones.
     if grid_division > 1 {
-        let sub_color = visuals.widgets.noninteractive.bg_stroke.color.gamma_multiply(0.5);
+        let sub_color = visuals
+            .widgets
+            .noninteractive
+            .bg_stroke
+            .color
+            .gamma_multiply(0.5);
         for beat in 0..total_lines {
             for sub in 1..grid_division {
                 let beat_frac = beat as f32 + sub as f32 / grid_division as f32;
                 let x = view.beat_to_x(rect, beat_frac);
-                painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(0.5_f32, sub_color));
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(0.5_f32, sub_color),
+                );
             }
         }
     }
@@ -424,12 +552,18 @@ fn draw_lane(
         } else {
             (0.5_f32, visuals.widgets.noninteractive.bg_stroke.color)
         };
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(width, color));
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(width, color),
+        );
     }
 
     for inst in midi_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
-        let x1 = view.beat_to_x(rect, inst.start_beat + inst.effective_length(midi_library, beats_per_bar as f32));
+        let x1 = view.beat_to_x(
+            rect,
+            inst.start_beat + inst.effective_length(midi_library, beats_per_bar as f32),
+        );
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
         }
@@ -439,7 +573,10 @@ fn draw_lane(
             Some(prefix) => name_color::color_for_name(&format!("{prefix}{name}")),
             None => name_color::color_for_name(name),
         };
-        let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
+        let clip_rect = egui::Rect::from_min_max(
+            egui::pos2(x0, rect.top() + 2.0),
+            egui::pos2(x1, rect.bottom() - 1.0),
+        );
         painter.rect_filled(clip_rect, 2.0, fill);
         // A looping clip stretched past one cycle: mark each repeat
         // boundary so it's visually obvious the block is a repeated
@@ -447,11 +584,16 @@ fn draw_lane(
         if let Some(clip) = source_clip {
             if clip.loop_point > 0.0 {
                 let mut cycle_beat = inst.start_beat + clip.loop_point;
-                while cycle_beat < inst.start_beat + inst.effective_length(midi_library, beats_per_bar as f32) {
+                while cycle_beat
+                    < inst.start_beat + inst.effective_length(midi_library, beats_per_bar as f32)
+                {
                     let x = view.beat_to_x(rect, cycle_beat);
                     if x > x0 && x < x1 {
                         painter.line_segment(
-                            [egui::pos2(x, clip_rect.top()), egui::pos2(x, clip_rect.bottom())],
+                            [
+                                egui::pos2(x, clip_rect.top()),
+                                egui::pos2(x, clip_rect.bottom()),
+                            ],
                             egui::Stroke::new(1.0_f32, theme::palette().loop_point),
                         );
                     }
@@ -469,7 +611,10 @@ fn draw_lane(
         // it to read as anything but noise.
         if clip_rect.width() > 10.0 {
             let notes = instance_notes(inst, midi_library, beats_per_bar as f32);
-            if let (Some(min_note), Some(max_note)) = (notes.iter().map(|n| n.note).min(), notes.iter().map(|n| n.note).max()) {
+            if let (Some(min_note), Some(max_note)) = (
+                notes.iter().map(|n| n.note).min(),
+                notes.iter().map(|n| n.note).max(),
+            ) {
                 let note_span = (max_note as i32 - min_note as i32).max(1) as f32;
                 let pad = 3.0_f32;
                 let top = clip_rect.top() + pad;
@@ -478,13 +623,18 @@ fn draw_lane(
                 let note_color = egui::Color32::from_white_alpha(190);
                 for note in &notes {
                     let nx0 = view.beat_to_x(rect, note.start_beat).max(clip_rect.left());
-                    let nx1 = view.beat_to_x(rect, note.start_beat + note.length_beats).min(clip_rect.right());
+                    let nx1 = view
+                        .beat_to_x(rect, note.start_beat + note.length_beats)
+                        .min(clip_rect.right());
                     if nx1 <= clip_rect.left() || nx0 >= clip_rect.right() {
                         continue;
                     }
                     let t = (note.note as i32 - min_note as i32) as f32 / note_span;
                     let y = bottom - t * usable_height;
-                    let note_rect = egui::Rect::from_min_max(egui::pos2(nx0, y - 0.8), egui::pos2(nx1.max(nx0 + 1.0), y + 0.8));
+                    let note_rect = egui::Rect::from_min_max(
+                        egui::pos2(nx0, y - 0.8),
+                        egui::pos2(nx1.max(nx0 + 1.0), y + 0.8),
+                    );
                     painter.rect_filled(note_rect, 0.5, note_color);
                 }
             }
@@ -516,7 +666,10 @@ fn draw_lane(
         let lib_clip = sample_library.iter().find(|c| c.id == inst.sample_id);
         let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
         let border = name_color::color_for_name(name);
-        let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
+        let clip_rect = egui::Rect::from_min_max(
+            egui::pos2(x0, rect.top() + 2.0),
+            egui::pos2(x1, rect.bottom() - 1.0),
+        );
         painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
 
         // The portion of the sample's own overview waveform this
@@ -528,7 +681,9 @@ fn draw_lane(
         if let Some(lib_clip) = lib_clip {
             let n = lib_clip.waveform_peaks.len();
             if n > 0 && lib_clip.natural_length_beats > 0.0 {
-                let content_end_beats = lib_clip.natural_length_beats.min(inst.trim_start + inst.length_beats);
+                let content_end_beats = lib_clip
+                    .natural_length_beats
+                    .min(inst.trim_start + inst.length_beats);
                 if content_end_beats > inst.trim_start {
                     // The border's own hue, lightened partway toward
                     // white — reads as "this clip's own color, brightened
@@ -537,18 +692,26 @@ fn draw_lane(
                     let wave_color = name_color::lighten_toward_white(border, 0.55);
                     let mid_y = clip_rect.center().y;
                     let half_h = (clip_rect.height() * 0.5 - 2.0).max(1.0);
-                    let start_idx = ((inst.trim_start / lib_clip.natural_length_beats) * n as f32).floor().max(0.0) as usize;
-                    let end_idx = ((content_end_beats / lib_clip.natural_length_beats) * n as f32).ceil().min(n as f32) as usize;
+                    let start_idx = ((inst.trim_start / lib_clip.natural_length_beats) * n as f32)
+                        .floor()
+                        .max(0.0) as usize;
+                    let end_idx = ((content_end_beats / lib_clip.natural_length_beats) * n as f32)
+                        .ceil()
+                        .min(n as f32) as usize;
                     for i in start_idx..end_idx.max(start_idx) {
                         let (lo, hi) = lib_clip.waveform_peaks[i];
                         let peak_beat = (i as f32 / n as f32) * lib_clip.natural_length_beats;
-                        let x = view.beat_to_x(rect, inst.start_beat + (peak_beat - inst.trim_start));
+                        let x =
+                            view.beat_to_x(rect, inst.start_beat + (peak_beat - inst.trim_start));
                         if x < clip_rect.left() || x > clip_rect.right() {
                             continue;
                         }
                         let y0 = mid_y - hi.clamp(-1.0, 1.0) * half_h;
                         let y1 = (mid_y - lo.clamp(-1.0, 1.0) * half_h).max(y0 + 0.5);
-                        painter.line_segment([egui::pos2(x, y0), egui::pos2(x, y1)], egui::Stroke::new(1.0_f32, wave_color));
+                        painter.line_segment(
+                            [egui::pos2(x, y0), egui::pos2(x, y1)],
+                            egui::Stroke::new(1.0_f32, wave_color),
+                        );
                     }
                 }
             }
@@ -572,14 +735,19 @@ fn draw_lane(
     // mini-preview of its own curve drawn on top instead of a piano-roll
     // silhouette or waveform.
     for inst in automation_instances {
-        let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else { continue };
+        let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else {
+            continue;
+        };
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(rect, inst.start_beat + clip.length_beats);
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
         }
         let fill = name_color::color_for_name(&clip.name);
-        let clip_rect = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + 2.0), egui::pos2(x1, rect.bottom() - 1.0));
+        let clip_rect = egui::Rect::from_min_max(
+            egui::pos2(x0, rect.top() + 2.0),
+            egui::pos2(x1, rect.bottom() - 1.0),
+        );
         painter.rect_filled(clip_rect, 2.0, fill);
         if clip_rect.width() > 6.0 {
             const PREVIEW_SAMPLES: usize = 16;
@@ -589,11 +757,16 @@ fn draw_lane(
                     let t = frac * clip.length_beats;
                     let v = automation::evaluate_curve(&clip.points, t).unwrap_or(0.0);
                     let x = clip_rect.left() + frac * clip_rect.width();
-                    let y = clip_rect.bottom() - 2.0 - (v / 100.0).clamp(0.0, 1.0) * (clip_rect.height() - 4.0).max(1.0);
+                    let y = clip_rect.bottom()
+                        - 2.0
+                        - (v / 100.0).clamp(0.0, 1.0) * (clip_rect.height() - 4.0).max(1.0);
                     egui::pos2(x, y)
                 })
                 .collect();
-            painter.add(egui::Shape::line(preview_pts, egui::Stroke::new(1.0_f32, egui::Color32::WHITE)));
+            painter.add(egui::Shape::line(
+                preview_pts,
+                egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
+            ));
         }
         if clip_rect.width() > 24.0 {
             painter.text(
@@ -625,23 +798,37 @@ impl SlimphonyApp {
             if !clip.show_piano_roll {
                 continue;
             }
-            let Some(our) = first_instance_of(&self.tracks, clip.id) else { continue };
+            let Some(our) = first_instance_of(&self.tracks, clip.id) else {
+                continue;
+            };
             let our_anchor = our.start_beat - our.trim_start;
-            let our_window = (our.start_beat, our.start_beat + our.effective_length(&self.midi_library, beats_per_bar));
+            let our_window = (
+                our.start_beat,
+                our.start_beat + our.effective_length(&self.midi_library, beats_per_bar),
+            );
 
             let mut ghosts = Vec::new();
             for other in &self.midi_library {
                 if other.id == clip.id {
                     continue;
                 }
-                let Some(other_inst) = first_instance_of(&self.tracks, other.id) else { continue };
-                let other_window = (other_inst.start_beat, other_inst.start_beat + other_inst.effective_length(&self.midi_library, beats_per_bar));
+                let Some(other_inst) = first_instance_of(&self.tracks, other.id) else {
+                    continue;
+                };
+                let other_window = (
+                    other_inst.start_beat,
+                    other_inst.start_beat
+                        + other_inst.effective_length(&self.midi_library, beats_per_bar),
+                );
                 let overlaps = other_window.0 < our_window.1 && our_window.0 < other_window.1;
                 if !overlaps {
                     continue;
                 }
                 let other_anchor = other_inst.start_beat - other_inst.trim_start;
-                ghosts.push(piano_roll::GhostClip { notes: other.notes.clone(), transpose_beats: other_anchor - our_anchor });
+                ghosts.push(piano_roll::GhostClip {
+                    notes: other.notes.clone(),
+                    transpose_beats: other_anchor - our_anchor,
+                });
             }
             if !ghosts.is_empty() {
                 result.insert(clip.id, ghosts);
@@ -666,15 +853,26 @@ impl SlimphonyApp {
         // track's instrument its note-entry "ring" and Space/Ctrl+Space
         // preview resolve to, and every track that places it at all
         // (for the dropdown).
-        let resolved_map: std::collections::HashMap<u64, Option<u64>> =
-            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, self.resolved_preview_track_id(c.id))).collect();
-        let placements_map: std::collections::HashMap<u64, Vec<(u64, String)>> =
-            self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| (c.id, tracks_placing(tracks, c.id))).collect();
+        let resolved_map: std::collections::HashMap<u64, Option<u64>> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| (c.id, self.resolved_preview_track_id(c.id)))
+            .collect();
+        let placements_map: std::collections::HashMap<u64, Vec<(u64, String)>> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| (c.id, tracks_placing(tracks, c.id)))
+            .collect();
 
         // Which clip (if any) the standalone Space-preview is currently
         // playing, and where — drives the moving playhead line below, the
         // same visual as the track lanes' own (`draw_playhead`).
-        let preview_beat_for = self.clip_preview.as_ref().map(|p| (p.clip_id, p.cursor_beat));
+        let preview_beat_for = self
+            .clip_preview
+            .as_ref()
+            .map(|p| (p.clip_id, p.cursor_beat));
 
         let now = ctx.input(|i| i.time);
         let mut closed_ids: Vec<u64> = Vec::new();
@@ -688,10 +886,12 @@ impl SlimphonyApp {
         // fresh library clip, opening/removing a placed instance) is
         // collected here and applied once this loop's `self.midi_
         // library.iter_mut()` borrow ends, same reasoning as `renames`.
-        let mut place_new_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget, f32)> = Vec::new();
+        let mut place_new_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget, f32)> =
+            Vec::new();
         let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
         let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
-        let mut ensure_default_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget)> = Vec::new();
+        let mut ensure_default_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget)> =
+            Vec::new();
         // Every clip whose piano roll (re)opened recently enough to still
         // be in its focus-retry window — sent *after* the loop below, so
         // each one's own `show_viewport_immediate` call has already run
@@ -723,14 +923,21 @@ impl SlimphonyApp {
             // scroll (panning the view) instead of a zoom, until some
             // other action (like placing a note, an ordinary click)
             // happened to grant the window focus.
-            let builder = egui::ViewportBuilder::default().with_title(format!("MIDI — {}", clip.name)).with_inner_size([700.0, 560.0]).with_active(true);
+            let builder = egui::ViewportBuilder::default()
+                .with_title(format!("MIDI — {}", clip.name))
+                .with_inner_size([700.0, 560.0])
+                .with_active(true);
 
             let mut close_requested = false;
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
             let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
             let resolved_id = resolved_map.get(&midi_id).copied().flatten();
-            let preview_track = resolved_id.and_then(|id| tracks.iter().find(|c| c.id == id)).map(|c| c.track.clone());
-            let playhead_beat = preview_beat_for.filter(|(id, _)| *id == midi_id).map(|(_, beat)| beat);
+            let preview_track = resolved_id
+                .and_then(|id| tracks.iter().find(|c| c.id == id))
+                .map(|c| c.track.clone());
+            let playhead_beat = preview_beat_for
+                .filter(|(id, _)| *id == midi_id)
+                .map(|(_, beat)| beat);
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
                 // Keep redrawing while open so notes lighting up from
@@ -745,17 +952,34 @@ impl SlimphonyApp {
                     if !placements.is_empty() {
                         ui.horizontal(|ui| {
                             ui.label("Instrument:");
-                            let current_label = resolved_id.and_then(|id| placements.iter().find(|(pid, _)| *pid == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| "—".to_string());
-                            egui::ComboBox::from_id_salt(("piano_roll_instrument_picker", midi_id)).selected_text(current_label).show_ui(ui, |ui| {
-                                if ui.selectable_label(clip.preview_track_id.is_none(), "Auto (first placement)").clicked() {
-                                    clip.preview_track_id = None;
-                                }
-                                for (id, name) in &placements {
-                                    if ui.selectable_label(clip.preview_track_id == Some(*id), name).clicked() {
-                                        clip.preview_track_id = Some(*id);
+                            let current_label = resolved_id
+                                .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
+                                .map(|(_, name)| name.clone())
+                                .unwrap_or_else(|| "—".to_string());
+                            egui::ComboBox::from_id_salt(("piano_roll_instrument_picker", midi_id))
+                                .selected_text(current_label)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            clip.preview_track_id.is_none(),
+                                            "Auto (first placement)",
+                                        )
+                                        .clicked()
+                                    {
+                                        clip.preview_track_id = None;
                                     }
-                                }
-                            });
+                                    for (id, name) in &placements {
+                                        if ui
+                                            .selectable_label(
+                                                clip.preview_track_id == Some(*id),
+                                                name,
+                                            )
+                                            .clicked()
+                                        {
+                                            clip.preview_track_id = Some(*id);
+                                        }
+                                    }
+                                });
                         });
                         ui.separator();
                     }
@@ -770,7 +994,10 @@ impl SlimphonyApp {
                     // instrument here, or one with no note names) just
                     // means the piano roll's own default pitch labels
                     // (C4, D#3, ...) show unchanged.
-                    let note_name_overrides = preview_track.as_ref().map(|t| t.note_names_cached()).unwrap_or_default();
+                    let note_name_overrides = preview_track
+                        .as_ref()
+                        .map(|t| t.note_names_cached())
+                        .unwrap_or_default();
                     let panel_result = piano_roll::draw_panel(
                         ui,
                         clip,
@@ -780,7 +1007,12 @@ impl SlimphonyApp {
                         automation_library,
                         &note_name_overrides,
                         snap_enabled,
-                        |note| tracks.iter().any(|c| c.midi_instances.iter().any(|inst| inst.midi_id == midi_id) && c.track.is_note_active(note)),
+                        |note| {
+                            tracks.iter().any(|c| {
+                                c.midi_instances.iter().any(|inst| inst.midi_id == midi_id)
+                                    && c.track.is_note_active(note)
+                            })
+                        },
                         move |pitch, vel| {
                             if let Some(t) = &preview_track_on {
                                 t.note_on(pitch, vel);
@@ -847,7 +1079,12 @@ impl SlimphonyApp {
             self.live_rename_midi_clip(id, &name);
         }
         for (midi_id, target, beat) in place_new_midi_clip_automation {
-            self.add_midi_clip_automation_at(midi_id, target, beat, self.time_sig_num.max(1) as f32);
+            self.add_midi_clip_automation_at(
+                midi_id,
+                target,
+                beat,
+                self.time_sig_num.max(1) as f32,
+            );
         }
         for (midi_id, target) in ensure_default_midi_clip_automation {
             self.ensure_default_midi_clip_automation(midi_id, target);
@@ -2563,36 +2800,51 @@ impl SlimphonyApp {
     /// that shows up on every placement anyway — see `ClipRef`'s own doc
     /// comment), and it isn't tied to any particular instance's rect.
     fn draw_clip_rename_popup(&mut self, ctx: &egui::Context) {
-        let Some(clip_ref) = self.renaming_clip else { return };
+        let Some(clip_ref) = self.renaming_clip else {
+            return;
+        };
         let mut still_open = true;
-        egui::Window::new("Rename Clip").id(egui::Id::new("clip_rename_popup")).collapsible(false).resizable(false).open(&mut still_open).show(ctx, |ui| {
-            let response = ui.add_sized([200.0, 20.0], egui::TextEdit::singleline(&mut self.clip_rename_buffer));
-            if self.clip_rename_needs_focus {
-                response.request_focus();
-                // Select-all, same as the piano roll's own first-close
-                // naming prompt — typing immediately replaces the
-                // current name instead of the user having to clear it
-                // first.
-                if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(self.clip_rename_buffer.chars().count()))));
-                    egui::TextEdit::store_state(ctx, response.id, state);
+        egui::Window::new("Rename Clip")
+            .id(egui::Id::new("clip_rename_popup"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut still_open)
+            .show(ctx, |ui| {
+                let response = ui.add_sized(
+                    [200.0, 20.0],
+                    egui::TextEdit::singleline(&mut self.clip_rename_buffer),
+                );
+                if self.clip_rename_needs_focus {
+                    response.request_focus();
+                    // Select-all, same as the piano roll's own first-close
+                    // naming prompt — typing immediately replaces the
+                    // current name instead of the user having to clear it
+                    // first.
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(self.clip_rename_buffer.chars().count()),
+                            )));
+                        egui::TextEdit::store_state(ctx, response.id, state);
+                    }
+                    self.clip_rename_needs_focus = false;
                 }
-                self.clip_rename_needs_focus = false;
-            }
-            let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-            let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-            if response.lost_focus() && enter {
-                let desired = self.clip_rename_buffer.clone();
-                let _ = match clip_ref {
-                    ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
-                    ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
-                    ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
-                };
-                self.renaming_clip = None;
-            } else if escape || (response.lost_focus() && !enter) {
-                self.renaming_clip = None;
-            }
-        });
+                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                if response.lost_focus() && enter {
+                    let desired = self.clip_rename_buffer.clone();
+                    let _ = match clip_ref {
+                        ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
+                        ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
+                        ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
+                    };
+                    self.renaming_clip = None;
+                } else if escape || (response.lost_focus() && !enter) {
+                    self.renaming_clip = None;
+                }
+            });
         if !still_open {
             self.renaming_clip = None;
         }
@@ -2615,11 +2867,25 @@ mod midi_instance_drag_tests {
         // 100 beats visible across 1000px -> 1 beat == 10.0 px, scrolled
         // to 0 — makes expected pixel math trivial to check by hand in
         // each test below.
-        (TimelineView::new(100.0, 0.0, 1.0), egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0)))
+        (
+            TimelineView::new(100.0, 0.0, 1.0),
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0)),
+        )
     }
 
-    fn instance_at(id: u64, midi_id: u64, start_beat: f32, length: Option<f32>) -> MidiClipInstance {
-        MidiClipInstance { id, midi_id, start_beat, trim_start: 0.0, length }
+    fn instance_at(
+        id: u64,
+        midi_id: u64,
+        start_beat: f32,
+        length: Option<f32>,
+    ) -> MidiClipInstance {
+        MidiClipInstance {
+            id,
+            midi_id,
+            start_beat,
+            trim_start: 0.0,
+            length,
+        }
     }
 
     // --- hit_test_instance_edges: this exact tolerance/containment logic
@@ -2633,8 +2899,19 @@ mod midi_instance_drag_tests {
         let midi_library = Vec::new();
         // Instance spans beats [2, 6) -> pixels [20, 60).
         let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
-        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(60.0, 20.0), &midi_library, 4.0);
-        assert!(matches!(hit, Some(InstanceHit::RightEdge(1))), "expected RightEdge exactly at the boundary pixel, got {:?}", hit.is_some());
+        let hit = hit_test_instance_edges(
+            &instances,
+            view,
+            rect,
+            egui::pos2(60.0, 20.0),
+            &midi_library,
+            4.0,
+        );
+        assert!(
+            matches!(hit, Some(InstanceHit::RightEdge(1))),
+            "expected RightEdge exactly at the boundary pixel, got {:?}",
+            hit.is_some()
+        );
     }
 
     #[test]
@@ -2642,7 +2919,14 @@ mod midi_instance_drag_tests {
         let (view, rect) = test_view_and_rect();
         let midi_library = Vec::new();
         let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
-        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(20.0, 20.0), &midi_library, 4.0);
+        let hit = hit_test_instance_edges(
+            &instances,
+            view,
+            rect,
+            egui::pos2(20.0, 20.0),
+            &midi_library,
+            4.0,
+        );
         assert!(matches!(hit, Some(InstanceHit::LeftEdge(1))));
     }
 
@@ -2651,7 +2935,14 @@ mod midi_instance_drag_tests {
         let (view, rect) = test_view_and_rect();
         let midi_library = Vec::new();
         let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
-        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(40.0, 20.0), &midi_library, 4.0);
+        let hit = hit_test_instance_edges(
+            &instances,
+            view,
+            rect,
+            egui::pos2(40.0, 20.0),
+            &midi_library,
+            4.0,
+        );
         assert!(matches!(hit, Some(InstanceHit::Body(1))));
     }
 
@@ -2659,10 +2950,20 @@ mod midi_instance_drag_tests {
     fn hit_test_finds_nothing_in_the_gap_between_instances() {
         let (view, rect) = test_view_and_rect();
         let midi_library = Vec::new();
-        let instances = vec![instance_at(1, 100, 0.0, Some(2.0)), instance_at(2, 100, 5.0, Some(2.0))];
+        let instances = vec![
+            instance_at(1, 100, 0.0, Some(2.0)),
+            instance_at(2, 100, 5.0, Some(2.0)),
+        ];
         // Gap is beats [2, 5) -> pixels [20, 50); well clear of both
         // instances' own edge tolerance.
-        let hit = hit_test_instance_edges(&instances, view, rect, egui::pos2(35.0, 20.0), &midi_library, 4.0);
+        let hit = hit_test_instance_edges(
+            &instances,
+            view,
+            rect,
+            egui::pos2(35.0, 20.0),
+            &midi_library,
+            4.0,
+        );
         assert!(hit.is_none());
     }
 
@@ -2675,24 +2976,58 @@ mod midi_instance_drag_tests {
         let mut clip = piano_roll::MidiClip::new(100, "Test".to_string());
         let midi_library = vec![clip.clone()];
         let inst = instance_at(1, 100, 0.0, None);
-        assert_eq!(inst.effective_length(&midi_library, 4.0), 4.0, "empty clip should report one bar");
+        assert_eq!(
+            inst.effective_length(&midi_library, 4.0),
+            4.0,
+            "empty clip should report one bar"
+        );
 
-        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 9.0, velocity: 100 });
+        clip.notes.push(piano_roll::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 9.0,
+            velocity: 100,
+        });
         let midi_library = vec![clip];
-        assert_eq!(inst.effective_length(&midi_library, 4.0), 12.0, "an unpinned instance should grow to the clip's new content length");
+        assert_eq!(
+            inst.effective_length(&midi_library, 4.0),
+            12.0,
+            "an unpinned instance should grow to the clip's new content length"
+        );
     }
 
     #[test]
     fn pinned_instance_ignores_further_clip_growth() {
         let mut clip = piano_roll::MidiClip::new(100, "Test".to_string());
-        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 2.0, velocity: 100 });
+        clip.notes.push(piano_roll::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 2.0,
+            velocity: 100,
+        });
         let inst = instance_at(1, 100, 0.0, Some(3.0));
         let midi_library = vec![clip.clone()];
-        assert_eq!(inst.effective_length(&midi_library, 4.0), 3.0, "a pinned instance should report exactly the pinned length");
+        assert_eq!(
+            inst.effective_length(&midi_library, 4.0),
+            3.0,
+            "a pinned instance should report exactly the pinned length"
+        );
 
-        clip.notes.push(piano_roll::MidiNote { id: 2, note: 60, start_beat: 0.0, length_beats: 20.0, velocity: 100 });
+        clip.notes.push(piano_roll::MidiNote {
+            id: 2,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 20.0,
+            velocity: 100,
+        });
         let midi_library = vec![clip];
-        assert_eq!(inst.effective_length(&midi_library, 4.0), 3.0, "growing the clip's own content must not move a pinned instance's length");
+        assert_eq!(
+            inst.effective_length(&midi_library, 4.0),
+            3.0,
+            "growing the clip's own content must not move a pinned instance's length"
+        );
     }
 
     // --- resize_left_result / resize_right_result: the pure arithmetic
@@ -2701,14 +3036,26 @@ mod midi_instance_drag_tests {
 
     #[test]
     fn resize_right_extends_length_by_the_dragged_delta() {
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 2.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeRight,
+            orig_start_beat: 2.0,
+            orig_trim_start: 0.0,
+            orig_length: 4.0,
+        };
         let new_length = resize_right_result(&state, 3.0, 2, true, f32::MAX);
         assert_eq!(new_length, 7.0);
     }
 
     #[test]
     fn resize_right_extend_is_capped_at_max_length_without_a_loop() {
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 0.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeRight,
+            orig_start_beat: 0.0,
+            orig_trim_start: 0.0,
+            orig_length: 4.0,
+        };
         // Dragging far past what an un-looped clip's own content
         // supports must clamp, not silently do nothing (the earlier
         // "always moves instead of resizing" symptom looked exactly
@@ -2719,18 +3066,36 @@ mod midi_instance_drag_tests {
 
     #[test]
     fn resize_right_shrink_is_not_capped_by_max_length() {
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 0.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeRight,
+            orig_start_beat: 0.0,
+            orig_trim_start: 0.0,
+            orig_length: 4.0,
+        };
         let new_length = resize_right_result(&state, -2.0, 2, true, 4.0);
-        assert_eq!(new_length, 2.0, "shrinking should always work regardless of the clip's own content cap");
+        assert_eq!(
+            new_length, 2.0,
+            "shrinking should always work regardless of the clip's own content cap"
+        );
     }
 
     #[test]
     fn resize_left_moves_start_and_trim_together_and_shrinks_length() {
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeLeft, orig_start_beat: 2.0, orig_trim_start: 0.0, orig_length: 4.0 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeLeft,
+            orig_start_beat: 2.0,
+            orig_trim_start: 0.0,
+            orig_length: 4.0,
+        };
         let (new_start, new_trim_start, new_length) = resize_left_result(&state, 1.0, 2, true);
         assert_eq!(new_start, 3.0);
         assert_eq!(new_trim_start, 1.0);
-        assert_eq!(new_length, 3.0, "the end must stay put: length shrinks by exactly the start's delta");
+        assert_eq!(
+            new_length, 3.0,
+            "the end must stay put: length shrinks by exactly the start's delta"
+        );
     }
 
     #[test]
@@ -2741,21 +3106,45 @@ mod midi_instance_drag_tests {
         // orig_trim_start`) is shorter than one grid division's minimum
         // length. `clamp(min_len, max_length)` with `min_len > max_length`
         // panics ("min > max") rather than clamping.
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeRight, orig_start_beat: 0.0, orig_trim_start: 0.0, orig_length: 0.5 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeRight,
+            orig_start_beat: 0.0,
+            orig_trim_start: 0.0,
+            orig_length: 0.5,
+        };
         let new_length = resize_right_result(&state, 5.0, 2, true, 0.4027_9168);
-        assert_eq!(new_length, 0.4027_9168, "pinned to the clip's real remaining content, not padded out to the grid minimum");
+        assert_eq!(
+            new_length, 0.4027_9168,
+            "pinned to the clip's real remaining content, not padded out to the grid minimum"
+        );
     }
 
     #[test]
     fn resize_left_does_not_panic_when_orig_length_is_below_a_grid_division() {
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeLeft, orig_start_beat: 2.0, orig_trim_start: 0.0, orig_length: 0.3 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeLeft,
+            orig_start_beat: 2.0,
+            orig_trim_start: 0.0,
+            orig_length: 0.3,
+        };
         let (_, _, new_length) = resize_left_result(&state, -5.0, 2, true);
-        assert!(new_length <= 0.3, "cannot grow past the clip's own already-short length");
+        assert!(
+            new_length <= 0.3,
+            "cannot grow past the clip's own already-short length"
+        );
     }
 
     #[test]
     fn resize_left_cannot_push_trim_start_negative() {
-        let state = InstanceDragState { instance_id: 1, kind: InstanceDragKind::ResizeLeft, orig_start_beat: 2.0, orig_trim_start: 1.0, orig_length: 4.0 };
+        let state = InstanceDragState {
+            instance_id: 1,
+            kind: InstanceDragKind::ResizeLeft,
+            orig_start_beat: 2.0,
+            orig_trim_start: 1.0,
+            orig_length: 4.0,
+        };
         // Dragging left far enough to ask for more of the clip than
         // exists before its own trim point must clamp at trim_start ==
         // 0 (reading before the clip's beat 0 isn't possible), not go
@@ -2798,17 +3187,27 @@ mod mute_solo_vertical_centering_tests {
                     // else in the row, to prove the row itself is 38px.
                     ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
 
-                    ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.spacing_mut().interact_size = egui::Vec2::ZERO;
-                        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                        ui.vertical(|ui| {
-                            let r1 = ui.add_sized([MUTE_COL_WIDTH, MUTE_BTN_HEIGHT], egui::Button::new("M"));
-                            let r2 = ui.add_sized([MUTE_COL_WIDTH, SOLO_BTN_HEIGHT], egui::Button::new("S"));
-                            block_top = r1.rect.top();
-                            block_bottom = r2.rect.bottom();
-                        });
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.spacing_mut().interact_size = egui::Vec2::ZERO;
+                            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                            ui.vertical(|ui| {
+                                let r1 = ui.add_sized(
+                                    [MUTE_COL_WIDTH, MUTE_BTN_HEIGHT],
+                                    egui::Button::new("M"),
+                                );
+                                let r2 = ui.add_sized(
+                                    [MUTE_COL_WIDTH, SOLO_BTN_HEIGHT],
+                                    egui::Button::new("S"),
+                                );
+                                block_top = r1.rect.top();
+                                block_bottom = r2.rect.bottom();
+                            });
+                        },
+                    );
                 });
                 row_top = row_rect.top();
             });
@@ -2850,8 +3249,17 @@ mod track_color_coding_tests {
         assert_ne!(track_color(&app.tracks[loaded_idx]), NEUTRAL_TRACK_COLOR);
 
         for idx in [empty_idx, bus_idx, sample_idx, automation_idx] {
-            assert!(!track_has_own_color(&app.tracks[idx]), "track {idx} (kind {:?}) should not have its own color", app.tracks[idx].kind);
-            assert_eq!(track_color(&app.tracks[idx]), NEUTRAL_TRACK_COLOR, "track {idx} (kind {:?}) should be the neutral grey", app.tracks[idx].kind);
+            assert!(
+                !track_has_own_color(&app.tracks[idx]),
+                "track {idx} (kind {:?}) should not have its own color",
+                app.tracks[idx].kind
+            );
+            assert_eq!(
+                track_color(&app.tracks[idx]),
+                NEUTRAL_TRACK_COLOR,
+                "track {idx} (kind {:?}) should be the neutral grey",
+                app.tracks[idx].kind
+            );
         }
     }
 

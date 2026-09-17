@@ -92,9 +92,11 @@ impl PluginReadouts {
         match r {
             Some(r) => {
                 self.recorder_state.store(r.state, Ordering::Relaxed);
-                self.recorder_frames_captured.store(r.frames_captured, Ordering::Relaxed);
+                self.recorder_frames_captured
+                    .store(r.frames_captured, Ordering::Relaxed);
                 self.recorder_peak_level.set(r.peak_level);
-                self.recorder_overrun_count.store(r.overrun_count, Ordering::Relaxed);
+                self.recorder_overrun_count
+                    .store(r.overrun_count, Ordering::Relaxed);
                 self.recorder_pre_roll_seconds.set(r.pre_roll_seconds);
                 self.recorder_present.store(true, Ordering::Release);
             }
@@ -121,7 +123,13 @@ mod tests {
     fn recorder_readout_round_trips() {
         let r = PluginReadouts::default();
         assert_eq!(r.recorder(), None);
-        let status = RecorderReadout { state: 2, frames_captured: 4800, peak_level: 0.5, overrun_count: 1, pre_roll_seconds: 1.5 };
+        let status = RecorderReadout {
+            state: 2,
+            frames_captured: 4800,
+            peak_level: 0.5,
+            overrun_count: 1,
+            pre_roll_seconds: 1.5,
+        };
         r.set_recorder(Some(status));
         assert_eq!(r.recorder(), Some(status));
     }

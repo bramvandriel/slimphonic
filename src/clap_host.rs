@@ -39,9 +39,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use crate::atomic_value::AtomicF32;
 use crate::audio;
 use crate::effects::{Effect, EffectControl};
-use crate::atomic_value::AtomicF32;
 use eframe::egui;
 
 // Raw FFI struct/vtable layout lives in `crates/clap_abi` — see that
@@ -102,7 +102,12 @@ struct ClapThreadCheckState {
 
 impl ClapThreadCheckState {
     fn new() -> Self {
-        Self { main_thread_id: std::thread::current().id(), pretend_audio_thread: false, plugin_ptr: std::ptr::null(), thread_pool_exec: None }
+        Self {
+            main_thread_id: std::thread::current().id(),
+            pretend_audio_thread: false,
+            plugin_ptr: std::ptr::null(),
+            thread_pool_exec: None,
+        }
     }
 }
 
@@ -155,7 +160,8 @@ struct ClapGuiHostState {
     /// context` — see `host_undo_set_wants_context_updates`'s own doc
     /// comment for why that half is a deliberate, named scope cut
     /// rather than a silent gap.
-    #[allow(dead_code)] // stored for honesty/future use; not yet read anywhere — see this field's own doc comment
+    #[allow(dead_code)]
+    // stored for honesty/future use; not yet read anywhere — see this field's own doc comment
     wants_undo_context_updates: bool,
     /// Set by `host_preset_load_on_error`/`host_preset_load_loaded`,
     /// polled the same way as `pending_undo_events` — `Ok(())` on
@@ -167,7 +173,15 @@ struct ClapGuiHostState {
 
 impl ClapGuiHostState {
     fn new() -> Self {
-        Self { timers: Vec::new(), next_timer_id: 1, pending_resize: None, gui_closed: false, pending_undo_events: Vec::new(), wants_undo_context_updates: false, pending_preset_result: None }
+        Self {
+            timers: Vec::new(),
+            next_timer_id: 1,
+            pending_resize: None,
+            gui_closed: false,
+            pending_undo_events: Vec::new(),
+            wants_undo_context_updates: false,
+            pending_preset_result: None,
+        }
     }
 }
 
@@ -265,7 +279,11 @@ struct ClapHostTimer {
 
 unsafe extern "C" fn host_gui_resize_hints_changed(_host: *const ClapHost) {}
 
-unsafe extern "C" fn host_gui_request_resize(host: *const ClapHost, width: u32, height: u32) -> bool {
+unsafe extern "C" fn host_gui_request_resize(
+    host: *const ClapHost,
+    width: u32,
+    height: u32,
+) -> bool {
     let state = &mut *gui_state_ptr(host);
     state.pending_resize = Some((width, height));
     true
@@ -288,7 +306,11 @@ static HOST_GUI: ClapHostGui = ClapHostGui {
     closed: host_gui_closed,
 };
 
-unsafe extern "C" fn host_register_timer(host: *const ClapHost, period_ms: u32, timer_id_out: *mut u32) -> bool {
+unsafe extern "C" fn host_register_timer(
+    host: *const ClapHost,
+    period_ms: u32,
+    timer_id_out: *mut u32,
+) -> bool {
     let state = &mut *gui_state_ptr(host);
     let id = state.next_timer_id;
     state.next_timer_id += 1;
@@ -296,7 +318,11 @@ unsafe extern "C" fn host_register_timer(host: *const ClapHost, period_ms: u32, 
     // than that up to our own polling granularity rather than rejecting
     // it outright.
     let period = std::time::Duration::from_millis(period_ms.max(16) as u64);
-    state.timers.push(ClapHostTimer { id, period, next_due: std::time::Instant::now() + period });
+    state.timers.push(ClapHostTimer {
+        id,
+        period,
+        next_due: std::time::Instant::now() + period,
+    });
     *timer_id_out = id;
     true
 }
@@ -306,7 +332,10 @@ unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32)
     state.timers.retain(|t| t.id != timer_id);
     state.timers.len() != before
 }
-static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport { register_timer: host_register_timer, unregister_timer: host_unregister_timer };
+static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
+    register_timer: host_register_timer,
+    unregister_timer: host_unregister_timer,
+};
 
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
@@ -316,7 +345,10 @@ unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     state.pretend_audio_thread || std::thread::current().id() != state.main_thread_id
 }
-static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck { is_main_thread: host_is_main_thread, is_audio_thread: host_is_audio_thread };
+static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
+    is_main_thread: host_is_main_thread,
+    is_audio_thread: host_is_audio_thread,
+};
 
 // ============================================================
 // clap.latency / clap.tail — asymmetric, despite being grouped under
@@ -345,10 +377,14 @@ unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
         ctx.request_repaint();
     }
 }
-static HOST_LATENCY: ClapHostLatency = ClapHostLatency { changed: host_latency_changed };
+static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
+    changed: host_latency_changed,
+};
 
 unsafe extern "C" fn host_tail_changed(_host: *const ClapHost) {}
-static HOST_TAIL: ClapHostTail = ClapHostTail { changed: host_tail_changed };
+static HOST_TAIL: ClapHostTail = ClapHostTail {
+    changed: host_tail_changed,
+};
 
 // ============================================================
 // clap.note-name — `note_names` (below, on `ClapInstrument`) always
@@ -361,7 +397,9 @@ static HOST_TAIL: ClapHostTail = ClapHostTail { changed: host_tail_changed };
 // ============================================================
 
 unsafe extern "C" fn host_note_name_changed(_host: *const ClapHost) {}
-static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName { changed: host_note_name_changed };
+static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName {
+    changed: host_note_name_changed,
+};
 
 // ============================================================
 // clap.note-ports (host-side half) — `supported_dialects` answers "which
@@ -375,7 +413,10 @@ unsafe extern "C" fn host_note_ports_supported_dialects(_host: *const ClapHost) 
     CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI
 }
 unsafe extern "C" fn host_note_ports_rescan(_host: *const ClapHost, _flags: u32) {}
-static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts { supported_dialects: host_note_ports_supported_dialects, rescan: host_note_ports_rescan };
+static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts {
+    supported_dialects: host_note_ports_supported_dialects,
+    rescan: host_note_ports_rescan,
+};
 
 // ============================================================
 // clap.thread-pool — `request_exec` is the one host callback that
@@ -405,14 +446,18 @@ fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
 
 unsafe extern "C" fn host_thread_pool_request_exec(host: *const ClapHost, num_tasks: u32) -> bool {
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
-    let Some(exec) = state.thread_pool_exec else { return false };
+    let Some(exec) = state.thread_pool_exec else {
+        return false;
+    };
     if state.plugin_ptr.is_null() {
         return false;
     }
     global_thread_pool().execute(state.plugin_ptr, exec, num_tasks);
     true
 }
-static HOST_THREAD_POOL: ClapHostThreadPool = ClapHostThreadPool { request_exec: host_thread_pool_request_exec };
+static HOST_THREAD_POOL: ClapHostThreadPool = ClapHostThreadPool {
+    request_exec: host_thread_pool_request_exec,
+};
 
 // ============================================================
 // clap.undo (draft) — every callback here just queues a `PendingUndoEvent`
@@ -425,23 +470,37 @@ static HOST_THREAD_POOL: ClapHostThreadPool = ClapHostThreadPool { request_exec:
 
 unsafe extern "C" fn host_undo_begin_change(host: *const ClapHost) {
     let state = &mut *gui_state_ptr(host);
-    state.pending_undo_events.push(PendingUndoEvent::BeginChange);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::BeginChange);
 }
 unsafe extern "C" fn host_undo_cancel_change(host: *const ClapHost) {
     let state = &mut *gui_state_ptr(host);
-    state.pending_undo_events.push(PendingUndoEvent::CancelChange);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::CancelChange);
 }
-unsafe extern "C" fn host_undo_change_made(host: *const ClapHost, _name: *const c_char, _delta: *const c_void, _delta_size: usize, _delta_can_undo: bool) {
+unsafe extern "C" fn host_undo_change_made(
+    host: *const ClapHost,
+    _name: *const c_char,
+    _delta: *const c_void,
+    _delta_size: usize,
+    _delta_can_undo: bool,
+) {
     let state = &mut *gui_state_ptr(host);
     state.pending_undo_events.push(PendingUndoEvent::ChangeMade);
 }
 unsafe extern "C" fn host_undo_request_undo(host: *const ClapHost) {
     let state = &mut *gui_state_ptr(host);
-    state.pending_undo_events.push(PendingUndoEvent::RequestUndo);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::RequestUndo);
 }
 unsafe extern "C" fn host_undo_request_redo(host: *const ClapHost) {
     let state = &mut *gui_state_ptr(host);
-    state.pending_undo_events.push(PendingUndoEvent::RequestRedo);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::RequestRedo);
 }
 /// Accepted and stored, not acted on — see `ClapGuiHostState::wants_undo_
 /// context_updates`'s own doc comment. A named scope cut: pushing this
@@ -456,7 +515,10 @@ unsafe extern "C" fn host_undo_request_redo(host: *const ClapHost) {
 /// these particular push-updates, so its own native UI's undo/redo
 /// button (if it draws one from this data) may not reflect the host's
 /// own state.
-unsafe extern "C" fn host_undo_set_wants_context_updates(host: *const ClapHost, is_subscribed: bool) {
+unsafe extern "C" fn host_undo_set_wants_context_updates(
+    host: *const ClapHost,
+    is_subscribed: bool,
+) {
     let state = &mut *gui_state_ptr(host);
     state.wants_undo_context_updates = is_subscribed;
 }
@@ -476,17 +538,36 @@ static HOST_UNDO: ClapHostUndo = ClapHostUndo {
 // for the next frame's poll" way as everything else here.
 // ============================================================
 
-unsafe extern "C" fn host_preset_load_on_error(host: *const ClapHost, _location_kind: u32, _location: *const c_char, _load_key: *const c_char, os_error: i32, msg: *const c_char) {
+unsafe extern "C" fn host_preset_load_on_error(
+    host: *const ClapHost,
+    _location_kind: u32,
+    _location: *const c_char,
+    _load_key: *const c_char,
+    os_error: i32,
+    msg: *const c_char,
+) {
     let state = &mut *gui_state_ptr(host);
     let text = c_str_to_string(msg);
-    let text = if text.is_empty() { format!("preset load failed (os error {os_error})") } else { text };
+    let text = if text.is_empty() {
+        format!("preset load failed (os error {os_error})")
+    } else {
+        text
+    };
     state.pending_preset_result = Some(Err(text));
 }
-unsafe extern "C" fn host_preset_load_loaded(host: *const ClapHost, _location_kind: u32, _location: *const c_char, _load_key: *const c_char) {
+unsafe extern "C" fn host_preset_load_loaded(
+    host: *const ClapHost,
+    _location_kind: u32,
+    _location: *const c_char,
+    _load_key: *const c_char,
+) {
     let state = &mut *gui_state_ptr(host);
     state.pending_preset_result = Some(Ok(()));
 }
-static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad { on_error: host_preset_load_on_error, loaded: host_preset_load_loaded };
+static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad {
+    on_error: host_preset_load_on_error,
+    loaded: host_preset_load_loaded,
+};
 
 unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
@@ -496,7 +577,11 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> String {
 }
 
 fn c_char_array_to_string(arr: &[c_char]) -> String {
-    let bytes: Vec<u8> = arr.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    let bytes: Vec<u8> = arr
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -510,7 +595,11 @@ fn c_char_array_to_string(arr: &[c_char]) -> String {
 /// written version rather than migrated — no functional reason to
 /// touch code that already works, just to use a helper that didn't
 /// exist yet when they were written.
-unsafe fn query_ext<T>(plugin: &ClapPlugin, plugin_ptr: *const ClapPlugin, ext_id: &[u8]) -> Option<*const T> {
+unsafe fn query_ext<T>(
+    plugin: &ClapPlugin,
+    plugin_ptr: *const ClapPlugin,
+    ext_id: &[u8],
+) -> Option<*const T> {
     let ptr = (plugin.get_extension)(plugin_ptr, ext_id.as_ptr() as *const c_char) as *const T;
     if ptr.is_null() {
         None
@@ -535,18 +624,54 @@ fn default_search_paths() -> Vec<PathBuf> {
         // system CLAP dir — scanning it too means they (and any other
         // plugin dropped alongside them) show up in the generic Plugins
         // browser, not just via their special-cased "Basic" entries.
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triadic_synth")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_parametric_eq")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_recorder")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_delay")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_reverb")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_drumkit")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_gate")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_compressor")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_limiter")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_wummsgeber")),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_saturation")),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_sampler"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_triadic_synth"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_parametric_eq"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_recorder"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_delay"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_reverb"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_drumkit"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_gate"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_compressor"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_limiter"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_wummsgeber"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphony_saturation"
+        )),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
@@ -602,7 +727,9 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
         .get_or_init(|| {
             let mut found = Vec::new();
             for dir in default_search_paths() {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
                 for entry in entries.flatten() {
                     found.extend(plugins_in_file(&entry.path()));
                 }
@@ -659,8 +786,12 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
     // scan, same as `load_and_activate`'s own hold for a real load.
     let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let Ok(lib) = load_library_cached(path) else { return found };
-        let Ok(entry_sym) = lib.get::<*const ClapPluginEntry>(b"clap_entry\0") else { return found };
+        let Ok(lib) = load_library_cached(path) else {
+            return found;
+        };
+        let Ok(entry_sym) = lib.get::<*const ClapPluginEntry>(b"clap_entry\0") else {
+            return found;
+        };
         let entry_ptr: *const ClapPluginEntry = *entry_sym;
         if entry_ptr.is_null() {
             return found;
@@ -669,12 +800,15 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
         if entry.clap_version.major < 1 {
             return found; // pre-1.0 ABI, not compatible with this host
         }
-        let Ok(path_c) = CString::new(path.to_string_lossy().as_bytes()) else { return found };
+        let Ok(path_c) = CString::new(path.to_string_lossy().as_bytes()) else {
+            return found;
+        };
         if !(entry.init)(path_c.as_ptr()) {
             return found;
         }
 
-        let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char) as *const ClapPluginFactory;
+        let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
+            as *const ClapPluginFactory;
         if !factory_ptr.is_null() {
             let factory = &*factory_ptr;
             let count = (factory.get_plugin_count)(factory_ptr);
@@ -698,10 +832,15 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
     found
 }
 
-unsafe extern "C" fn clap_host_get_extension(_host: *const ClapHost, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn clap_host_get_extension(
+    _host: *const ClapHost,
+    id: *const c_char,
+) -> *const c_void {
     match CStr::from_ptr(id).to_bytes() {
         b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
-        b"clap.timer-support" => &HOST_TIMER_SUPPORT as *const ClapHostTimerSupport as *const c_void,
+        b"clap.timer-support" => {
+            &HOST_TIMER_SUPPORT as *const ClapHostTimerSupport as *const c_void
+        }
         b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
         b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
         b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
@@ -777,7 +916,9 @@ struct EventList {
 impl EventList {
     fn push<T>(&mut self, event: T) {
         let offset = self.arena.len();
-        let bytes = unsafe { std::slice::from_raw_parts(&event as *const T as *const u8, std::mem::size_of::<T>()) };
+        let bytes = unsafe {
+            std::slice::from_raw_parts(&event as *const T as *const u8, std::mem::size_of::<T>())
+        };
         self.arena.extend_from_slice(bytes);
         self.offsets.push(offset);
     }
@@ -798,14 +939,20 @@ unsafe extern "C" fn events_size(list: *const ClapInputEvents) -> u32 {
     let ctx = (*list).ctx as *const EventList;
     (*ctx).offsets.len() as u32
 }
-unsafe extern "C" fn events_get(list: *const ClapInputEvents, index: u32) -> *const ClapEventHeader {
+unsafe extern "C" fn events_get(
+    list: *const ClapInputEvents,
+    index: u32,
+) -> *const ClapEventHeader {
     let ctx: &EventList = &*((*list).ctx as *const EventList);
     match ctx.offsets.get(index as usize) {
         Some(&offset) => ctx.arena.as_ptr().add(offset) as *const ClapEventHeader,
         None => std::ptr::null(),
     }
 }
-unsafe extern "C" fn out_events_try_push(_list: *const ClapOutputEvents, _event: *const ClapEventHeader) -> bool {
+unsafe extern "C" fn out_events_try_push(
+    _list: *const ClapOutputEvents,
+    _event: *const ClapEventHeader,
+) -> bool {
     // Accepted and discarded — this minimal host doesn't act on
     // plugin-originated events (a param change from the plugin's own
     // GUI, note-end, ...).
@@ -889,7 +1036,8 @@ pub struct ClapEffect {
     /// doc comment for why it's not just calling `latency_ext` fresh
     /// every time the way it used to.
     latency_cache: AtomicU32,
-    #[allow(dead_code)] // queried and kept for parity with `latency_ext`; `tail_samples()` below has no UI consumer yet — see that method's own doc comment
+    #[allow(dead_code)]
+    // queried and kept for parity with `latency_ext`; `tail_samples()` below has no UI consumer yet — see that method's own doc comment
     tail_ext: Option<*const ClapPluginTail>,
     context_menu_ext: Option<*const ClapPluginContextMenu>,
     preset_load_ext: Option<*const ClapPluginPresetLoad>,
@@ -978,7 +1126,11 @@ impl Drop for ClapEffect {
 }
 
 impl Effect for ClapEffect {
-    fn set_transport(&mut self, transport: &crate::instrument::TransportInfo, playhead_samples: u64) {
+    fn set_transport(
+        &mut self,
+        transport: &crate::instrument::TransportInfo,
+        playhead_samples: u64,
+    ) {
         self.transport = Some((*transport, playhead_samples));
     }
 
@@ -998,7 +1150,13 @@ impl Effect for ClapEffect {
         self.process_with_sidechain(buffer, None, channels, sample_rate);
     }
 
-    fn process_with_sidechain(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>, channels: usize, _sample_rate: u32) {
+    fn process_with_sidechain(
+        &mut self,
+        buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        channels: usize,
+        _sample_rate: u32,
+    ) {
         if channels == 0 {
             return;
         }
@@ -1033,13 +1191,25 @@ impl Effect for ClapEffect {
         // from whatever `sidechain` actually carries.
         let n_sc = self.sidechain_in_bufs.len();
         if n_sc > 0 {
-            let sc_channels = sidechain.map(|s| if frame_count > 0 { s.len() / frame_count.max(1) } else { 0 }).unwrap_or(0);
+            let sc_channels = sidechain
+                .map(|s| {
+                    if frame_count > 0 {
+                        s.len() / frame_count.max(1)
+                    } else {
+                        0
+                    }
+                })
+                .unwrap_or(0);
             for (slot, buf) in self.sidechain_in_bufs.iter_mut().enumerate() {
                 for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
                     *buf_sample = match sidechain {
                         Some(sc) if sc_channels >= 2 => {
                             let base = frame * sc_channels;
-                            if slot == 0 { sc[base] } else { *sc.get(base + 1).unwrap_or(&sc[base]) }
+                            if slot == 0 {
+                                sc[base]
+                            } else {
+                                *sc.get(base + 1).unwrap_or(&sc[base])
+                            }
                         }
                         Some(sc) if sc_channels == 1 => sc[frame],
                         _ => 0.0,
@@ -1051,7 +1221,11 @@ impl Effect for ClapEffect {
         for (dst, buf) in self.in_ptrs.iter_mut().zip(self.in_bufs.iter_mut()) {
             *dst = buf.as_mut_ptr();
         }
-        for (dst, buf) in self.sidechain_in_ptrs.iter_mut().zip(self.sidechain_in_bufs.iter_mut()) {
+        for (dst, buf) in self
+            .sidechain_in_ptrs
+            .iter_mut()
+            .zip(self.sidechain_in_bufs.iter_mut())
+        {
             *dst = buf.as_mut_ptr();
         }
         for (dst, buf) in self.out_ptrs.iter_mut().zip(self.out_bufs.iter_mut()) {
@@ -1059,10 +1233,28 @@ impl Effect for ClapEffect {
         }
 
         let audio_ins = [
-            ClapAudioBuffer { data32: self.in_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: self.in_bufs.len() as u32, latency: 0, constant_mask: 0 },
-            ClapAudioBuffer { data32: self.sidechain_in_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: self.sidechain_in_bufs.len() as u32, latency: 0, constant_mask: 0 },
+            ClapAudioBuffer {
+                data32: self.in_ptrs.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: self.in_bufs.len() as u32,
+                latency: 0,
+                constant_mask: 0,
+            },
+            ClapAudioBuffer {
+                data32: self.sidechain_in_ptrs.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: self.sidechain_in_bufs.len() as u32,
+                latency: 0,
+                constant_mask: 0,
+            },
         ];
-        let audio_inputs_count: u32 = if n_sc > 0 { 2 } else if n_in > 0 { 1 } else { 0 };
+        let audio_inputs_count: u32 = if n_sc > 0 {
+            2
+        } else if n_in > 0 {
+            1
+        } else {
+            0
+        };
         let mut audio_out = ClapAudioBuffer {
             data32: self.out_ptrs.as_mut_ptr(),
             data64: std::ptr::null_mut(),
@@ -1094,30 +1286,52 @@ impl Effect for ClapEffect {
                 self.last_values[i] = current;
             }
         }
-        let in_events = ClapInputEvents { ctx: &mut self.pending_events as *mut EventList as *mut c_void, size: events_size, get: events_get };
-        let out_events = ClapOutputEvents { ctx: std::ptr::null_mut(), try_push: out_events_try_push };
+        let in_events = ClapInputEvents {
+            ctx: &mut self.pending_events as *mut EventList as *mut c_void,
+            size: events_size,
+            get: events_get,
+        };
+        let out_events = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push: out_events_try_push,
+        };
 
         // Same real `clap.transport` event `ClapInstrument::render`
         // already sends — see `Effect::set_transport`'s own doc comment
         // for why this exists. `None` only before the very first block
         // this instance ever processes (`EffectChain::process` always
         // calls `set_transport` first from then on).
-        let transport_storage = self.transport.map(|(transport, _playhead_samples)| ClapEventTransport {
-            header: ClapEventHeader { size: std::mem::size_of::<ClapEventTransport>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_TRANSPORT, flags: 0 },
-            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | if transport.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 },
-            song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
-            song_pos_seconds: 0,
-            tempo: transport.tempo_bpm as f64,
-            tempo_inc: 0.0,
-            loop_start_beats: 0,
-            loop_end_beats: 0,
-            loop_start_seconds: 0,
-            loop_end_seconds: 0,
-            bar_start: 0,
-            bar_number: 0,
-            tsig_num: transport.time_sig_num.min(u16::MAX as u32) as u16,
-            tsig_denom: transport.time_sig_den.min(u16::MAX as u32) as u16,
-        });
+        let transport_storage =
+            self.transport
+                .map(|(transport, _playhead_samples)| ClapEventTransport {
+                    header: ClapEventHeader {
+                        size: std::mem::size_of::<ClapEventTransport>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        event_type: CLAP_EVENT_TRANSPORT,
+                        flags: 0,
+                    },
+                    flags: CLAP_TRANSPORT_HAS_TEMPO
+                        | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+                        | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+                        | if transport.playing {
+                            CLAP_TRANSPORT_IS_PLAYING
+                        } else {
+                            0
+                        },
+                    song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
+                    song_pos_seconds: 0,
+                    tempo: transport.tempo_bpm as f64,
+                    tempo_inc: 0.0,
+                    loop_start_beats: 0,
+                    loop_end_beats: 0,
+                    loop_start_seconds: 0,
+                    loop_end_seconds: 0,
+                    bar_start: 0,
+                    bar_number: 0,
+                    tsig_num: transport.time_sig_num.min(u16::MAX as u32) as u16,
+                    tsig_denom: transport.time_sig_den.min(u16::MAX as u32) as u16,
+                });
         let transport_ptr = match &transport_storage {
             Some(t) => t as *const ClapEventTransport as *const c_void,
             None => std::ptr::null(),
@@ -1127,7 +1341,11 @@ impl Effect for ClapEffect {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,
             transport: transport_ptr,
-            audio_inputs: if audio_inputs_count > 0 { audio_ins.as_ptr() } else { std::ptr::null() },
+            audio_inputs: if audio_inputs_count > 0 {
+                audio_ins.as_ptr()
+            } else {
+                std::ptr::null()
+            },
             audio_outputs: &mut audio_out,
             audio_inputs_count,
             audio_outputs_count: 1,
@@ -1138,7 +1356,10 @@ impl Effect for ClapEffect {
 
         unsafe {
             let plugin = &*self.plugin_ptr;
-            self.last_process_status.store((plugin.process)(self.plugin_ptr, &process), Ordering::Relaxed);
+            self.last_process_status.store(
+                (plugin.process)(self.plugin_ptr, &process),
+                Ordering::Relaxed,
+            );
         }
         self.publish_readouts();
 
@@ -1174,12 +1395,27 @@ impl Effect for ClapEffect {
 /// `egui::Ui::menu_button`/`selectable_label`/`separator` without
 /// touching the raw ABI itself.
 pub(crate) enum ClapMenuItem {
-    Entry { label: String, enabled: bool, action_id: u32 },
-    CheckEntry { label: String, enabled: bool, checked: bool, action_id: u32 },
+    Entry {
+        label: String,
+        enabled: bool,
+        action_id: u32,
+    },
+    CheckEntry {
+        label: String,
+        enabled: bool,
+        checked: bool,
+        action_id: u32,
+    },
     Separator,
-    BeginSubmenu { label: String, enabled: bool },
+    BeginSubmenu {
+        label: String,
+        enabled: bool,
+    },
     EndSubmenu,
-    Title { title: String, enabled: bool },
+    Title {
+        title: String,
+        enabled: bool,
+    },
 }
 
 /// One `clap.note-name` entry, decoded from the raw `ClapNoteName` —
@@ -1190,7 +1426,8 @@ pub(crate) enum ClapMenuItem {
 #[derive(Clone)]
 pub struct ClapNoteNameEntry {
     pub name: String,
-    #[allow(dead_code)] // faithfully kept from the raw extension entry even though this host's own single-port/single-channel piano roll has no use for it yet — see `piano_roll::draw_panel`'s own note on ignoring these
+    #[allow(dead_code)]
+    // faithfully kept from the raw extension entry even though this host's own single-port/single-channel piano roll has no use for it yet — see `piano_roll::draw_panel`'s own note on ignoring these
     pub port: i16,
     pub key: i16,
     #[allow(dead_code)] // see `port`'s own doc comment
@@ -1199,35 +1436,62 @@ pub struct ClapNoteNameEntry {
 
 /// Every item kind this host knows how to decode — used both to answer
 /// `supports` honestly and to decode `add_item`.
-unsafe extern "C" fn context_menu_builder_supports(_builder: *const ClapContextMenuBuilder, item_kind: u32) -> bool {
+unsafe extern "C" fn context_menu_builder_supports(
+    _builder: *const ClapContextMenuBuilder,
+    item_kind: u32,
+) -> bool {
     matches!(
         item_kind,
-        CLAP_CONTEXT_MENU_ITEM_ENTRY | CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY | CLAP_CONTEXT_MENU_ITEM_SEPARATOR | CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU | CLAP_CONTEXT_MENU_ITEM_END_SUBMENU | CLAP_CONTEXT_MENU_ITEM_TITLE
+        CLAP_CONTEXT_MENU_ITEM_ENTRY
+            | CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY
+            | CLAP_CONTEXT_MENU_ITEM_SEPARATOR
+            | CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU
+            | CLAP_CONTEXT_MENU_ITEM_END_SUBMENU
+            | CLAP_CONTEXT_MENU_ITEM_TITLE
     )
 }
 /// `builder.ctx` is a `*mut Vec<ClapMenuItem>` for the whole `populate`
 /// call's duration — see `ClapEffect::context_menu_populate`/`ClapInstrument
 /// ::context_menu_populate`, the only two places that ever construct one.
-unsafe extern "C" fn context_menu_builder_add_item(builder: *const ClapContextMenuBuilder, item_kind: u32, item_data: *const c_void) -> bool {
+unsafe extern "C" fn context_menu_builder_add_item(
+    builder: *const ClapContextMenuBuilder,
+    item_kind: u32,
+    item_data: *const c_void,
+) -> bool {
     let items = &mut *((*builder).ctx as *mut Vec<ClapMenuItem>);
     match item_kind {
         CLAP_CONTEXT_MENU_ITEM_ENTRY => {
             let e = &*(item_data as *const ClapContextMenuEntry);
-            items.push(ClapMenuItem::Entry { label: c_str_to_string(e.label), enabled: e.is_enabled, action_id: e.action_id });
+            items.push(ClapMenuItem::Entry {
+                label: c_str_to_string(e.label),
+                enabled: e.is_enabled,
+                action_id: e.action_id,
+            });
         }
         CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY => {
             let e = &*(item_data as *const ClapContextMenuCheckEntry);
-            items.push(ClapMenuItem::CheckEntry { label: c_str_to_string(e.label), enabled: e.is_enabled, checked: e.is_checked, action_id: e.action_id });
+            items.push(ClapMenuItem::CheckEntry {
+                label: c_str_to_string(e.label),
+                enabled: e.is_enabled,
+                checked: e.is_checked,
+                action_id: e.action_id,
+            });
         }
         CLAP_CONTEXT_MENU_ITEM_SEPARATOR => items.push(ClapMenuItem::Separator),
         CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU => {
             let e = &*(item_data as *const ClapContextMenuSubmenu);
-            items.push(ClapMenuItem::BeginSubmenu { label: c_str_to_string(e.label), enabled: e.is_enabled });
+            items.push(ClapMenuItem::BeginSubmenu {
+                label: c_str_to_string(e.label),
+                enabled: e.is_enabled,
+            });
         }
         CLAP_CONTEXT_MENU_ITEM_END_SUBMENU => items.push(ClapMenuItem::EndSubmenu),
         CLAP_CONTEXT_MENU_ITEM_TITLE => {
             let e = &*(item_data as *const ClapContextMenuItemTitle);
-            items.push(ClapMenuItem::Title { title: c_str_to_string(e.title), enabled: e.is_enabled });
+            items.push(ClapMenuItem::Title {
+                title: c_str_to_string(e.title),
+                enabled: e.is_enabled,
+            });
         }
         _ => return false,
     }
@@ -1301,11 +1565,20 @@ impl ClapEffect {
     /// `target_id` meaningless for `GLOBAL`) — empty if unsupported or
     /// the plugin has nothing to offer for this particular target.
     pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
-        let Some(ext) = self.context_menu_ext else { return Vec::new() };
+        let Some(ext) = self.context_menu_ext else {
+            return Vec::new();
+        };
         let mut items: Vec<ClapMenuItem> = Vec::new();
         unsafe {
-            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
-            let builder = ClapContextMenuBuilder { ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void, add_item: context_menu_builder_add_item, supports: context_menu_builder_supports };
+            let target = ClapContextMenuTarget {
+                kind: target_kind,
+                id: target_id,
+            };
+            let builder = ClapContextMenuBuilder {
+                ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void,
+                add_item: context_menu_builder_add_item,
+                supports: context_menu_builder_supports,
+            };
             ((*ext).populate)(self.plugin_ptr, &target, &builder);
         }
         items
@@ -1314,9 +1587,14 @@ impl ClapEffect {
     /// back from one of `context_menu_populate`'s own items) — called
     /// when the user clicks a menu entry this host drew from that list.
     pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
-        let Some(ext) = self.context_menu_ext else { return false };
+        let Some(ext) = self.context_menu_ext else {
+            return false;
+        };
         unsafe {
-            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
+            let target = ClapContextMenuTarget {
+                kind: target_kind,
+                id: target_id,
+            };
             ((*ext).perform)(self.plugin_ptr, &target, action_id)
         }
     }
@@ -1336,9 +1614,20 @@ impl ClapEffect {
     /// `host_preset_load_loaded`/`_on_error`, polled through `take_
     /// preset_result`.
     pub fn load_preset(&self, path: &str) -> bool {
-        let Some(ext) = self.preset_load_ext else { return false };
-        let Ok(location) = std::ffi::CString::new(path) else { return false };
-        unsafe { ((*ext).from_location)(self.plugin_ptr, CLAP_PRESET_DISCOVERY_LOCATION_FILE, location.as_ptr(), std::ptr::null()) }
+        let Some(ext) = self.preset_load_ext else {
+            return false;
+        };
+        let Ok(location) = std::ffi::CString::new(path) else {
+            return false;
+        };
+        unsafe {
+            ((*ext).from_location)(
+                self.plugin_ptr,
+                CLAP_PRESET_DISCOVERY_LOCATION_FILE,
+                location.as_ptr(),
+                std::ptr::null(),
+            )
+        }
     }
     /// Drains whatever `clap_host_preset_load` result arrived since the
     /// last poll — `Some(Ok(()))`/`Some(Err(message))` once, then `None`
@@ -1383,15 +1672,18 @@ impl ClapEffect {
     /// instance mutex for them.
     fn publish_readouts(&self) {
         if self.dynamics_meter_ext.is_some() {
-            self.readouts.set_gain_reduction_db(self.dynamics_meter().map(|m| m.gain_reduction_db));
+            self.readouts
+                .set_gain_reduction_db(self.dynamics_meter().map(|m| m.gain_reduction_db));
         }
         if self.recorder_status_ext.is_some() {
-            self.readouts.set_recorder(self.recorder_status().map(|s| crate::plugin_readouts::RecorderReadout {
-                state: s.state,
-                frames_captured: s.frames_captured,
-                peak_level: s.peak_level,
-                overrun_count: s.overrun_count,
-                pre_roll_seconds: s.pre_roll_seconds,
+            self.readouts.set_recorder(self.recorder_status().map(|s| {
+                crate::plugin_readouts::RecorderReadout {
+                    state: s.state,
+                    frames_captured: s.frames_captured,
+                    peak_level: s.peak_level,
+                    overrun_count: s.overrun_count,
+                    pre_roll_seconds: s.pre_roll_seconds,
+                }
             }));
         }
     }
@@ -1422,7 +1714,8 @@ impl ClapEffect {
                 return None;
             }
             let mut buf = vec![0u8; needed as usize];
-            let written = (ext.get_last_take_path)(self.plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
+            let written =
+                (ext.get_last_take_path)(self.plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
             buf.truncate(written as usize);
             String::from_utf8(buf).ok().map(std::path::PathBuf::from)
         }
@@ -1456,7 +1749,9 @@ impl ClapEffect {
     /// project folder" on its own — see that extension's own doc
     /// comment in `crates/clap_abi`).
     pub fn set_recorder_output_dir(&self, dir: &std::path::Path) {
-        let Some(ext) = self.recorder_control_ext else { return };
+        let Some(ext) = self.recorder_control_ext else {
+            return;
+        };
         let text = dir.to_string_lossy();
         let bytes = text.as_bytes();
         unsafe {
@@ -1471,7 +1766,9 @@ impl ClapEffect {
     /// present at all) when a normal take is already in progress, or the
     /// plugin has nothing buffered yet.
     pub fn capture_now(&self) -> bool {
-        let Some(ext) = self.recorder_control_ext else { return false };
+        let Some(ext) = self.recorder_control_ext else {
+            return false;
+        };
         unsafe { ((&*ext).capture_now)(self.plugin_ptr) }
     }
 
@@ -1601,8 +1898,11 @@ impl std::ops::Deref for LeakedLibrary {
 /// actually unloading anything, this also means there's at most one
 /// mapped copy of any given plugin file's code for the whole process,
 /// however many instances of it get added/removed over the session.
-fn library_cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<LeakedLibrary>>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<LeakedLibrary>>>> = std::sync::OnceLock::new();
+fn library_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<LeakedLibrary>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<LeakedLibrary>>>,
+    > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -1626,9 +1926,14 @@ fn library_cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::p
 /// plugin's own code never touches the dynamic linker again for the
 /// rest of the process, no matter which thread calls into it or when.
 fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
-    unsafe { libloading::os::unix::Library::open(Some(path), libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL) }
-        .map(libloading::Library::from)
-        .map_err(|e| e.to_string())
+    unsafe {
+        libloading::os::unix::Library::open(
+            Some(path),
+            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
+        )
+    }
+    .map(libloading::Library::from)
+    .map_err(|e| e.to_string())
 }
 
 /// Loads `path` via `library_cache`, `dlopen`-ing it only the first time
@@ -1645,14 +1950,22 @@ unsafe fn load_library_cached(path: &std::path::Path) -> Result<Arc<LeakedLibrar
     Ok(lib)
 }
 
-unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str, sample_rate: u32, max_block: usize, ctx: Option<egui::Context>) -> Result<LoadedClapPlugin, String> {
+unsafe fn load_and_activate(
+    path: &std::path::Path,
+    plugin_id: &str,
+    name: &str,
+    sample_rate: u32,
+    max_block: usize,
+    ctx: Option<egui::Context>,
+) -> Result<LoadedClapPlugin, String> {
     // See `CLAP_ENTRY_LOCK`'s own doc comment — held for the whole load,
     // dropped automatically on every return path (including the early
     // `?`s below).
     let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
     let lib = load_library_cached(path)?;
     let entry_ptr: *const ClapPluginEntry = {
-        let sym: libloading::Symbol<*const ClapPluginEntry> = lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
+        let sym: libloading::Symbol<*const ClapPluginEntry> =
+            lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
         *sym
     };
     if entry_ptr.is_null() {
@@ -1667,7 +1980,8 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
         return Err(format!("{name} failed to init"));
     }
 
-    let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char) as *const ClapPluginFactory;
+    let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
+        as *const ClapPluginFactory;
     if factory_ptr.is_null() {
         // No `entry.deinit()` on any failure path below — `lib` is a
         // shared, cached `LeakedLibrary` (`load_library_cached`), quite
@@ -1695,7 +2009,11 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
     // comment for why this is two separate allocations rather than one.
     let mut gui_host_state = Box::new(ClapGuiHostState::new());
     let gui_host_state_ptr: *mut ClapGuiHostState = &mut *gui_host_state;
-    let mut host_data = Box::new(ClapHostData { thread_check: ClapThreadCheckState::new(), gui: gui_host_state_ptr, ctx });
+    let mut host_data = Box::new(ClapHostData {
+        thread_check: ClapThreadCheckState::new(),
+        gui: gui_host_state_ptr,
+        ctx,
+    });
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
     // Boxed so its heap address stays stable for the plugin's whole
@@ -1740,20 +2058,30 @@ unsafe fn load_and_activate(path: &std::path::Path, plugin_id: &str, name: &str,
         return Err(format!("{name} failed to start processing"));
     }
 
-    Ok(LoadedClapPlugin { library: lib, host, host_strings, host_data, gui_host_state, plugin_ptr })
+    Ok(LoadedClapPlugin {
+        library: lib,
+        host,
+        host_strings,
+        host_data,
+        gui_host_state,
+        plugin_ptr,
+    })
 }
 
 /// Parameters: enumerate once at load time and mirror each into a shared
 /// atomic the GUI writes directly — refreshed into `CLAP_EVENT_PARAM_
 /// VALUE` events each block by whichever of `ClapEffect`/`ClapInstrument`
 /// owns this plugin instance.
-unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<AtomicF32>>, Vec<f32>, Vec<EffectControl>) {
+unsafe fn enumerate_params(
+    plugin_ptr: *const ClapPlugin,
+) -> (Vec<u32>, Vec<Arc<AtomicF32>>, Vec<f32>, Vec<EffectControl>) {
     let plugin = &*plugin_ptr;
     let mut controls = Vec::new();
     let mut param_ids = Vec::new();
     let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
     let mut last_values: Vec<f32> = Vec::new();
-    let params_ext = (plugin.get_extension)(plugin_ptr, CLAP_EXT_PARAMS.as_ptr() as *const c_char) as *const ClapPluginParams;
+    let params_ext = (plugin.get_extension)(plugin_ptr, CLAP_EXT_PARAMS.as_ptr() as *const c_char)
+        as *const ClapPluginParams;
     if !params_ext.is_null() {
         let params = &*params_ext;
         let count = (params.count)(plugin_ptr);
@@ -1768,7 +2096,13 @@ unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<
             param_ids.push(param_info.id);
             param_atomics.push(atomic.clone());
             last_values.push(default);
-            controls.push(EffectControl::new(name, atomic, param_info.min_value as f32, param_info.max_value as f32, default));
+            controls.push(EffectControl::new(
+                name,
+                atomic,
+                param_info.min_value as f32,
+                param_info.max_value as f32,
+                default,
+            ));
         }
     }
     (param_ids, param_atomics, last_values, controls)
@@ -1778,13 +2112,25 @@ unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<
 /// plugin by id, activates and starts processing it, reads its main
 /// audio ports' channel counts and its `params` extension (if any) for
 /// the GUI-facing control list.
-pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ctx: Option<egui::Context>) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+pub fn instantiate(
+    info: &ClapPluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+    ctx: Option<egui::Context>,
+) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     // Eager, off-audio-thread `clap.thread-pool` init — see `global_
     // thread_pool`'s own doc comment for why this must happen here
     // rather than being left lazy.
     let _ = global_thread_pool();
     unsafe {
-        let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block, ctx)?;
+        let loaded = load_and_activate(
+            &info.path,
+            &info.plugin_id,
+            &info.name,
+            sample_rate,
+            max_block,
+            ctx,
+        )?;
         let plugin_ptr = loaded.plugin_ptr;
         let plugin = &*plugin_ptr;
 
@@ -1799,7 +2145,9 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
         let mut in_channels = 0usize;
         let mut sidechain_channels = 0usize;
         let mut out_channels = 0usize;
-        let ports_ext = (plugin.get_extension)(plugin_ptr, CLAP_EXT_AUDIO_PORTS.as_ptr() as *const c_char) as *const ClapPluginAudioPorts;
+        let ports_ext =
+            (plugin.get_extension)(plugin_ptr, CLAP_EXT_AUDIO_PORTS.as_ptr() as *const c_char)
+                as *const ClapPluginAudioPorts;
         if !ports_ext.is_null() {
             let ports = &*ports_ext;
             let mut port_info: ClapAudioPortInfo = std::mem::zeroed();
@@ -1810,7 +2158,9 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
             if in_port_count >= 2 && (ports.get)(plugin_ptr, 1, true, &mut port_info) {
                 sidechain_channels = port_info.channel_count as usize;
             }
-            if (ports.count)(plugin_ptr, false) > 0 && (ports.get)(plugin_ptr, 0, false, &mut port_info) {
+            if (ports.count)(plugin_ptr, false) > 0
+                && (ports.get)(plugin_ptr, 0, false, &mut port_info)
+            {
                 out_channels = port_info.channel_count as usize;
             }
         }
@@ -1818,7 +2168,10 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
         let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
 
         let recorder_status_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_RECORDER_STATUS.as_ptr() as *const c_char) as *const ClapPluginRecorderStatus;
+            let ptr = (plugin.get_extension)(
+                plugin_ptr,
+                CLAP_EXT_RECORDER_STATUS.as_ptr() as *const c_char,
+            ) as *const ClapPluginRecorderStatus;
             if ptr.is_null() {
                 None
             } else {
@@ -1826,7 +2179,10 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
             }
         };
         let recorder_control_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_RECORDER_CONTROL.as_ptr() as *const c_char) as *const ClapPluginRecorderControl;
+            let ptr = (plugin.get_extension)(
+                plugin_ptr,
+                CLAP_EXT_RECORDER_CONTROL.as_ptr() as *const c_char,
+            ) as *const ClapPluginRecorderControl;
             if ptr.is_null() {
                 None
             } else {
@@ -1835,9 +2191,12 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
         };
         let latency_ext = query_ext::<ClapPluginLatency>(plugin, plugin_ptr, CLAP_EXT_LATENCY);
         let tail_ext = query_ext::<ClapPluginTail>(plugin, plugin_ptr, CLAP_EXT_TAIL);
-        let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
-        let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
-        let dynamics_meter_ext = query_ext::<ClapPluginDynamicsMeter>(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER);
+        let context_menu_ext =
+            query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
+        let preset_load_ext =
+            query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
+        let dynamics_meter_ext =
+            query_ext::<ClapPluginDynamicsMeter>(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER);
         // `thread_check.plugin_ptr`/`thread_pool_exec` are what `host_
         // thread_pool_request_exec` (`ClapThreadCheckState`'s own doc
         // comment) needs to call back into this exact plugin instance —
@@ -1845,7 +2204,9 @@ pub fn instantiate(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ct
         // supported, cheap either way.
         let mut host_data = loaded.host_data;
         host_data.thread_check.plugin_ptr = plugin_ptr;
-        if let Some(ext) = query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL) {
+        if let Some(ext) =
+            query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
+        {
             host_data.thread_check.thread_pool_exec = Some((*ext).exec);
         }
 
@@ -1972,7 +2333,8 @@ impl ClapGui {
     unsafe fn lookup(plugin_ptr: *const ClapPlugin) -> Self {
         let plugin = &*plugin_ptr;
         let gui_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char) as *const ClapPluginGui;
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char)
+                as *const ClapPluginGui;
             if ptr.is_null() {
                 None
             } else {
@@ -1980,14 +2342,25 @@ impl ClapGui {
             }
         };
         let timer_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_TIMER_SUPPORT.as_ptr() as *const c_char) as *const ClapPluginTimerSupport;
+            let ptr = (plugin.get_extension)(
+                plugin_ptr,
+                CLAP_EXT_TIMER_SUPPORT.as_ptr() as *const c_char,
+            ) as *const ClapPluginTimerSupport;
             if ptr.is_null() {
                 None
             } else {
                 Some(ptr)
             }
         };
-        Self { gui_ext, timer_ext, created: false, native_size: None, resize_confirmed_unsupported: false, last_size: None, last_applied_size: None }
+        Self {
+            gui_ext,
+            timer_ext,
+            created: false,
+            native_size: None,
+            resize_confirmed_unsupported: false,
+            last_size: None,
+            last_applied_size: None,
+        }
     }
 
     /// Whether this plugin can embed its own GUI into a window we own,
@@ -1995,10 +2368,16 @@ impl ClapGui {
     /// decide whether the "Native" tab is even offered (see
     /// `WrapperTab`). `[main-thread]`.
     fn supported(&self, plugin_ptr: *const ClapPlugin) -> bool {
-        let Some(gui_ext) = self.gui_ext else { return false };
+        let Some(gui_ext) = self.gui_ext else {
+            return false;
+        };
         unsafe {
             let gui = &*gui_ext;
-            (gui.is_api_supported)(plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false)
+            (gui.is_api_supported)(
+                plugin_ptr,
+                CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+                false,
+            )
         }
     }
 
@@ -2014,7 +2393,11 @@ impl ClapGui {
         let gui_ext = self.gui_ext?;
         unsafe {
             let gui = &*gui_ext;
-            if !(gui.create)(plugin_ptr, CLAP_WINDOW_API_X11.as_ptr() as *const c_char, false) {
+            if !(gui.create)(
+                plugin_ptr,
+                CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+                false,
+            ) {
                 return None;
             }
             self.created = true;
@@ -2037,11 +2420,16 @@ impl ClapGui {
     /// shows it. Must be called after a successful `create`.
     /// `[main-thread]`.
     fn embed(&mut self, plugin_ptr: *const ClapPlugin, x11_window: u64) -> bool {
-        let Some(gui_ext) = self.gui_ext else { return false };
+        let Some(gui_ext) = self.gui_ext else {
+            return false;
+        };
         if !self.created {
             return false;
         }
-        let window = ClapWindow { api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char, handle: x11_window };
+        let window = ClapWindow {
+            api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+            handle: x11_window,
+        };
         unsafe {
             let gui = &*gui_ext;
             (gui.set_parent)(plugin_ptr, &window) && (gui.show)(plugin_ptr)
@@ -2099,7 +2487,12 @@ impl ClapGui {
     /// `(width, height)` — see `adjust_size`'s own doc comment for why
     /// that return value, not the requested one, is what the caller
     /// must feed back into the companion window and its own layout.
-    fn set_size(&mut self, plugin_ptr: *const ClapPlugin, width: u32, height: u32) -> Option<(u32, u32)> {
+    fn set_size(
+        &mut self,
+        plugin_ptr: *const ClapPlugin,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32)> {
         if self.resize_confirmed_unsupported {
             return None;
         }
@@ -2150,7 +2543,9 @@ impl ClapGui {
     /// call — call this once per host frame while the GUI is open, so
     /// a JUCE-toolkit plugin like Vital keeps animating. `[main-thread]`.
     fn pump(&mut self, plugin_ptr: *const ClapPlugin, host_state: &mut ClapGuiHostState) {
-        let Some(timer_ext) = self.timer_ext else { return };
+        let Some(timer_ext) = self.timer_ext else {
+            return;
+        };
         let now = std::time::Instant::now();
         // Collect due ids first — `on_timer` could plausibly call back
         // into `register_timer`/`unregister_timer` (mutating
@@ -2338,7 +2733,8 @@ pub struct ClapInstrument {
     latency_cache: AtomicU32,
     #[allow(dead_code)] // see `ClapEffect`'s own identical field's doc comment
     tail_ext: Option<*const ClapPluginTail>,
-    #[allow(dead_code)] // queried, but this host's generic instrument fallback panel doesn't offer a context-menu surface yet — `ClapEffect`'s own equivalent (the generic *effect* panel) does; see `ui/effects_ui.rs`'s own context-menu wiring for the reasoning, not extended here this pass
+    #[allow(dead_code)]
+    // queried, but this host's generic instrument fallback panel doesn't offer a context-menu surface yet — `ClapEffect`'s own equivalent (the generic *effect* panel) does; see `ui/effects_ui.rs`'s own context-menu wiring for the reasoning, not extended here this pass
     context_menu_ext: Option<*const ClapPluginContextMenu>,
     preset_load_ext: Option<*const ClapPluginPresetLoad>,
     /// Cached `clap.note-name` extension pointer — see `note_names`'s
@@ -2490,19 +2886,47 @@ impl Drop for ClapInstrument {
 
 impl crate::instrument::Instrument for ClapInstrument {
     fn note_on(&mut self, note: u8, velocity: u8) {
-        self.queue(0, QueuedKind::Note { key: note, velocity, on: true });
+        self.queue(
+            0,
+            QueuedKind::Note {
+                key: note,
+                velocity,
+                on: true,
+            },
+        );
     }
 
     fn note_off(&mut self, note: u8) {
-        self.queue(0, QueuedKind::Note { key: note, velocity: 0, on: false });
+        self.queue(
+            0,
+            QueuedKind::Note {
+                key: note,
+                velocity: 0,
+                on: false,
+            },
+        );
     }
 
     fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
-        self.queue(offset_frames, QueuedKind::Note { key: note, velocity, on: true });
+        self.queue(
+            offset_frames,
+            QueuedKind::Note {
+                key: note,
+                velocity,
+                on: true,
+            },
+        );
     }
 
     fn note_off_at(&mut self, note: u8, offset_frames: u32) {
-        self.queue(offset_frames, QueuedKind::Note { key: note, velocity: 0, on: false });
+        self.queue(
+            offset_frames,
+            QueuedKind::Note {
+                key: note,
+                velocity: 0,
+                on: false,
+            },
+        );
     }
 
     fn control_change(&mut self, cc: u8, value: u8) {
@@ -2514,7 +2938,10 @@ impl crate::instrument::Instrument for ClapInstrument {
         // 0xE0 = Pitch Bend, channel 0 — 14-bit value split LSB-first
         // per the MIDI spec.
         let v = value_14bit.min(0x3FFF);
-        self.queue(0, QueuedKind::Midi([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]));
+        self.queue(
+            0,
+            QueuedKind::Midi([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]),
+        );
     }
 
     fn latency_samples(&self) -> u32 {
@@ -2529,7 +2956,15 @@ impl crate::instrument::Instrument for ClapInstrument {
         &self.param_cells
     }
 
-    fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, transport: &crate::instrument::TransportInfo) {
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        _sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        transport: &crate::instrument::TransportInfo,
+    ) {
         if out_channels == 0 {
             return;
         }
@@ -2612,7 +3047,8 @@ impl crate::instrument::Instrument for ClapInstrument {
         let last_frame = frame_count as u32 - 1;
         // `sort_unstable`: no allocation on the audio thread; `seq` makes
         // the order total, so instability can't reorder anything.
-        self.pending.sort_unstable_by_key(|e| (e.offset.min(last_frame), e.seq));
+        self.pending
+            .sort_unstable_by_key(|e| (e.offset.min(last_frame), e.seq));
         for event in self.pending.drain(..) {
             let time = event.offset.min(last_frame);
             match event.kind {
@@ -2620,7 +3056,13 @@ impl crate::instrument::Instrument for ClapInstrument {
                     if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
                         let status = if on { 0x90 } else { 0x80 };
                         self.pending_events.push(ClapEventMidi {
-                            header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
+                            header: ClapEventHeader {
+                                size: std::mem::size_of::<ClapEventMidi>() as u32,
+                                time,
+                                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                                event_type: CLAP_EVENT_MIDI,
+                                flags: 0,
+                            },
                             port_index: self.note_port_id as u16,
                             data: [status, key, velocity],
                         });
@@ -2630,7 +3072,11 @@ impl crate::instrument::Instrument for ClapInstrument {
                                 size: std::mem::size_of::<ClapEventNote>() as u32,
                                 time,
                                 space_id: CLAP_CORE_EVENT_SPACE_ID,
-                                event_type: if on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
+                                event_type: if on {
+                                    CLAP_EVENT_NOTE_ON
+                                } else {
+                                    CLAP_EVENT_NOTE_OFF
+                                },
                                 flags: 0,
                             },
                             note_id: -1,
@@ -2643,7 +3089,13 @@ impl crate::instrument::Instrument for ClapInstrument {
                 }
                 QueuedKind::Midi(data) => {
                     self.pending_events.push(ClapEventMidi {
-                        header: ClapEventHeader { size: std::mem::size_of::<ClapEventMidi>() as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, event_type: CLAP_EVENT_MIDI, flags: 0 },
+                        header: ClapEventHeader {
+                            size: std::mem::size_of::<ClapEventMidi>() as u32,
+                            time,
+                            space_id: CLAP_CORE_EVENT_SPACE_ID,
+                            event_type: CLAP_EVENT_MIDI,
+                            flags: 0,
+                        },
                         port_index: 0,
                         data,
                     });
@@ -2651,8 +3103,15 @@ impl crate::instrument::Instrument for ClapInstrument {
             }
         }
 
-        let in_events = ClapInputEvents { ctx: &mut self.pending_events as *mut EventList as *mut c_void, size: events_size, get: events_get };
-        let out_events = ClapOutputEvents { ctx: std::ptr::null_mut(), try_push: out_events_try_push };
+        let in_events = ClapInputEvents {
+            ctx: &mut self.pending_events as *mut EventList as *mut c_void,
+            size: events_size,
+            get: events_get,
+        };
+        let out_events = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push: out_events_try_push,
+        };
 
         let transport_event = ClapEventTransport {
             header: ClapEventHeader {
@@ -2665,7 +3124,11 @@ impl crate::instrument::Instrument for ClapInstrument {
             flags: CLAP_TRANSPORT_HAS_TEMPO
                 | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
                 | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
-                | if transport.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 },
+                | if transport.playing {
+                    CLAP_TRANSPORT_IS_PLAYING
+                } else {
+                    0
+                },
             song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
             song_pos_seconds: 0,
             tempo: transport.tempo_bpm as f64,
@@ -2695,7 +3158,10 @@ impl crate::instrument::Instrument for ClapInstrument {
 
         unsafe {
             let plugin = &*self.plugin_ptr;
-            self.last_process_status.store((plugin.process)(self.plugin_ptr, &process), Ordering::Relaxed);
+            self.last_process_status.store(
+                (plugin.process)(self.plugin_ptr, &process),
+                Ordering::Relaxed,
+            );
         }
         if self.sampler_playhead_ext.is_some() {
             let playhead = self.sampler_playhead();
@@ -2718,7 +3184,11 @@ impl crate::instrument::Instrument for ClapInstrument {
                     output[base + 1] += r * gain_r;
                 }
                 let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
-                for c in output.iter_mut().skip(base + 2).take(out_channels.saturating_sub(2)) {
+                for c in output
+                    .iter_mut()
+                    .skip(base + 2)
+                    .take(out_channels.saturating_sub(2))
+                {
                     *c += mono;
                 }
             } else {
@@ -2792,20 +3262,34 @@ impl ClapInstrument {
     }
     #[allow(dead_code)]
     pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
-        let Some(ext) = self.context_menu_ext else { return Vec::new() };
+        let Some(ext) = self.context_menu_ext else {
+            return Vec::new();
+        };
         let mut items: Vec<ClapMenuItem> = Vec::new();
         unsafe {
-            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
-            let builder = ClapContextMenuBuilder { ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void, add_item: context_menu_builder_add_item, supports: context_menu_builder_supports };
+            let target = ClapContextMenuTarget {
+                kind: target_kind,
+                id: target_id,
+            };
+            let builder = ClapContextMenuBuilder {
+                ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void,
+                add_item: context_menu_builder_add_item,
+                supports: context_menu_builder_supports,
+            };
             ((*ext).populate)(self.plugin_ptr, &target, &builder);
         }
         items
     }
     #[allow(dead_code)]
     pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
-        let Some(ext) = self.context_menu_ext else { return false };
+        let Some(ext) = self.context_menu_ext else {
+            return false;
+        };
         unsafe {
-            let target = ClapContextMenuTarget { kind: target_kind, id: target_id };
+            let target = ClapContextMenuTarget {
+                kind: target_kind,
+                id: target_id,
+            };
             ((*ext).perform)(self.plugin_ptr, &target, action_id)
         }
     }
@@ -2813,9 +3297,20 @@ impl ClapInstrument {
         self.preset_load_ext.is_some()
     }
     pub fn load_preset(&self, path: &str) -> bool {
-        let Some(ext) = self.preset_load_ext else { return false };
-        let Ok(location) = std::ffi::CString::new(path) else { return false };
-        unsafe { ((*ext).from_location)(self.plugin_ptr, CLAP_PRESET_DISCOVERY_LOCATION_FILE, location.as_ptr(), std::ptr::null()) }
+        let Some(ext) = self.preset_load_ext else {
+            return false;
+        };
+        let Ok(location) = std::ffi::CString::new(path) else {
+            return false;
+        };
+        unsafe {
+            ((*ext).from_location)(
+                self.plugin_ptr,
+                CLAP_PRESET_DISCOVERY_LOCATION_FILE,
+                location.as_ptr(),
+                std::ptr::null(),
+            )
+        }
     }
     /// This instrument's own `clap.note-name` list, if it implements the
     /// extension — re-queried fresh every call rather than cached (see
@@ -2826,14 +3321,21 @@ impl ClapInstrument {
     /// Empty for the common case of a plugin with no note names at all
     /// (every bundled instrument included).
     pub fn note_names(&self) -> Vec<ClapNoteNameEntry> {
-        let Some(ext) = self.note_name_ext else { return Vec::new() };
+        let Some(ext) = self.note_name_ext else {
+            return Vec::new();
+        };
         unsafe {
             let count = ((*ext).count)(self.plugin_ptr);
             let mut names = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let mut raw: ClapNoteName = std::mem::zeroed();
                 if ((*ext).get)(self.plugin_ptr, i, &mut raw) {
-                    names.push(ClapNoteNameEntry { name: c_char_array_to_string(&raw.name), port: raw.port, key: raw.key, channel: raw.channel });
+                    names.push(ClapNoteNameEntry {
+                        name: c_char_array_to_string(&raw.name),
+                        port: raw.port,
+                        key: raw.key,
+                        channel: raw.channel,
+                    });
                 }
             }
             names
@@ -2849,7 +3351,9 @@ impl ClapInstrument {
     /// only (real file I/O on the plugin's own side) — the GUI's own
     /// per-pad WAV-drop handler is the one real caller.
     pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
-        let Some(ext) = self.drumkit_pad_ext else { return false };
+        let Some(ext) = self.drumkit_pad_ext else {
+            return false;
+        };
         unsafe { ((*ext).load_pad)(self.plugin_ptr, pad_index, path.as_ptr(), path.len() as u32) }
     }
 
@@ -2858,8 +3362,12 @@ impl ClapInstrument {
     /// SFZ Kit" flow when a co-located MusE `.idf` file supplies a
     /// nicer name than the loaded sample's own filename.
     pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
-        let Some(ext) = self.drumkit_pad_ext else { return false };
-        unsafe { ((*ext).set_pad_name)(self.plugin_ptr, pad_index, name.as_ptr(), name.len() as u32) }
+        let Some(ext) = self.drumkit_pad_ext else {
+            return false;
+        };
+        unsafe {
+            ((*ext).set_pad_name)(self.plugin_ptr, pad_index, name.as_ptr(), name.len() as u32)
+        }
     }
 
     /// Forces one synchronous `render` call (its audio output discarded)
@@ -2874,7 +3382,13 @@ impl ClapInstrument {
     pub fn flush_pending_events(&mut self) {
         self.host_data.thread_check.pretend_audio_thread = true;
         let mut scratch = [0.0f32; 64];
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
         crate::instrument::Instrument::render(self, &mut scratch, 2, 48000, 0.0, 0.0, &transport);
         self.host_data.thread_check.pretend_audio_thread = false;
     }
@@ -2888,14 +3402,22 @@ impl ClapInstrument {
     /// audio callback. Returns `false` if the plugin has no `clap.state`
     /// extension (the TriadicSynth doesn't) or declined to load it.
     pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
-        let Some(state_ext) = self.state_ext else { return false };
+        let Some(state_ext) = self.state_ext else {
+            return false;
+        };
         let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);
         bytes.extend_from_slice(&(buffer.frames as u32).to_le_bytes());
         for s in &buffer.samples {
             bytes.extend_from_slice(&s.to_le_bytes());
         }
-        let mut reader = SliceIStream { data: &bytes, pos: 0 };
-        let istream = ClapIStream { ctx: &mut reader as *mut SliceIStream as *mut c_void, read: slice_istream_read };
+        let mut reader = SliceIStream {
+            data: &bytes,
+            pos: 0,
+        };
+        let istream = ClapIStream {
+            ctx: &mut reader as *mut SliceIStream as *mut c_void,
+            read: slice_istream_read,
+        };
         unsafe {
             let state = &*state_ext;
             (state.load)(self.plugin_ptr, &istream)
@@ -2966,7 +3488,11 @@ struct SliceIStream<'a> {
     pos: usize,
 }
 
-unsafe extern "C" fn slice_istream_read(stream: *const ClapIStream, buffer: *mut c_void, size: u64) -> i64 {
+unsafe extern "C" fn slice_istream_read(
+    stream: *const ClapIStream,
+    buffer: *mut c_void,
+    size: u64,
+) -> i64 {
     let reader = &mut *((*stream).ctx as *mut SliceIStream);
     let remaining = reader.data.len() - reader.pos;
     let n = (size as usize).min(remaining);
@@ -2982,13 +3508,25 @@ unsafe extern "C" fn slice_istream_read(stream: *const ClapIStream, buffer: *mut
 /// `instantiate`, but with no audio input, note events instead of any
 /// audio-in deinterleaving, and a cached `clap.state` pointer for sample
 /// loading.
-pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block: usize, ctx: Option<egui::Context>) -> Result<(Box<dyn crate::instrument::Instrument>, Vec<EffectControl>), String> {
+pub fn instantiate_instrument(
+    info: &ClapPluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+    ctx: Option<egui::Context>,
+) -> Result<(Box<dyn crate::instrument::Instrument>, Vec<EffectControl>), String> {
     // Eager, off-audio-thread `clap.thread-pool` init — see `global_
     // thread_pool`'s own doc comment for why this must happen here
     // rather than being left lazy.
     let _ = global_thread_pool();
     unsafe {
-        let loaded = load_and_activate(&info.path, &info.plugin_id, &info.name, sample_rate, max_block, ctx)?;
+        let loaded = load_and_activate(
+            &info.path,
+            &info.plugin_id,
+            &info.name,
+            sample_rate,
+            max_block,
+            ctx,
+        )?;
         let plugin_ptr = loaded.plugin_ptr;
         let plugin = &*plugin_ptr;
 
@@ -2996,21 +3534,27 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         // instruments — defaulting to stereo if the extension is somehow
         // missing rather than silently producing no sound.
         let mut out_channels = 2usize;
-        let ports_ext = (plugin.get_extension)(plugin_ptr, CLAP_EXT_AUDIO_PORTS.as_ptr() as *const c_char) as *const ClapPluginAudioPorts;
+        let ports_ext =
+            (plugin.get_extension)(plugin_ptr, CLAP_EXT_AUDIO_PORTS.as_ptr() as *const c_char)
+                as *const ClapPluginAudioPorts;
         if !ports_ext.is_null() {
             let ports = &*ports_ext;
             let mut port_info: ClapAudioPortInfo = std::mem::zeroed();
-            if (ports.count)(plugin_ptr, false) > 0 && (ports.get)(plugin_ptr, 0, false, &mut port_info) {
+            if (ports.count)(plugin_ptr, false) > 0
+                && (ports.get)(plugin_ptr, 0, false, &mut port_info)
+            {
                 out_channels = port_info.channel_count as usize;
             }
         }
 
         let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
         let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
-        let param_cells: Vec<crate::effects::ParamCell> = controls.iter().map(|c| c.cell()).collect();
+        let param_cells: Vec<crate::effects::ParamCell> =
+            controls.iter().map(|c| c.cell()).collect();
 
         let state_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_STATE.as_ptr() as *const c_char) as *const ClapPluginState;
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_STATE.as_ptr() as *const c_char)
+                as *const ClapPluginState;
             if ptr.is_null() {
                 None
             } else {
@@ -3018,7 +3562,10 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             }
         };
         let sampler_playhead_ext = {
-            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD.as_ptr() as *const c_char) as *const ClapPluginSamplerPlayhead;
+            let ptr = (plugin.get_extension)(
+                plugin_ptr,
+                CLAP_EXT_SAMPLER_PLAYHEAD.as_ptr() as *const c_char,
+            ) as *const ClapPluginSamplerPlayhead;
             if ptr.is_null() {
                 None
             } else {
@@ -3027,16 +3574,21 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         };
         let latency_ext = query_ext::<ClapPluginLatency>(plugin, plugin_ptr, CLAP_EXT_LATENCY);
         let tail_ext = query_ext::<ClapPluginTail>(plugin, plugin_ptr, CLAP_EXT_TAIL);
-        let context_menu_ext = query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
-        let preset_load_ext = query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
+        let context_menu_ext =
+            query_ext::<ClapPluginContextMenu>(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU);
+        let preset_load_ext =
+            query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
         let note_name_ext = query_ext::<ClapPluginNoteName>(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME);
-        let drumkit_pad_ext = query_ext::<ClapPluginDrumkitPad>(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD);
+        let drumkit_pad_ext =
+            query_ext::<ClapPluginDrumkitPad>(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD);
         // See `ClapEffect`'s own identical block for why `plugin_ptr`/
         // `thread_pool_exec` are set on `thread_check` regardless of
         // whether this particular plugin turns out to support it.
         let mut host_data = loaded.host_data;
         host_data.thread_check.plugin_ptr = plugin_ptr;
-        if let Some(ext) = query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL) {
+        if let Some(ext) =
+            query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
+        {
             host_data.thread_check.thread_pool_exec = Some((*ext).exec);
         }
         // `clap.note-ports`: which port id note events should target,
@@ -3048,7 +3600,9 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
         let (note_port_id, note_dialect) = {
             let mut port_id = 0u32;
             let mut dialect = CLAP_NOTE_DIALECT_CLAP;
-            if let Some(ext) = query_ext::<ClapPluginNotePorts>(plugin, plugin_ptr, CLAP_EXT_NOTE_PORTS) {
+            if let Some(ext) =
+                query_ext::<ClapPluginNotePorts>(plugin, plugin_ptr, CLAP_EXT_NOTE_PORTS)
+            {
                 let count = ((*ext).count)(plugin_ptr, true);
                 let mut info: ClapNotePortInfo = std::mem::zeroed();
                 if count > 0 && ((*ext).get)(plugin_ptr, 0, true, &mut info) {
@@ -3060,12 +3614,20 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
                     // events genuinely aren't in its supported set,
                     // since `preferred_dialect` is about the plugin's
                     // own *internal* preference, not a hard requirement.
-                    dialect = if info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0 { CLAP_NOTE_DIALECT_CLAP } else { info.preferred_dialect };
+                    dialect = if info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0 {
+                        CLAP_NOTE_DIALECT_CLAP
+                    } else {
+                        info.preferred_dialect
+                    };
                 }
             }
             (port_id, dialect)
         };
-        let gui_state = Some(Box::new(ClapGuiState { gui: ClapGui::lookup(plugin_ptr), host_state: loaded.gui_host_state, plugin_ptr }));
+        let gui_state = Some(Box::new(ClapGuiState {
+            gui: ClapGui::lookup(plugin_ptr),
+            host_state: loaded.gui_host_state,
+            plugin_ptr,
+        }));
 
         let instrument = ClapInstrument {
             _library: loaded.library,
@@ -3101,7 +3663,10 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             readouts: Arc::new(Default::default()),
         };
 
-        Ok((Box::new(instrument) as Box<dyn crate::instrument::Instrument>, controls))
+        Ok((
+            Box::new(instrument) as Box<dyn crate::instrument::Instrument>,
+            controls,
+        ))
     }
 }
 
@@ -3126,7 +3691,9 @@ mod thread_pool_hosting_tests {
     /// triggers, and non-finite/garbage output if that init or the
     /// pool's own `execute`/`wait_while` handshake were broken.
     fn find_vital() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.is_instrument && p.name.to_lowercase().contains("vital"))
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.is_instrument && p.name.to_lowercase().contains("vital"))
     }
 
     #[test]
@@ -3135,8 +3702,15 @@ mod thread_pool_hosting_tests {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("Vital should instantiate cleanly");
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None)
+            .expect("Vital should instantiate cleanly");
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
 
         instrument.note_on(60, 100);
         // Enough blocks that if `request_exec` is ever going to run
@@ -3146,12 +3720,18 @@ mod thread_pool_hosting_tests {
         for _ in 0..50 {
             let mut buf = vec![0.0f32; 512 * 2];
             instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-            assert!(buf.iter().all(|s| s.is_finite()), "rendered output while a note is held should never be non-finite");
+            assert!(
+                buf.iter().all(|s| s.is_finite()),
+                "rendered output while a note is held should never be non-finite"
+            );
         }
         instrument.note_off(60);
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf.iter().all(|s| s.is_finite()), "rendered output right after note-off should never be non-finite");
+        assert!(
+            buf.iter().all(|s| s.is_finite()),
+            "rendered output right after note-off should never be non-finite"
+        );
     }
 
     /// Regression test for a real, reproducible use-after-free: dropping
@@ -3170,10 +3750,17 @@ mod thread_pool_hosting_tests {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("Vital should instantiate cleanly");
-        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("instantiate_instrument returns a real ClapInstrument");
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None)
+            .expect("Vital should instantiate cleanly");
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("instantiate_instrument returns a real ClapInstrument");
         let gui_state = clap_instrument.take_gui_state();
-        assert!(gui_state.is_some(), "a freshly instantiated CLAP instrument should always have a gui_state to take");
+        assert!(
+            gui_state.is_some(),
+            "a freshly instantiated CLAP instrument should always have a gui_state to take"
+        );
         drop(instrument);
         drop(gui_state);
     }
@@ -3195,7 +3782,9 @@ mod parametric_eq_hosting_tests {
     /// clean checkout before the first `cargo build --release` there
     /// wouldn't have it).
     fn find_parametric_eq() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Parametric EQ")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Parametric EQ")
     }
 
     #[test]
@@ -3206,11 +3795,22 @@ mod parametric_eq_hosting_tests {
         };
         assert!(!info.is_instrument, "a 7-band EQ is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
 
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         // 7 bands x (Type, Freq, Gain, Q, Slope) + Input Gain + Output
         // Gain + Mode + Precision (phase 6).
-        assert_eq!(controls.len(), 39, "expected 39 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
-        assert!(controls.iter().any(|c| c.name == "Band 1 Freq"), "expected a \"Band 1 Freq\" parameter among {:?}", controls.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert_eq!(
+            controls.len(),
+            39,
+            "expected 39 total parameters, got {}: {:?}",
+            controls.len(),
+            controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+        assert!(
+            controls.iter().any(|c| c.name == "Band 1 Freq"),
+            "expected a \"Band 1 Freq\" parameter among {:?}",
+            controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
         assert!(controls.iter().any(|c| c.name == "Input Gain"));
         assert!(controls.iter().any(|c| c.name == "Output Gain"));
 
@@ -3222,7 +3822,15 @@ mod parametric_eq_hosting_tests {
         // actually has to hold, not just "the right names exist
         // somewhere in the list."
         for band in 0..7 {
-            let expect = |slot: usize, suffix: &str| assert_eq!(controls[band * 5 + slot].name, format!("Band {} {suffix}", band + 1), "controls[{}] (band {}, slot {slot})", band * 5 + slot, band + 1);
+            let expect = |slot: usize, suffix: &str| {
+                assert_eq!(
+                    controls[band * 5 + slot].name,
+                    format!("Band {} {suffix}", band + 1),
+                    "controls[{}] (band {}, slot {slot})",
+                    band * 5 + slot,
+                    band + 1
+                )
+            };
             expect(0, "Type");
             expect(1, "Freq");
             expect(2, "Gain");
@@ -3246,7 +3854,8 @@ mod parametric_eq_hosting_tests {
             eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         // FILTER_KIND_ORDER (plugin's own file): LowPass=1, HighPass=2,
         // BandPass=3, Notch=4, Peaking=5, LowShelf=6, HighShelf=7 — see
         // BandType::to_param_value.
@@ -3254,8 +3863,18 @@ mod parametric_eq_hosting_tests {
         for (band, &expected) in expected_type_param_value.iter().enumerate() {
             let type_control = &controls[band * 5];
             assert_eq!(type_control.name, format!("Band {} Type", band + 1));
-            assert_eq!(type_control.default, expected, "Band {}'s own default Type param value", band + 1);
-            assert_eq!(type_control.value.get(), expected, "Band {}'s own live Type value on a fresh instance", band + 1);
+            assert_eq!(
+                type_control.default,
+                expected,
+                "Band {}'s own default Type param value",
+                band + 1
+            );
+            assert_eq!(
+                type_control.value.get(),
+                expected,
+                "Band {}'s own live Type value on a fresh instance",
+                band + 1
+            );
         }
     }
 
@@ -3266,7 +3885,8 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
 
         // Band 1 defaults to High Pass at 40Hz — retarget it to a Low
         // Shelf with its own corner raised to 1kHz, so a 100Hz test
@@ -3284,7 +3904,10 @@ mod parametric_eq_hosting_tests {
         if let Some(freq_control) = controls.iter().find(|c| c.name == "Band 1 Freq") {
             freq_control.value.set(1000.0);
         }
-        let gain_control = controls.iter().find(|c| c.name == "Band 1 Gain").expect("Band 1 Gain must exist");
+        let gain_control = controls
+            .iter()
+            .find(|c| c.name == "Band 1 Gain")
+            .expect("Band 1 Gain must exist");
 
         // Interleaved stereo, matching `Effect::process`'s own buffer
         // shape — long enough (4096 frames, ~85ms @ 48kHz) to comfortably
@@ -3305,12 +3928,18 @@ mod parametric_eq_hosting_tests {
 
         let mut flat = tone(0.0);
         effect.process(&mut flat, 2, sample_rate);
-        assert!(flat.iter().all(|s| s.is_finite()), "expected finite output from a flat (0dB) low shelf, got a NaN/inf sample");
+        assert!(
+            flat.iter().all(|s| s.is_finite()),
+            "expected finite output from a flat (0dB) low shelf, got a NaN/inf sample"
+        );
         let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
 
         let mut boosted = tone(12.0);
         effect.process(&mut boosted, 2, sample_rate);
-        assert!(boosted.iter().all(|s| s.is_finite()), "expected finite output from a +12dB low shelf, got a NaN/inf sample");
+        assert!(
+            boosted.iter().all(|s| s.is_finite()),
+            "expected finite output from a +12dB low shelf, got a NaN/inf sample"
+        );
         let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
 
         assert!(
@@ -3336,7 +3965,8 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32; // fs/4 = 12kHz
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
 
         // Band 7 ("Air") defaults to Low Pass at 10kHz — below the
         // threshold. Retarget it to a High Shelf with its own corner
@@ -3348,7 +3978,10 @@ mod parametric_eq_hosting_tests {
         if let Some(c) = controls.iter().find(|c| c.name == "Band 7 Freq") {
             c.value.set(15_000.0);
         }
-        let gain_control = controls.iter().find(|c| c.name == "Band 7 Gain").expect("Band 7 Gain must exist");
+        let gain_control = controls
+            .iter()
+            .find(|c| c.name == "Band 7 Gain")
+            .expect("Band 7 Gain must exist");
 
         let frames = 2048;
         let tone = |freq_hz: f32, gain_db: f32| -> Vec<f32> {
@@ -3373,7 +4006,10 @@ mod parametric_eq_hosting_tests {
         // this call is exactly where the engage transition happens.
         let mut flat = tone(16_000.0, 0.0);
         effect.process(&mut flat, 2, sample_rate);
-        assert!(flat.iter().all(|s| s.is_finite()), "expected finite output right through the oversampling engage transition");
+        assert!(
+            flat.iter().all(|s| s.is_finite()),
+            "expected finite output right through the oversampling engage transition"
+        );
         let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
 
         // Third block: still oversampling, now with the shelf boosted —
@@ -3381,7 +4017,10 @@ mod parametric_eq_hosting_tests {
         // transition.
         let mut boosted = tone(16_000.0, 12.0);
         effect.process(&mut boosted, 2, sample_rate);
-        assert!(boosted.iter().all(|s| s.is_finite()), "expected finite output from the steady-state oversampled path");
+        assert!(
+            boosted.iter().all(|s| s.is_finite()),
+            "expected finite output from the steady-state oversampled path"
+        );
         let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
 
         assert!(
@@ -3403,16 +4042,25 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
 
-        controls.iter().find(|c| c.name == "Mode").expect("Mode must exist").value.set(1.0); // Linear Phase
+        controls
+            .iter()
+            .find(|c| c.name == "Mode")
+            .expect("Mode must exist")
+            .value
+            .set(1.0); // Linear Phase
         if let Some(c) = controls.iter().find(|c| c.name == "Band 1 Type") {
             c.value.set(5.0); // Peaking — see FILTER_KIND_ORDER in the tests above
         }
         if let Some(c) = controls.iter().find(|c| c.name == "Band 1 Freq") {
             c.value.set(1000.0);
         }
-        let gain_control = controls.iter().find(|c| c.name == "Band 1 Gain").expect("Band 1 Gain must exist");
+        let gain_control = controls
+            .iter()
+            .find(|c| c.name == "Band 1 Gain")
+            .expect("Band 1 Gain must exist");
 
         let frames = 512;
         let tone = |gain_db: f32| -> Vec<f32> {
@@ -3434,7 +4082,10 @@ mod parametric_eq_hosting_tests {
         for _ in 0..8 {
             let mut b = tone(0.0);
             effect.process(&mut b, 2, sample_rate);
-            assert!(b.iter().all(|s| s.is_finite()), "expected finite output while Linear Phase mode settles in");
+            assert!(
+                b.iter().all(|s| s.is_finite()),
+                "expected finite output while Linear Phase mode settles in"
+            );
         }
         let mut flat = tone(0.0);
         effect.process(&mut flat, 2, sample_rate);
@@ -3444,7 +4095,10 @@ mod parametric_eq_hosting_tests {
         // complete, then measure the next one.
         let mut settling = tone(12.0);
         effect.process(&mut settling, 2, sample_rate);
-        assert!(settling.iter().all(|s| s.is_finite()), "expected finite output through the +12dB IR crossfade");
+        assert!(
+            settling.iter().all(|s| s.is_finite()),
+            "expected finite output through the +12dB IR crossfade"
+        );
         let mut boosted = tone(12.0);
         effect.process(&mut boosted, 2, sample_rate);
         assert!(boosted.iter().all(|s| s.is_finite()));
@@ -3468,7 +4122,9 @@ mod gate_hosting_tests {
     use super::*;
 
     fn find_gate() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Gate")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Gate")
     }
 
     #[test]
@@ -3478,11 +4134,35 @@ mod gate_hosting_tests {
             return;
         };
         assert!(!info.is_instrument, "a gate is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(controls.len(), 12, "expected 12 parameters, got {}: {:?}", controls.len(), names);
-        for name in ["Threshold", "Range", "Attack", "Hold", "Release", "Hysteresis", "Ratio", "Knee", "Lookahead", "Sidechain HP", "Sidechain LP", "External Sidechain"] {
-            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        assert_eq!(
+            controls.len(),
+            12,
+            "expected 12 parameters, got {}: {:?}",
+            controls.len(),
+            names
+        );
+        for name in [
+            "Threshold",
+            "Range",
+            "Attack",
+            "Hold",
+            "Release",
+            "Hysteresis",
+            "Ratio",
+            "Knee",
+            "Lookahead",
+            "Sidechain HP",
+            "Sidechain LP",
+            "External Sidechain",
+        ] {
+            assert!(
+                controls.iter().any(|c| c.name == name),
+                "expected a {name:?} parameter among {:?}",
+                names
+            );
         }
     }
 
@@ -3493,8 +4173,16 @@ mod gate_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Threshold", -30.0);
         set("Attack", 0.1);
         set("Release", 10.0);
@@ -3528,8 +4216,13 @@ mod gate_hosting_tests {
         // so its own last-reported reduction should reflect real,
         // substantial gain reduction, not the `0.0`dB "nothing happening
         // yet" default.
-        let clap_effect = effect.as_any_mut().downcast_mut::<ClapEffect>().expect("a hosted CLAP effect must downcast back to ClapEffect");
-        let meter = clap_effect.dynamics_meter().expect("Slimphony Gate must implement com.slimphony.dynamics.meter");
+        let clap_effect = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a hosted CLAP effect must downcast back to ClapEffect");
+        let meter = clap_effect
+            .dynamics_meter()
+            .expect("Slimphony Gate must implement com.slimphony.dynamics.meter");
         assert!(meter.gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {}", meter.gain_reduction_db);
     }
 
@@ -3553,9 +4246,24 @@ mod gate_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Gate declares a second input port — the host must see it");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        assert!(
+            effect
+                .as_any_mut()
+                .downcast_mut::<ClapEffect>()
+                .unwrap()
+                .has_sidechain_port(),
+            "Slimphony Gate declares a second input port — the host must see it"
+        );
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Threshold", -30.0);
         set("Attack", 0.1);
         set("Release", 10.0);
@@ -3602,7 +4310,9 @@ mod compressor_hosting_tests {
     use super::*;
 
     fn find_compressor() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Compressor")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Compressor")
     }
 
     #[test]
@@ -3612,11 +4322,36 @@ mod compressor_hosting_tests {
             return;
         };
         assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(controls.len(), 13, "expected 13 parameters, got {}: {:?}", controls.len(), names);
-        for name in ["Threshold", "Ratio", "Knee", "Attack", "Release", "Auto Release", "Makeup Gain", "Auto Makeup", "Mix", "Sidechain HP", "Sidechain LP", "External Sidechain", "Stereo Link"] {
-            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        assert_eq!(
+            controls.len(),
+            13,
+            "expected 13 parameters, got {}: {:?}",
+            controls.len(),
+            names
+        );
+        for name in [
+            "Threshold",
+            "Ratio",
+            "Knee",
+            "Attack",
+            "Release",
+            "Auto Release",
+            "Makeup Gain",
+            "Auto Makeup",
+            "Mix",
+            "Sidechain HP",
+            "Sidechain LP",
+            "External Sidechain",
+            "Stereo Link",
+        ] {
+            assert!(
+                controls.iter().any(|c| c.name == name),
+                "expected a {name:?} parameter among {:?}",
+                names
+            );
         }
     }
 
@@ -3627,8 +4362,16 @@ mod compressor_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Threshold", -20.0);
         set("Ratio", 4.0);
         set("Knee", 0.0);
@@ -3648,8 +4391,14 @@ mod compressor_hosting_tests {
             effect.process(&mut block, 2, sample_rate);
             out = block[0];
         }
-        assert!(out < 0.9 * 0.9, "expected real gain reduction on a loud, well-above-threshold signal, in=0.9 out={out}");
-        assert!(out > 0.9 * 0.1, "expected the compressor not to over-attenuate at a modest 4:1 ratio, in=0.9 out={out}");
+        assert!(
+            out < 0.9 * 0.9,
+            "expected real gain reduction on a loud, well-above-threshold signal, in=0.9 out={out}"
+        );
+        assert!(
+            out > 0.9 * 0.1,
+            "expected the compressor not to over-attenuate at a modest 4:1 ratio, in=0.9 out={out}"
+        );
     }
 
     #[test]
@@ -3659,8 +4408,16 @@ mod compressor_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Threshold", -40.0);
         set("Ratio", 20.0);
         set("Mix", 0.0);
@@ -3668,7 +4425,11 @@ mod compressor_hosting_tests {
         let mut block = vec![0.0f32; 512 * 2];
         block.fill(0.9);
         effect.process(&mut block, 2, sample_rate);
-        assert!((block[0] - 0.9).abs() < 1e-4, "Mix=0 should leave the signal bit-for-bit dry, got {}", block[0]);
+        assert!(
+            (block[0] - 0.9).abs() < 1e-4,
+            "Mix=0 should leave the signal bit-for-bit dry, got {}",
+            block[0]
+        );
     }
 }
 
@@ -3680,7 +4441,9 @@ mod limiter_hosting_tests {
     use super::*;
 
     fn find_limiter() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Limiter")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Limiter")
     }
 
     #[test]
@@ -3690,11 +4453,33 @@ mod limiter_hosting_tests {
             return;
         };
         assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(controls.len(), 10, "expected 10 parameters, got {}: {:?}", controls.len(), names);
-        for name in ["Ceiling", "Release", "Auto Release", "Lookahead", "True Peak", "Stereo Link", "Knee", "Delta Monitor", "Dither", "Dither Bit Depth"] {
-            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        assert_eq!(
+            controls.len(),
+            10,
+            "expected 10 parameters, got {}: {:?}",
+            controls.len(),
+            names
+        );
+        for name in [
+            "Ceiling",
+            "Release",
+            "Auto Release",
+            "Lookahead",
+            "True Peak",
+            "Stereo Link",
+            "Knee",
+            "Delta Monitor",
+            "Dither",
+            "Dither Bit Depth",
+        ] {
+            assert!(
+                controls.iter().any(|c| c.name == name),
+                "expected a {name:?} parameter among {:?}",
+                names
+            );
         }
     }
 
@@ -3705,8 +4490,16 @@ mod limiter_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Ceiling", -1.0);
         set("Release", 5.0);
         set("Lookahead", 0.0);
@@ -3739,8 +4532,16 @@ mod limiter_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Ceiling", -6.0);
         set("Release", 5.0);
         set("Lookahead", 0.0);
@@ -3767,17 +4568,25 @@ mod drumkit_hosting_tests {
     /// yet" discipline as `parametric_eq_hosting_tests`'s own
     /// `find_parametric_eq`.
     fn find_drum_kit() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Drum Kit")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Drum Kit")
     }
 
     fn temp_wav(name: &str, sample_rate: u32, frames: usize) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("slimphony_drumkit_test_{name}_{}.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "slimphony_drumkit_test_{name}_{}.wav",
+            std::process::id()
+        ));
         // A constant, always-audible tone (not silence, not decaying) —
         // still clearly playing many blocks later, so the choke test
         // below can tell "actually stopped" apart from "happened to
         // finish naturally" unambiguously.
-        let interleaved: Vec<f32> = (0..frames * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
-        crate::audio::write_wav_stereo_f32(&path, sample_rate, &interleaved).expect("write_wav_stereo_f32 failed");
+        let interleaved: Vec<f32> = (0..frames * 2)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
+        crate::audio::write_wav_stereo_f32(&path, sample_rate, &interleaved)
+            .expect("write_wav_stereo_f32 failed");
         path
     }
 
@@ -3787,11 +4596,21 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        assert!(info.is_instrument, "a drum kit is an instrument — it must offer to load onto a track's instrument slot");
+        assert!(
+            info.is_instrument,
+            "a drum kit is an instrument — it must offer to load onto a track's instrument slot"
+        );
 
-        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample) + Glue + Warmth.
-        assert_eq!(controls.len(), 82, "expected 82 total parameters, got {}: {:?}", controls.len(), controls.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert_eq!(
+            controls.len(),
+            82,
+            "expected 82 total parameters, got {}: {:?}",
+            controls.len(),
+            controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
         assert!(controls.iter().any(|c| c.name == "Pad 1 Volume"));
         assert!(controls.iter().any(|c| c.name == "Pad 16 Choke Group"));
         assert!(controls.iter().any(|c| c.name == "Glue"));
@@ -3804,12 +4623,19 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
-        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+        let (mut instrument, _controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("the Drum Kit hosts through ClapInstrument");
         let names = clap_instrument.note_names();
         assert_eq!(names.len(), 16);
         assert_eq!(names[0].name, "Pad 1");
-        assert_eq!(names[0].key, 36, "pad 1 should trigger on MIDI note 36 (this app's own MPC-style low-note convention)");
+        assert_eq!(
+            names[0].key, 36,
+            "pad 1 should trigger on MIDI note 36 (this app's own MPC-style low-note convention)"
+        );
         assert_eq!(names[15].key, 51);
     }
 
@@ -3819,12 +4645,19 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
-        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+        let (mut instrument, _controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("the Drum Kit hosts through ClapInstrument");
 
         let wav = temp_wav("note_name", 48_000, 4800);
         let expected_stem = wav.file_stem().unwrap().to_string_lossy().into_owned();
-        assert!(clap_instrument.load_drum_pad(2, &wav.display().to_string()), "load_drum_pad should succeed for a real WAV file");
+        assert!(
+            clap_instrument.load_drum_pad(2, &wav.display().to_string()),
+            "load_drum_pad should succeed for a real WAV file"
+        );
         let names = clap_instrument.note_names();
         assert_eq!(names[2].name, expected_stem, "pad 3's own note name should reflect the loaded sample's own file stem, not stay \"Pad 3\"");
 
@@ -3837,24 +4670,47 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let (mut instrument, controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
 
         // A long, sustained, always-audible tone on pad 1 only — pad 2
         // stays empty. Both pads share choke group 1.
         let wav = temp_wav("choke", 48_000, 48_000);
         {
-            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            let clap_instrument = instrument
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .expect("the Drum Kit hosts through ClapInstrument");
             assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
         }
-        controls.iter().find(|c| c.name == "Pad 1 Choke Group").expect("Pad 1 Choke Group control").value.set(1.0);
-        controls.iter().find(|c| c.name == "Pad 2 Choke Group").expect("Pad 2 Choke Group control").value.set(1.0);
+        controls
+            .iter()
+            .find(|c| c.name == "Pad 1 Choke Group")
+            .expect("Pad 1 Choke Group control")
+            .value
+            .set(1.0);
+        controls
+            .iter()
+            .find(|c| c.name == "Pad 2 Choke Group")
+            .expect("Pad 2 Choke Group control")
+            .value
+            .set(1.0);
 
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
 
         instrument.note_on(36, 100); // pad 1
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf.iter().any(|&s| s.abs() > 1e-6), "pad 1's own sustained tone should be audible right after triggering it");
+        assert!(
+            buf.iter().any(|&s| s.abs() > 1e-6),
+            "pad 1's own sustained tone should be audible right after triggering it"
+        );
 
         instrument.note_on(37, 100); // pad 2 — empty, but shares pad 1's own choke group
         let mut buf2 = vec![0.0f32; 512 * 2];
@@ -3870,13 +4726,23 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let (mut instrument, controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
         let wav = temp_wav("note_off", 48_000, 48_000);
         {
-            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            let clap_instrument = instrument
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .expect("the Drum Kit hosts through ClapInstrument");
             assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
         }
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
 
         // Default (off): note-off is a no-op, the pad keeps sustaining
         // to its own natural end — same one-shot behavior every other
@@ -3884,18 +4750,29 @@ mod drumkit_hosting_tests {
         instrument.note_on(36, 100);
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf.iter().any(|&s| s.abs() > 1e-6), "pad 1 should be audible right after triggering it");
+        assert!(
+            buf.iter().any(|&s| s.abs() > 1e-6),
+            "pad 1 should be audible right after triggering it"
+        );
         instrument.note_off(36);
         let mut buf2 = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
         assert!(buf2.iter().any(|&s| s.abs() > 1e-6), "with \"Note-Off Stops Sample\" off (the default), note-off must NOT stop the pad — it's a one-shot");
 
         // Turn the setting on, then confirm note-off now stops it.
-        controls.iter().find(|c| c.name == "Pad 1 Note-Off Stops Sample").expect("Pad 1 Note-Off Stops Sample control").value.set(1.0);
+        controls
+            .iter()
+            .find(|c| c.name == "Pad 1 Note-Off Stops Sample")
+            .expect("Pad 1 Note-Off Stops Sample control")
+            .value
+            .set(1.0);
         instrument.note_on(36, 100);
         let mut buf3 = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf3, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf3.iter().any(|&s| s.abs() > 1e-6), "pad 1 should be audible again after re-triggering it");
+        assert!(
+            buf3.iter().any(|&s| s.abs() > 1e-6),
+            "pad 1 should be audible again after re-triggering it"
+        );
         instrument.note_off(36);
         let mut buf4 = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf4, 2, 48_000, 1.0, 1.0, &transport);
@@ -3920,7 +4797,13 @@ mod drumkit_hosting_tests {
             return;
         };
         let wav = temp_wav("velocity", 48_000, 48_000);
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
 
         // A fresh instrument instance per velocity, not two triggers on
         // the same one: pads are one-shot by default (note-off is a
@@ -3932,8 +4815,12 @@ mod drumkit_hosting_tests {
         // together, which is exactly what produced this test's own
         // first, wrong failure (a "quiet" reading louder than "loud").
         let peak_at_velocity = |velocity: u8| -> f32 {
-            let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
-            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            let (mut instrument, _controls) =
+                instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            let clap_instrument = instrument
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .expect("the Drum Kit hosts through ClapInstrument");
             assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
             instrument.note_on(36, velocity);
             let mut buf = vec![0.0f32; 512 * 2];
@@ -3944,7 +4831,10 @@ mod drumkit_hosting_tests {
         let loud_peak = peak_at_velocity(127);
         let quiet_peak = peak_at_velocity(20);
 
-        assert!(loud_peak > 0.3, "expected a velocity-127 hit to be clearly audible, got peak {loud_peak}");
+        assert!(
+            loud_peak > 0.3,
+            "expected a velocity-127 hit to be clearly audible, got peak {loud_peak}"
+        );
         assert!(quiet_peak < loud_peak * 0.5, "expected a soft (velocity 20) hit to be measurably quieter than a hard (velocity 127) one, got quiet={quiet_peak} loud={loud_peak}");
 
         std::fs::remove_file(&wav).ok();
@@ -3959,17 +4849,33 @@ mod drumkit_hosting_tests {
             return;
         };
         let wav = temp_wav("offset", 48_000, 48_000);
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
-        let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
+        let (mut instrument, _controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("the Drum Kit hosts through ClapInstrument");
         assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
         instrument.note_on_at(36, 127, 200);
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
         let before = buf[..200 * 2].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         let after = buf[200 * 2..].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-        assert!(before == 0.0, "nothing should sound before the offset, got peak {before}");
-        assert!(after > 0.1, "the pad should sound from the offset on, got peak {after}");
+        assert!(
+            before == 0.0,
+            "nothing should sound before the offset, got peak {before}"
+        );
+        assert!(
+            after > 0.1,
+            "the pad should sound from the offset on, got peak {after}"
+        );
         std::fs::remove_file(&wav).ok();
     }
 
@@ -3979,21 +4885,44 @@ mod drumkit_hosting_tests {
             eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+        let (mut instrument, controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
         let wav = temp_wav("glue_warmth", 48_000, 4800);
         {
-            let clap_instrument = instrument.as_any_mut().downcast_mut::<ClapInstrument>().expect("the Drum Kit hosts through ClapInstrument");
+            let clap_instrument = instrument
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .expect("the Drum Kit hosts through ClapInstrument");
             assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
         }
-        controls.iter().find(|c| c.name == "Glue").unwrap().value.set(100.0);
-        controls.iter().find(|c| c.name == "Warmth").unwrap().value.set(100.0);
+        controls
+            .iter()
+            .find(|c| c.name == "Glue")
+            .unwrap()
+            .value
+            .set(100.0);
+        controls
+            .iter()
+            .find(|c| c.name == "Warmth")
+            .unwrap()
+            .value
+            .set(100.0);
 
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
         instrument.note_on(36, 127);
         for _ in 0..10 {
             let mut buf = vec![0.0f32; 512 * 2];
             instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-            assert!(buf.iter().all(|s| s.is_finite()), "Glue+Warmth at 100% should never produce non-finite output");
+            assert!(
+                buf.iter().all(|s| s.is_finite()),
+                "Glue+Warmth at 100% should never produce non-finite output"
+            );
         }
 
         std::fs::remove_file(&wav).ok();
@@ -4010,7 +4939,9 @@ mod wummsgeber_hosting_tests {
     use super::*;
 
     fn find_wummsgeber() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Wummsgeber")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Wummsgeber")
     }
 
     #[test]
@@ -4019,12 +4950,38 @@ mod wummsgeber_hosting_tests {
             eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
-        assert!(!info.is_instrument, "Wummsgeber is an effect, not an instrument");
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        assert!(
+            !info.is_instrument,
+            "Wummsgeber is an effect, not an instrument"
+        );
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(controls.len(), 11, "expected 11 parameters, got {}: {:?}", controls.len(), names);
-        for name in ["Rate", "Depth", "Attack", "Hold", "Release", "Curve", "Output Gain", "Trigger Mode", "Sensitivity", "Smooth", "Retrigger Guard"] {
-            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        assert_eq!(
+            controls.len(),
+            11,
+            "expected 11 parameters, got {}: {:?}",
+            controls.len(),
+            names
+        );
+        for name in [
+            "Rate",
+            "Depth",
+            "Attack",
+            "Hold",
+            "Release",
+            "Curve",
+            "Output Gain",
+            "Trigger Mode",
+            "Sensitivity",
+            "Smooth",
+            "Retrigger Guard",
+        ] {
+            assert!(
+                controls.iter().any(|c| c.name == name),
+                "expected a {name:?} parameter among {:?}",
+                names
+            );
         }
     }
 
@@ -4043,8 +5000,16 @@ mod wummsgeber_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Rate", 2.0); // 1/4 note -> 1 beat per cycle
         set("Depth", -12.0);
         set("Attack", 2.0);
@@ -4064,7 +5029,13 @@ mod wummsgeber_hosting_tests {
         // Attack=2.0 sets up below, so it's still reading the *true*
         // held value, not a moving target.
         let gain_at = |effect: &mut Box<dyn Effect>, song_pos_beats: f64| -> f32 {
-            let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: true, song_pos_beats };
+            let transport = crate::instrument::TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: true,
+                song_pos_beats,
+            };
             effect.set_transport(&transport, 0);
             let mut block = vec![1.0f32; 512 * 2]; // constant, loud input — output IS the applied gain
             effect.process(&mut block, 2, sample_rate);
@@ -4084,7 +5055,10 @@ mod wummsgeber_hosting_tests {
 
         // Past the release window (0.72 of the cycle): fully recovered.
         let at_recovered = gain_at(&mut effect, 0.9);
-        assert!((at_recovered - 1.0).abs() < 0.02, "expected full recovery well before the cycle wraps, got {at_recovered}");
+        assert!(
+            (at_recovered - 1.0).abs() < 0.02,
+            "expected full recovery well before the cycle wraps, got {at_recovered}"
+        );
 
         // One full cycle later: back to full reduction — proves this
         // is a real, repeating, song-position-driven envelope, not a
@@ -4111,9 +5085,24 @@ mod wummsgeber_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap().has_sidechain_port(), "Slimphony Wummsgeber declares a second input port — the host must see it");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        assert!(
+            effect
+                .as_any_mut()
+                .downcast_mut::<ClapEffect>()
+                .unwrap()
+                .has_sidechain_port(),
+            "Slimphony Wummsgeber declares a second input port — the host must see it"
+        );
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Trigger Mode", 1.0); // Audio
         set("Rate", 2.0);
         set("Depth", -12.0);
@@ -4128,7 +5117,13 @@ mod wummsgeber_hosting_tests {
 
         // Arbitrary, deliberately non-zero and never varied — Audio
         // mode must ignore this entirely.
-        let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: true, song_pos_beats: 37.5 };
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            song_pos_beats: 37.5,
+        };
         effect.set_transport(&transport, 0);
 
         let frame_count = 64;
@@ -4140,7 +5135,11 @@ mod wummsgeber_hosting_tests {
         // a Sync-mode cycle at `37.5` beats.
         let mut main = vec![0.6f32; frame_count * 2];
         effect.process_with_sidechain(&mut main, Some(&quiet_sidechain), 2, sample_rate);
-        assert!((main[0] - 0.6).abs() < 0.02, "expected unity gain before any sidechain transient, got {}", main[0]);
+        assert!(
+            (main[0] - 0.6).abs() < 0.02,
+            "expected unity gain before any sidechain transient, got {}",
+            main[0]
+        );
 
         // Feed a loud sidechain burst until the detector fires and the
         // duck actually kicks in on the main signal.
@@ -4153,7 +5152,10 @@ mod wummsgeber_hosting_tests {
                 break;
             }
         }
-        assert!(ducked, "expected a loud sidechain burst to eventually trigger and duck the main signal");
+        assert!(
+            ducked,
+            "expected a loud sidechain burst to eventually trigger and duck the main signal"
+        );
     }
 }
 
@@ -4166,7 +5168,9 @@ mod saturation_hosting_tests {
     use super::*;
 
     fn find_saturation() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slimphony Saturation")
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slimphony Saturation")
     }
 
     #[test]
@@ -4175,18 +5179,51 @@ mod saturation_hosting_tests {
             eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
             return;
         };
-        assert!(!info.is_instrument, "Saturation is an effect, not an instrument");
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None).expect("hosting our own plugin through our own host must succeed");
+        assert!(
+            !info.is_instrument,
+            "Saturation is an effect, not an instrument"
+        );
+        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(controls.len(), 22, "expected 22 parameters, got {}: {:?}", controls.len(), names);
-        for name in ["Character", "Drive", "Tone", "Mix", "Output", "Auto-Gain", "Punish", "Oversampling", "Custom Curve", "Curve Tension"] {
-            assert!(controls.iter().any(|c| c.name == name), "expected a {name:?} parameter among {:?}", names);
+        assert_eq!(
+            controls.len(),
+            22,
+            "expected 22 parameters, got {}: {:?}",
+            controls.len(),
+            names
+        );
+        for name in [
+            "Character",
+            "Drive",
+            "Tone",
+            "Mix",
+            "Output",
+            "Auto-Gain",
+            "Punish",
+            "Oversampling",
+            "Custom Curve",
+            "Curve Tension",
+        ] {
+            assert!(
+                controls.iter().any(|c| c.name == name),
+                "expected a {name:?} parameter among {:?}",
+                names
+            );
         }
         for point in 1..=6 {
             let value_name = format!("Curve Point {point} Value");
             let kind_name = format!("Curve Point {point} Kind");
-            assert!(controls.iter().any(|c| c.name == value_name), "expected a {value_name:?} parameter among {:?}", names);
-            assert!(controls.iter().any(|c| c.name == kind_name), "expected a {kind_name:?} parameter among {:?}", names);
+            assert!(
+                controls.iter().any(|c| c.name == value_name),
+                "expected a {value_name:?} parameter among {:?}",
+                names
+            );
+            assert!(
+                controls.iter().any(|c| c.name == kind_name),
+                "expected a {kind_name:?} parameter among {:?}",
+                names
+            );
         }
     }
 
@@ -4204,8 +5241,16 @@ mod saturation_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no control {name}")).value.set(v);
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
         set("Character", 4.0); // Digital Clip
         set("Drive", 20.0);
         set("Mix", 100.0);
@@ -4213,9 +5258,18 @@ mod saturation_hosting_tests {
         let mut block: Vec<f32> = (0..1024).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         let original = block.clone();
         effect.process(&mut block, 2, sample_rate);
-        assert!(block.iter().all(|s| s.is_finite()), "hosted plugin produced non-finite output");
-        let changed = block.iter().zip(original.iter()).any(|(a, b)| (a - b).abs() > 1e-4);
-        assert!(changed, "expected high-drive Digital Clip at 100% mix to audibly change the signal");
+        assert!(
+            block.iter().all(|s| s.is_finite()),
+            "hosted plugin produced non-finite output"
+        );
+        let changed = block
+            .iter()
+            .zip(original.iter())
+            .any(|(a, b)| (a - b).abs() > 1e-4);
+        assert!(
+            changed,
+            "expected high-drive Digital Clip at 100% mix to audibly change the signal"
+        );
     }
 
     /// Confirms `clap.latency` is actually wired end-to-end through
@@ -4237,16 +5291,32 @@ mod saturation_hosting_tests {
         let sample_rate = 48_000u32;
 
         let latency_for = |oversampling_value: f32| -> u32 {
-            let (mut effect, controls) = instantiate(&info, sample_rate, 512, None).expect("hosting our own plugin through our own host must succeed");
-            controls.iter().find(|c| c.name == "Oversampling").unwrap().value.set(oversampling_value);
+            let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+                .expect("hosting our own plugin through our own host must succeed");
+            controls
+                .iter()
+                .find(|c| c.name == "Oversampling")
+                .unwrap()
+                .value
+                .set(oversampling_value);
             let mut dummy = vec![0.0f32; 256];
             effect.process(&mut dummy, 2, sample_rate);
-            let clap_effect = effect.as_any_mut().downcast_mut::<ClapEffect>().expect("Saturation is a real ClapEffect");
+            let clap_effect = effect
+                .as_any_mut()
+                .downcast_mut::<ClapEffect>()
+                .expect("Saturation is a real ClapEffect");
             clap_effect.refresh_latency_cache();
             clap_effect.latency_samples()
         };
 
-        assert_eq!(latency_for(0.0), 0, "Oversampling Off should report zero latency");
-        assert!(latency_for(2.0) > 0, "Oversampling Heavy should report nonzero latency");
+        assert_eq!(
+            latency_for(0.0),
+            0,
+            "Oversampling Off should report zero latency"
+        );
+        assert!(
+            latency_for(2.0) > 0,
+            "Oversampling Heavy should report nonzero latency"
+        );
     }
 }

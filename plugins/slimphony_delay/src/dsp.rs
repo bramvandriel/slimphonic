@@ -35,7 +35,10 @@ struct Allpass {
 
 impl Allpass {
     fn new(length_samples: usize) -> Self {
-        Self { buffer: vec![0.0; length_samples.max(1)], index: 0 }
+        Self {
+            buffer: vec![0.0; length_samples.max(1)],
+            index: 0,
+        }
     }
 
     fn process(&mut self, input: f32, feedback: f32) -> f32 {
@@ -75,11 +78,17 @@ pub struct Diffuser {
 impl Diffuser {
     pub fn new(sample_rate: f32) -> Self {
         let scale = sample_rate / 44_100.0;
-        Self { stage1: Allpass::new(((113.0 * scale) as usize).max(1)), stage2: Allpass::new(((191.0 * scale) as usize).max(1)) }
+        Self {
+            stage1: Allpass::new(((113.0 * scale) as usize).max(1)),
+            stage2: Allpass::new(((191.0 * scale) as usize).max(1)),
+        }
     }
 
     pub fn process(&mut self, input: f32, amount: f32) -> f32 {
-        let diffused = self.stage2.process(self.stage1.process(input, DIFFUSER_ALLPASS_FEEDBACK), DIFFUSER_ALLPASS_FEEDBACK);
+        let diffused = self.stage2.process(
+            self.stage1.process(input, DIFFUSER_ALLPASS_FEEDBACK),
+            DIFFUSER_ALLPASS_FEEDBACK,
+        );
         let amount = amount.clamp(0.0, 1.0);
         input * (1.0 - amount) + diffused * amount
     }
@@ -144,7 +153,10 @@ mod tests {
         let mut d = Diffuser::new(44_100.0);
         for i in 0..500 {
             let x = (i as f32 * 0.037).sin();
-            assert!((d.process(x, 0.0) - x).abs() < 1e-5, "0% diffusion should pass the input through unchanged, sample {i}");
+            assert!(
+                (d.process(x, 0.0) - x).abs() < 1e-5,
+                "0% diffusion should pass the input through unchanged, sample {i}"
+            );
         }
     }
 
@@ -171,10 +183,17 @@ mod tests {
         for i in 0..20_000 {
             d.process(tone(i), 1.0);
         }
-        let mut window_peak = |range: std::ops::Range<i32>| range.map(|i| d.process(tone(i), 1.0).abs()).fold(0.0f32, f32::max);
+        let mut window_peak = |range: std::ops::Range<i32>| {
+            range
+                .map(|i| d.process(tone(i), 1.0).abs())
+                .fold(0.0f32, f32::max)
+        };
         let settled_peak_a = window_peak(20_000..25_000);
         let settled_peak_b = window_peak(25_000..30_000);
-        assert!(settled_peak_a.is_finite() && settled_peak_b.is_finite(), "diffuser output should never become non-finite");
+        assert!(
+            settled_peak_a.is_finite() && settled_peak_b.is_finite(),
+            "diffuser output should never become non-finite"
+        );
         assert!(
             (settled_peak_b - settled_peak_a).abs() <= 0.05,
             "two equal-length windows well after settling should read the same steady-state peak if this is actually stable, not still growing: {settled_peak_a} vs {settled_peak_b}"
@@ -203,7 +222,10 @@ mod tests {
         for drive in [0.001f32, 0.25, 0.5, 0.75, 1.0] {
             for x in [-4.0f32, -1.0, 1.0, 4.0, 100.0] {
                 let y = soft_clip(x, drive);
-                assert!(y.abs() <= 1.0, "drive={drive} x={x} produced {y}, expected a hard [-1,1] ceiling");
+                assert!(
+                    y.abs() <= 1.0,
+                    "drive={drive} x={x} produced {y}, expected a hard [-1,1] ceiling"
+                );
             }
         }
     }
@@ -239,5 +261,4 @@ mod tests {
             }
         }
     }
-
 }

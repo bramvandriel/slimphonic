@@ -6,11 +6,9 @@
 
 use eframe::egui;
 
-use crate::{ClipPreview, SlimphonyApp};
 #[cfg(test)]
 use crate::InstrumentKind;
-
-
+use crate::{ClipPreview, SlimphonyApp};
 
 impl SlimphonyApp {
     /// Which track's instrument a piano roll's Space/Ctrl+Space preview
@@ -20,13 +18,24 @@ impl SlimphonyApp {
     /// clip), else whichever track places it first, scanning top to
     /// bottom. `None` only when the clip isn't placed anywhere yet.
     pub(crate) fn resolved_preview_track_id(&self, clip_id: u64) -> Option<u64> {
-        let explicit = self.midi_library.iter().find(|c| c.id == clip_id).and_then(|c| c.preview_track_id);
+        let explicit = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| c.preview_track_id);
         if let Some(id) = explicit {
-            if self.tracks.iter().any(|c| c.id == id && c.midi_instances.iter().any(|i| i.midi_id == clip_id)) {
+            if self
+                .tracks
+                .iter()
+                .any(|c| c.id == id && c.midi_instances.iter().any(|i| i.midi_id == clip_id))
+            {
                 return Some(id);
             }
         }
-        self.tracks.iter().find(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id)).map(|c| c.id)
+        self.tracks
+            .iter()
+            .find(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id))
+            .map(|c| c.id)
     }
 
     /// Starts (or restarts, if already previewing a different clip)
@@ -50,8 +59,16 @@ impl SlimphonyApp {
             self.playing = false;
             self.playhead_beats = 0.0;
         }
-        let Some(track_id) = self.resolved_preview_track_id(clip_id) else { return };
-        self.clip_preview = Some(ClipPreview { clip_id, track_id, loop_start_time: self.ui_time, cursor_beat: -0.001, sounding: Vec::new() });
+        let Some(track_id) = self.resolved_preview_track_id(clip_id) else {
+            return;
+        };
+        self.clip_preview = Some(ClipPreview {
+            clip_id,
+            track_id,
+            loop_start_time: self.ui_time,
+            cursor_beat: -0.001,
+            sounding: Vec::new(),
+        });
     }
 
     /// Releases every currently-sounding preview note and clears
@@ -70,7 +87,11 @@ impl SlimphonyApp {
     /// clip alone if nothing (or a different clip) is currently
     /// previewing, otherwise stop.
     pub(crate) fn toggle_clip_preview(&mut self, clip_id: u64) {
-        if self.clip_preview.as_ref().is_some_and(|p| p.clip_id == clip_id) {
+        if self
+            .clip_preview
+            .as_ref()
+            .is_some_and(|p| p.clip_id == clip_id)
+        {
             self.stop_clip_preview();
         } else {
             self.start_clip_preview(clip_id);
@@ -86,13 +107,20 @@ impl SlimphonyApp {
     /// combination isn't placed anywhere, per the user's own spec.
     pub(crate) fn ctrl_space_seek_to_clip(&mut self, clip_id: u64) {
         self.stop_clip_preview();
-        let target = self.resolved_preview_track_id(clip_id).and_then(|track_id| {
-            self.tracks
-                .iter()
-                .find(|c| c.id == track_id)
-                .and_then(|c| c.midi_instances.iter().filter(|inst| inst.midi_id == clip_id).min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)))
-                .map(|inst| inst.start_beat)
-        });
+        let target = self
+            .resolved_preview_track_id(clip_id)
+            .and_then(|track_id| {
+                self.tracks
+                    .iter()
+                    .find(|c| c.id == track_id)
+                    .and_then(|c| {
+                        c.midi_instances
+                            .iter()
+                            .filter(|inst| inst.midi_id == clip_id)
+                            .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))
+                    })
+                    .map(|inst| inst.start_beat)
+            });
         match target {
             Some(start_beat) => {
                 if let Some(audio) = &self.audio {
@@ -118,8 +146,13 @@ impl SlimphonyApp {
     /// `ctrl_space_seek_to_clip` both stop this first specifically so the
     /// two mechanisms never run at once on the same notes.
     pub(crate) fn step_clip_preview(&mut self, ctx: &egui::Context) {
-        let Some(mut preview) = self.clip_preview.take() else { return };
-        let (Some(clip), Some(track)) = (self.midi_library.iter().find(|c| c.id == preview.clip_id), self.tracks.iter().find(|c| c.id == preview.track_id)) else {
+        let Some(mut preview) = self.clip_preview.take() else {
+            return;
+        };
+        let (Some(clip), Some(track)) = (
+            self.midi_library.iter().find(|c| c.id == preview.clip_id),
+            self.tracks.iter().find(|c| c.id == preview.track_id),
+        ) else {
             self.clip_preview = None;
             return;
         };
@@ -129,7 +162,11 @@ impl SlimphonyApp {
         // is stretched on a track's lane) — otherwise this is a single
         // play-through: reaching the end just stops, it doesn't repeat.
         let looping = clip.loop_point > 0.0;
-        let loop_len = if looping { clip.loop_point.max(0.05) } else { clip.length_beats(beats_per_bar).max(0.25) };
+        let loop_len = if looping {
+            clip.loop_point.max(0.05)
+        } else {
+            clip.length_beats(beats_per_bar).max(0.25)
+        };
         let bps = self.tempo_bpm.max(1.0) / 60.0;
         let elapsed = (self.ui_time - preview.loop_start_time) as f32 * bps;
         let cur_beat = elapsed.rem_euclid(loop_len);
@@ -149,7 +186,9 @@ impl SlimphonyApp {
             for n in &clip.notes {
                 if n.start_beat > preview.cursor_beat && n.start_beat <= loop_len {
                     track.track.note_on(n.note, n.velocity);
-                    preview.sounding.push((n.note, n.start_beat + n.length_beats));
+                    preview
+                        .sounding
+                        .push((n.note, n.start_beat + n.length_beats));
                 }
             }
             for &(pitch, _) in &preview.sounding {
@@ -166,17 +205,22 @@ impl SlimphonyApp {
             });
         }
         for n in &clip.notes {
-            let onset = if wrapped { n.start_beat <= cur_beat } else { n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat };
+            let onset = if wrapped {
+                n.start_beat <= cur_beat
+            } else {
+                n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat
+            };
             if onset {
                 track.track.note_on(n.note, n.velocity);
-                preview.sounding.push((n.note, n.start_beat + n.length_beats));
+                preview
+                    .sounding
+                    .push((n.note, n.start_beat + n.length_beats));
             }
         }
         preview.cursor_beat = cur_beat;
         self.clip_preview = Some(preview);
         ctx.request_repaint();
     }
-
 }
 
 #[cfg(test)]
@@ -202,8 +246,14 @@ mod clip_preview_transport_tests {
         app.playing = true;
         app.start_clip_preview(midi_id);
 
-        assert!(!app.playing, "expected starting a clip preview to stop the main transport");
-        assert!(app.clip_preview.is_some(), "expected the clip preview to actually start");
+        assert!(
+            !app.playing,
+            "expected starting a clip preview to stop the main transport"
+        );
+        assert!(
+            app.clip_preview.is_some(),
+            "expected the clip preview to actually start"
+        );
     }
 
     /// The same guard must not misfire when the transport was already
@@ -222,4 +272,3 @@ mod clip_preview_transport_tests {
         assert!(app.clip_preview.is_some());
     }
 }
-

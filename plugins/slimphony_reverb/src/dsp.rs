@@ -44,7 +44,10 @@ struct Allpass {
 
 impl Allpass {
     fn new(length_samples: usize) -> Self {
-        Self { buffer: vec![0.0; length_samples.max(1)], index: 0 }
+        Self {
+            buffer: vec![0.0; length_samples.max(1)],
+            index: 0,
+        }
     }
 
     fn process(&mut self, input: f32, feedback: f32) -> f32 {
@@ -72,11 +75,17 @@ pub struct InputDiffuser {
 impl InputDiffuser {
     pub fn new(sample_rate: f32, tap1_ms: f32, tap2_ms: f32) -> Self {
         let ms_to_samples = |ms: f32| ((ms * 0.001 * sample_rate) as usize).max(1);
-        Self { stage1: Allpass::new(ms_to_samples(tap1_ms)), stage2: Allpass::new(ms_to_samples(tap2_ms)) }
+        Self {
+            stage1: Allpass::new(ms_to_samples(tap1_ms)),
+            stage2: Allpass::new(ms_to_samples(tap2_ms)),
+        }
     }
 
     pub fn process(&mut self, input: f32, amount: f32) -> f32 {
-        let diffused = self.stage2.process(self.stage1.process(input, DIFFUSER_ALLPASS_FEEDBACK), DIFFUSER_ALLPASS_FEEDBACK);
+        let diffused = self.stage2.process(
+            self.stage1.process(input, DIFFUSER_ALLPASS_FEEDBACK),
+            DIFFUSER_ALLPASS_FEEDBACK,
+        );
         let amount = amount.clamp(0.0, 1.0);
         input * (1.0 - amount) + diffused * amount
     }
@@ -160,13 +169,37 @@ impl TankLine {
         let base_delay_samples = base_delay_ms * 0.001 * sample_rate;
         // Headroom for the largest possible size scale (`MAX_SIZE`) plus
         // modulation depth plus interpolation lookahead.
-        let capacity = (base_delay_samples * MAX_SIZE + MAX_MOD_DEPTH_MS * 0.001 * sample_rate + 8.0) as usize;
-        Self { delay: DelayLine::new(capacity), lfo: Lfo::new(lfo_phase), hf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()), lf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()), base_delay_samples, mod_rate_mult }
+        let capacity =
+            (base_delay_samples * MAX_SIZE + MAX_MOD_DEPTH_MS * 0.001 * sample_rate + 8.0) as usize;
+        Self {
+            delay: DelayLine::new(capacity),
+            lfo: Lfo::new(lfo_phase),
+            hf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()),
+            lf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()),
+            base_delay_samples,
+            mod_rate_mult,
+        }
     }
 
     fn set_damping(&mut self, hf_damping: f32, lf_damping: f32, sample_rate: f32) {
-        let hf_coeffs = biquad::BiquadCoeffs::from_params(&biquad::FilterParams { kind: biquad::FilterKind::HighShelf, freq_hz: HF_DAMPING_FREQ_HZ, gain_db: damping_gain_db(hf_damping), q: std::f32::consts::FRAC_1_SQRT_2 }, sample_rate);
-        let lf_coeffs = biquad::BiquadCoeffs::from_params(&biquad::FilterParams { kind: biquad::FilterKind::LowShelf, freq_hz: LF_DAMPING_FREQ_HZ, gain_db: damping_gain_db(lf_damping), q: std::f32::consts::FRAC_1_SQRT_2 }, sample_rate);
+        let hf_coeffs = biquad::BiquadCoeffs::from_params(
+            &biquad::FilterParams {
+                kind: biquad::FilterKind::HighShelf,
+                freq_hz: HF_DAMPING_FREQ_HZ,
+                gain_db: damping_gain_db(hf_damping),
+                q: std::f32::consts::FRAC_1_SQRT_2,
+            },
+            sample_rate,
+        );
+        let lf_coeffs = biquad::BiquadCoeffs::from_params(
+            &biquad::FilterParams {
+                kind: biquad::FilterKind::LowShelf,
+                freq_hz: LF_DAMPING_FREQ_HZ,
+                gain_db: damping_gain_db(lf_damping),
+                q: std::f32::consts::FRAC_1_SQRT_2,
+            },
+            sample_rate,
+        );
         self.hf_damp.set_coeffs(hf_coeffs);
         self.lf_damp.set_coeffs(lf_coeffs);
     }
@@ -175,7 +208,11 @@ impl TankLine {
     /// followed by a matching [`Self::feed`] once the caller has mixed
     /// this value together with every other line's own read.
     fn read(&mut self, size: f32, mod_rate_hz: f32, mod_depth: f32, sample_rate: f32) -> f32 {
-        let mod_samples = self.lfo.tick(mod_rate_hz * self.mod_rate_mult, sample_rate) * mod_depth.clamp(0.0, 1.0) * MAX_MOD_DEPTH_MS * 0.001 * sample_rate;
+        let mod_samples = self.lfo.tick(mod_rate_hz * self.mod_rate_mult, sample_rate)
+            * mod_depth.clamp(0.0, 1.0)
+            * MAX_MOD_DEPTH_MS
+            * 0.001
+            * sample_rate;
         let delay_samples = (self.base_delay_samples * size + mod_samples).max(1.0);
         self.delay.read(delay_samples)
     }
@@ -186,7 +223,9 @@ impl TankLine {
     /// per round trip, matching the "shelf filter in the feedback loop"
     /// design `plans/K.Reverb.md` section 4 describes.
     fn feed(&mut self, mixed_input: f32, per_line_gain: f32) {
-        let damped = self.lf_damp.process(self.hf_damp.process(mixed_input * per_line_gain));
+        let damped = self
+            .lf_damp
+            .process(self.hf_damp.process(mixed_input * per_line_gain));
         self.delay.write(damped);
     }
 
@@ -227,7 +266,14 @@ pub struct Tank {
 
 impl Tank {
     pub fn new(sample_rate: f32) -> Self {
-        let lines = std::array::from_fn(|i| TankLine::new(sample_rate, BASE_DELAY_MS[i], i as f32 * std::f32::consts::TAU / NUM_CHANNELS as f32, MOD_RATE_MULT[i]));
+        let lines = std::array::from_fn(|i| {
+            TankLine::new(
+                sample_rate,
+                BASE_DELAY_MS[i],
+                i as f32 * std::f32::consts::TAU / NUM_CHANNELS as f32,
+                MOD_RATE_MULT[i],
+            )
+        });
         Self { lines, sample_rate }
     }
 
@@ -251,7 +297,15 @@ impl Tank {
     /// (pre-mix) line outputs so the caller can blend them down to
     /// stereo with its own Width weighting.
     #[allow(clippy::too_many_arguments)]
-    pub fn process(&mut self, input_l: f32, input_r: f32, size: f32, rt60_seconds: f32, mod_rate_hz: f32, mod_depth: f32) -> [f32; NUM_CHANNELS] {
+    pub fn process(
+        &mut self,
+        input_l: f32,
+        input_r: f32,
+        size: f32,
+        rt60_seconds: f32,
+        mod_rate_hz: f32,
+        mod_depth: f32,
+    ) -> [f32; NUM_CHANNELS] {
         let mut outputs = [0.0f32; NUM_CHANNELS];
         for (i, line) in self.lines.iter_mut().enumerate() {
             outputs[i] = line.read(size, mod_rate_hz, mod_depth, self.sample_rate);
@@ -274,7 +328,10 @@ impl Tank {
             let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
             let injected = if i % 2 == 0 { input_l } else { input_r } * sign;
             let delay_seconds = line.base_delay_samples * size / self.sample_rate;
-            line.feed(mixed[i] + injected, per_line_gain(delay_seconds, rt60_seconds));
+            line.feed(
+                mixed[i] + injected,
+                per_line_gain(delay_seconds, rt60_seconds),
+            );
         }
 
         outputs
@@ -297,12 +354,19 @@ pub struct EarlyReflections {
 impl EarlyReflections {
     pub fn new(sample_rate: f32) -> Self {
         let capacity = ((EARLY_TAP_MS[5] * MAX_SIZE * 0.001 * sample_rate) as usize) + 8;
-        Self { line: DelayLine::new(capacity), sample_rate }
+        Self {
+            line: DelayLine::new(capacity),
+            sample_rate,
+        }
     }
 
     pub fn process(&mut self, input: f32, size: f32) -> f32 {
         self.line.write(input);
-        EARLY_TAP_MS.iter().zip(EARLY_TAP_GAIN).map(|(ms, gain)| self.line.read(ms * size * 0.001 * self.sample_rate) * gain).sum()
+        EARLY_TAP_MS
+            .iter()
+            .zip(EARLY_TAP_GAIN)
+            .map(|(ms, gain)| self.line.read(ms * size * 0.001 * self.sample_rate) * gain)
+            .sum()
     }
 
     pub fn reset(&mut self) {
@@ -360,7 +424,12 @@ impl PitchShifterUp {
         let window_samples = SHIMMER_WINDOW_MS * 0.001 * sample_rate;
         let step = SHIMMER_PITCH_RATIO - 1.0;
         let period_samples = window_samples / step;
-        Self { line: DelayLine::new(window_samples as usize + 8), window_samples, period_samples, phase: 0.0 }
+        Self {
+            line: DelayLine::new(window_samples as usize + 8),
+            window_samples,
+            period_samples,
+            phase: 0.0,
+        }
     }
 
     pub fn process(&mut self, input: f32) -> f32 {
@@ -416,11 +485,34 @@ impl PitchShifterUp {
 /// established for the identical reason. Never change this formula
 /// without changing that copy too.
 #[allow(dead_code)] // only this module's own tests call it directly; the real "second consumer" is ui/reverb_ui.rs's own mirrored copy, which can't literally import a cdylib
-pub fn decay_time_at_freq(freq_hz: f32, rt60_seconds: f32, hf_damping: f32, lf_damping: f32, sample_rate: f32) -> f32 {
+pub fn decay_time_at_freq(
+    freq_hz: f32,
+    rt60_seconds: f32,
+    hf_damping: f32,
+    lf_damping: f32,
+    sample_rate: f32,
+) -> f32 {
     let avg_delay_seconds = BASE_DELAY_MS.iter().sum::<f32>() / NUM_CHANNELS as f32 / 1000.0;
-    let hf_coeffs = biquad::BiquadCoeffs::from_params(&biquad::FilterParams { kind: biquad::FilterKind::HighShelf, freq_hz: HF_DAMPING_FREQ_HZ, gain_db: damping_gain_db(hf_damping), q: std::f32::consts::FRAC_1_SQRT_2 }, sample_rate);
-    let lf_coeffs = biquad::BiquadCoeffs::from_params(&biquad::FilterParams { kind: biquad::FilterKind::LowShelf, freq_hz: LF_DAMPING_FREQ_HZ, gain_db: damping_gain_db(lf_damping), q: std::f32::consts::FRAC_1_SQRT_2 }, sample_rate);
-    let shelf_db = hf_coeffs.magnitude_response_db(freq_hz, sample_rate) + lf_coeffs.magnitude_response_db(freq_hz, sample_rate);
+    let hf_coeffs = biquad::BiquadCoeffs::from_params(
+        &biquad::FilterParams {
+            kind: biquad::FilterKind::HighShelf,
+            freq_hz: HF_DAMPING_FREQ_HZ,
+            gain_db: damping_gain_db(hf_damping),
+            q: std::f32::consts::FRAC_1_SQRT_2,
+        },
+        sample_rate,
+    );
+    let lf_coeffs = biquad::BiquadCoeffs::from_params(
+        &biquad::FilterParams {
+            kind: biquad::FilterKind::LowShelf,
+            freq_hz: LF_DAMPING_FREQ_HZ,
+            gain_db: damping_gain_db(lf_damping),
+            q: std::f32::consts::FRAC_1_SQRT_2,
+        },
+        sample_rate,
+    );
+    let shelf_db = hf_coeffs.magnitude_response_db(freq_hz, sample_rate)
+        + lf_coeffs.magnitude_response_db(freq_hz, sample_rate);
     let base_db_per_sec = 60.0 / rt60_seconds.max(0.01);
     let extra_db_per_sec = (-shelf_db).max(0.0) / avg_delay_seconds;
     60.0 / (base_db_per_sec + extra_db_per_sec)
@@ -437,7 +529,10 @@ mod tests {
         let g = per_line_gain(t_seconds, rt60);
         let round_trips = rt60 / t_seconds;
         let total_db = 20.0 * g.log10() * round_trips;
-        assert!((total_db - (-60.0)).abs() < 0.5, "expected -60dB after RT60, got {total_db}dB");
+        assert!(
+            (total_db - (-60.0)).abs() < 0.5,
+            "expected -60dB after RT60, got {total_db}dB"
+        );
     }
 
     #[test]
@@ -462,7 +557,10 @@ mod tests {
                 tail_peak = tail_peak.max(o.abs());
             }
         }
-        assert!(tail_peak < 0.01, "tank tail should have decayed well below audibility after ~10 RT60s, got {tail_peak}");
+        assert!(
+            tail_peak < 0.01,
+            "tank tail should have decayed well below audibility after ~10 RT60s, got {tail_peak}"
+        );
     }
 
     #[test]
@@ -540,7 +638,8 @@ mod tests {
         for i in 0..n {
             output[i] = shifter.process(input[i]);
         }
-        let count_crossings = |buf: &[f32]| buf.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let count_crossings =
+            |buf: &[f32]| buf.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         // Skip the first window's worth of samples so the pitch
         // shifter's own fill-up transient doesn't skew the count.
         let settle = (SHIMMER_WINDOW_MS * 0.001 * sample_rate) as usize * 2;
@@ -556,7 +655,10 @@ mod tests {
         for i in 0..44_100 {
             let x = (i as f32 * 0.01).sin();
             let y = shifter.process(x);
-            assert!(y.is_finite() && y.abs() <= 1.5, "pitch shifter output should stay bounded, got {y} at sample {i}");
+            assert!(
+                y.is_finite() && y.abs() <= 1.5,
+                "pitch shifter output should stay bounded, got {y} at sample {i}"
+            );
         }
     }
 
@@ -581,6 +683,9 @@ mod tests {
                 saw_output = true;
             }
         }
-        assert!(saw_output, "early reflections should produce audible taps from an impulse");
+        assert!(
+            saw_output,
+            "early reflections should produce audible taps from an impulse"
+        );
     }
 }

@@ -78,7 +78,10 @@ struct HysteresisGate {
 
 impl HysteresisGate {
     fn new() -> Self {
-        Self { open: true, hold_remaining_samples: 0 }
+        Self {
+            open: true,
+            hold_remaining_samples: 0,
+        }
     }
 
     fn reset(&mut self) {
@@ -87,7 +90,15 @@ impl HysteresisGate {
     }
 
     /// The target gain (dB) to feed the envelope follower this sample.
-    fn target_gain_db(&mut self, level_db: f32, threshold_db: f32, hysteresis_db: f32, hold_samples: u32, range_db: f32, curve: &GainComputer) -> f32 {
+    fn target_gain_db(
+        &mut self,
+        level_db: f32,
+        threshold_db: f32,
+        hysteresis_db: f32,
+        hold_samples: u32,
+        range_db: f32,
+        curve: &GainComputer,
+    ) -> f32 {
         if level_db > threshold_db {
             self.open = true;
             self.hold_remaining_samples = hold_samples;
@@ -137,18 +148,90 @@ struct ParamSpec {
 }
 
 const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    ParamSpec { name: "Threshold", min: -80.0, max: 0.0, default: -40.0, stepped: false },
-    ParamSpec { name: "Range", min: 0.0, max: 80.0, default: 80.0, stepped: false },
-    ParamSpec { name: "Attack", min: 0.1, max: 100.0, default: 2.0, stepped: false },
-    ParamSpec { name: "Hold", min: 0.0, max: 2000.0, default: 50.0, stepped: false },
-    ParamSpec { name: "Release", min: 1.0, max: 2000.0, default: 150.0, stepped: false },
-    ParamSpec { name: "Hysteresis", min: 0.0, max: 20.0, default: 6.0, stepped: false },
-    ParamSpec { name: "Ratio", min: 1.0, max: 20.0, default: 4.0, stepped: false },
-    ParamSpec { name: "Knee", min: 0.0, max: 24.0, default: 3.0, stepped: false },
-    ParamSpec { name: "Lookahead", min: 0.0, max: 10.0, default: 0.0, stepped: false },
-    ParamSpec { name: "Sidechain HP", min: 20.0, max: 2000.0, default: 20.0, stepped: false },
-    ParamSpec { name: "Sidechain LP", min: 200.0, max: 20_000.0, default: 20_000.0, stepped: false },
-    ParamSpec { name: "External Sidechain", min: 0.0, max: 1.0, default: 0.0, stepped: true },
+    ParamSpec {
+        name: "Threshold",
+        min: -80.0,
+        max: 0.0,
+        default: -40.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Range",
+        min: 0.0,
+        max: 80.0,
+        default: 80.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Attack",
+        min: 0.1,
+        max: 100.0,
+        default: 2.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Hold",
+        min: 0.0,
+        max: 2000.0,
+        default: 50.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Release",
+        min: 1.0,
+        max: 2000.0,
+        default: 150.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Hysteresis",
+        min: 0.0,
+        max: 20.0,
+        default: 6.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Ratio",
+        min: 1.0,
+        max: 20.0,
+        default: 4.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Knee",
+        min: 0.0,
+        max: 24.0,
+        default: 3.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Lookahead",
+        min: 0.0,
+        max: 10.0,
+        default: 0.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Sidechain HP",
+        min: 20.0,
+        max: 2000.0,
+        default: 20.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "Sidechain LP",
+        min: 200.0,
+        max: 20_000.0,
+        default: 20_000.0,
+        stepped: false,
+    },
+    ParamSpec {
+        name: "External Sidechain",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        stepped: true,
+    },
 ];
 
 /// Upper bound on frames-per-block this plugin ever expects — matches
@@ -225,7 +308,8 @@ impl PluginInstance {
 
         let attack_secs = self.params[PARAM_ATTACK as usize].get() / 1000.0;
         let release_secs = self.params[PARAM_RELEASE as usize].get() / 1000.0;
-        self.processor.set_envelope_times(attack_secs, release_secs, self.sample_rate);
+        self.processor
+            .set_envelope_times(attack_secs, release_secs, self.sample_rate);
 
         let hp_hz = self.params[PARAM_SIDECHAIN_HP as usize].get();
         if (hp_hz - self.sidechain_hp_applied_hz).abs() > f32::EPSILON {
@@ -233,18 +317,29 @@ impl PluginInstance {
             // At its floor (20Hz), treat as "off" — nothing meaningful
             // is being high-passed out below the audible range anyway.
             let engaged = hp_hz > PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].min as f32 + 0.01;
-            self.processor.sidechain_filter_l.set_high_pass(engaged.then_some(hp_hz), self.sample_rate);
-            self.processor.sidechain_filter_r.set_high_pass(engaged.then_some(hp_hz), self.sample_rate);
+            self.processor
+                .sidechain_filter_l
+                .set_high_pass(engaged.then_some(hp_hz), self.sample_rate);
+            self.processor
+                .sidechain_filter_r
+                .set_high_pass(engaged.then_some(hp_hz), self.sample_rate);
         }
         let lp_hz = self.params[PARAM_SIDECHAIN_LP as usize].get();
         if (lp_hz - self.sidechain_lp_applied_hz).abs() > f32::EPSILON {
             self.sidechain_lp_applied_hz = lp_hz;
             let engaged = lp_hz < PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].max as f32 - 0.01;
-            self.processor.sidechain_filter_l.set_low_pass(engaged.then_some(lp_hz), self.sample_rate);
-            self.processor.sidechain_filter_r.set_low_pass(engaged.then_some(lp_hz), self.sample_rate);
+            self.processor
+                .sidechain_filter_l
+                .set_low_pass(engaged.then_some(lp_hz), self.sample_rate);
+            self.processor
+                .sidechain_filter_r
+                .set_low_pass(engaged.then_some(lp_hz), self.sample_rate);
         }
 
-        let lookahead_samples = ((self.params[PARAM_LOOKAHEAD as usize].get() / 1000.0) * self.sample_rate).round().clamp(0.0, MAX_LOOKAHEAD_SAMPLES as f32) as u32;
+        let lookahead_samples = ((self.params[PARAM_LOOKAHEAD as usize].get() / 1000.0)
+            * self.sample_rate)
+            .round()
+            .clamp(0.0, MAX_LOOKAHEAD_SAMPLES as f32) as u32;
         self.lookahead_l.set_delay_samples(lookahead_samples);
         self.lookahead_r.set_delay_samples(lookahead_samples);
     }
@@ -271,11 +366,17 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
 
-unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, sample_rate: f64, _min_frames: u32, _max_frames: u32) -> bool {
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as f32;
     inst.processor = DynamicsProcessor::new(GainMode::Expand, inst.sample_rate);
-    inst.processor.set_detector_mode(DetectorMode::Peak, inst.sample_rate);
+    inst.processor
+        .set_detector_mode(DetectorMode::Peak, inst.sample_rate);
     inst.sidechain_hp_applied_hz = f32::NAN; // force apply_derived_state to re-engage the filters at the new rate
     inst.sidechain_lp_applied_hz = f32::NAN;
     inst.apply_derived_state();
@@ -313,7 +414,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let n = (ev_list.size)(proc.in_events);
         for i in 0..n {
             let header = (ev_list.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+            if header.is_null()
+                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+            {
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
@@ -350,7 +454,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     let main_in = &*proc.audio_inputs;
     let main_l = std::slice::from_raw_parts(*main_in.data32, frame_count);
-    let main_r = if main_in.channel_count >= 2 { std::slice::from_raw_parts(*main_in.data32.add(1), frame_count) } else { main_l };
+    let main_r = if main_in.channel_count >= 2 {
+        std::slice::from_raw_parts(*main_in.data32.add(1), frame_count)
+    } else {
+        main_l
+    };
 
     // External sidechain — the second, optional input port. Only
     // meaningful when both the `External Sidechain` param is on *and* a
@@ -366,7 +474,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             None
         } else {
             let sc_l = std::slice::from_raw_parts(*sc_in.data32, frame_count);
-            let sc_r = if sc_in.channel_count >= 2 { std::slice::from_raw_parts(*sc_in.data32.add(1), frame_count) } else { sc_l };
+            let sc_r = if sc_in.channel_count >= 2 {
+                std::slice::from_raw_parts(*sc_in.data32.add(1), frame_count)
+            } else {
+                sc_l
+            };
             Some((sc_l, sc_r))
         }
     } else {
@@ -387,19 +499,41 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if any_applied {
             inst.apply_derived_state();
         }
-        let segment_end = events.get(event_idx).map(|&(t, _, _)| (t as usize).min(frame_count)).unwrap_or(frame_count);
+        let segment_end = events
+            .get(event_idx)
+            .map(|&(t, _, _)| (t as usize).min(frame_count))
+            .unwrap_or(frame_count);
         let threshold_db = inst.processor.computer.threshold_db;
         let hysteresis_db = inst.params[PARAM_HYSTERESIS as usize].get();
         let range_db = inst.params[PARAM_RANGE as usize].get();
-        let hold_samples = ((inst.params[PARAM_HOLD as usize].get() / 1000.0) * inst.sample_rate).round().max(0.0) as u32;
+        let hold_samples = ((inst.params[PARAM_HOLD as usize].get() / 1000.0) * inst.sample_rate)
+            .round()
+            .max(0.0) as u32;
         for i in segment_start..segment_end {
             let dl = inst.lookahead_l.process(main_l[i]);
             let dr = inst.lookahead_r.process(main_r[i]);
-            let (level_l_db, level_r_db) = inst.processor.detect_stereo_db(detector_l[i], detector_r[i]);
-            let target_l = inst.gate_l.target_gain_db(level_l_db, threshold_db, hysteresis_db, hold_samples, range_db, &inst.processor.computer);
-            let target_r = inst.gate_r.target_gain_db(level_r_db, threshold_db, hysteresis_db, hold_samples, range_db, &inst.processor.computer);
+            let (level_l_db, level_r_db) = inst
+                .processor
+                .detect_stereo_db(detector_l[i], detector_r[i]);
+            let target_l = inst.gate_l.target_gain_db(
+                level_l_db,
+                threshold_db,
+                hysteresis_db,
+                hold_samples,
+                range_db,
+                &inst.processor.computer,
+            );
+            let target_r = inst.gate_r.target_gain_db(
+                level_r_db,
+                threshold_db,
+                hysteresis_db,
+                hold_samples,
+                range_db,
+                &inst.processor.computer,
+            );
             let (gain_l, gain_r) = inst.processor.drive_envelope_stereo(target_l, target_r);
-            inst.last_gain_reduction_db.set((gain_l.gain_db + gain_r.gain_db) * 0.5);
+            inst.last_gain_reduction_db
+                .set((gain_l.gain_db + gain_r.gain_db) * 0.5);
             out_l[i] = dl * gain_l.gain_linear;
             out_r[i] = dr * gain_r.gain_linear;
         }
@@ -453,7 +587,11 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
     let istream = &*stream;
     let mut filled = 0;
     while filled < buf.len() {
-        let n = (istream.read)(stream, buf[filled..].as_mut_ptr() as *mut c_void, (buf.len() - filled) as u64);
+        let n = (istream.read)(
+            stream,
+            buf[filled..].as_mut_ptr() as *mut c_void,
+            (buf.len() - filled) as u64,
+        );
         if n <= 0 {
             return false;
         }
@@ -464,7 +602,9 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let inst = instance_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes()) || !stream_write_all(stream, &STATE_VERSION.to_le_bytes()) {
+    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+    {
         return false;
     }
     for id in 0..PARAM_COUNT {
@@ -483,7 +623,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         return false;
     }
     let mut version_buf = [0u8; 4];
-    if !stream_read_exact(stream, &mut version_buf) || u32::from_le_bytes(version_buf) != STATE_VERSION {
+    if !stream_read_exact(stream, &mut version_buf)
+        || u32::from_le_bytes(version_buf) != STATE_VERSION
+    {
         return false;
     }
     for id in 0..PARAM_COUNT {
@@ -497,7 +639,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     true
 }
 
-static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: state_load };
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
 
 // ============================================================
 // com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
@@ -505,7 +650,10 @@ static STATE_EXT: ClapPluginState = ClapPluginState { save: state_save, load: st
 // `plugin_process`.
 // ============================================================
 
-unsafe extern "C" fn dynamics_meter_get(plugin: *const ClapPlugin, out: *mut ClapDynamicsMeter) -> bool {
+unsafe extern "C" fn dynamics_meter_get(
+    plugin: *const ClapPlugin,
+    out: *mut ClapDynamicsMeter,
+) -> bool {
     if out.is_null() {
         return false;
     }
@@ -513,9 +661,14 @@ unsafe extern "C" fn dynamics_meter_get(plugin: *const ClapPlugin, out: *mut Cla
     true
 }
 
-static DYNAMICS_METER_EXT: ClapPluginDynamicsMeter = ClapPluginDynamicsMeter { get: dynamics_meter_get };
+static DYNAMICS_METER_EXT: ClapPluginDynamicsMeter = ClapPluginDynamicsMeter {
+    get: dynamics_meter_get,
+};
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
@@ -558,7 +711,12 @@ unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: boo
     }
 }
 
-unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_input: bool, info: *mut ClapAudioPortInfo) -> bool {
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
     if info.is_null() {
         return false;
     }
@@ -598,7 +756,10 @@ unsafe extern "C" fn audio_ports_get(_plugin: *const ClapPlugin, index: u32, is_
     }
 }
 
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts { count: audio_ports_count, get: audio_ports_get };
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
 
 // ============================================================
 // clap.params
@@ -608,8 +769,14 @@ unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_COUNT
 }
 
-unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, info: *mut ClapParamInfo) -> bool {
-    let Some(spec) = PARAM_SPECS.get(index as usize) else { return false };
+unsafe extern "C" fn params_get_info(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    let Some(spec) = PARAM_SPECS.get(index as usize) else {
+        return false;
+    };
     if info.is_null() {
         return false;
     }
@@ -618,14 +785,23 @@ unsafe extern "C" fn params_get_info(_plugin: *const ClapPlugin, index: u32, inf
     info.cookie = std::ptr::null_mut();
     write_c_string(&mut info.name, spec.name);
     write_c_string(&mut info.module, "");
-    info.flags = CLAP_PARAM_IS_AUTOMATABLE | if spec.stepped { CLAP_PARAM_IS_STEPPED } else { 0 };
+    info.flags = CLAP_PARAM_IS_AUTOMATABLE
+        | if spec.stepped {
+            CLAP_PARAM_IS_STEPPED
+        } else {
+            0
+        };
     info.min_value = spec.min;
     info.max_value = spec.max;
     info.default_value = spec.default;
     true
 }
 
-unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool {
+unsafe extern "C" fn params_get_value(
+    plugin: *const ClapPlugin,
+    param_id: u32,
+    out_value: *mut f64,
+) -> bool {
     match instance_of(plugin).param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -635,13 +811,25 @@ unsafe extern "C" fn params_get_value(plugin: *const ClapPlugin, param_id: u32, 
     }
 }
 
-unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: u32, value: f64, out_buf: *mut c_char, out_size: u32) -> bool {
+unsafe extern "C" fn params_value_to_text(
+    _plugin: *const ClapPlugin,
+    param_id: u32,
+    value: f64,
+    out_buf: *mut c_char,
+    out_size: u32,
+) -> bool {
     let text = match param_id {
         PARAM_THRESHOLD | PARAM_RANGE | PARAM_HYSTERESIS | PARAM_KNEE => format!("{value:.1} dB"),
         PARAM_ATTACK | PARAM_HOLD | PARAM_RELEASE | PARAM_LOOKAHEAD => format!("{value:.1} ms"),
         PARAM_RATIO => format!("1:{value:.1}"),
         PARAM_SIDECHAIN_HP | PARAM_SIDECHAIN_LP => format!("{value:.0} Hz"),
-        PARAM_EXTERNAL_SIDECHAIN => if value >= 0.5 { "On".to_string() } else { "Off".to_string() },
+        PARAM_EXTERNAL_SIDECHAIN => {
+            if value >= 0.5 {
+                "On".to_string()
+            } else {
+                "Off".to_string()
+            }
+        }
         _ => return false,
     };
     let dst = std::slice::from_raw_parts_mut(out_buf, out_size as usize);
@@ -649,9 +837,19 @@ unsafe extern "C" fn params_value_to_text(_plugin: *const ClapPlugin, param_id: 
     true
 }
 
-unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id: u32, text: *const c_char, out_value: *mut f64) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else { return false };
-    let numeric: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+unsafe extern "C" fn params_text_to_value(
+    _plugin: *const ClapPlugin,
+    _param_id: u32,
+    text: *const c_char,
+    out_value: *mut f64,
+) -> bool {
+    let Ok(text) = CStr::from_ptr(text).to_str() else {
+        return false;
+    };
+    let numeric: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
     match numeric.parse::<f64>() {
         Ok(v) => {
             *out_value = v;
@@ -661,7 +859,11 @@ unsafe extern "C" fn params_text_to_value(_plugin: *const ClapPlugin, _param_id:
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const ClapInputEvents, _out_events: *const ClapOutputEvents) {
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    _out_events: *const ClapOutputEvents,
+) {
     if in_events.is_null() {
         return;
     }
@@ -679,8 +881,14 @@ unsafe extern "C" fn params_flush(plugin: *const ClapPlugin, in_events: *const C
     inst.apply_derived_state();
 }
 
-static PARAMS_EXT: ClapPluginParams =
-    ClapPluginParams { count: params_count, get_info: params_get_info, get_value: params_get_value, value_to_text: params_value_to_text, text_to_value: params_text_to_value, flush: params_flush };
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
 
 // ============================================================
 // Descriptor, factory, entry point
@@ -695,7 +903,14 @@ const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_GATE: &CStr = c"gate";
 
 fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(vec![FEATURE_AUDIO_EFFECT.as_ptr(), FEATURE_GATE.as_ptr(), std::ptr::null()].into_boxed_slice());
+    let features: &'static [*const c_char] = Box::leak(
+        vec![
+            FEATURE_AUDIO_EFFECT.as_ptr(),
+            FEATURE_GATE.as_ptr(),
+            std::ptr::null(),
+        ]
+        .into_boxed_slice(),
+    );
     ClapPluginDescriptor {
         clap_version: CLAP_VERSION,
         id: PLUGIN_ID.as_ptr(),
@@ -714,7 +929,10 @@ unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory
     1
 }
 
-unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFactory, index: u32) -> *const ClapPluginDescriptor {
+unsafe extern "C" fn factory_get_plugin_descriptor(
+    _factory: *const ClapPluginFactory,
+    index: u32,
+) -> *const ClapPluginDescriptor {
     if index != 0 {
         return std::ptr::null();
     }
@@ -722,8 +940,14 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
+unsafe extern "C" fn factory_create_plugin(
+    _factory: *const ClapPluginFactory,
+    host: *const ClapHost,
+    plugin_id: *const c_char,
+) -> *const ClapPlugin {
+    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+        return std::ptr::null();
+    };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
@@ -745,7 +969,11 @@ unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, h
     Box::into_raw(Box::new(plugin))
 }
 
-static FACTORY: ClapPluginFactory = ClapPluginFactory { get_plugin_count: factory_get_plugin_count, get_plugin_descriptor: factory_get_plugin_descriptor, create_plugin: factory_create_plugin };
+static FACTORY: ClapPluginFactory = ClapPluginFactory {
+    get_plugin_count: factory_get_plugin_count,
+    get_plugin_descriptor: factory_get_plugin_descriptor,
+    create_plugin: factory_create_plugin,
+};
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
     true
@@ -762,4 +990,9 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
 
 #[no_mangle]
 #[allow(non_upper_case_globals)]
-pub static clap_entry: ClapPluginEntry = ClapPluginEntry { clap_version: CLAP_VERSION, init: entry_init, deinit: entry_deinit, get_factory: entry_get_factory };
+pub static clap_entry: ClapPluginEntry = ClapPluginEntry {
+    clap_version: CLAP_VERSION,
+    init: entry_init,
+    deinit: entry_deinit,
+    get_factory: entry_get_factory,
+};

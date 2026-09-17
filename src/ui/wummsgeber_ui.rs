@@ -18,7 +18,10 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button, pill_row, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
+    pill_row, styled_pane, KnobFormat, KnobSize,
+};
 use crate::effects;
 
 const ROW_GAP: f32 = 3.0;
@@ -36,7 +39,10 @@ const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
 /// segment.
 const PREVIEW_SAMPLES: usize = 128;
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
@@ -71,16 +77,45 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 /// atomics every frame" convention `gate_ui::draw_graph_and_meter`
 /// already uses for its transfer-curve graph) plus the shared gain-
 /// reduction meter, side by side.
-fn draw_preview_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot: &Arc<effects::EffectSlot>, salt: usize) {
-    let (Some(depth), Some(attack), Some(hold), Some(release), Some(curve_ctrl)) = (find(c, "Depth"), find(c, "Attack"), find(c, "Hold"), find(c, "Release"), find(c, "Curve")) else {
+fn draw_preview_and_meter(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    slot: &Arc<effects::EffectSlot>,
+    salt: usize,
+) {
+    let (Some(depth), Some(attack), Some(hold), Some(release), Some(curve_ctrl)) = (
+        find(c, "Depth"),
+        find(c, "Attack"),
+        find(c, "Hold"),
+        find(c, "Release"),
+        find(c, "Curve"),
+    ) else {
         return;
     };
-    let points = wummsgeber_core::build_shape_points(attack.value.get() / 100.0, hold.value.get() / 100.0, release.value.get() / 100.0, curve_ctrl.value.get());
-    draw_shape_preview(ui, egui::Id::new((salt, "preview")), PREVIEW_SIZE, &points, depth.value.get());
+    let points = wummsgeber_core::build_shape_points(
+        attack.value.get() / 100.0,
+        hold.value.get() / 100.0,
+        release.value.get() / 100.0,
+        curve_ctrl.value.get(),
+    );
+    draw_shape_preview(
+        ui,
+        egui::Id::new((salt, "preview")),
+        PREVIEW_SIZE,
+        &points,
+        depth.value.get(),
+    );
 
     let dt = ui.input(|i| i.stable_dt);
     let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(ui, egui::Id::new((salt, "meter")), METER_SIZE, reduction_db, depth.value.get().abs().max(1.0), dt);
+    gain_reduction_meter(
+        ui,
+        egui::Id::new((salt, "meter")),
+        METER_SIZE,
+        reduction_db,
+        depth.value.get().abs().max(1.0),
+        dt,
+    );
 }
 
 /// Hand-painted, non-interactive (Simple view has no draggable curve —
@@ -88,7 +123,13 @@ fn draw_preview_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot:
 /// being a later phase): samples `points` across the whole cycle and
 /// draws it as a filled area, y-axis scaled to `depth_db`'s own
 /// current magnitude so a shallow duck still reads clearly.
-fn draw_shape_preview(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, points: &[curve::CurvePoint; 4], depth_db: f32) {
+fn draw_shape_preview(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    size: egui::Vec2,
+    points: &[curve::CurvePoint; 4],
+    depth_db: f32,
+) {
     let _ = id; // no interaction yet — kept for parity with a future draggable version
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let visuals = ui.visuals();
@@ -101,7 +142,8 @@ fn draw_shape_preview(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, points:
     let mut screen_points = Vec::with_capacity(PREVIEW_SAMPLES + 1);
     for i in 0..=PREVIEW_SAMPLES {
         let phase = i as f32 / PREVIEW_SAMPLES as f32;
-        let reduction_frac = (curve::evaluate_curve(points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let reduction_frac =
+            (curve::evaluate_curve(points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
         let gain_db = -reduction_frac * depth_mag;
         let x = rect.left() + phase * rect.width();
         // `0`dB (unity, no reduction) at the top, `-depth_mag`dB (full
@@ -116,9 +158,17 @@ fn draw_shape_preview(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, points:
     let mut filled: Vec<egui::Pos2> = screen_points.clone();
     filled.push(egui::pos2(rect.right(), rect.bottom()));
     filled.push(egui::pos2(rect.left(), rect.bottom()));
-    ui.painter().add(egui::Shape::convex_polygon(filled, line_color.gamma_multiply(0.25), egui::Stroke::NONE));
-    ui.painter().add(egui::Shape::line(screen_points, egui::Stroke::new(1.5_f32, line_color)));
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    ui.painter().add(egui::Shape::convex_polygon(
+        filled,
+        line_color.gamma_multiply(0.25),
+        egui::Stroke::NONE,
+    ));
+    ui.painter().add(egui::Shape::line(
+        screen_points,
+        egui::Stroke::new(1.5_f32, line_color),
+    ));
+    ui.painter()
+        .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
 }
 
 fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
@@ -138,18 +188,62 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui.strong("Shape");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Attack") {
-                    labeled_knob_control_sized(ui, "Attack", (salt, "attack"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.2);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Attack",
+                        (salt, "attack"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "%",
+                        },
+                        2.2,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Hold") {
-                    labeled_knob_control_sized(ui, "Hold", (salt, "hold"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Hold",
+                        (salt, "hold"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "%",
+                        },
+                        2.0,
+                    );
                 }
             });
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Release") {
-                    labeled_knob_control_sized(ui, "Release", (salt, "release"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.4);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Release",
+                        (salt, "release"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "%",
+                        },
+                        2.4,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Curve") {
-                    labeled_knob_control_sized(ui, "Curve", (salt, "curve"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Curve",
+                        (salt, "curve"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 2,
+                            suffix: "",
+                        },
+                        2.0,
+                    );
                 }
             });
         });
@@ -161,10 +255,32 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
         ui.vertical(|ui| {
             ui.strong("Output");
             if let Some(ctrl) = find(c, "Depth") {
-                labeled_knob_control_sized(ui, "Depth", (salt, "depth"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.4);
+                labeled_knob_control_sized(
+                    ui,
+                    "Depth",
+                    (salt, "depth"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.4,
+                );
             }
             if let Some(ctrl) = find(c, "Output Gain") {
-                labeled_knob_control_sized(ui, "Gain", (salt, "output_gain"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.4);
+                labeled_knob_control_sized(
+                    ui,
+                    "Gain",
+                    (salt, "output_gain"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.4,
+                );
             }
         });
     });
@@ -226,7 +342,10 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
                 size = draw_panel(ui, &slot);
             });
         });
-        egui::vec2(size.x.max(PREVIEW_SIZE.x + METER_SIZE.x), size.y + PREVIEW_SIZE.y + ROW_GAP) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        egui::vec2(
+            size.x.max(PREVIEW_SIZE.x + METER_SIZE.x),
+            size.y + PREVIEW_SIZE.y + ROW_GAP,
+        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -245,15 +364,32 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Retrigger Guard", 0.0, 200.0, 30.0),
     ]
     .into_iter()
-        .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
-        .collect()
+    .map(|(name, min, max, default)| {
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(default)),
+            min,
+            max,
+            default,
+        )
+    })
+    .collect()
 }
 
 /// A throwaway `EffectSlot` wrapping `controls`, purely so `measure_
 /// panel_size`'s probe pass can call the real `draw_panel` — same
 /// reasoning `gate_ui::probe_slot`'s own doc comment gives.
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new("Wummsgeber".to_string(), effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, controls, Box::new(NoopEffect), None)
+    effects::EffectSlot::new(
+        "Wummsgeber".to_string(),
+        effects::EffectSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        controls,
+        Box::new(NoopEffect),
+        None,
+    )
 }
 
 struct NoopEffect;

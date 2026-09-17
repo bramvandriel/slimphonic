@@ -4,8 +4,7 @@
 //! Split out of `main.rs` (`plans/S.MainRsRefactor.md`) -- purely a
 //! file move, no behavior changed.
 
-
-use crate::{SlimphonyApp, audio, timestamp_str};
+use crate::{audio, timestamp_str, SlimphonyApp};
 
 impl SlimphonyApp {
     /// Rounds `beat` *down* to the start of whichever bar it falls in —
@@ -32,12 +31,19 @@ impl SlimphonyApp {
         self.tracks
             .iter()
             .flat_map(|track| {
-                let midi_ends = track.midi_instances.iter().map(|inst| inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar));
-                let sample_ends = track.sample_instances.iter().map(|inst| inst.start_beat + inst.length_beats);
-                let automation_ends = track
-                    .automation_instances
+                let midi_ends = track.midi_instances.iter().map(|inst| {
+                    inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar)
+                });
+                let sample_ends = track
+                    .sample_instances
                     .iter()
-                    .filter_map(|inst| self.automation_library.iter().find(|c| c.id == inst.clip_id).map(|c| inst.start_beat + c.length_beats));
+                    .map(|inst| inst.start_beat + inst.length_beats);
+                let automation_ends = track.automation_instances.iter().filter_map(|inst| {
+                    self.automation_library
+                        .iter()
+                        .find(|c| c.id == inst.clip_id)
+                        .map(|c| inst.start_beat + c.length_beats)
+                });
                 midi_ends.chain(sample_ends).chain(automation_ends)
             })
             .fold(0.0_f32, f32::max)
@@ -162,11 +168,17 @@ impl SlimphonyApp {
         );
         self.status_message = match audio.set_buffer_size(frames) {
             Ok(()) => {
-                eprintln!("[{}] AUDIO WATCHDOG: stream rebuilt successfully", timestamp_str());
+                eprintln!(
+                    "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
+                    timestamp_str()
+                );
                 Some("Audio stream stalled — reconnected (see terminal).".to_string())
             }
             Err(e) => {
-                eprintln!("[{}] AUDIO WATCHDOG: stream rebuild FAILED: {e}", timestamp_str());
+                eprintln!(
+                    "[{}] AUDIO WATCHDOG: stream rebuild FAILED: {e}",
+                    timestamp_str()
+                );
                 Some(format!("Audio stream stalled and could not reconnect: {e}"))
             }
         };
@@ -176,6 +188,4 @@ impl SlimphonyApp {
         self.audio_last_heartbeat = audio.heartbeat();
         self.audio_last_heartbeat_seen_at = self.ui_time;
     }
-
 }
-

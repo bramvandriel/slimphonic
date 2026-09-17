@@ -36,7 +36,9 @@ use crate::effects::{EffectControl, SpectrumRing, SpectrumTap};
 use crate::{name_color, theme};
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
-use super::widgets::{drag_axis_value, heat_color, labeled_knob_control_sized, KnobFormat, KnobSize};
+use super::widgets::{
+    drag_axis_value, heat_color, labeled_knob_control_sized, KnobFormat, KnobSize,
+};
 
 const BAND_COUNT: usize = 7;
 const SLOT_TYPE: usize = 0;
@@ -90,11 +92,20 @@ const SPECTRUM_DISPLAY_GAIN_DB: f32 = 36.0;
 /// of magnitude as `metering::VU_DECAY_DB_PER_SECOND`.
 const SPECTRUM_DECAY_DB_PER_SECOND: f32 = 20.0;
 
-const BAND_ZONE_NAMES: [&str; BAND_COUNT] = ["Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air"];
+const BAND_ZONE_NAMES: [&str; BAND_COUNT] = [
+    "Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air",
+];
 /// Must match `FILTER_KIND_ORDER` in `plugins/slimphony_parametric_eq/
 /// src/lib.rs` exactly — see this module's own doc comment.
-const FILTER_KIND_ORDER: [FilterKind; 7] =
-    [FilterKind::LowPass, FilterKind::HighPass, FilterKind::BandPass, FilterKind::Notch, FilterKind::Peaking, FilterKind::LowShelf, FilterKind::HighShelf];
+const FILTER_KIND_ORDER: [FilterKind; 7] = [
+    FilterKind::LowPass,
+    FilterKind::HighPass,
+    FilterKind::BandPass,
+    FilterKind::Notch,
+    FilterKind::Peaking,
+    FilterKind::LowShelf,
+    FilterKind::HighShelf,
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum BandType {
@@ -117,7 +128,12 @@ impl BandType {
     fn to_param_value(self) -> f32 {
         match self {
             BandType::Off => 0.0,
-            BandType::Filter(kind) => 1.0 + FILTER_KIND_ORDER.iter().position(|&k| k == kind).unwrap_or(0) as f32,
+            BandType::Filter(kind) => {
+                1.0 + FILTER_KIND_ORDER
+                    .iter()
+                    .position(|&k| k == kind)
+                    .unwrap_or(0) as f32
+            }
         }
     }
     fn label(self) -> &'static str {
@@ -138,10 +154,18 @@ impl BandType {
     /// to the 0dB line rather than at whatever its (musically
     /// meaningless) stored gain value happens to be.
     fn uses_gain(self) -> bool {
-        matches!(self, BandType::Filter(FilterKind::Peaking) | BandType::Filter(FilterKind::LowShelf) | BandType::Filter(FilterKind::HighShelf))
+        matches!(
+            self,
+            BandType::Filter(FilterKind::Peaking)
+                | BandType::Filter(FilterKind::LowShelf)
+                | BandType::Filter(FilterKind::HighShelf)
+        )
     }
     fn uses_slope(self) -> bool {
-        matches!(self, BandType::Filter(FilterKind::LowPass) | BandType::Filter(FilterKind::HighPass))
+        matches!(
+            self,
+            BandType::Filter(FilterKind::LowPass) | BandType::Filter(FilterKind::HighPass)
+        )
     }
 }
 
@@ -168,7 +192,11 @@ fn read_band(controls: &[EffectControl], band: usize) -> BandValues {
         freq_hz: band_control(controls, band, SLOT_FREQ).value.get(),
         gain_db: band_control(controls, band, SLOT_GAIN).value.get(),
         q: band_control(controls, band, SLOT_Q).value.get(),
-        slope_stages: band_control(controls, band, SLOT_SLOPE).value.get().round().clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize,
+        slope_stages: band_control(controls, band, SLOT_SLOPE)
+            .value
+            .get()
+            .round()
+            .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize,
     }
 }
 
@@ -179,7 +207,8 @@ fn band_color(band: usize) -> egui::Color32 {
 // --- graph coordinate mapping ---
 
 fn freq_to_x(freq_hz: f32, rect: egui::Rect) -> f32 {
-    let t = (freq_hz.max(FREQ_MIN_HZ).log10() - FREQ_MIN_HZ.log10()) / (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10());
+    let t = (freq_hz.max(FREQ_MIN_HZ).log10() - FREQ_MIN_HZ.log10())
+        / (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10());
     rect.left() + t.clamp(0.0, 1.0) * rect.width()
 }
 fn x_to_freq(x: f32, rect: egui::Rect) -> f32 {
@@ -207,14 +236,26 @@ fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_r
         .filter_map(|b| match b.kind {
             BandType::Off => None,
             BandType::Filter(kind) => {
-                let coeffs = BiquadCoeffs::from_params(&FilterParams { kind, freq_hz: b.freq_hz, gain_db: b.gain_db, q: b.q }, sample_rate);
+                let coeffs = BiquadCoeffs::from_params(
+                    &FilterParams {
+                        kind,
+                        freq_hz: b.freq_hz,
+                        gain_db: b.gain_db,
+                        q: b.q,
+                    },
+                    sample_rate,
+                );
                 // A cascaded Low/High Pass slope multiplies its own
                 // stopband attenuation by however many stages it has —
                 // see `biquad`'s own `cascaded_stages_multiply_
                 // attenuation_in_the_stopband` test — so the graph sums
                 // that many copies of one stage's response, the same
                 // total this band's own running `BiquadCascade` produces.
-                let stages = if b.kind.uses_slope() { b.slope_stages } else { 1 };
+                let stages = if b.kind.uses_slope() {
+                    b.slope_stages
+                } else {
+                    1
+                };
                 Some(coeffs.magnitude_response_db(freq_hz, sample_rate) * stages as f32)
             }
         })
@@ -281,7 +322,9 @@ fn display_mode_id(slot_id: u64) -> egui::Id {
 /// to redo it.
 fn spectrum_window() -> &'static [f32] {
     static WINDOW: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
-    WINDOW.get_or_init(|| fft::hann_window(SPECTRUM_FFT_SIZE)).as_slice()
+    WINDOW
+        .get_or_init(|| fft::hann_window(SPECTRUM_FFT_SIZE))
+        .as_slice()
 }
 
 /// Pulls the latest `SPECTRUM_FFT_SIZE` samples out of `ring`, runs the
@@ -289,7 +332,11 @@ fn spectrum_window() -> &'static [f32] {
 /// release ballistics (`SPECTRUM_DECAY_DB_PER_SECOND`). Leaves
 /// `smoothed` untouched if the ring hasn't filled that far yet — only
 /// possible in the first fraction of a second after the tap is created.
-fn update_smoothed_spectrum(ring: &std::sync::Mutex<SpectrumRing>, smoothed: &mut Vec<f32>, dt: f32) {
+fn update_smoothed_spectrum(
+    ring: &std::sync::Mutex<SpectrumRing>,
+    smoothed: &mut Vec<f32>,
+    dt: f32,
+) {
     let mut samples = vec![0.0_f32; SPECTRUM_FFT_SIZE];
     let n = ring.lock_ignore_poison().copy_latest(&mut samples);
     if n < SPECTRUM_FFT_SIZE {
@@ -314,7 +361,13 @@ fn update_smoothed_spectrum(ring: &std::sync::Mutex<SpectrumRing>, smoothed: &mu
 /// (see `draw_graph`'s own `pre_color`/`post_color`) — both can be
 /// drawn at once now, so the color is the caller's to pick, not a
 /// fixed constant in here.
-fn draw_curve_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &[f32], sample_rate: f32, base_color: egui::Color32) {
+fn draw_curve_spectrum(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    spectrum_db: &[f32],
+    sample_rate: f32,
+    base_color: egui::Color32,
+) {
     if spectrum_db.len() < 2 {
         return;
     }
@@ -327,7 +380,10 @@ fn draw_curve_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &
     let points: Vec<egui::Pos2> = (1..spectrum_db.len())
         .map(|bin| {
             let freq = bin as f32 * bin_hz;
-            egui::pos2(freq_to_x(freq, rect), db_to_y(spectrum_db[bin] + SPECTRUM_DISPLAY_GAIN_DB, rect))
+            egui::pos2(
+                freq_to_x(freq, rect),
+                db_to_y(spectrum_db[bin] + SPECTRUM_DISPLAY_GAIN_DB, rect),
+            )
         })
         .collect();
 
@@ -338,10 +394,14 @@ fn draw_curve_spectrum(painter: &egui::Painter, rect: egui::Rect, spectrum_db: &
         mesh.colored_vertex(pair[1], fill);
         mesh.colored_vertex(egui::pos2(pair[1].x, rect.bottom()), fill);
         mesh.colored_vertex(egui::pos2(pair[0].x, rect.bottom()), fill);
-        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        mesh.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     painter.add(egui::Shape::mesh(mesh));
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.0_f32, stroke_color)));
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.0_f32, stroke_color),
+    ));
 }
 
 /// Reads `spectrum_db` (indexed by FFT bin, linear in Hz) at an
@@ -373,7 +433,12 @@ const DISPLAY_BUCKET_COUNT: usize = 144;
 /// Resamples `spectrum_db` onto `DISPLAY_BUCKET_COUNT` buckets, evenly
 /// spaced in x (equivalently, log-spaced in Hz — see `freq_to_x`),
 /// written into `out`.
-fn bucket_spectrum_for_display(spectrum_db: &[f32], sample_rate: f32, rect: egui::Rect, out: &mut [f32; DISPLAY_BUCKET_COUNT]) {
+fn bucket_spectrum_for_display(
+    spectrum_db: &[f32],
+    sample_rate: f32,
+    rect: egui::Rect,
+    out: &mut [f32; DISPLAY_BUCKET_COUNT],
+) {
     for (i, o) in out.iter_mut().enumerate() {
         let x = rect.left() + (i as f32 + 0.5) / DISPLAY_BUCKET_COUNT as f32 * rect.width();
         let freq = x_to_freq(x, rect);
@@ -385,7 +450,12 @@ fn bucket_spectrum_for_display(spectrum_db: &[f32], sample_rate: f32, rect: egui
 /// `DISPLAY_BUCKET_COUNT` log-spaced bars (Parametric EQ 2's own
 /// alternate analyzer display, alongside the default filled curve).
 /// `base_color` — see `draw_curve_spectrum`'s own doc comment.
-fn draw_histogram(painter: &egui::Painter, rect: egui::Rect, buckets: &[f32; DISPLAY_BUCKET_COUNT], base_color: egui::Color32) {
+fn draw_histogram(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    buckets: &[f32; DISPLAY_BUCKET_COUNT],
+    base_color: egui::Color32,
+) {
     let fill = base_color.gamma_multiply(0.55);
     let bar_width = rect.width() / DISPLAY_BUCKET_COUNT as f32;
     for (i, &db) in buckets.iter().enumerate() {
@@ -394,7 +464,11 @@ fn draw_histogram(painter: &egui::Painter, rect: egui::Rect, buckets: &[f32; DIS
         // bars rather than a solid block.
         let x1 = x0 + bar_width * 0.8;
         let y = db_to_y(db + SPECTRUM_DISPLAY_GAIN_DB, rect);
-        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, rect.bottom())), 0.0, fill);
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, rect.bottom())),
+            0.0,
+            fill,
+        );
     }
 }
 
@@ -420,7 +494,10 @@ struct HeatmapHistoryInner {
 
 impl HeatmapHistory {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(HeatmapHistoryInner { rows: VecDeque::with_capacity(HEATMAP_HISTORY_ROWS), seconds_since_last_row: HEATMAP_ROW_INTERVAL_SECONDS })))
+        Self(Arc::new(Mutex::new(HeatmapHistoryInner {
+            rows: VecDeque::with_capacity(HEATMAP_HISTORY_ROWS),
+            seconds_since_last_row: HEATMAP_ROW_INTERVAL_SECONDS,
+        })))
     }
 
     /// Pushes `buckets` as a new row if enough time has passed since
@@ -472,14 +549,16 @@ fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHist
         for (col, &db) in row.iter().enumerate() {
             let x0 = rect.left() + col as f32 * col_w;
             let x1 = x0 + col_w;
-            let norm = ((db + SPECTRUM_DISPLAY_GAIN_DB) - GAIN_MIN_DB) / (GAIN_MAX_DB - GAIN_MIN_DB);
+            let norm =
+                ((db + SPECTRUM_DISPLAY_GAIN_DB) - GAIN_MIN_DB) / (GAIN_MAX_DB - GAIN_MIN_DB);
             let color = heat_color(norm);
             let base = mesh.vertices.len() as u32;
             mesh.colored_vertex(egui::pos2(x0, y0), color);
             mesh.colored_vertex(egui::pos2(x1, y0), color);
             mesh.colored_vertex(egui::pos2(x1, y1), color);
             mesh.colored_vertex(egui::pos2(x0, y1), color);
-            mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            mesh.indices
+                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
     painter.add(egui::Shape::mesh(mesh));
@@ -494,7 +573,13 @@ const PARAM_MODE_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 2;
 const PARAM_PRECISION_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 3;
 const PRECISION_LABELS: [&str; 3] = ["Low", "Med", "High"];
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectControl], sample_rate: u32, spectrum_tap: Option<&Arc<SpectrumTap>>) {
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    slot_id: u64,
+    controls: &[EffectControl],
+    sample_rate: u32,
+    spectrum_tap: Option<&Arc<SpectrumTap>>,
+) {
     if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 4 {
         // A generic slider window's own fallback would look
         // ungracefully empty here too — this only happens if the
@@ -507,7 +592,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
     let sample_rate = sample_rate.max(1) as f32;
     let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(controls, i));
 
-    let mut selected: usize = ui.memory(|m| m.data.get_temp(selected_band_id(slot_id))).unwrap_or(0);
+    let mut selected: usize = ui
+        .memory(|m| m.data.get_temp(selected_band_id(slot_id)))
+        .unwrap_or(0);
 
     // --- spectrum analyzer: I/O monitor + display-mode selectors, ballistics update ---
     let mut spectrum_pre: Option<Vec<f32>> = None;
@@ -516,7 +603,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
     let mut heatmap: Option<HeatmapHistory> = None;
     let dt = ui.input(|i| i.stable_dt).min(0.05);
     if let Some(tap) = spectrum_tap {
-        let mut toggles: AnalyzerToggles = ui.memory(|m| m.data.get_temp(analyzer_toggles_id(slot_id))).unwrap_or_default();
+        let mut toggles: AnalyzerToggles = ui
+            .memory(|m| m.data.get_temp(analyzer_toggles_id(slot_id)))
+            .unwrap_or_default();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -533,8 +622,14 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
             if toggles.any() {
                 ui.add_space(16.0);
                 ui.label("Display:");
-                display_mode = ui.memory(|m| m.data.get_temp(display_mode_id(slot_id))).unwrap_or_default();
-                for (mode, label) in [(DisplayMode::Curve, "Curve"), (DisplayMode::Histogram, "Histogram"), (DisplayMode::Heatmap, "Heatmap")] {
+                display_mode = ui
+                    .memory(|m| m.data.get_temp(display_mode_id(slot_id)))
+                    .unwrap_or_default();
+                for (mode, label) in [
+                    (DisplayMode::Curve, "Curve"),
+                    (DisplayMode::Histogram, "Histogram"),
+                    (DisplayMode::Heatmap, "Heatmap"),
+                ] {
                     if ui.selectable_label(display_mode == mode, label).clicked() {
                         display_mode = mode;
                     }
@@ -546,34 +641,65 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot_id: u64, controls: &[EffectCont
 
         if toggles.any() {
             if toggles.pre {
-                let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, true))).unwrap_or_default();
+                let mut smoothed: Vec<f32> = ui
+                    .memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, true)))
+                    .unwrap_or_default();
                 update_smoothed_spectrum(&tap.pre, &mut smoothed, dt);
-                ui.memory_mut(|m| m.data.insert_temp(smoothed_spectrum_id(slot_id, true), smoothed.clone()));
+                ui.memory_mut(|m| {
+                    m.data
+                        .insert_temp(smoothed_spectrum_id(slot_id, true), smoothed.clone())
+                });
                 spectrum_pre = Some(smoothed);
             }
             if toggles.post {
-                let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, false))).unwrap_or_default();
+                let mut smoothed: Vec<f32> = ui
+                    .memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, false)))
+                    .unwrap_or_default();
                 update_smoothed_spectrum(&tap.post, &mut smoothed, dt);
-                ui.memory_mut(|m| m.data.insert_temp(smoothed_spectrum_id(slot_id, false), smoothed.clone()));
+                ui.memory_mut(|m| {
+                    m.data
+                        .insert_temp(smoothed_spectrum_id(slot_id, false), smoothed.clone())
+                });
                 spectrum_post = Some(smoothed);
             }
             // Keep repainting continuously while the analyzer is on, so
             // its ballistics animate even with no other input driving a
             // redraw — same pattern as a hosted native GUI's own
             // `clap.timer-support` heartbeat (`ui/effects_ui.rs`).
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
 
             if display_mode == DisplayMode::Heatmap {
-                let history: HeatmapHistory = ui.memory(|m| m.data.get_temp(heatmap_history_id(slot_id))).unwrap_or_else(HeatmapHistory::new);
-                ui.memory_mut(|m| m.data.insert_temp(heatmap_history_id(slot_id), history.clone()));
+                let history: HeatmapHistory = ui
+                    .memory(|m| m.data.get_temp(heatmap_history_id(slot_id)))
+                    .unwrap_or_else(HeatmapHistory::new);
+                ui.memory_mut(|m| {
+                    m.data
+                        .insert_temp(heatmap_history_id(slot_id), history.clone())
+                });
                 heatmap = Some(history);
             }
         }
     }
 
     ui.add_space(4.0);
-    let (graph_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 360.0), egui::Sense::hover());
-    draw_graph(ui, graph_rect, &bands, sample_rate, &mut selected, controls, spectrum_pre.as_deref(), spectrum_post.as_deref(), display_mode, heatmap.as_ref(), dt);
+    let (graph_rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 360.0),
+        egui::Sense::hover(),
+    );
+    draw_graph(
+        ui,
+        graph_rect,
+        &bands,
+        sample_rate,
+        &mut selected,
+        controls,
+        spectrum_pre.as_deref(),
+        spectrum_post.as_deref(),
+        display_mode,
+        heatmap.as_ref(),
+        dt,
+    );
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
 
     ui.add_space(8.0);
@@ -661,19 +787,47 @@ fn draw_graph(
     // cosmetic reference points — bands stay freely draggable to any
     // frequency regardless of which zone they start closest to (see
     // `plans/F.ParametricEq.md`'s own "don't lock a band to its zone").
-    for &f in &[20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0] {
+    for &f in &[
+        20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
+    ] {
         let x = freq_to_x(f, rect);
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.5)));
-        let label = if f >= 1000.0 { format!("{:.0}k", f / 1000.0) } else { format!("{f:.0}") };
-        painter.text(egui::pos2(x + 2.0, rect.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(9.0), visuals.weak_text_color());
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.5)),
+        );
+        let label = if f >= 1000.0 {
+            format!("{:.0}k", f / 1000.0)
+        } else {
+            format!("{f:.0}")
+        };
+        painter.text(
+            egui::pos2(x + 2.0, rect.bottom() - 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            label,
+            egui::FontId::proportional(9.0),
+            visuals.weak_text_color(),
+        );
     }
     // The 0dB line reads as the graph's own horizon — every other gain
     // gridline is a lighter, unlabeled reference.
     for db in [-24.0, -12.0, 0.0, 12.0, 24.0] {
         let y = db_to_y(db, rect);
-        let stroke = if db == 0.0 { egui::Stroke::new(1.2_f32, visuals.weak_text_color()) } else { egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)) };
-        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
-        painter.text(egui::pos2(rect.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, format!("{db:+.0}"), egui::FontId::proportional(9.0), visuals.weak_text_color());
+        let stroke = if db == 0.0 {
+            egui::Stroke::new(1.2_f32, visuals.weak_text_color())
+        } else {
+            egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35))
+        };
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            stroke,
+        );
+        painter.text(
+            egui::pos2(rect.left() + 2.0, y),
+            egui::Align2::LEFT_BOTTOM,
+            format!("{db:+.0}"),
+            egui::FontId::proportional(9.0),
+            visuals.weak_text_color(),
+        );
     }
 
     match display_mode {
@@ -733,33 +887,52 @@ fn draw_graph(
         .map(|i| {
             let x = rect.left() + i as f32 / (CURVE_SAMPLES - 1) as f32 * rect.width();
             let freq = x_to_freq(x, rect);
-            let db = combined_response_db(bands, freq, sample_rate).clamp(GAIN_MIN_DB - 4.0, GAIN_MAX_DB + 4.0);
+            let db = combined_response_db(bands, freq, sample_rate)
+                .clamp(GAIN_MIN_DB - 4.0, GAIN_MAX_DB + 4.0);
             egui::pos2(x, db_to_y(db, rect))
         })
         .collect();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, theme::palette().clip_fill)));
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(2.0_f32, theme::palette().clip_fill),
+    ));
 
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
+    );
 
     // One draggable token per band, drawn after the curve so tokens
     // always sit on top of it.
     let pointer_pos = ui.ctx().input(|i| i.pointer.interact_pos());
     for (band, &b) in bands.iter().enumerate() {
         let x = freq_to_x(b.freq_hz, rect);
-        let y = if b.kind.uses_gain() { db_to_y(b.gain_db, rect) } else { db_to_y(0.0, rect) };
+        let y = if b.kind.uses_gain() {
+            db_to_y(b.gain_db, rect)
+        } else {
+            db_to_y(0.0, rect)
+        };
         let is_off = b.kind == BandType::Off;
         let color = band_color(band);
         let token_size = if *selected == band { 16.0 } else { 12.0 };
-        let token_rect = egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::splat(token_size + 10.0));
+        let token_rect =
+            egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::splat(token_size + 10.0));
         let id = ui.id().with(("eq_band_token", band));
         let response = ui.interact(token_rect, id, egui::Sense::click_and_drag());
 
         if response.dragged() {
             let delta = response.drag_delta();
-            let new_freq = drag_axis_value(x, delta.x, rect.left()..=rect.right(), |sx| x_to_freq(sx, rect)).clamp(FREQ_MIN_HZ, FREQ_MAX_HZ);
+            let new_freq = drag_axis_value(x, delta.x, rect.left()..=rect.right(), |sx| {
+                x_to_freq(sx, rect)
+            })
+            .clamp(FREQ_MIN_HZ, FREQ_MAX_HZ);
             band_control(controls, band, SLOT_FREQ).value.set(new_freq);
             if b.kind.uses_gain() {
-                let new_gain = drag_axis_value(y, delta.y, rect.top()..=rect.bottom(), |sy| y_to_db(sy, rect)).clamp(GAIN_MIN_DB, GAIN_MAX_DB);
+                let new_gain = drag_axis_value(y, delta.y, rect.top()..=rect.bottom(), |sy| {
+                    y_to_db(sy, rect)
+                })
+                .clamp(GAIN_MIN_DB, GAIN_MAX_DB);
                 band_control(controls, band, SLOT_GAIN).value.set(new_gain);
             }
         }
@@ -776,15 +949,45 @@ fn draw_graph(
         }
         draw_type_menu(&response, band, b.kind, controls);
 
-        let fill = if is_off { visuals.widgets.inactive.bg_fill } else { color };
+        let fill = if is_off {
+            visuals.widgets.inactive.bg_fill
+        } else {
+            color
+        };
         painter.circle_filled(egui::pos2(x, y), token_size / 2.0, fill);
-        painter.circle_stroke(egui::pos2(x, y), token_size / 2.0, egui::Stroke::new(if *selected == band { 2.5_f32 } else { 1.0_f32 }, visuals.text_color()));
-        painter.text(egui::pos2(x, y), egui::Align2::CENTER_CENTER, format!("{}", band + 1), egui::FontId::proportional(9.0), visuals.text_color());
+        painter.circle_stroke(
+            egui::pos2(x, y),
+            token_size / 2.0,
+            egui::Stroke::new(
+                if *selected == band { 2.5_f32 } else { 1.0_f32 },
+                visuals.text_color(),
+            ),
+        );
+        painter.text(
+            egui::pos2(x, y),
+            egui::Align2::CENTER_CENTER,
+            format!("{}", band + 1),
+            egui::FontId::proportional(9.0),
+            visuals.text_color(),
+        );
 
         if let Some(pos) = pointer_pos {
             if response.hovered() && !response.dragged() {
-                let text = format!("Band {}: {} — {:.0} Hz, {:+.1} dB, Q {:.2}", band + 1, b.kind.label(), b.freq_hz, b.gain_db, b.q);
-                painter.text(pos + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(11.0), visuals.strong_text_color());
+                let text = format!(
+                    "Band {}: {} — {:.0} Hz, {:+.1} dB, Q {:.2}",
+                    band + 1,
+                    b.kind.label(),
+                    b.freq_hz,
+                    b.gain_db,
+                    b.q
+                );
+                painter.text(
+                    pos + egui::vec2(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    egui::FontId::proportional(11.0),
+                    visuals.strong_text_color(),
+                );
             }
         }
     }
@@ -796,26 +999,48 @@ fn draw_graph(
 /// opens on a right-click/long-press by its own convention, matching
 /// every other right-click menu in this app (e.g. `ui/tracks.rs`'s own
 /// track menus).
-fn draw_type_menu(response: &egui::Response, band: usize, current: BandType, controls: &[EffectControl]) {
+fn draw_type_menu(
+    response: &egui::Response,
+    band: usize,
+    current: BandType,
+    controls: &[EffectControl],
+) {
     response.context_menu(|ui| {
         ui.set_min_width(140.0);
-        if ui.selectable_label(current == BandType::Off, "Off").clicked() {
-            band_control(controls, band, SLOT_TYPE).value.set(BandType::Off.to_param_value());
+        if ui
+            .selectable_label(current == BandType::Off, "Off")
+            .clicked()
+        {
+            band_control(controls, band, SLOT_TYPE)
+                .value
+                .set(BandType::Off.to_param_value());
         }
         ui.separator();
         for &kind in &FILTER_KIND_ORDER {
             let t = BandType::Filter(kind);
             if ui.selectable_label(current == t, t.label()).clicked() {
-                band_control(controls, band, SLOT_TYPE).value.set(t.to_param_value());
+                band_control(controls, band, SLOT_TYPE)
+                    .value
+                    .set(t.to_param_value());
             }
         }
         if current.uses_slope() {
             ui.separator();
             ui.weak("Slope");
-            let current_stages = band_control(controls, band, SLOT_SLOPE).value.get().round().clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
+            let current_stages = band_control(controls, band, SLOT_SLOPE)
+                .value
+                .get()
+                .round()
+                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
+                as usize;
             for stages in 1..=biquad::MAX_CASCADE_STAGES {
-                if ui.selectable_label(current_stages == stages, format!("{} dB/oct", stages * 12)).clicked() {
-                    band_control(controls, band, SLOT_SLOPE).value.set(stages as f32);
+                if ui
+                    .selectable_label(current_stages == stages, format!("{} dB/oct", stages * 12))
+                    .clicked()
+                {
+                    band_control(controls, band, SLOT_SLOPE)
+                        .value
+                        .set(stages as f32);
                 }
             }
         }
@@ -825,18 +1050,56 @@ fn draw_type_menu(response: &egui::Response, band: usize, current: BandType, con
 /// The selected band's own numeric readout — editable independent of
 /// dragging, per `plans/F.ParametricEq.md`'s own "shown/editable in a
 /// small readout ... not only via dragging".
-fn draw_band_readout(ui: &mut egui::Ui, controls: &[EffectControl], band: usize, values: BandValues) {
+fn draw_band_readout(
+    ui: &mut egui::Ui,
+    controls: &[EffectControl],
+    band: usize,
+    values: BandValues,
+) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.strong(format!("Band {} — {}", band + 1, BAND_ZONE_NAMES[band]));
         ui.add_space(12.0);
-        labeled_knob_control_sized(ui, "Freq", ("eq_band_freq", band), band_control(controls, band, SLOT_FREQ), KnobSize::L, KnobFormat::Raw { decimals: 0, suffix: " Hz" }, BAND_KNOB_WIDTH_FACTOR);
+        labeled_knob_control_sized(
+            ui,
+            "Freq",
+            ("eq_band_freq", band),
+            band_control(controls, band, SLOT_FREQ),
+            KnobSize::L,
+            KnobFormat::Raw {
+                decimals: 0,
+                suffix: " Hz",
+            },
+            BAND_KNOB_WIDTH_FACTOR,
+        );
         ui.add_enabled_ui(values.kind.uses_gain(), |ui| {
-            labeled_knob_control_sized(ui, "Gain", ("eq_band_gain", band), band_control(controls, band, SLOT_GAIN), KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, BAND_KNOB_WIDTH_FACTOR);
+            labeled_knob_control_sized(
+                ui,
+                "Gain",
+                ("eq_band_gain", band),
+                band_control(controls, band, SLOT_GAIN),
+                KnobSize::L,
+                KnobFormat::Raw {
+                    decimals: 1,
+                    suffix: " dB",
+                },
+                BAND_KNOB_WIDTH_FACTOR,
+            );
         });
-        labeled_knob_control_sized(ui, "Q", ("eq_band_q", band), band_control(controls, band, SLOT_Q), KnobSize::L, KnobFormat::Raw { decimals: 2, suffix: "" }, BAND_KNOB_WIDTH_FACTOR);
+        labeled_knob_control_sized(
+            ui,
+            "Q",
+            ("eq_band_q", band),
+            band_control(controls, band, SLOT_Q),
+            KnobSize::L,
+            KnobFormat::Raw {
+                decimals: 2,
+                suffix: "",
+            },
+            BAND_KNOB_WIDTH_FACTOR,
+        );
         ui.add_space(8.0);
-        ui.label(format!("Type: {}", values.kind.label())).on_hover_text("Right-click a band's token on the graph to change its type or slope.");
+        ui.label(format!("Type: {}", values.kind.label()))
+            .on_hover_text("Right-click a band's token on the graph to change its type or slope.");
     });
 }
-

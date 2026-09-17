@@ -58,8 +58,16 @@ impl Default for LiveEventQueue {
 
 impl LiveEventQueue {
     pub fn new() -> Self {
-        let slots: Vec<UnsafeCell<LiveEvent>> = (0..CAPACITY).map(|_| UnsafeCell::new(LiveEvent::NoteOff { note: 0 })).collect();
-        Self { slots: slots.into_boxed_slice(), head: AtomicUsize::new(0), tail: AtomicUsize::new(0), producer: Mutex::new(()), dropped: AtomicU32::new(0) }
+        let slots: Vec<UnsafeCell<LiveEvent>> = (0..CAPACITY)
+            .map(|_| UnsafeCell::new(LiveEvent::NoteOff { note: 0 }))
+            .collect();
+        Self {
+            slots: slots.into_boxed_slice(),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            producer: Mutex::new(()),
+            dropped: AtomicU32::new(0),
+        }
     }
 
     /// Producer side (MIDI thread, GUI). Never blocks the audio thread;
@@ -108,10 +116,19 @@ mod tests {
     #[test]
     fn events_come_out_in_the_order_they_went_in() {
         let q = LiveEventQueue::new();
-        q.push(LiveEvent::NoteOn { note: 60, velocity: 100 });
+        q.push(LiveEvent::NoteOn {
+            note: 60,
+            velocity: 100,
+        });
         q.push(LiveEvent::PitchBend(8192));
         q.push(LiveEvent::NoteOff { note: 60 });
-        assert_eq!(q.pop(), Some(LiveEvent::NoteOn { note: 60, velocity: 100 }));
+        assert_eq!(
+            q.pop(),
+            Some(LiveEvent::NoteOn {
+                note: 60,
+                velocity: 100
+            })
+        );
         assert_eq!(q.pop(), Some(LiveEvent::PitchBend(8192)));
         assert_eq!(q.pop(), Some(LiveEvent::NoteOff { note: 60 }));
         assert_eq!(q.pop(), None);
@@ -121,7 +138,10 @@ mod tests {
     fn a_full_ring_drops_instead_of_blocking_and_counts_it() {
         let q = LiveEventQueue::new();
         for i in 0..(CAPACITY + 5) {
-            q.push(LiveEvent::NoteOn { note: (i % 128) as u8, velocity: 1 });
+            q.push(LiveEvent::NoteOn {
+                note: (i % 128) as u8,
+                velocity: 1,
+            });
         }
         assert_eq!(q.dropped(), 5);
         let mut n = 0;
@@ -136,10 +156,19 @@ mod tests {
         let q = LiveEventQueue::new();
         for round in 0..10u32 {
             for i in 0..(CAPACITY / 3) {
-                q.push(LiveEvent::ControlChange { cc: (round % 128) as u8, value: (i % 128) as u8 });
+                q.push(LiveEvent::ControlChange {
+                    cc: (round % 128) as u8,
+                    value: (i % 128) as u8,
+                });
             }
             for i in 0..(CAPACITY / 3) {
-                assert_eq!(q.pop(), Some(LiveEvent::ControlChange { cc: (round % 128) as u8, value: (i % 128) as u8 }));
+                assert_eq!(
+                    q.pop(),
+                    Some(LiveEvent::ControlChange {
+                        cc: (round % 128) as u8,
+                        value: (i % 128) as u8
+                    })
+                );
             }
         }
         assert_eq!(q.pop(), None);
@@ -154,7 +183,10 @@ mod tests {
                 let q = q.clone();
                 std::thread::spawn(move || {
                     for i in 0..per_producer {
-                        q.push(LiveEvent::NoteOn { note: p, velocity: (i % 128) as u8 });
+                        q.push(LiveEvent::NoteOn {
+                            note: p,
+                            velocity: (i % 128) as u8,
+                        });
                     }
                 })
             })

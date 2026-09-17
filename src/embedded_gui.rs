@@ -26,7 +26,10 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, InputFocus, ModMask, StackMode, WindowClass};
+    use x11rb::protocol::xproto::{
+        ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, InputFocus,
+        ModMask, StackMode, WindowClass,
+    };
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
 
@@ -98,7 +101,10 @@ mod linux {
                 // window alone entirely (no decorations, no repositioning,
                 // no taskbar/alt-tab entry) — we drive its position/size
                 // ourselves every frame to track the wrapper viewport.
-                &CreateWindowAux::new().background_pixel(black_pixel).override_redirect(1).event_mask(EventMask::STRUCTURE_NOTIFY),
+                &CreateWindowAux::new()
+                    .background_pixel(black_pixel)
+                    .override_redirect(1)
+                    .event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .map_err(|e| e.to_string())?;
 
@@ -135,13 +141,32 @@ mod linux {
             // press is meant to always reach the transport.
             let space_keycode = space_keycode(&conn).ok().flatten();
             if let Some(keycode) = space_keycode {
-                for extra in [ModMask::from(0u16), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
-                    let _ = conn.grab_key(false, win_id, extra, keycode, GrabMode::ASYNC, GrabMode::ASYNC);
+                for extra in [
+                    ModMask::from(0u16),
+                    ModMask::LOCK,
+                    ModMask::M2,
+                    ModMask::LOCK | ModMask::M2,
+                ] {
+                    let _ = conn.grab_key(
+                        false,
+                        win_id,
+                        extra,
+                        keycode,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    );
                 }
             }
 
             conn.flush().map_err(|e| e.to_string())?;
-            Ok(Self { conn, win_id, rect: None, space_keycode, space_pressed: false, suppress_next_focus_steal: false })
+            Ok(Self {
+                conn,
+                win_id,
+                rect: None,
+                space_keycode,
+                space_pressed: false,
+                suppress_next_focus_steal: false,
+            })
         }
 
         pub fn window_id(&self) -> u64 {
@@ -176,8 +201,12 @@ mod linux {
         /// spirit as `sync_rect`'s own "a few X11 calls per frame is
         /// fine, thousands would not be" reasoning.
         pub fn has_input_focus(&self) -> bool {
-            let Ok(focus_cookie) = self.conn.get_input_focus() else { return false };
-            let Ok(reply) = focus_cookie.reply() else { return false };
+            let Ok(focus_cookie) = self.conn.get_input_focus() else {
+                return false;
+            };
+            let Ok(reply) = focus_cookie.reply() else {
+                return false;
+            };
             let mut window = reply.focus;
             for _ in 0..16 {
                 if window == 0 {
@@ -186,8 +215,12 @@ mod linux {
                 if window == self.win_id {
                     return true;
                 }
-                let Ok(tree_cookie) = self.conn.query_tree(window) else { return false };
-                let Ok(tree) = tree_cookie.reply() else { return false };
+                let Ok(tree_cookie) = self.conn.query_tree(window) else {
+                    return false;
+                };
+                let Ok(tree) = tree_cookie.reply() else {
+                    return false;
+                };
                 if tree.parent == 0 || tree.parent == tree.root {
                     return false;
                 }
@@ -231,8 +264,16 @@ mod linux {
             // already-mapped window is specified as a no-op, so
             // skipping it here doesn't change anything except how much
             // X11 protocol traffic gets sent during a drag.
-            let aux = ConfigureWindowAux::new().x(x).y(y).width(width).height(height);
-            let aux = if just_shown { aux.stack_mode(StackMode::ABOVE) } else { aux };
+            let aux = ConfigureWindowAux::new()
+                .x(x)
+                .y(y)
+                .width(width)
+                .height(height);
+            let aux = if just_shown {
+                aux.stack_mode(StackMode::ABOVE)
+            } else {
+                aux
+            };
             let _ = self.conn.configure_window(self.win_id, &aux);
             if just_shown {
                 let _ = self.conn.map_window(self.win_id);
@@ -251,7 +292,9 @@ mod linux {
                 // `suppress_next_focus_steal` is set — see that field's
                 // own doc comment for the flicker loop this would
                 // otherwise sustain right after a focus-loss hide.
-                let _ = self.conn.set_input_focus(InputFocus::PARENT, self.win_id, x11rb::CURRENT_TIME);
+                let _ =
+                    self.conn
+                        .set_input_focus(InputFocus::PARENT, self.win_id, x11rb::CURRENT_TIME);
             }
             self.suppress_next_focus_steal = false;
             let _ = self.conn.flush();
@@ -329,7 +372,13 @@ mod linux {
     fn space_keycode(conn: &RustConnection) -> Result<Option<u8>, x11rb::errors::ReplyError> {
         let (min_keycode, count) = {
             let setup = conn.setup();
-            (setup.min_keycode, setup.max_keycode.saturating_sub(setup.min_keycode).saturating_add(1))
+            (
+                setup.min_keycode,
+                setup
+                    .max_keycode
+                    .saturating_sub(setup.min_keycode)
+                    .saturating_add(1),
+            )
         };
         let reply = conn.get_keyboard_mapping(min_keycode, count)?.reply()?;
         let per_keycode = reply.keysyms_per_keycode as usize;

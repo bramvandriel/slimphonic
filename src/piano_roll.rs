@@ -2,7 +2,10 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use crate::ui::{apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, grid_division_combo, TimelineView, OVERSCROLL_BARS};
+use crate::ui::{
+    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead,
+    grid_division_combo, TimelineView, OVERSCROLL_BARS,
+};
 
 /// One note within a `MidiClip`, in beats *relative to the clip's own
 /// start* — so moving the clip is just changing one number rather than
@@ -217,7 +220,11 @@ impl MidiClip {
     /// clip is still visible and grabbable before any notes exist.
     pub fn length_beats(&self, beats_per_bar: f32) -> f32 {
         let beats_per_bar = beats_per_bar.max(1.0);
-        let last_end = self.notes.iter().map(|n| n.start_beat + n.length_beats).fold(0.0f32, f32::max);
+        let last_end = self
+            .notes
+            .iter()
+            .map(|n| n.start_beat + n.length_beats)
+            .fold(0.0f32, f32::max);
         (last_end / beats_per_bar).ceil().max(1.0) * beats_per_bar
     }
 }
@@ -305,27 +312,38 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     }
-    let response = egui::Window::new("Piano Roll Shortcuts").open(open).collapsible(false).resizable(true).default_width(420.0).show(ctx, |ui| {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (group, rows) in SHORTCUTS {
-                ui.label(egui::RichText::new(*group).strong());
-                egui::Grid::new(("piano_roll_shortcut_group", *group)).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                    for (keys, desc) in *rows {
-                        ui.label(egui::RichText::new(*keys).monospace());
-                        ui.label(*desc);
-                        ui.end_row();
-                    }
-                });
-                ui.add_space(8.0);
-            }
+    let response = egui::Window::new("Piano Roll Shortcuts")
+        .open(open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (group, rows) in SHORTCUTS {
+                    ui.label(egui::RichText::new(*group).strong());
+                    egui::Grid::new(("piano_roll_shortcut_group", *group))
+                        .num_columns(2)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for (keys, desc) in *rows {
+                                ui.label(egui::RichText::new(*keys).monospace());
+                                ui.label(*desc);
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(8.0);
+                }
+            });
         });
-    });
     // Also dismiss (close, not just visually hide) on a click anywhere
     // outside the window itself — but only once it's actually been open
     // for at least one prior frame; see the comment above.
     if was_open_last_frame {
         if let Some(response) = response {
-            let clicked_outside = ctx.input(|i| i.pointer.any_click()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| !response.response.rect.contains(pos));
+            let clicked_outside = ctx.input(|i| i.pointer.any_click())
+                && ctx
+                    .input(|i| i.pointer.interact_pos())
+                    .is_some_and(|pos| !response.response.rect.contains(pos));
             if clicked_outside {
                 *open = false;
             }
@@ -336,7 +354,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
-const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
 /// Visible pitch range: C0 up through the top of standard MIDI. A true B9
 /// would be note 131, past MIDI's 0..127 ceiling, so this caps at 127 (G9)
 /// instead — still trims the unused sub-C0 range and the top few notes
@@ -364,10 +384,15 @@ pub(crate) fn note_name(note: u8) -> String {
 /// panel`'s own key-column labels and `midi::MidiManager::last_event_
 /// text`'s live-activity readout, so both surfaces agree on which name
 /// wins for the same note.
-pub(crate) fn note_name_override(note: u8, overrides: &[crate::clap_host::ClapNoteNameEntry]) -> Option<&str> {
-    overrides.iter().find(|e| e.key == note as i16 || e.key == -1).map(|e| e.name.as_str())
+pub(crate) fn note_name_override(
+    note: u8,
+    overrides: &[crate::clap_host::ClapNoteNameEntry],
+) -> Option<&str> {
+    overrides
+        .iter()
+        .find(|e| e.key == note as i16 || e.key == -1)
+        .map(|e| e.name.as_str())
 }
-
 
 fn snap(beat: f32, grid_division: u32) -> f32 {
     let step = 1.0 / grid_division as f32;
@@ -397,17 +422,31 @@ const MIN_NOTE_LENGTH_BEATS_UNSNAPPED: f32 = 1.0 / 128.0;
 /// `(start_beat, length_beats)`. Extracted out of the drag handler
 /// specifically so it's unit-testable without a live egui context/
 /// pointer — see `resize_left_tests` below.
-fn resize_note_left_result(orig_start_beat: f32, orig_length_beats: f32, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> (f32, f32) {
+fn resize_note_left_result(
+    orig_start_beat: f32,
+    orig_length_beats: f32,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) -> (f32, f32) {
     // Capped at `orig_length_beats`, not just floored at 0 — a note
     // already shorter than one grid division would otherwise hand
     // `clamp` a max below its min (0.0), which panics rather than
     // clamping. Capping keeps the low/high pair correctly ordered
     // while still shrinking as far as the note actually allows.
-    let grid_floor = if snap_enabled { 1.0 / grid_division.max(1) as f32 } else { MIN_NOTE_LENGTH_BEATS_UNSNAPPED };
+    let grid_floor = if snap_enabled {
+        1.0 / grid_division.max(1) as f32
+    } else {
+        MIN_NOTE_LENGTH_BEATS_UNSNAPPED
+    };
     let min_len = grid_floor.min(orig_length_beats.max(0.0));
     let end = orig_start_beat + orig_length_beats;
     let raw_start = orig_start_beat + delta_beats;
-    let snapped_start = if snap_enabled { snap(raw_start, grid_division) } else { raw_start };
+    let snapped_start = if snap_enabled {
+        snap(raw_start, grid_division)
+    } else {
+        raw_start
+    };
     let clamped_start = snapped_start.clamp(0.0, (end - min_len).max(0.0));
     (clamped_start, end - clamped_start)
 }
@@ -425,28 +464,58 @@ fn resize_note_left_result(orig_start_beat: f32, orig_length_beats: f32, delta_b
 /// the shortest one would hit that floor, even though its own length
 /// alone would tolerate more. Returns every note's own new
 /// `(id, start_beat, length_beats)`, in the same order as `notes`.
-fn resize_selection_result(notes: &[(u64, f32, f32)], anchor_id: u64, edge: ResizeEdge, delta_beats: f32, grid_division: u32, snap_enabled: bool) -> Vec<(u64, f32, f32)> {
-    let Some(&(_, anchor_start, anchor_length)) = notes.iter().find(|&&(id, _, _)| id == anchor_id) else {
+fn resize_selection_result(
+    notes: &[(u64, f32, f32)],
+    anchor_id: u64,
+    edge: ResizeEdge,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) -> Vec<(u64, f32, f32)> {
+    let Some(&(_, anchor_start, anchor_length)) = notes.iter().find(|&&(id, _, _)| id == anchor_id)
+    else {
         return notes.to_vec();
     };
-    let floor = if snap_enabled { 1.0 / grid_division.max(1) as f32 } else { MIN_NOTE_LENGTH_BEATS_UNSNAPPED };
-    let min_orig_length = notes.iter().map(|&(_, _, len)| len).fold(f32::INFINITY, f32::min).max(0.0);
+    let floor = if snap_enabled {
+        1.0 / grid_division.max(1) as f32
+    } else {
+        MIN_NOTE_LENGTH_BEATS_UNSNAPPED
+    };
+    let min_orig_length = notes
+        .iter()
+        .map(|&(_, _, len)| len)
+        .fold(f32::INFINITY, f32::min)
+        .max(0.0);
 
     match edge {
         ResizeEdge::Right => {
             // Positive delta lengthens (no floor concern); negative
             // shortens, clamped so the shortest note in the selection
             // never dips below `floor`.
-            let anchor_desired_length = if snap_enabled { snap(anchor_length + delta_beats, grid_division) } else { anchor_length + delta_beats };
-            let resolved_delta = (anchor_desired_length - anchor_length).max(floor - min_orig_length);
-            notes.iter().map(|&(id, start, length)| (id, start, (length + resolved_delta).max(floor))).collect()
+            let anchor_desired_length = if snap_enabled {
+                snap(anchor_length + delta_beats, grid_division)
+            } else {
+                anchor_length + delta_beats
+            };
+            let resolved_delta =
+                (anchor_desired_length - anchor_length).max(floor - min_orig_length);
+            notes
+                .iter()
+                .map(|&(id, start, length)| (id, start, (length + resolved_delta).max(floor)))
+                .collect()
         }
         ResizeEdge::Left => {
             // `resize_note_left_result`'s own start/end convention:
             // dragging right (positive delta) shrinks (start moves
             // later, end fixed) — so a positive resolved_delta here is
             // the "shrinking" direction, clamped the same way.
-            let (anchor_new_start, _) = resize_note_left_result(anchor_start, anchor_length, delta_beats, grid_division, snap_enabled);
+            let (anchor_new_start, _) = resize_note_left_result(
+                anchor_start,
+                anchor_length,
+                delta_beats,
+                grid_division,
+                snap_enabled,
+            );
             let resolved_delta = (anchor_new_start - anchor_start).min(min_orig_length - floor);
             notes
                 .iter()
@@ -479,8 +548,16 @@ pub(crate) struct UndoSnapshot {
 /// Snapshots `notes`/`selected_notes` onto `undo_stack` (capped) before a
 /// mutation and clears `redo_stack` — a fresh edit invalidates whatever
 /// redo history existed, same as any standard undo stack.
-fn push_undo(notes: &[MidiNote], selected_notes: &HashSet<u64>, undo_stack: &mut Vec<UndoSnapshot>, redo_stack: &mut Vec<UndoSnapshot>) {
-    undo_stack.push(UndoSnapshot { notes: notes.to_vec(), selected: selected_notes.clone() });
+fn push_undo(
+    notes: &[MidiNote],
+    selected_notes: &HashSet<u64>,
+    undo_stack: &mut Vec<UndoSnapshot>,
+    redo_stack: &mut Vec<UndoSnapshot>,
+) {
+    undo_stack.push(UndoSnapshot {
+        notes: notes.to_vec(),
+        selected: selected_notes.clone(),
+    });
     if undo_stack.len() > MAX_UNDO_DEPTH {
         undo_stack.remove(0);
     }
@@ -514,7 +591,13 @@ fn scroll_to_reveal(ui: &egui::Ui, note: u8, viewport_h: f32) {
 /// rather than a closure so each of `draw_panel`'s several call sites
 /// only borrows `on`/`off` for its own call, not for the rest of the
 /// function's scope.
-fn apply_preview(pitches: &[u8], velocity: u8, sounding: &mut Vec<u8>, on: &mut impl FnMut(u8, u8), off: &mut impl FnMut(u8)) {
+fn apply_preview(
+    pitches: &[u8],
+    velocity: u8,
+    sounding: &mut Vec<u8>,
+    on: &mut impl FnMut(u8, u8),
+    off: &mut impl FnMut(u8),
+) {
     if pitches == sounding.as_slice() {
         return;
     }
@@ -544,7 +627,8 @@ fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid_division
 /// into. Each merged note keeps the id/velocity of the earliest note in
 /// its chain; untouched notes keep their own id.
 fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
-    let mut by_pitch: std::collections::BTreeMap<u8, Vec<MidiNote>> = std::collections::BTreeMap::new();
+    let mut by_pitch: std::collections::BTreeMap<u8, Vec<MidiNote>> =
+        std::collections::BTreeMap::new();
     let mut kept: Vec<MidiNote> = Vec::new();
     for n in notes.drain(..) {
         if selected.contains(&n.id) {
@@ -560,7 +644,8 @@ fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
         for n in group.drain(..) {
             if let Some(last) = merged.last_mut() {
                 if n.start_beat <= last.start_beat + last.length_beats + 1e-4 {
-                    let new_end = (last.start_beat + last.length_beats).max(n.start_beat + n.length_beats);
+                    let new_end =
+                        (last.start_beat + last.length_beats).max(n.start_beat + n.length_beats);
                     last.length_beats = new_end - last.start_beat;
                     continue;
                 }
@@ -580,7 +665,11 @@ fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
 /// latest-starting note(s) in the selection have nothing after them to
 /// reach, so they're left alone.
 fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
-    let mut starts: Vec<f32> = notes.iter().filter(|n| selected.contains(&n.id)).map(|n| n.start_beat).collect();
+    let mut starts: Vec<f32> = notes
+        .iter()
+        .filter(|n| selected.contains(&n.id))
+        .map(|n| n.start_beat)
+        .collect();
     starts.sort_by(f32::total_cmp);
     starts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
     for n in notes.iter_mut() {
@@ -598,7 +687,12 @@ fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
 /// whatever remainder doesn't divide evenly so the total length is
 /// preserved exactly. A note already at or under one grid step is left
 /// alone. New pieces get fresh ids and become the new selection.
-fn chop_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, grid_division: u32, next_note_id: &mut u64) {
+fn chop_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    grid_division: u32,
+    next_note_id: &mut u64,
+) {
     let step = 1.0 / grid_division as f32;
     let mut kept: Vec<MidiNote> = Vec::new();
     let mut new_selected = HashSet::new();
@@ -620,7 +714,13 @@ fn chop_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, grid_divis
             let id = *next_note_id;
             *next_note_id += 1;
             new_selected.insert(id);
-            kept.push(MidiNote { id, note: n.note, start_beat: start, length_beats: length.max(1e-3), velocity: n.velocity });
+            kept.push(MidiNote {
+                id,
+                note: n.note,
+                start_beat: start,
+                length_beats: length.max(1e-3),
+                velocity: n.velocity,
+            });
             start += step;
         }
     }
@@ -637,7 +737,13 @@ fn chop_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, grid_divis
 /// on an empty clipboard, matching every other selection-scoped
 /// operation here that skips `push_undo` when it wouldn't change
 /// anything.
-fn paste_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, clipboard: &[MidiNote], next_note_id: &mut u64, grid_division: u32) {
+fn paste_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    clipboard: &[MidiNote],
+    next_note_id: &mut u64,
+    grid_division: u32,
+) {
     if clipboard.is_empty() {
         return;
     }
@@ -647,20 +753,41 @@ fn paste_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, clipboard
         let id = *next_note_id;
         *next_note_id += 1;
         selected.insert(id);
-        notes.push(MidiNote { id, note: n.note, start_beat: n.start_beat + offset, length_beats: n.length_beats, velocity: n.velocity });
+        notes.push(MidiNote {
+            id,
+            note: n.note,
+            start_beat: n.start_beat + offset,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        });
     }
 }
 
 /// Ctrl+D: copies the selection into fresh notes starting at the next bar
 /// boundary at or after the selection's own end, preserving each note's
 /// offset from the selection's earliest start, and selects the copies.
-fn duplicate_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, next_note_id: &mut u64, beats_per_bar: f32) {
-    let sel: Vec<MidiNote> = notes.iter().filter(|n| selected.contains(&n.id)).cloned().collect();
+fn duplicate_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    next_note_id: &mut u64,
+    beats_per_bar: f32,
+) {
+    let sel: Vec<MidiNote> = notes
+        .iter()
+        .filter(|n| selected.contains(&n.id))
+        .cloned()
+        .collect();
     if sel.is_empty() {
         return;
     }
-    let sel_start = sel.iter().map(|n| n.start_beat).fold(f32::INFINITY, f32::min);
-    let sel_end = sel.iter().map(|n| n.start_beat + n.length_beats).fold(0.0f32, f32::max);
+    let sel_start = sel
+        .iter()
+        .map(|n| n.start_beat)
+        .fold(f32::INFINITY, f32::min);
+    let sel_end = sel
+        .iter()
+        .map(|n| n.start_beat + n.length_beats)
+        .fold(0.0f32, f32::max);
     let beats_per_bar = beats_per_bar.max(1.0);
     let target = ((sel_end - 1e-4) / beats_per_bar).ceil() * beats_per_bar;
     let offset = target - sel_start;
@@ -669,7 +796,13 @@ fn duplicate_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>, next_
         let id = *next_note_id;
         *next_note_id += 1;
         new_selected.insert(id);
-        notes.push(MidiNote { id, note: n.note, start_beat: n.start_beat + offset, length_beats: n.length_beats, velocity: n.velocity });
+        notes.push(MidiNote {
+            id,
+            note: n.note,
+            start_beat: n.start_beat + offset,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        });
     }
     *selected = new_selected;
 }
@@ -685,7 +818,10 @@ enum DragState {
     /// selection (see the preview call at its use site): previewing
     /// every note in a large chord/selection at once is just noise, not
     /// useful feedback.
-    Move { notes: Vec<(u64, f32, u8)>, anchor_id: u64 },
+    Move {
+        notes: Vec<(u64, f32, u8)>,
+        anchor_id: u64,
+    },
     /// Resizing one edge of whichever note was actually grabbed
     /// (`anchor_id`) — and, if that note was already part of a bigger
     /// selection, every other selected note's own matching edge too,
@@ -696,7 +832,11 @@ enum DragState {
     /// note's own `(id, orig_start_beat, orig_length_beats)` — needed
     /// per-note (not just for the anchor) since the shared delta gets
     /// globally clamped against whichever selected note is shortest.
-    Resize { notes: Vec<(u64, f32, f32)>, anchor_id: u64, edge: ResizeEdge },
+    Resize {
+        notes: Vec<(u64, f32, f32)>,
+        anchor_id: u64,
+        edge: ResizeEdge,
+    },
 }
 
 /// Which edge of a note a `DragState::Resize` is trimming — the right
@@ -832,18 +972,25 @@ pub fn draw_panel(
         let ctrl = i.modifiers.command;
         (
             ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z)) || (ctrl && i.key_pressed(egui::Key::Y)),
+            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                || (ctrl && i.key_pressed(egui::Key::Y)),
         )
     });
     if undo_pressed {
         if let Some(prev) = undo_stack.pop() {
-            redo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
+            redo_stack.push(UndoSnapshot {
+                notes: notes.clone(),
+                selected: selected_notes.clone(),
+            });
             *notes = prev.notes;
             *selected_notes = prev.selected;
         }
     } else if redo_pressed {
         if let Some(next) = redo_stack.pop() {
-            undo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
+            undo_stack.push(UndoSnapshot {
+                notes: notes.clone(),
+                selected: selected_notes.clone(),
+            });
             *notes = next.notes;
             *selected_notes = next.selected;
         }
@@ -863,8 +1010,12 @@ pub fn draw_panel(
     const MAX_KEYBOARD_PREVIEW_NOTES: usize = 4;
     let preview_id = ui.id().with("piano_roll_note_preview");
     let now = ui.input(|i| i.time);
-    let mut sounding: Vec<u8> = ui.memory(|m| m.data.get_temp::<Vec<u8>>(preview_id)).unwrap_or_default();
-    let mut release_at: f64 = ui.memory(|m| m.data.get_temp::<f64>(preview_id.with("release"))).unwrap_or(0.0);
+    let mut sounding: Vec<u8> = ui
+        .memory(|m| m.data.get_temp::<Vec<u8>>(preview_id))
+        .unwrap_or_default();
+    let mut release_at: f64 = ui
+        .memory(|m| m.data.get_temp::<f64>(preview_id.with("release")))
+        .unwrap_or(0.0);
     if !sounding.is_empty() && now >= release_at {
         for p in sounding.drain(..) {
             preview_note_off(p);
@@ -932,7 +1083,19 @@ pub fn draw_panel(
     // input, and this window has no text field of its own to steal focus
     // from, so — same as the undo/redo check above — there's no
     // `wants_keyboard_input()` guard needed here.
-    let (select_all, copy_pressed, cut_pressed, paste_pressed, duplicate_pressed, quantize_pressed, glue_pressed, legato_pressed, chop_pressed, ghost_toggle, delete_pressed) = ui.input(|i| {
+    let (
+        select_all,
+        copy_pressed,
+        cut_pressed,
+        paste_pressed,
+        duplicate_pressed,
+        quantize_pressed,
+        glue_pressed,
+        legato_pressed,
+        chop_pressed,
+        ghost_toggle,
+        delete_pressed,
+    ) = ui.input(|i| {
         let ctrl = i.modifiers.command;
         let alt = i.modifiers.alt;
         (
@@ -949,17 +1112,18 @@ pub fn draw_panel(
             i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
         )
     });
-    let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down) = ui.input(|i| {
-        let ctrl = i.modifiers.command;
-        (
-            !ctrl && i.key_pressed(egui::Key::ArrowUp),
-            !ctrl && i.key_pressed(egui::Key::ArrowDown),
-            i.key_pressed(egui::Key::ArrowLeft),
-            i.key_pressed(egui::Key::ArrowRight),
-            ctrl && i.key_pressed(egui::Key::ArrowUp),
-            ctrl && i.key_pressed(egui::Key::ArrowDown),
-        )
-    });
+    let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down) =
+        ui.input(|i| {
+            let ctrl = i.modifiers.command;
+            (
+                !ctrl && i.key_pressed(egui::Key::ArrowUp),
+                !ctrl && i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                ctrl && i.key_pressed(egui::Key::ArrowUp),
+                ctrl && i.key_pressed(egui::Key::ArrowDown),
+            )
+        });
 
     if ghost_toggle {
         *show_ghost_notes = !*show_ghost_notes;
@@ -975,9 +1139,16 @@ pub fn draw_panel(
         selected_notes.clear();
     }
     if copy_pressed || cut_pressed {
-        let copied: Vec<MidiNote> = notes.iter().filter(|n| selected_notes.contains(&n.id)).cloned().collect();
+        let copied: Vec<MidiNote> = notes
+            .iter()
+            .filter(|n| selected_notes.contains(&n.id))
+            .cloned()
+            .collect();
         if !copied.is_empty() {
-            ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::new("piano_roll_clipboard"), copied));
+            ui.ctx().memory_mut(|m| {
+                m.data
+                    .insert_temp(egui::Id::new("piano_roll_clipboard"), copied)
+            });
         }
         if cut_pressed && !selected_notes.is_empty() {
             push_undo(notes, selected_notes, undo_stack, redo_stack);
@@ -987,10 +1158,19 @@ pub fn draw_panel(
         }
     }
     if paste_pressed {
-        let clipboard: Vec<MidiNote> = ui.ctx().memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard"))).unwrap_or_default();
+        let clipboard: Vec<MidiNote> = ui
+            .ctx()
+            .memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard")))
+            .unwrap_or_default();
         if !clipboard.is_empty() {
             push_undo(notes, selected_notes, undo_stack, redo_stack);
-            paste_notes(notes, selected_notes, &clipboard, next_note_id, *grid_division);
+            paste_notes(
+                notes,
+                selected_notes,
+                &clipboard,
+                next_note_id,
+                *grid_division,
+            );
         }
     }
     if duplicate_pressed && !selected_notes.is_empty() {
@@ -1028,10 +1208,13 @@ pub fn draw_panel(
     let viewport_h = ui.available_height();
     if (up_pressed || down_pressed) && !selected_notes.is_empty() {
         let delta: i32 = if up_pressed { 1 } else { -1 };
-        let fits = notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| {
-            let moved = n.note as i32 + delta;
-            moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
-        });
+        let fits = notes
+            .iter()
+            .filter(|n| selected_notes.contains(&n.id))
+            .all(|n| {
+                let moved = n.note as i32 + delta;
+                moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+            });
         if fits {
             push_undo(notes, selected_notes, undo_stack, redo_stack);
             let mut pitches = Vec::new();
@@ -1043,20 +1226,33 @@ pub fn draw_panel(
             }
             pitches.sort_unstable();
             pitches.dedup();
-            if let Some(&edge) = if up_pressed { pitches.last() } else { pitches.first() } {
+            if let Some(&edge) = if up_pressed {
+                pitches.last()
+            } else {
+                pitches.first()
+            } {
                 scroll_to_reveal(ui, edge, viewport_h);
             }
             pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
-            apply_preview(&pitches, *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+            apply_preview(
+                &pitches,
+                *default_velocity,
+                &mut sounding,
+                &mut preview_note_on,
+                &mut preview_note_off,
+            );
             release_at = now + PREVIEW_HOLD_SECS;
         }
     }
     if (octave_up || octave_down) && !selected_notes.is_empty() {
         let delta: i32 = if octave_up { 12 } else { -12 };
-        let fits = notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| {
-            let moved = n.note as i32 + delta;
-            moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
-        });
+        let fits = notes
+            .iter()
+            .filter(|n| selected_notes.contains(&n.id))
+            .all(|n| {
+                let moved = n.note as i32 + delta;
+                moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+            });
         if fits {
             push_undo(notes, selected_notes, undo_stack, redo_stack);
             let mut pitches = Vec::new();
@@ -1068,18 +1264,35 @@ pub fn draw_panel(
             }
             pitches.sort_unstable();
             pitches.dedup();
-            if let Some(&edge) = if octave_up { pitches.last() } else { pitches.first() } {
+            if let Some(&edge) = if octave_up {
+                pitches.last()
+            } else {
+                pitches.first()
+            } {
                 scroll_to_reveal(ui, edge, viewport_h);
             }
             pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
-            apply_preview(&pitches, *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+            apply_preview(
+                &pitches,
+                *default_velocity,
+                &mut sounding,
+                &mut preview_note_on,
+                &mut preview_note_off,
+            );
             release_at = now + PREVIEW_HOLD_SECS;
         }
     }
     if (left_pressed || right_pressed) && !selected_notes.is_empty() {
         let step = 1.0 / *grid_division as f32;
         let delta_beats = if right_pressed { step } else { -step };
-        let fits = if left_pressed { notes.iter().filter(|n| selected_notes.contains(&n.id)).all(|n| n.start_beat + delta_beats >= -1e-4) } else { true };
+        let fits = if left_pressed {
+            notes
+                .iter()
+                .filter(|n| selected_notes.contains(&n.id))
+                .all(|n| n.start_beat + delta_beats >= -1e-4)
+        } else {
+            true
+        };
         if fits {
             push_undo(notes, selected_notes, undo_stack, redo_stack);
             for n in notes.iter_mut() {
@@ -1096,7 +1309,10 @@ pub fn draw_panel(
     // Tracks pane's own dynamic length; see `OVERSCROLL_BARS`'s doc
     // comment). No longer the old fixed `TIMELINE_BARS` span every
     // clip was capped at regardless of how long it actually was.
-    let last_end = notes.iter().map(|n| n.start_beat + n.length_beats).fold(0.0f32, f32::max);
+    let last_end = notes
+        .iter()
+        .map(|n| n.start_beat + n.length_beats)
+        .fold(0.0f32, f32::max);
     let content_bars = (last_end / beats_per_bar_f).ceil().max(1.0);
     let total_bars = content_bars + OVERSCROLL_BARS;
     // Captured once so the note grid (inside the vertical scroll area) and
@@ -1105,7 +1321,9 @@ pub fn draw_panel(
     // the two would otherwise throw their beat-to-x mapping out of sync.
     let content_width = ui.available_width();
 
-    let mut scroll_area = egui::ScrollArea::vertical().id_salt("piano_roll_scroll").max_height(ui.available_height() - VELOCITY_LANE_HEIGHT - 34.0);
+    let mut scroll_area = egui::ScrollArea::vertical()
+        .id_salt("piano_roll_scroll")
+        .max_height(ui.available_height() - VELOCITY_LANE_HEIGHT - 34.0);
     if *needs_scroll_reset {
         // Center the initial view around the clip's own first notes (the
         // earliest `start_beat`, averaged if there's a chord) so opening
@@ -1116,14 +1334,21 @@ pub fn draw_panel(
         let center_note = notes
             .iter()
             .map(|n| n.start_beat)
-            .fold(None, |min: Option<f32>, s| Some(min.map_or(s, |m| m.min(s))))
+            .fold(None, |min: Option<f32>, s| {
+                Some(min.map_or(s, |m| m.min(s)))
+            })
             .map(|min_start| {
-                let first: Vec<u8> = notes.iter().filter(|n| (n.start_beat - min_start).abs() < 1e-3).map(|n| n.note).collect();
+                let first: Vec<u8> = notes
+                    .iter()
+                    .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
+                    .map(|n| n.note)
+                    .collect();
                 (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
             })
             .unwrap_or(67);
         let viewport_h = ui.available_height();
-        let default_offset = ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
+        let default_offset =
+            ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
         scroll_area = scroll_area.vertical_scroll_offset(default_offset);
         *needs_scroll_reset = false;
     }
@@ -1147,8 +1372,14 @@ pub fn draw_panel(
     // height of the note grid, further down, so it reads as one
     // continuous marker.
     let ruler_height = 14.0_f32;
-    let (ruler_rect, _) = ui.allocate_exact_size(egui::vec2(content_width, ruler_height), egui::Sense::hover());
-    let ruler_grid_rect = egui::Rect::from_min_max(egui::pos2(ruler_rect.left() + KEY_COL_WIDTH, ruler_rect.top()), ruler_rect.max);
+    let (ruler_rect, _) = ui.allocate_exact_size(
+        egui::vec2(content_width, ruler_height),
+        egui::Sense::hover(),
+    );
+    let ruler_grid_rect = egui::Rect::from_min_max(
+        egui::pos2(ruler_rect.left() + KEY_COL_WIDTH, ruler_rect.top()),
+        ruler_rect.max,
+    );
     let loop_color = crate::theme::palette().loop_point;
     {
         let painter = ui.painter();
@@ -1165,18 +1396,36 @@ pub fn draw_panel(
         // exactly like grabbing it in place already did.
         let off_screen_left = loop_x < ruler_grid_rect.left();
         let off_screen_right = loop_x > ruler_grid_rect.right();
-        let clamped_x = loop_x.clamp(ruler_grid_rect.left() + handle_radius, ruler_grid_rect.right() - handle_radius);
+        let clamped_x = loop_x.clamp(
+            ruler_grid_rect.left() + handle_radius,
+            ruler_grid_rect.right() - handle_radius,
+        );
         let handle_center = egui::pos2(clamped_x, ruler_rect.center().y);
-        let handle_hit_rect = egui::Rect::from_center_size(handle_center, egui::vec2(handle_radius * 2.5, ruler_height));
-        let loop_response = ui.interact(handle_hit_rect, ui.id().with("piano_roll_loop_handle"), egui::Sense::click_and_drag());
+        let handle_hit_rect = egui::Rect::from_center_size(
+            handle_center,
+            egui::vec2(handle_radius * 2.5, ruler_height),
+        );
+        let loop_response = ui.interact(
+            handle_hit_rect,
+            ui.id().with("piano_roll_loop_handle"),
+            egui::Sense::click_and_drag(),
+        );
         if loop_response.dragged() {
             if let Some(pos) = loop_response.interact_pointer_pos() {
                 *loop_point = snap(view.x_to_beat(ruler_grid_rect, pos.x), *grid_division).max(0.0);
             }
         }
-        let handle_color = if loop_response.dragged() || loop_response.hovered() { loop_color } else { loop_color.gamma_multiply(0.75) };
+        let handle_color = if loop_response.dragged() || loop_response.hovered() {
+            loop_color
+        } else {
+            loop_color.gamma_multiply(0.75)
+        };
         painter.circle_filled(handle_center, handle_radius, handle_color);
-        painter.circle_stroke(handle_center, handle_radius, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)));
+        painter.circle_stroke(
+            handle_center,
+            handle_radius,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)),
+        );
         // A small triangle nudged onto the pinned circle, pointing back
         // toward where the loop point actually is — otherwise a pinned
         // handle reads the same whether it's one beat off-screen or a
@@ -1186,7 +1435,11 @@ pub fn draw_panel(
             let tip = handle_center + egui::vec2(dir * (handle_radius + 3.0), 0.0);
             let base_x = handle_center.x + dir * (handle_radius - 1.0);
             painter.add(egui::Shape::convex_polygon(
-                vec![tip, egui::pos2(base_x, handle_center.y - 3.0), egui::pos2(base_x, handle_center.y + 3.0)],
+                vec![
+                    tip,
+                    egui::pos2(base_x, handle_center.y - 3.0),
+                    egui::pos2(base_x, handle_center.y + 3.0),
+                ],
                 handle_color,
                 egui::Stroke::NONE,
             ));
@@ -1204,7 +1457,13 @@ pub fn draw_panel(
         // edge, the label would sit right on top of the note grid rather
         // than trailing off past it.
         if *loop_point > 0.0 && !off_screen_left && !off_screen_right {
-            painter.text(handle_center + egui::vec2(handle_radius + 3.0, 0.0), egui::Align2::LEFT_CENTER, "loop point", egui::FontId::proportional(9.0), loop_color);
+            painter.text(
+                handle_center + egui::vec2(handle_radius + 3.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "loop point",
+                egui::FontId::proportional(9.0),
+                loop_color,
+            );
         }
     }
 
@@ -1221,17 +1480,42 @@ pub fn draw_panel(
     // frame's timing. The area used here spans the whole note-grid
     // region (ruler down through wherever the scroll area/velocity lane
     // end up), not just the ruler strip itself.
-    let note_area_rect = egui::Rect::from_min_max(ruler_grid_rect.min, egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()));
-    apply_timeline_zoom(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, 0.5, visible_bars, scroll_beats);
-    apply_timeline_pan(ui.ctx(), note_area_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
+    let note_area_rect = egui::Rect::from_min_max(
+        ruler_grid_rect.min,
+        egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
+    );
+    apply_timeline_zoom(
+        ui.ctx(),
+        note_area_rect,
+        total_bars,
+        beats_per_bar_f,
+        0.5,
+        visible_bars,
+        scroll_beats,
+    );
+    apply_timeline_pan(
+        ui.ctx(),
+        note_area_rect,
+        total_bars,
+        beats_per_bar_f,
+        *visible_bars,
+        scroll_beats,
+    );
     // `apply_timeline_pan` only ever moves `scroll_beats` (the time axis)
     // — right, for the track lanes it's shared with, which have no
     // vertical scroll at all, but the piano roll's note grid very much
     // does (pitch). Nudge that scroll area's own stored offset directly
     // (same technique as Ctrl+Up/Down's octave nudge below) so a
     // middle-drag pans both axes at once here, not just time.
-    let hovering_note_area = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| note_area_rect.contains(pos));
-    if hovering_note_area && ui.ctx().input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
+    let hovering_note_area = ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| note_area_rect.contains(pos));
+    if hovering_note_area
+        && ui
+            .ctx()
+            .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
+    {
         let delta_y = ui.ctx().input(|i| i.pointer.delta().y);
         if delta_y != 0.0 {
             let scroll_id = ui.make_persistent_id("piano_roll_scroll");
@@ -1244,9 +1528,16 @@ pub fn draw_panel(
 
     scroll_area.show(ui, |ui| {
         let content_height = (HIGH_NOTE - LOW_NOTE + 1) as f32 * ROW_H;
-        let (full_rect, _) = ui.allocate_exact_size(egui::vec2(content_width, content_height), egui::Sense::hover());
-        let keys_rect = egui::Rect::from_min_size(full_rect.min, egui::vec2(KEY_COL_WIDTH, content_height));
-        let grid_rect = egui::Rect::from_min_max(egui::pos2(full_rect.left() + KEY_COL_WIDTH, full_rect.top()), full_rect.max);
+        let (full_rect, _) = ui.allocate_exact_size(
+            egui::vec2(content_width, content_height),
+            egui::Sense::hover(),
+        );
+        let keys_rect =
+            egui::Rect::from_min_size(full_rect.min, egui::vec2(KEY_COL_WIDTH, content_height));
+        let grid_rect = egui::Rect::from_min_max(
+            egui::pos2(full_rect.left() + KEY_COL_WIDTH, full_rect.top()),
+            full_rect.max,
+        );
 
         let visuals = ui.visuals().clone();
 
@@ -1261,15 +1552,41 @@ pub fn draw_panel(
         let active_color = crate::theme::palette().active_note;
         for note in LOW_NOTE..=HIGH_NOTE {
             let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
-            let key_rect = egui::Rect::from_min_size(egui::pos2(full_rect.left(), row_top), egui::vec2(KEY_COL_WIDTH, ROW_H));
-            let grid_row_rect = egui::Rect::from_min_size(egui::pos2(keys_rect.right(), row_top), egui::vec2(full_rect.right() - keys_rect.right(), ROW_H));
+            let key_rect = egui::Rect::from_min_size(
+                egui::pos2(full_rect.left(), row_top),
+                egui::vec2(KEY_COL_WIDTH, ROW_H),
+            );
+            let grid_row_rect = egui::Rect::from_min_size(
+                egui::pos2(keys_rect.right(), row_top),
+                egui::vec2(full_rect.right() - keys_rect.right(), ROW_H),
+            );
             let black = is_black_key(note);
 
-            painter.rect_filled(key_rect, 0.0, if black { black_key_color } else { white_key_color });
-            painter.rect_filled(grid_row_rect, 0.0, if black { visuals.extreme_bg_color } else { visuals.faint_bg_color });
+            painter.rect_filled(
+                key_rect,
+                0.0,
+                if black {
+                    black_key_color
+                } else {
+                    white_key_color
+                },
+            );
+            painter.rect_filled(
+                grid_row_rect,
+                0.0,
+                if black {
+                    visuals.extreme_bg_color
+                } else {
+                    visuals.faint_bg_color
+                },
+            );
 
             if is_note_active(note) {
-                painter.rect_filled(key_rect, 0.0, active_color.gamma_multiply(if black { 0.65 } else { 0.45 }));
+                painter.rect_filled(
+                    key_rect,
+                    0.0,
+                    active_color.gamma_multiply(if black { 0.65 } else { 0.45 }),
+                );
                 painter.rect_filled(grid_row_rect, 0.0, active_color.gamma_multiply(0.4));
             }
             // A thin separator under every key — without it, adjacent
@@ -1277,7 +1594,13 @@ pub fn draw_panel(
             // column with no visible boundary between them. A mid-gray,
             // not black, so it doesn't visually fuse with (and appear to
             // widen) a black key sitting right below it.
-            painter.line_segment([egui::pos2(key_rect.left(), key_rect.bottom()), egui::pos2(key_rect.right(), key_rect.bottom())], egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)));
+            painter.line_segment(
+                [
+                    egui::pos2(key_rect.left(), key_rect.bottom()),
+                    egui::pos2(key_rect.right(), key_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)),
+            );
             // A `clap.note-name` entry (e.g. a drum kit's "Kick"/"Snare"
             // labels) takes over this row's own label — drawn on *every*
             // named row, not just octave boundaries, since that's the
@@ -1290,7 +1613,10 @@ pub fn draw_panel(
             let override_name = note_name_override(note, note_name_overrides);
             if note % 12 == 0 {
                 painter.line_segment(
-                    [egui::pos2(full_rect.left(), row_top), egui::pos2(full_rect.right(), row_top)],
+                    [
+                        egui::pos2(full_rect.left(), row_top),
+                        egui::pos2(full_rect.right(), row_top),
+                    ],
                     egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
                 );
             }
@@ -1300,18 +1626,27 @@ pub fn draw_panel(
                 // any row, including a black key — pick a color that
                 // stays legible against whichever background this row
                 // actually has instead of assuming white.
-                let label_color = if black { egui::Color32::from_gray(180) } else { egui::Color32::from_gray(25) };
+                let label_color = if black {
+                    egui::Color32::from_gray(180)
+                } else {
+                    egui::Color32::from_gray(25)
+                };
                 painter.text(
                     egui::pos2(full_rect.left() + 4.0, row_top + 1.0),
                     egui::Align2::LEFT_TOP,
-                    override_name.map(str::to_string).unwrap_or_else(|| note_name(note)),
+                    override_name
+                        .map(str::to_string)
+                        .unwrap_or_else(|| note_name(note)),
                     egui::FontId::proportional(9.0),
                     label_color,
                 );
             }
         }
         painter.line_segment(
-            [egui::pos2(keys_rect.right(), full_rect.top()), egui::pos2(keys_rect.right(), full_rect.bottom())],
+            [
+                egui::pos2(keys_rect.right(), full_rect.top()),
+                egui::pos2(keys_rect.right(), full_rect.bottom()),
+            ],
             egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
         );
 
@@ -1325,12 +1660,23 @@ pub fn draw_panel(
         // so the beat/bar lines on top stay the visually dominant ones,
         // same as the track view's lanes.
         if *grid_division > 1 {
-            let sub_color = visuals.widgets.noninteractive.bg_stroke.color.gamma_multiply(0.5);
+            let sub_color = visuals
+                .widgets
+                .noninteractive
+                .bg_stroke
+                .color
+                .gamma_multiply(0.5);
             for beat in 0..total_lines {
                 for sub in 1..*grid_division {
                     let beat_frac = beat as f32 + sub as f32 / *grid_division as f32;
                     let x = view.beat_to_x(grid_rect, beat_frac);
-                    grid_painter.line_segment([egui::pos2(x, grid_rect.top()), egui::pos2(x, grid_rect.bottom())], egui::Stroke::new(0.5_f32, sub_color));
+                    grid_painter.line_segment(
+                        [
+                            egui::pos2(x, grid_rect.top()),
+                            egui::pos2(x, grid_rect.bottom()),
+                        ],
+                        egui::Stroke::new(0.5_f32, sub_color),
+                    );
                 }
             }
         }
@@ -1338,21 +1684,40 @@ pub fn draw_panel(
         for beat in 0..=total_lines {
             let x = view.beat_to_x(grid_rect, beat as f32);
             let is_bar = beat % beats_per_bar == 0;
-            let color = if is_bar { visuals.weak_text_color() } else { visuals.widgets.noninteractive.bg_stroke.color };
+            let color = if is_bar {
+                visuals.weak_text_color()
+            } else {
+                visuals.widgets.noninteractive.bg_stroke.color
+            };
             let width = if is_bar { 1.0_f32 } else { 0.5_f32 };
-            grid_painter.line_segment([egui::pos2(x, grid_rect.top()), egui::pos2(x, grid_rect.bottom())], egui::Stroke::new(width, color));
+            grid_painter.line_segment(
+                [
+                    egui::pos2(x, grid_rect.top()),
+                    egui::pos2(x, grid_rect.bottom()),
+                ],
+                egui::Stroke::new(width, color),
+            );
         }
 
-        let note_to_y = |note: u8| full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
-        let y_to_note = |y: f32| (HIGH_NOTE as f32 - ((y - full_rect.top()) / ROW_H).floor()).clamp(LOW_NOTE as f32, HIGH_NOTE as f32) as u8;
+        let note_to_y =
+            |note: u8| full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
+        let y_to_note = |y: f32| {
+            (HIGH_NOTE as f32 - ((y - full_rect.top()) / ROW_H).floor())
+                .clamp(LOW_NOTE as f32, HIGH_NOTE as f32) as u8
+        };
 
         let note_rect = |n: &MidiNote| {
             egui::Rect::from_min_max(
                 egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note)),
-                egui::pos2(view.beat_to_x(grid_rect, n.start_beat + n.length_beats), note_to_y(n.note) + ROW_H),
+                egui::pos2(
+                    view.beat_to_x(grid_rect, n.start_beat + n.length_beats),
+                    note_to_y(n.note) + ROW_H,
+                ),
             )
         };
-        let hit_test = |pos: egui::Pos2, notes: &[MidiNote]| notes.iter().position(|n| note_rect(n).contains(pos));
+        let hit_test = |pos: egui::Pos2, notes: &[MidiNote]| {
+            notes.iter().position(|n| note_rect(n).contains(pos))
+        };
 
         // Ghost notes: drawn first (so real notes always paint over them),
         // outline-only and never hit-tested, so they read as a reference
@@ -1364,12 +1729,19 @@ pub fn draw_panel(
                     let shifted_start = gn.start_beat + ghost.transpose_beats;
                     let r = egui::Rect::from_min_max(
                         egui::pos2(view.beat_to_x(grid_rect, shifted_start), note_to_y(gn.note)),
-                        egui::pos2(view.beat_to_x(grid_rect, shifted_start + gn.length_beats), note_to_y(gn.note) + ROW_H),
+                        egui::pos2(
+                            view.beat_to_x(grid_rect, shifted_start + gn.length_beats),
+                            note_to_y(gn.note) + ROW_H,
+                        ),
                     );
                     if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
                         continue;
                     }
-                    grid_painter.rect_stroke(r.shrink(1.0), 2.0, egui::Stroke::new(1.0_f32, ghost_color.gamma_multiply(0.35)));
+                    grid_painter.rect_stroke(
+                        r.shrink(1.0),
+                        2.0,
+                        egui::Stroke::new(1.0_f32, ghost_color.gamma_multiply(0.35)),
+                    );
                 }
             }
         }
@@ -1390,11 +1762,19 @@ pub fn draw_panel(
                 accent
             };
             grid_painter.rect_filled(r, 2.0, fill);
-            let stroke_color = if selected { egui::Color32::WHITE } else { visuals.extreme_bg_color };
+            let stroke_color = if selected {
+                egui::Color32::WHITE
+            } else {
+                visuals.extreme_bg_color
+            };
             grid_painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
         }
 
-        let response = ui.interact(full_rect, ui.id().with("piano_roll_grid"), egui::Sense::click_and_drag());
+        let response = ui.interact(
+            full_rect,
+            ui.id().with("piano_roll_grid"),
+            egui::Sense::click_and_drag(),
+        );
         let drag_id = ui.id().with("piano_roll_drag_state");
         let select_box_id = ui.id().with("piano_roll_select_box");
         let shift_held = ui.input(|i| i.modifiers.shift);
@@ -1407,7 +1787,13 @@ pub fn draw_panel(
         // scroll content's own (possibly off-screen) top edge.
         let loop_x = view.beat_to_x(grid_rect, *loop_point);
         if loop_x >= grid_rect.left() && loop_x <= grid_rect.right() {
-            grid_painter.line_segment([egui::pos2(loop_x, grid_rect.top()), egui::pos2(loop_x, grid_rect.bottom())], egui::Stroke::new(1.5_f32, loop_color));
+            grid_painter.line_segment(
+                [
+                    egui::pos2(loop_x, grid_rect.top()),
+                    egui::pos2(loop_x, grid_rect.bottom()),
+                ],
+                egui::Stroke::new(1.5_f32, loop_color),
+            );
         }
 
         // The Space-bar "preview just this clip" playhead — same visual
@@ -1422,14 +1808,19 @@ pub fn draw_panel(
         // or right edge — while just hovering, or for the whole duration
         // of an active resize drag (hovering alone would flicker back to
         // the default cursor once the pointer drifts off the exact edge).
-        let active_kind_is_resize = matches!(ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)).flatten(), Some(DragState::Resize { .. }));
+        let active_kind_is_resize = matches!(
+            ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+                .flatten(),
+            Some(DragState::Resize { .. })
+        );
         let near_resize_edge = if response.dragged() && active_kind_is_resize {
             true
         } else if let Some(pos) = response.hover_pos() {
             hit_test(pos, notes)
                 .map(|idx| {
                     let left_x = view.beat_to_x(grid_rect, notes[idx].start_beat);
-                    let right_x = view.beat_to_x(grid_rect, notes[idx].start_beat + notes[idx].length_beats);
+                    let right_x =
+                        view.beat_to_x(grid_rect, notes[idx].start_beat + notes[idx].length_beats);
                     (pos.x - left_x).abs() <= 6.0 || (pos.x - right_x).abs() <= 6.0
                 })
                 .unwrap_or(false)
@@ -1460,13 +1851,26 @@ pub fn draw_panel(
                         // this keeps the existing (longer-standing)
                         // right-edge behavior as the tie-breaker rather
                         // than silently flipping which edge wins.
-                        let resize_ids: Vec<u64> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
-                            notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| nn.id).collect()
-                        } else {
-                            vec![n.id]
-                        };
+                        let resize_ids: Vec<u64> =
+                            if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
+                                notes
+                                    .iter()
+                                    .filter(|nn| selected_notes.contains(&nn.id))
+                                    .map(|nn| nn.id)
+                                    .collect()
+                            } else {
+                                vec![n.id]
+                            };
                         let resize_set = |edge: ResizeEdge| DragState::Resize {
-                            notes: resize_ids.iter().filter_map(|id| notes.iter().find(|nn| nn.id == *id).map(|nn| (nn.id, nn.start_beat, nn.length_beats))).collect(),
+                            notes: resize_ids
+                                .iter()
+                                .filter_map(|id| {
+                                    notes
+                                        .iter()
+                                        .find(|nn| nn.id == *id)
+                                        .map(|nn| (nn.id, nn.start_beat, nn.length_beats))
+                                })
+                                .collect(),
                             anchor_id: n.id,
                             edge,
                         };
@@ -1475,11 +1879,16 @@ pub fn draw_panel(
                         } else if (pos.x - left_edge_x).abs() <= 6.0 {
                             resize_set(ResizeEdge::Left)
                         } else {
-                            let mut move_ids: Vec<u64> = if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
-                                notes.iter().filter(|nn| selected_notes.contains(&nn.id)).map(|nn| nn.id).collect()
-                            } else {
-                                vec![n.id]
-                            };
+                            let mut move_ids: Vec<u64> =
+                                if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
+                                    notes
+                                        .iter()
+                                        .filter(|nn| selected_notes.contains(&nn.id))
+                                        .map(|nn| nn.id)
+                                        .collect()
+                                } else {
+                                    vec![n.id]
+                                };
                             // Ctrl+drag: leave the originals exactly where
                             // they are and drag fresh copies instead — same
                             // idea as a Track lane's Ctrl+drag-duplicate on
@@ -1493,7 +1902,9 @@ pub fn draw_panel(
                             if ui.input(|i| i.modifiers.command) {
                                 let mut new_ids = Vec::with_capacity(move_ids.len());
                                 for old_id in &move_ids {
-                                    if let Some(mut copy) = notes.iter().find(|nn| nn.id == *old_id).cloned() {
+                                    if let Some(mut copy) =
+                                        notes.iter().find(|nn| nn.id == *old_id).cloned()
+                                    {
                                         let new_id = *next_note_id;
                                         *next_note_id += 1;
                                         copy.id = new_id;
@@ -1508,12 +1919,24 @@ pub fn draw_panel(
                                 selected_notes.extend(&new_ids);
                                 move_ids = new_ids;
                             }
-                            let move_set: Vec<(u64, f32, u8)> = move_ids.iter().filter_map(|id| notes.iter().find(|nn| nn.id == *id).map(|nn| (nn.id, nn.start_beat, nn.note))).collect();
-                            DragState::Move { notes: move_set, anchor_id }
+                            let move_set: Vec<(u64, f32, u8)> = move_ids
+                                .iter()
+                                .filter_map(|id| {
+                                    notes
+                                        .iter()
+                                        .find(|nn| nn.id == *id)
+                                        .map(|nn| (nn.id, nn.start_beat, nn.note))
+                                })
+                                .collect();
+                            DragState::Move {
+                                notes: move_set,
+                                anchor_id,
+                            }
                         };
                         ui.memory_mut(|m| {
                             m.data.insert_temp(drag_id, Some(state));
-                            m.data.insert_temp::<Option<egui::Pos2>>(select_box_id, None);
+                            m.data
+                                .insert_temp::<Option<egui::Pos2>>(select_box_id, None);
                         });
                     } else {
                         // Empty space: start a box-select instead of
@@ -1528,8 +1951,12 @@ pub fn draw_panel(
         }
 
         if response.dragged() && primary_drag {
-            if let Some(Some(state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
-                if let (Some(press), Some(cur)) = (ui.input(|i| i.pointer.press_origin()), ui.input(|i| i.pointer.interact_pos())) {
+            if let Some(Some(state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+            {
+                if let (Some(press), Some(cur)) = (
+                    ui.input(|i| i.pointer.press_origin()),
+                    ui.input(|i| i.pointer.interact_pos()),
+                ) {
                     let delta = cur - press;
                     // Alt disables grid snapping for the duration of the
                     // drag regardless of the persistent Snap toggle's own
@@ -1540,11 +1967,28 @@ pub fn draw_panel(
                     // try to suppress the Linux window manager's own
                     // Alt+LMB-drag-the-window gesture).
                     let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
-                    let snap_or_raw = |beat: f32| if effective_snap { snap(beat, *grid_division) } else { beat };
+                    let snap_or_raw = |beat: f32| {
+                        if effective_snap {
+                            snap(beat, *grid_division)
+                        } else {
+                            beat
+                        }
+                    };
                     match state {
-                        DragState::Resize { notes: resize_notes, anchor_id, edge } => {
+                        DragState::Resize {
+                            notes: resize_notes,
+                            anchor_id,
+                            edge,
+                        } => {
                             let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                            let resolved = resize_selection_result(&resize_notes, anchor_id, edge, delta_beats, *grid_division, effective_snap);
+                            let resolved = resize_selection_result(
+                                &resize_notes,
+                                anchor_id,
+                                edge,
+                                delta_beats,
+                                *grid_division,
+                                effective_snap,
+                            );
                             for (id, new_start, new_length) in resolved {
                                 if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
                                     n.start_beat = new_start;
@@ -1564,7 +2008,10 @@ pub fn draw_panel(
                         // just one. Applied identically to every note in
                         // the set, so a multi-selection moves as one rigid
                         // block either way.
-                        DragState::Move { notes: move_set, anchor_id } => {
+                        DragState::Move {
+                            notes: move_set,
+                            anchor_id,
+                        } => {
                             if delta.length() > 4.0 {
                                 let ax = delta.x.abs();
                                 let ay = delta.y.abs();
@@ -1575,12 +2022,23 @@ pub fn draw_panel(
                                 let move_x = !axis_locked || ax >= ay;
                                 let move_y = !axis_locked || ay > ax;
 
-                                let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
+                                let delta_beats =
+                                    delta.x / grid_rect.width() * view.visible_beats();
                                 let delta_rows = (delta.y / ROW_H).round() as i32;
                                 for (id, orig_start, orig_note) in &move_set {
                                     if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-                                        n.start_beat = if move_x { snap_or_raw((*orig_start + delta_beats).max(0.0)) } else { *orig_start };
-                                        n.note = if move_y { (*orig_note as i32 - delta_rows).clamp(LOW_NOTE as i32, HIGH_NOTE as i32) as u8 } else { *orig_note };
+                                        n.start_beat = if move_x {
+                                            snap_or_raw((*orig_start + delta_beats).max(0.0))
+                                        } else {
+                                            *orig_start
+                                        };
+                                        n.note = if move_y {
+                                            (*orig_note as i32 - delta_rows)
+                                                .clamp(LOW_NOTE as i32, HIGH_NOTE as i32)
+                                                as u8
+                                        } else {
+                                            *orig_note
+                                        };
                                     }
                                 }
                                 // Ring only the note actually grabbed to
@@ -1590,8 +2048,16 @@ pub fn draw_panel(
                                 // in a big selection/chord at once is just
                                 // noise, not useful feedback.
                                 if move_y {
-                                    if let Some(anchor_pitch) = notes.iter().find(|n| n.id == anchor_id).map(|n| n.note) {
-                                        apply_preview(&[anchor_pitch], *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+                                    if let Some(anchor_pitch) =
+                                        notes.iter().find(|n| n.id == anchor_id).map(|n| n.note)
+                                    {
+                                        apply_preview(
+                                            &[anchor_pitch],
+                                            *default_velocity,
+                                            &mut sounding,
+                                            &mut preview_note_on,
+                                            &mut preview_note_off,
+                                        );
                                         release_at = now + PREVIEW_HOLD_SECS;
                                     }
                                 }
@@ -1602,7 +2068,9 @@ pub fn draw_panel(
             }
             // Live box-select rectangle, drawn every frame while dragging
             // on empty space.
-            if let Some(Some(anchor)) = ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id)) {
+            if let Some(Some(anchor)) =
+                ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id))
+            {
                 if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
                     let box_rect = egui::Rect::from_two_pos(anchor, cur);
                     let highlight = crate::theme::palette().drag_drop_highlight;
@@ -1613,15 +2081,25 @@ pub fn draw_panel(
         }
 
         if response.drag_stopped() {
-            if let Some(Some(DragState::Resize { anchor_id, .. })) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
+            if let Some(Some(DragState::Resize { anchor_id, .. })) =
+                ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+            {
                 if let Some(n) = notes.iter().find(|n| n.id == anchor_id) {
                     *default_length = n.length_beats;
                 }
             }
             // Letting go always silences the preview immediately, rather
             // than waiting out the rest of `PREVIEW_HOLD_SECS`.
-            apply_preview(&[], *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
-            if let Some(Some(anchor)) = ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id)) {
+            apply_preview(
+                &[],
+                *default_velocity,
+                &mut sounding,
+                &mut preview_note_on,
+                &mut preview_note_off,
+            );
+            if let Some(Some(anchor)) =
+                ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id))
+            {
                 if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
                     let box_rect = egui::Rect::from_two_pos(anchor, cur);
                     // Any overlap with the note's own drawn rect selects
@@ -1635,8 +2113,14 @@ pub fn draw_panel(
                         .iter()
                         .filter(|n| {
                             let note_rect = egui::Rect::from_two_pos(
-                                egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note)),
-                                egui::pos2(view.beat_to_x(grid_rect, n.start_beat + n.length_beats), note_to_y(n.note) + ROW_H),
+                                egui::pos2(
+                                    view.beat_to_x(grid_rect, n.start_beat),
+                                    note_to_y(n.note),
+                                ),
+                                egui::pos2(
+                                    view.beat_to_x(grid_rect, n.start_beat + n.length_beats),
+                                    note_to_y(n.note) + ROW_H,
+                                ),
                             );
                             box_rect.intersects(note_rect)
                         })
@@ -1656,7 +2140,10 @@ pub fn draw_panel(
                         selected_notes.extend(hit_ids);
                     }
                 }
-                ui.memory_mut(|m| m.data.insert_temp::<Option<egui::Pos2>>(select_box_id, None));
+                ui.memory_mut(|m| {
+                    m.data
+                        .insert_temp::<Option<egui::Pos2>>(select_box_id, None)
+                });
             }
         }
 
@@ -1685,8 +2172,20 @@ pub fn draw_panel(
                         // whatever selection there was, same as clicking
                         // any other unselected note does above.
                         selected_notes.clear();
-                        notes.push(MidiNote { id, note, start_beat: beat, length_beats: *default_length, velocity: *default_velocity });
-                        apply_preview(&[note], *default_velocity, &mut sounding, &mut preview_note_on, &mut preview_note_off);
+                        notes.push(MidiNote {
+                            id,
+                            note,
+                            start_beat: beat,
+                            length_beats: *default_length,
+                            velocity: *default_velocity,
+                        });
+                        apply_preview(
+                            &[note],
+                            *default_velocity,
+                            &mut sounding,
+                            &mut preview_note_on,
+                            &mut preview_note_off,
+                        );
                         release_at = now + PREVIEW_HOLD_SECS;
                     }
                 }
@@ -1698,7 +2197,8 @@ pub fn draw_panel(
         // initial click. Pressing it also always clears the selection
         // (regardless of whether it's over a note at all), same as a
         // plain empty-space left-click.
-        let secondary_pressed_now = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+        let secondary_pressed_now =
+            ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
         let secondary_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
         if secondary_down {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
@@ -1729,10 +2229,23 @@ pub fn draw_panel(
     // height strip outside the vertical scroll area, so it's always
     // visible regardless of how the note grid is scrolled.
     ui.separator();
-    let (lane_rect, _) = ui.allocate_exact_size(egui::vec2(content_width, VELOCITY_LANE_HEIGHT), egui::Sense::hover());
-    let lane_response = ui.interact(lane_rect, ui.id().with("piano_roll_velocity_lane"), egui::Sense::click_and_drag());
-    let lane_keys_rect = egui::Rect::from_min_size(lane_rect.min, egui::vec2(KEY_COL_WIDTH, VELOCITY_LANE_HEIGHT));
-    let lane_grid_rect = egui::Rect::from_min_max(egui::pos2(lane_rect.left() + KEY_COL_WIDTH, lane_rect.top()), lane_rect.max);
+    let (lane_rect, _) = ui.allocate_exact_size(
+        egui::vec2(content_width, VELOCITY_LANE_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let lane_response = ui.interact(
+        lane_rect,
+        ui.id().with("piano_roll_velocity_lane"),
+        egui::Sense::click_and_drag(),
+    );
+    let lane_keys_rect = egui::Rect::from_min_size(
+        lane_rect.min,
+        egui::vec2(KEY_COL_WIDTH, VELOCITY_LANE_HEIGHT),
+    );
+    let lane_grid_rect = egui::Rect::from_min_max(
+        egui::pos2(lane_rect.left() + KEY_COL_WIDTH, lane_rect.top()),
+        lane_rect.max,
+    );
     let visuals = ui.visuals().clone();
 
     // The pane's own mode button — "Vel" used to be a plain, static
@@ -1745,43 +2258,74 @@ pub fn draw_panel(
         None => "Vel".to_string(),
         Some(t) => t.label(),
     };
-    let mode_button = ui.put(lane_keys_rect, egui::Button::new(egui::RichText::new(mode_label).size(10.0)).frame(false).fill(visuals.faint_bg_color));
+    let mode_button = ui.put(
+        lane_keys_rect,
+        egui::Button::new(egui::RichText::new(mode_label).size(10.0))
+            .frame(false)
+            .fill(visuals.faint_bg_color),
+    );
     if mode_button.clicked() {
         ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
     }
-    egui::popup::popup_below_widget(ui, mode_popup_id, &mode_button, egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
-        ui.set_min_width(120.0);
-        if ui.selectable_label(active_automation_target.is_none(), "Velocity").clicked() {
-            *active_automation_target = None;
-        }
-        if ui.selectable_label(*active_automation_target == Some(MidiAutomationTarget::PitchBend), "Pitch Bend").clicked() {
-            *active_automation_target = Some(MidiAutomationTarget::PitchBend);
-            result.newly_selected_automation_target = Some(MidiAutomationTarget::PitchBend);
-        }
-        if ui.selectable_label(*active_automation_target == Some(MidiAutomationTarget::ModWheel), "Mod Wheel").clicked() {
-            *active_automation_target = Some(MidiAutomationTarget::ModWheel);
-            result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
-        }
-        ui.separator();
-        // Whatever CC number was last selected (or 11 — "Expression",
-        // a common general-purpose default), so reopening this menu
-        // doesn't lose track of which CC the user was just on.
-        let mut cc_number = match active_automation_target {
-            Some(MidiAutomationTarget::Cc(n)) => *n,
-            _ => 11,
-        };
-        ui.horizontal(|ui| {
-            let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
-            if ui.selectable_label(is_cc, "CC").clicked() {
-                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
-                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+    egui::popup::popup_below_widget(
+        ui,
+        mode_popup_id,
+        &mode_button,
+        egui::popup::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(120.0);
+            if ui
+                .selectable_label(active_automation_target.is_none(), "Velocity")
+                .clicked()
+            {
+                *active_automation_target = None;
             }
-            if ui.add(egui::DragValue::new(&mut cc_number).range(0..=127)).changed() {
-                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
-                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+            if ui
+                .selectable_label(
+                    *active_automation_target == Some(MidiAutomationTarget::PitchBend),
+                    "Pitch Bend",
+                )
+                .clicked()
+            {
+                *active_automation_target = Some(MidiAutomationTarget::PitchBend);
+                result.newly_selected_automation_target = Some(MidiAutomationTarget::PitchBend);
             }
-        });
-    });
+            if ui
+                .selectable_label(
+                    *active_automation_target == Some(MidiAutomationTarget::ModWheel),
+                    "Mod Wheel",
+                )
+                .clicked()
+            {
+                *active_automation_target = Some(MidiAutomationTarget::ModWheel);
+                result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
+            }
+            ui.separator();
+            // Whatever CC number was last selected (or 11 — "Expression",
+            // a common general-purpose default), so reopening this menu
+            // doesn't lose track of which CC the user was just on.
+            let mut cc_number = match active_automation_target {
+                Some(MidiAutomationTarget::Cc(n)) => *n,
+                _ => 11,
+            };
+            ui.horizontal(|ui| {
+                let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
+                if ui.selectable_label(is_cc, "CC").clicked() {
+                    *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                    result.newly_selected_automation_target =
+                        Some(MidiAutomationTarget::Cc(cc_number));
+                }
+                if ui
+                    .add(egui::DragValue::new(&mut cc_number).range(0..=127))
+                    .changed()
+                {
+                    *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                    result.newly_selected_automation_target =
+                        Some(MidiAutomationTarget::Cc(cc_number));
+                }
+            });
+        },
+    );
 
     let lane_painter = ui.painter().with_clip_rect(lane_grid_rect);
     lane_painter.rect_filled(lane_grid_rect, 0.0, visuals.extreme_bg_color);
@@ -1789,11 +2333,20 @@ pub fn draw_panel(
         let x = view.beat_to_x(lane_grid_rect, beat as f32);
         let is_bar = beat % beats_per_bar == 0;
         if is_bar {
-            lane_painter.line_segment([egui::pos2(x, lane_grid_rect.top()), egui::pos2(x, lane_grid_rect.bottom())], egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
+            lane_painter.line_segment(
+                [
+                    egui::pos2(x, lane_grid_rect.top()),
+                    egui::pos2(x, lane_grid_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
+            );
         }
     }
     ui.painter().line_segment(
-        [egui::pos2(lane_keys_rect.right(), lane_rect.top()), egui::pos2(lane_keys_rect.right(), lane_rect.bottom())],
+        [
+            egui::pos2(lane_keys_rect.right(), lane_rect.top()),
+            egui::pos2(lane_keys_rect.right(), lane_rect.bottom()),
+        ],
         egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
     );
 
@@ -1809,7 +2362,10 @@ pub fn draw_panel(
                 let h = (n.velocity as f32 / 127.0).clamp(0.0, 1.0) * VELOCITY_LANE_HEIGHT;
                 let selected = selected_notes.contains(&n.id);
                 let color = if selected { selected_color } else { accent };
-                let bar = egui::Rect::from_min_max(egui::pos2(x - 2.0, lane_grid_rect.bottom() - h), egui::pos2(x + 2.0, lane_grid_rect.bottom()));
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(x - 2.0, lane_grid_rect.bottom() - h),
+                    egui::pos2(x + 2.0, lane_grid_rect.bottom()),
+                );
                 lane_painter.rect_filled(bar, 1.0, color);
             }
 
@@ -1818,7 +2374,9 @@ pub fn draw_panel(
             // — belt and braces, since what matters is that *some*
             // velocity gets painted for every kind of press, not just
             // the ones that technically register as a "drag".
-            let lane_interacting = lane_response.clicked() || lane_response.dragged() || lane_response.is_pointer_button_down_on();
+            let lane_interacting = lane_response.clicked()
+                || lane_response.dragged()
+                || lane_response.is_pointer_button_down_on();
             if lane_response.drag_started() || lane_response.clicked() {
                 push_undo(notes, selected_notes, undo_stack, redo_stack);
             }
@@ -1826,12 +2384,18 @@ pub fn draw_panel(
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     if pos.x >= lane_grid_rect.left() {
                         let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                        let t = ((lane_grid_rect.bottom() - pos.y) / VELOCITY_LANE_HEIGHT).clamp(0.0, 1.0);
+                        let t = ((lane_grid_rect.bottom() - pos.y) / VELOCITY_LANE_HEIGHT)
+                            .clamp(0.0, 1.0);
                         let target_velocity = (t * 127.0).round().clamp(0.0, 127.0) as u8;
                         let has_selection = !selected_notes.is_empty();
                         for n in notes.iter_mut() {
-                            let within = beat >= n.start_beat && beat < n.start_beat + n.length_beats;
-                            let applies = if has_selection { selected_notes.contains(&n.id) && within } else { within };
+                            let within =
+                                beat >= n.start_beat && beat < n.start_beat + n.length_beats;
+                            let applies = if has_selection {
+                                selected_notes.contains(&n.id) && within
+                            } else {
+                                within
+                            };
                             if applies {
                                 n.velocity = target_velocity;
                                 *default_velocity = target_velocity;
@@ -1858,24 +2422,42 @@ pub fn draw_panel(
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
             for inst in instances {
-                let Some(lib_clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else { continue };
+                let Some(lib_clip) = automation_library.iter().find(|c| c.id == inst.clip_id)
+                else {
+                    continue;
+                };
                 let start_x = view.beat_to_x(lane_grid_rect, inst.start_beat);
                 let end_x = view.beat_to_x(lane_grid_rect, inst.start_beat + lib_clip.length_beats);
                 if end_x < lane_grid_rect.left() || start_x > lane_grid_rect.right() {
                     continue;
                 }
-                let box_rect = egui::Rect::from_min_max(egui::pos2(start_x.max(lane_grid_rect.left()), lane_grid_rect.top()), egui::pos2(end_x.min(lane_grid_rect.right()), lane_grid_rect.bottom()));
-                lane_painter.rect_filled(box_rect, 2.0, crate::name_color::color_for_name(&lib_clip.name));
+                let box_rect = egui::Rect::from_min_max(
+                    egui::pos2(start_x.max(lane_grid_rect.left()), lane_grid_rect.top()),
+                    egui::pos2(end_x.min(lane_grid_rect.right()), lane_grid_rect.bottom()),
+                );
+                lane_painter.rect_filled(
+                    box_rect,
+                    2.0,
+                    crate::name_color::color_for_name(&lib_clip.name),
+                );
                 const PREVIEW_SAMPLES: usize = 16;
                 let preview_points: Vec<egui::Pos2> = (0..PREVIEW_SAMPLES)
                     .map(|i| {
                         let t = i as f32 / (PREVIEW_SAMPLES - 1) as f32;
                         let beat = t * lib_clip.length_beats;
-                        let value = crate::automation::evaluate_curve(&lib_clip.points, beat).unwrap_or(0.0) / 100.0;
-                        egui::pos2(start_x + t * (end_x - start_x), box_rect.bottom() - value.clamp(0.0, 1.0) * box_rect.height())
+                        let value = crate::automation::evaluate_curve(&lib_clip.points, beat)
+                            .unwrap_or(0.0)
+                            / 100.0;
+                        egui::pos2(
+                            start_x + t * (end_x - start_x),
+                            box_rect.bottom() - value.clamp(0.0, 1.0) * box_rect.height(),
+                        )
                     })
                     .collect();
-                lane_painter.add(egui::Shape::line(preview_points, egui::Stroke::new(1.0_f32, egui::Color32::WHITE)));
+                lane_painter.add(egui::Shape::line(
+                    preview_points,
+                    egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
+                ));
             }
 
             // Drag-to-move: press on an existing instance's body starts
@@ -1890,9 +2472,18 @@ pub fn draw_panel(
             if lane_response.drag_started() && primary_drag {
                 if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
                     let press_beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(instances, press_beat, automation_library) {
+                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(
+                        instances,
+                        press_beat,
+                        automation_library,
+                    ) {
                         if let Some(inst) = instances.iter().find(|c| c.id == id) {
-                            ui.memory_mut(|m| m.data.insert_temp(automation_drag_id, (id, press_beat - inst.start_beat)));
+                            ui.memory_mut(|m| {
+                                m.data.insert_temp(
+                                    automation_drag_id,
+                                    (id, press_beat - inst.start_beat),
+                                )
+                            });
                         }
                     }
                 }
@@ -1901,14 +2492,24 @@ pub fn draw_panel(
             if lane_response.double_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(instances, beat, automation_library) {
+                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(
+                        instances,
+                        beat,
+                        automation_library,
+                    ) {
                         result.open_automation_editor_for = Some(id);
                     }
                 }
             } else if lane_response.clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x).max(0.0);
-                    if crate::ui::tracks::hit_test_automation_instance(instances, beat, automation_library).is_none() {
+                    if crate::ui::tracks::hit_test_automation_instance(
+                        instances,
+                        beat,
+                        automation_library,
+                    )
+                    .is_none()
+                    {
                         result.place_new_automation_at = Some(beat);
                     }
                 }
@@ -1916,7 +2517,11 @@ pub fn draw_panel(
             if lane_response.secondary_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(instances, beat, automation_library) {
+                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(
+                        instances,
+                        beat,
+                        automation_library,
+                    ) {
                         result.remove_automation_instance = Some(id);
                     }
                 }
@@ -1931,9 +2536,12 @@ pub fn draw_panel(
             // creation does (which needs id counters this function has
             // no access to) — moving an *existing* instance needs none.
             if lane_response.dragged() {
-                if let Some((id, grab_offset_beats)) = ui.memory(|m| m.data.get_temp::<(u64, f32)>(automation_drag_id)) {
+                if let Some((id, grab_offset_beats)) =
+                    ui.memory(|m| m.data.get_temp::<(u64, f32)>(automation_drag_id))
+                {
                     if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                        let new_start = (view.x_to_beat(lane_grid_rect, pos.x) - grab_offset_beats).max(0.0);
+                        let new_start =
+                            (view.x_to_beat(lane_grid_rect, pos.x) - grab_offset_beats).max(0.0);
                         if let Some(l) = automation_lanes.iter_mut().find(|l| l.target == *target) {
                             if let Some(inst) = l.instances.iter_mut().find(|c| c.id == id) {
                                 inst.start_beat = new_start;
@@ -1961,9 +2569,25 @@ pub fn draw_panel(
     // lane above (offset past the shared `KEY_COL_WIDTH` key column so
     // its own thumb lines up with theirs, not the keys).
     const PIANO_ROLL_SCROLLBAR_HEIGHT: f32 = 10.0;
-    let (scrollbar_row_rect, _) = ui.allocate_exact_size(egui::vec2(content_width, PIANO_ROLL_SCROLLBAR_HEIGHT), egui::Sense::hover());
-    let scrollbar_rect = egui::Rect::from_min_max(egui::pos2(scrollbar_row_rect.left() + KEY_COL_WIDTH, scrollbar_row_rect.top()), scrollbar_row_rect.max);
-    draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar_f, *visible_bars, scroll_beats);
+    let (scrollbar_row_rect, _) = ui.allocate_exact_size(
+        egui::vec2(content_width, PIANO_ROLL_SCROLLBAR_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let scrollbar_rect = egui::Rect::from_min_max(
+        egui::pos2(
+            scrollbar_row_rect.left() + KEY_COL_WIDTH,
+            scrollbar_row_rect.top(),
+        ),
+        scrollbar_row_rect.max,
+    );
+    draw_horizontal_scrollbar(
+        ui,
+        scrollbar_rect,
+        total_bars,
+        beats_per_bar_f,
+        *visible_bars,
+        scroll_beats,
+    );
 
     result
 }
@@ -1973,7 +2597,13 @@ mod tests {
     use super::*;
 
     fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
-        MidiNote { id, note, start_beat: start, length_beats: len, velocity: 100 }
+        MidiNote {
+            id,
+            note,
+            start_beat: start,
+            length_beats: len,
+            velocity: 100,
+        }
     }
 
     #[test]
@@ -1986,7 +2616,12 @@ mod tests {
     }
 
     fn entry(name: &str, key: i16) -> crate::clap_host::ClapNoteNameEntry {
-        crate::clap_host::ClapNoteNameEntry { name: name.to_string(), port: -1, key, channel: -1 }
+        crate::clap_host::ClapNoteNameEntry {
+            name: name.to_string(),
+            port: -1,
+            key,
+            channel: -1,
+        }
     }
 
     #[test]
@@ -2017,10 +2652,17 @@ mod tests {
         // override`'s own doc comment.
         let specific_first = vec![entry("Kick", 36), entry("Everything Else", -1)];
         assert_eq!(note_name_override(36, &specific_first), Some("Kick"));
-        assert_eq!(note_name_override(50, &specific_first), Some("Everything Else"));
+        assert_eq!(
+            note_name_override(50, &specific_first),
+            Some("Everything Else")
+        );
 
         let wildcard_first = vec![entry("Everything Else", -1), entry("Kick", 36)];
-        assert_eq!(note_name_override(36, &wildcard_first), Some("Everything Else"), "the wildcard was listed first, so it wins even over an exact match later");
+        assert_eq!(
+            note_name_override(36, &wildcard_first),
+            Some("Everything Else"),
+            "the wildcard was listed first, so it wins even over an exact match later"
+        );
     }
 
     // --- resize_note_left_result: the pure arithmetic behind dragging a
@@ -2033,7 +2675,10 @@ mod tests {
     fn resize_left_moves_start_later_and_shrinks_length_keeping_the_end_fixed() {
         let (new_start, new_length) = resize_note_left_result(2.0, 4.0, 1.0, 2, true);
         assert_eq!(new_start, 3.0, "dragging right should move the start later");
-        assert_eq!(new_length, 3.0, "the end (2.0 + 4.0 = 6.0) must stay put: length shrinks by exactly the start's delta");
+        assert_eq!(
+            new_length, 3.0,
+            "the end (2.0 + 4.0 = 6.0) must stay put: length shrinks by exactly the start's delta"
+        );
     }
 
     #[test]
@@ -2046,8 +2691,14 @@ mod tests {
     #[test]
     fn resize_left_cannot_push_the_start_before_zero() {
         let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -10.0, 2, true);
-        assert_eq!(new_start, 0.0, "a note can't start before the clip's own beat 0");
-        assert_eq!(new_length, 6.0, "the end stays fixed even when the start clamps");
+        assert_eq!(
+            new_start, 0.0,
+            "a note can't start before the clip's own beat 0"
+        );
+        assert_eq!(
+            new_length, 6.0,
+            "the end stays fixed even when the start clamps"
+        );
     }
 
     #[test]
@@ -2069,13 +2720,20 @@ mod tests {
         // makes it longer — so this only needs to confirm it doesn't
         // panic and still keeps the end fixed.
         let (new_start, new_length) = resize_note_left_result(2.0, 0.3, -5.0, 2, true);
-        assert_eq!(new_start + new_length, 2.3, "the end must stay fixed regardless");
+        assert_eq!(
+            new_start + new_length,
+            2.3,
+            "the end must stay fixed regardless"
+        );
     }
 
     #[test]
     fn resize_left_ignores_snapping_when_disabled() {
         let (new_start, _) = resize_note_left_result(2.0, 4.0, 1.13, 2, false);
-        assert_eq!(new_start, 3.13, "raw, unsnapped delta when snap_enabled is false (Alt held)");
+        assert_eq!(
+            new_start, 3.13,
+            "raw, unsnapped delta when snap_enabled is false (Alt held)"
+        );
     }
 
     /// Reported directly: holding Alt while shortening a note should
@@ -2090,7 +2748,10 @@ mod tests {
     fn resize_left_can_shrink_well_below_one_grid_division_when_snapping_is_disabled() {
         let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
         assert!(new_length < 0.02, "expected Alt-held resize to shrink far below the 0.5-beat grid floor, got length {new_length}");
-        assert!(new_length >= MIN_NOTE_LENGTH_BEATS_UNSNAPPED, "must never shrink below the absolute floor, got {new_length}");
+        assert!(
+            new_length >= MIN_NOTE_LENGTH_BEATS_UNSNAPPED,
+            "must never shrink below the absolute floor, got {new_length}"
+        );
     }
 
     // --- resize_selection_result: multi-note resize. Reported directly:
@@ -2106,9 +2767,23 @@ mod tests {
         // selected note (id 2, length 6.0) by the same 1.0 beat too.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 6.0)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
-        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, s, l)| (s, l)).unwrap();
-        assert_eq!(get(1), (0.0, 3.0), "the anchor itself shortens by the dragged amount");
-        assert_eq!(get(2), (10.0, 5.0), "the other selected note shortens by the same amount, start untouched");
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, s, l)| (s, l))
+                .unwrap()
+        };
+        assert_eq!(
+            get(1),
+            (0.0, 3.0),
+            "the anchor itself shortens by the dragged amount"
+        );
+        assert_eq!(
+            get(2),
+            (10.0, 5.0),
+            "the other selected note shortens by the same amount, start untouched"
+        );
     }
 
     #[test]
@@ -2120,8 +2795,18 @@ mod tests {
         // shrink at all here, and neither should the anchor.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -3.9, 2, true);
-        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, _, l)| l).unwrap();
-        assert!((get(2) - 0.5).abs() < 1e-4, "the shortest note must not shrink below its own grid floor, got {}", get(2));
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, _, l)| l)
+                .unwrap()
+        };
+        assert!(
+            (get(2) - 0.5).abs() < 1e-4,
+            "the shortest note must not shrink below its own grid floor, got {}",
+            get(2)
+        );
         assert!((get(1) - 4.0).abs() < 1e-4, "the shared delta was fully clamped to zero by the shortest note, so the anchor shouldn't shrink either, got {}", get(1));
     }
 
@@ -2132,26 +2817,57 @@ mod tests {
         // any of them started.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, 2.0, 1, true);
-        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, _, l)| l).unwrap();
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, _, l)| l)
+                .unwrap()
+        };
         assert_eq!(get(1), 6.0);
         assert_eq!(get(2), 2.5);
     }
 
     #[test]
-    fn resize_selection_left_edge_shifts_every_selected_notes_start_by_the_same_amount_keeping_each_ends_fixed() {
+    fn resize_selection_left_edge_shifts_every_selected_notes_start_by_the_same_amount_keeping_each_ends_fixed(
+    ) {
         let notes = [(1u64, 2.0f32, 4.0f32), (2u64, 10.0, 6.0)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 1.0, 1, true);
-        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, s, l)| (s, l)).unwrap();
-        assert_eq!(get(1), (3.0, 3.0), "anchor: start moves later by 1, end (6.0) stays fixed");
-        assert_eq!(get(2), (11.0, 5.0), "other note: same 1-beat shift, its own end (16.0) stays fixed");
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, s, l)| (s, l))
+                .unwrap()
+        };
+        assert_eq!(
+            get(1),
+            (3.0, 3.0),
+            "anchor: start moves later by 1, end (6.0) stays fixed"
+        );
+        assert_eq!(
+            get(2),
+            (11.0, 5.0),
+            "other note: same 1-beat shift, its own end (16.0) stays fixed"
+        );
     }
 
     #[test]
     fn resize_selection_left_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 3.9, 2, true);
-        let get = |id: u64| result.iter().find(|&&(i, _, _)| i == id).map(|&(_, _, l)| l).unwrap();
-        assert!((get(2) - 0.5).abs() < 1e-4, "the shortest note must not shrink below its own grid floor, got {}", get(2));
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, _, l)| l)
+                .unwrap()
+        };
+        assert!(
+            (get(2) - 0.5).abs() < 1e-4,
+            "the shortest note must not shrink below its own grid floor, got {}",
+            get(2)
+        );
     }
 
     #[test]
@@ -2178,7 +2894,11 @@ mod tests {
         // Notes 1,2 touch at the same pitch (60): 0..1 then 1..2 -> one 0..2 note.
         // Note 3 is a different pitch (64) starting at the same time as 1 — a
         // chord, so it must NOT get folded into the merge.
-        let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 60, 1.0, 1.0), note(3, 64, 0.0, 1.0)];
+        let mut notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 60, 1.0, 1.0),
+            note(3, 64, 0.0, 1.0),
+        ];
         let mut selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
         glue_notes(&mut notes, &mut selected);
         assert_eq!(notes.len(), 2);
@@ -2201,7 +2921,11 @@ mod tests {
 
     #[test]
     fn legato_stretches_to_the_next_selected_start_and_leaves_the_last_alone() {
-        let mut notes = vec![note(1, 60, 0.0, 0.25), note(2, 62, 2.0, 0.25), note(3, 64, 4.0, 0.25)];
+        let mut notes = vec![
+            note(1, 60, 0.0, 0.25),
+            note(2, 62, 2.0, 0.25),
+            note(3, 64, 4.0, 0.25),
+        ];
         let selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
         legato_notes(&mut notes, &selected);
         assert_eq!(notes[0].length_beats, 2.0);
@@ -2211,7 +2935,11 @@ mod tests {
 
     #[test]
     fn legato_stretches_a_chord_together_to_the_same_target() {
-        let mut notes = vec![note(1, 60, 0.0, 0.25), note(2, 64, 0.0, 0.25), note(3, 67, 2.0, 0.25)];
+        let mut notes = vec![
+            note(1, 60, 0.0, 0.25),
+            note(2, 64, 0.0, 0.25),
+            note(3, 67, 2.0, 0.25),
+        ];
         let selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
         legato_notes(&mut notes, &selected);
         assert_eq!(notes[0].length_beats, 2.0);
@@ -2253,7 +2981,11 @@ mod tests {
         duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0);
         assert_eq!(notes.len(), 4);
         // offset = 8.0 (target) - 3.0 (selection start) = 5.0
-        let mut new_starts: Vec<f32> = notes.iter().filter(|n| n.id >= 3).map(|n| n.start_beat).collect();
+        let mut new_starts: Vec<f32> = notes
+            .iter()
+            .filter(|n| n.id >= 3)
+            .map(|n| n.start_beat)
+            .collect();
         new_starts.sort_by(f32::total_cmp);
         assert_eq!(new_starts, vec![8.0, 9.0]);
         assert_eq!(selected, [3, 4].into_iter().collect());
@@ -2277,11 +3009,27 @@ mod tests {
         let clipboard = vec![note(1, 60, 2.0, 1.0), note(2, 64, 2.0, 1.0)];
         let mut next_id = 3;
         paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2); // 1/2-beat grid -> 0.5-beat step
-        assert_eq!(notes.len(), 4, "the originals stay; two pasted copies are appended");
-        let mut pasted_starts: Vec<f32> = notes.iter().filter(|n| n.id >= 3).map(|n| n.start_beat).collect();
+        assert_eq!(
+            notes.len(),
+            4,
+            "the originals stay; two pasted copies are appended"
+        );
+        let mut pasted_starts: Vec<f32> = notes
+            .iter()
+            .filter(|n| n.id >= 3)
+            .map(|n| n.start_beat)
+            .collect();
         pasted_starts.sort_by(f32::total_cmp);
-        assert_eq!(pasted_starts, vec![2.5, 2.5], "one grid step (0.5 beats) right of the originals' own 2.0, not on top of them");
-        assert_eq!(selected, [3, 4].into_iter().collect(), "only the pasted copies end up selected — the originals (1, 2) are deselected");
+        assert_eq!(
+            pasted_starts,
+            vec![2.5, 2.5],
+            "one grid step (0.5 beats) right of the originals' own 2.0, not on top of them"
+        );
+        assert_eq!(
+            selected,
+            [3, 4].into_iter().collect(),
+            "only the pasted copies end up selected — the originals (1, 2) are deselected"
+        );
     }
 
     #[test]
@@ -2291,7 +3039,11 @@ mod tests {
         let mut next_id = 2;
         paste_notes(&mut notes, &mut selected, &[], &mut next_id, 2);
         assert_eq!(notes.len(), 1);
-        assert_eq!(selected, [1].into_iter().collect(), "an empty paste must not clear an existing selection");
+        assert_eq!(
+            selected,
+            [1].into_iter().collect(),
+            "an empty paste must not clear an existing selection"
+        );
         assert_eq!(next_id, 2);
     }
 
@@ -2311,17 +3063,32 @@ mod tests {
         push_undo(&notes, &selected, &mut undo_stack, &mut redo_stack);
         let clipboard = notes.clone();
         paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2);
-        assert_eq!(selected, [3, 4].into_iter().collect(), "paste selects only the fresh copies");
+        assert_eq!(
+            selected,
+            [3, 4].into_iter().collect(),
+            "paste selects only the fresh copies"
+        );
 
         // What the undo button/shortcut actually does (see `draw_panel`):
         // push the current state onto redo, pop the snapshot, restore both fields from it.
         let prev = undo_stack.pop().expect("paste pushed one undo entry");
-        redo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected.clone() });
+        redo_stack.push(UndoSnapshot {
+            notes: notes.clone(),
+            selected: selected.clone(),
+        });
         notes = prev.notes;
         selected = prev.selected;
 
-        assert_eq!(notes, vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)], "the pasted notes are gone");
-        assert_eq!(selected, [1, 2].into_iter().collect(), "the original pre-paste selection is back, not the (now-vanished) pasted ids");
+        assert_eq!(
+            notes,
+            vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)],
+            "the pasted notes are gone"
+        );
+        assert_eq!(
+            selected,
+            [1, 2].into_iter().collect(),
+            "the original pre-paste selection is back, not the (now-vanished) pasted ids"
+        );
     }
 
     #[test]

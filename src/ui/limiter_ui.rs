@@ -23,7 +23,10 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize};
+use super::widgets::{
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
+    styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+};
 use crate::effects;
 use crate::theme;
 use dynamics_core::{GainComputer, GainMode};
@@ -52,15 +55,25 @@ const METER_MAX_DB: f32 = 24.0;
 const LUFS_HISTORY_LEN: usize = 240;
 const LUFS_DISPLAY_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
 fn ms_format(decimals: usize) -> KnobFormat {
-    KnobFormat::Raw { decimals, suffix: " ms" }
+    KnobFormat::Raw {
+        decimals,
+        suffix: " ms",
+    }
 }
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, sample_rate: u32) -> egui::Vec2 {
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    sample_rate: u32,
+) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
@@ -86,21 +99,48 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, sam
     .size()
 }
 
-fn draw_graph_and_meter(ui: &mut egui::Ui, c: &[effects::EffectControl], slot: &Arc<effects::EffectSlot>, salt: usize) {
-    let (Some(ceiling), Some(knee)) = (find(c, "Ceiling"), find(c, "Knee")) else { return };
-    let mut computer = GainComputer::new(GainMode::Compress, ceiling.value.get(), FIXED_RATIO, knee.value.get());
+fn draw_graph_and_meter(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    slot: &Arc<effects::EffectSlot>,
+    salt: usize,
+) {
+    let (Some(ceiling), Some(knee)) = (find(c, "Ceiling"), find(c, "Knee")) else {
+        return;
+    };
+    let mut computer = GainComputer::new(
+        GainMode::Compress,
+        ceiling.value.get(),
+        FIXED_RATIO,
+        knee.value.get(),
+    );
     // The Limiter has no user-facing Ratio — `ratio_range` is pinned to
     // `FIXED_RATIO` so the graph's own ratio handle (still drawn, for
     // visual consistency with the Gate/Compressor curves) has nowhere
     // to actually move a drag to.
-    let changed = transfer_curve_graph(ui, egui::Id::new((salt, "graph")), GRAPH_SIZE, &mut computer, GRAPH_DB_RANGE, ceiling.min..=ceiling.max, FIXED_RATIO..=FIXED_RATIO);
+    let changed = transfer_curve_graph(
+        ui,
+        egui::Id::new((salt, "graph")),
+        GRAPH_SIZE,
+        &mut computer,
+        GRAPH_DB_RANGE,
+        ceiling.min..=ceiling.max,
+        FIXED_RATIO..=FIXED_RATIO,
+    );
     if changed {
         ceiling.value.set(computer.threshold_db);
     }
 
     let dt = ui.input(|i| i.stable_dt);
     let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(ui, egui::Id::new((salt, "meter")), METER_SIZE, reduction_db, METER_MAX_DB, dt);
+    gain_reduction_meter(
+        ui,
+        egui::Id::new((salt, "meter")),
+        METER_SIZE,
+        reduction_db,
+        METER_MAX_DB,
+        dt,
+    );
 }
 
 /// The most recent tapped *post*-processing audio, K-weighted and
@@ -117,13 +157,23 @@ fn current_lufs(tap: &effects::SpectrumTap, sample_rate: u32) -> Option<f32> {
     Some(crate::metering::lufs_momentary(&post[..n], &mut weighting))
 }
 
-fn draw_lufs_meter(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, salt: usize, sample_rate: u32) {
-    let reading = slot.spectrum_tap.as_ref().and_then(|tap| current_lufs(tap, sample_rate));
+fn draw_lufs_meter(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    salt: usize,
+    sample_rate: u32,
+) {
+    let reading = slot
+        .spectrum_tap
+        .as_ref()
+        .and_then(|tap| current_lufs(tap, sample_rate));
 
     let id = egui::Id::new((salt, "lufs_history"));
     if let Some(lufs) = reading {
         ui.memory_mut(|m| {
-            let history = m.data.get_temp_mut_or_insert_with::<VecDeque<f32>>(id, VecDeque::new);
+            let history = m
+                .data
+                .get_temp_mut_or_insert_with::<VecDeque<f32>>(id, VecDeque::new);
             history.push_back(lufs);
             if history.len() > LUFS_HISTORY_LEN {
                 history.pop_front();
@@ -140,7 +190,8 @@ fn draw_lufs_meter(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, salt: usi
         let border_color = visuals.widgets.noninteractive.bg_stroke.color;
         let text_color = visuals.strong_text_color();
         ui.painter().rect_filled(rect, 2.0, bg_color);
-        ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+        ui.painter()
+            .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
 
         let lo = *LUFS_DISPLAY_RANGE.start();
         let hi = *LUFS_DISPLAY_RANGE.end();
@@ -154,14 +205,23 @@ fn draw_lufs_meter(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, salt: usi
                     egui::pos2(x, y)
                 })
                 .collect();
-            ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, theme::palette().active_note)));
+            ui.painter().add(egui::Shape::line(
+                points,
+                egui::Stroke::new(1.5_f32, theme::palette().active_note),
+            ));
         }
         let latest = history.back().copied();
         let text = match latest {
             Some(db) if db.is_finite() => format!("{db:.1} LUFS"),
             _ => "-inf LUFS".to_string(),
         };
-        ui.painter().text(rect.center_top() + egui::vec2(0.0, 2.0), egui::Align2::CENTER_TOP, text, egui::FontId::proportional(11.0), text_color);
+        ui.painter().text(
+            rect.center_top() + egui::vec2(0.0, 2.0),
+            egui::Align2::CENTER_TOP,
+            text,
+            egui::FontId::proportional(11.0),
+            text_color,
+        );
     });
 }
 
@@ -171,10 +231,32 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui.strong("Ceiling");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Ceiling") {
-                    labeled_knob_control_sized(ui, "Ceiling", (salt, "ceiling"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: " dB" }, 2.6);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Ceiling",
+                        (salt, "ceiling"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 2,
+                            suffix: " dB",
+                        },
+                        2.6,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Knee") {
-                    labeled_knob_control_sized(ui, "Knee", (salt, "knee"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Knee",
+                        (salt, "knee"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                        2.0,
+                    );
                 }
             });
         });
@@ -187,16 +269,37 @@ fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
             ui.strong("Release");
             if let Some(ctrl) = find(c, "Auto Release") {
                 let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Auto", on).on_hover_text("Program-dependent release, adapting to transient vs. sustained material").clicked() {
+                if pill_button(ui, "Auto", on)
+                    .on_hover_text(
+                        "Program-dependent release, adapting to transient vs. sustained material",
+                    )
+                    .clicked()
+                {
                     ctrl.value.set(if on { 0.0 } else { 1.0 });
                 }
             }
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Release") {
-                    labeled_knob_control_sized(ui, "Release", (salt, "release"), ctrl, KnobSize::M, ms_format(0), 2.4);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Release",
+                        (salt, "release"),
+                        ctrl,
+                        KnobSize::M,
+                        ms_format(0),
+                        2.4,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Lookahead") {
-                    labeled_knob_control_sized(ui, "L.Ahead", (salt, "lookahead"), ctrl, KnobSize::M, ms_format(1), 2.2);
+                    labeled_knob_control_sized(
+                        ui,
+                        "L.Ahead",
+                        (salt, "lookahead"),
+                        ctrl,
+                        KnobSize::M,
+                        ms_format(1),
+                        2.2,
+                    );
                 }
             });
         });
@@ -260,7 +363,10 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
                 size = draw_panel(ui, &slot, 48_000);
             });
         });
-        egui::vec2(size.x.max(GRAPH_SIZE.x + METER_SIZE.x + LUFS_SIZE.x), size.y + GRAPH_SIZE.y + ROW_GAP) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        egui::vec2(
+            size.x.max(GRAPH_SIZE.x + METER_SIZE.x + LUFS_SIZE.x),
+            size.y + GRAPH_SIZE.y + ROW_GAP,
+        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -278,14 +384,25 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Dither Bit Depth", 0.0, 1.0, 0.0),
     ]
     .into_iter()
-    .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
+    .map(|(name, min, max, default)| {
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(default)),
+            min,
+            max,
+            default,
+        )
+    })
     .collect()
 }
 
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         "Limiter".to_string(),
-        effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 },
+        effects::EffectSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
         controls,
         Box::new(NoopEffect),
         None,

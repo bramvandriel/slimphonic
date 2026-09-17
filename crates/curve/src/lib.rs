@@ -84,7 +84,11 @@ pub struct CurvePoint {
 pub fn interpolate(a: &CurvePoint, b: &CurvePoint, time: f32) -> f32 {
     let span = (b.time - a.time).max(f32::EPSILON);
     let t = ((time - a.time) / span).clamp(0.0, 1.0);
-    let effective_tension = if a.kind == PointKind::Corner || b.kind == PointKind::Corner { 0.0 } else { a.tension };
+    let effective_tension = if a.kind == PointKind::Corner || b.kind == PointKind::Corner {
+        0.0
+    } else {
+        a.tension
+    };
     let warped = (t - effective_tension * t * (1.0 - t)).clamp(0.0, 1.0);
     a.value + (b.value - a.value) * warped
 }
@@ -101,7 +105,10 @@ pub fn evaluate_curve(points: &[CurvePoint], time: f32) -> Option<f32> {
     if time >= last.time {
         return Some(last.value);
     }
-    points.windows(2).find(|w| time >= w[0].time && time < w[1].time).map(|w| interpolate(&w[0], &w[1], time))
+    points
+        .windows(2)
+        .find(|w| time >= w[0].time && time < w[1].time)
+        .map(|w| interpolate(&w[0], &w[1], time))
 }
 
 #[cfg(test)]
@@ -109,11 +116,23 @@ mod tests {
     use super::*;
 
     fn point(id: u64, time: f32, value: f32, tension: f32) -> CurvePoint {
-        CurvePoint { id, time, value, tension, kind: PointKind::Smooth }
+        CurvePoint {
+            id,
+            time,
+            value,
+            tension,
+            kind: PointKind::Smooth,
+        }
     }
 
     fn corner_point(id: u64, time: f32, value: f32, tension: f32) -> CurvePoint {
-        CurvePoint { id, time, value, tension, kind: PointKind::Corner }
+        CurvePoint {
+            id,
+            time,
+            value,
+            tension,
+            kind: PointKind::Corner,
+        }
     }
 
     #[test]
@@ -128,7 +147,10 @@ mod tests {
         for tension in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let points = [point(1, 0.0, 10.0, tension), point(2, 4.0, 90.0, 0.0)];
             assert_eq!(evaluate_curve(&points, 0.0), Some(10.0));
-            assert!((evaluate_curve(&points, 3.999).unwrap() - 89.98).abs() < 0.05, "tension {tension}");
+            assert!(
+                (evaluate_curve(&points, 3.999).unwrap() - 89.98).abs() < 0.05,
+                "tension {tension}"
+            );
         }
     }
 
@@ -169,6 +191,9 @@ mod tests {
         // so it must differ from the fully-smooth two-point curve's own
         // reading at the same time, which *does* bow.
         let t = 1.0;
-        assert!((evaluate_curve(&with_corner, t).unwrap() - evaluate_curve(&bowed, t).unwrap()).abs() > 1.0);
+        assert!(
+            (evaluate_curve(&with_corner, t).unwrap() - evaluate_curve(&bowed, t).unwrap()).abs()
+                > 1.0
+        );
     }
 }

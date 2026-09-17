@@ -44,7 +44,11 @@ pub struct ClapVersion {
     pub revision: u32,
 }
 
-pub const CLAP_VERSION: ClapVersion = ClapVersion { major: 1, minor: 2, revision: 10 };
+pub const CLAP_VERSION: ClapVersion = ClapVersion {
+    major: 1,
+    minor: 2,
+    revision: 10,
+};
 
 pub const CLAP_PLUGIN_FACTORY_ID: &[u8] = b"clap.plugin-factory\0";
 
@@ -59,8 +63,13 @@ pub struct ClapPluginEntry {
 #[repr(C)]
 pub struct ClapPluginFactory {
     pub get_plugin_count: unsafe extern "C" fn(*const ClapPluginFactory) -> u32,
-    pub get_plugin_descriptor: unsafe extern "C" fn(*const ClapPluginFactory, u32) -> *const ClapPluginDescriptor,
-    pub create_plugin: unsafe extern "C" fn(*const ClapPluginFactory, *const ClapHost, *const c_char) -> *const ClapPlugin,
+    pub get_plugin_descriptor:
+        unsafe extern "C" fn(*const ClapPluginFactory, u32) -> *const ClapPluginDescriptor,
+    pub create_plugin: unsafe extern "C" fn(
+        *const ClapPluginFactory,
+        *const ClapHost,
+        *const c_char,
+    ) -> *const ClapPlugin,
 }
 
 #[repr(C)]
@@ -349,8 +358,10 @@ pub struct ClapPluginParams {
     pub get_info: unsafe extern "C" fn(*const ClapPlugin, u32, *mut ClapParamInfo) -> bool,
     pub get_value: unsafe extern "C" fn(*const ClapPlugin, u32, *mut f64) -> bool,
     pub value_to_text: unsafe extern "C" fn(*const ClapPlugin, u32, f64, *mut c_char, u32) -> bool,
-    pub text_to_value: unsafe extern "C" fn(*const ClapPlugin, u32, *const c_char, *mut f64) -> bool,
-    pub flush: unsafe extern "C" fn(*const ClapPlugin, *const ClapInputEvents, *const ClapOutputEvents),
+    pub text_to_value:
+        unsafe extern "C" fn(*const ClapPlugin, u32, *const c_char, *mut f64) -> bool,
+    pub flush:
+        unsafe extern "C" fn(*const ClapPlugin, *const ClapInputEvents, *const ClapOutputEvents),
 }
 
 // ============================================================
@@ -601,7 +612,8 @@ pub struct ClapGuiResizeHints {
 #[repr(C)]
 pub struct ClapPluginGui {
     pub is_api_supported: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
-    pub get_preferred_api: unsafe extern "C" fn(*const ClapPlugin, *mut *const c_char, *mut bool) -> bool,
+    pub get_preferred_api:
+        unsafe extern "C" fn(*const ClapPlugin, *mut *const c_char, *mut bool) -> bool,
     pub create: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
     pub destroy: unsafe extern "C" fn(*const ClapPlugin),
     pub set_scale: unsafe extern "C" fn(*const ClapPlugin, f64) -> bool,
@@ -800,7 +812,11 @@ pub struct ClapContextMenuBuilder {
 
 #[repr(C)]
 pub struct ClapPluginContextMenu {
-    pub populate: unsafe extern "C" fn(*const ClapPlugin, *const ClapContextMenuTarget, *const ClapContextMenuBuilder) -> bool,
+    pub populate: unsafe extern "C" fn(
+        *const ClapPlugin,
+        *const ClapContextMenuTarget,
+        *const ClapContextMenuBuilder,
+    ) -> bool,
     pub perform: unsafe extern "C" fn(*const ClapPlugin, *const ClapContextMenuTarget, u32) -> bool,
 }
 
@@ -822,12 +838,20 @@ pub const CLAP_PRESET_DISCOVERY_LOCATION_FILE: u32 = 0;
 
 #[repr(C)]
 pub struct ClapPluginPresetLoad {
-    pub from_location: unsafe extern "C" fn(*const ClapPlugin, u32, *const c_char, *const c_char) -> bool,
+    pub from_location:
+        unsafe extern "C" fn(*const ClapPlugin, u32, *const c_char, *const c_char) -> bool,
 }
 
 #[repr(C)]
 pub struct ClapHostPresetLoad {
-    pub on_error: unsafe extern "C" fn(*const ClapHost, u32, *const c_char, *const c_char, i32, *const c_char),
+    pub on_error: unsafe extern "C" fn(
+        *const ClapHost,
+        u32,
+        *const c_char,
+        *const c_char,
+        i32,
+        *const c_char,
+    ),
     pub loaded: unsafe extern "C" fn(*const ClapHost, u32, *const c_char, *const c_char),
 }
 
@@ -884,7 +908,8 @@ pub struct ClapPluginUndoContext {
 pub struct ClapHostUndo {
     pub begin_change: unsafe extern "C" fn(*const ClapHost),
     pub cancel_change: unsafe extern "C" fn(*const ClapHost),
-    pub change_made: unsafe extern "C" fn(*const ClapHost, *const c_char, *const c_void, usize, bool),
+    pub change_made:
+        unsafe extern "C" fn(*const ClapHost, *const c_char, *const c_void, usize, bool),
     pub request_undo: unsafe extern "C" fn(*const ClapHost),
     pub request_redo: unsafe extern "C" fn(*const ClapHost),
     pub set_wants_context_updates: unsafe extern "C" fn(*const ClapHost, bool),

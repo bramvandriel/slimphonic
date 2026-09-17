@@ -51,7 +51,11 @@ pub struct PreviewPlayer {
 
 impl PreviewPlayer {
     fn new() -> Self {
-        Self { buffer: Mutex::new(None), position_frames: AtomicU64::new(0), playing: AtomicBool::new(false) }
+        Self {
+            buffer: Mutex::new(None),
+            position_frames: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+        }
     }
 
     /// Starts playing `buffer` from the very beginning, replacing
@@ -73,7 +77,9 @@ impl PreviewPlayer {
         if channels == 0 || !self.playing.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(guard) = self.buffer.try_lock_ignore_poison() else { return };
+        let Ok(guard) = self.buffer.try_lock_ignore_poison() else {
+            return;
+        };
         let Some(buffer) = guard.as_ref() else { return };
         let frame_count = output.len() / channels;
         let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
@@ -394,8 +400,20 @@ impl TrackHandle {
         Arc::new(Self {
             id,
             input_gain_bits: AtomicU32::new(100f32.to_bits()),
-            volume_control: crate::effects::EffectControl::new("Volume".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_VOLUME)), 0.0, crate::VOLUME_MAX, crate::DEFAULT_VOLUME),
-            pan_control: crate::effects::EffectControl::new("Pan".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_PAN)), 0.0, 100.0, crate::DEFAULT_PAN),
+            volume_control: crate::effects::EffectControl::new(
+                "Volume".to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_VOLUME)),
+                0.0,
+                crate::VOLUME_MAX,
+                crate::DEFAULT_VOLUME,
+            ),
+            pan_control: crate::effects::EffectControl::new(
+                "Pan".to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_PAN)),
+                0.0,
+                100.0,
+                crate::DEFAULT_PAN,
+            ),
             muted: AtomicBool::new(false),
             midi_notes: Mutex::new(Vec::new()),
             sample_notes: Mutex::new(Vec::new()),
@@ -409,8 +427,12 @@ impl TrackHandle {
             received_input: Mutex::new(Vec::new()),
             sidechain_tap: Mutex::new(Vec::new()),
             level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
-            compensation_delay_l: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
-            compensation_delay_r: Mutex::new(delay_line::DelayLine::new(MAX_COMPENSATION_SAMPLES + 8)),
+            compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
+                MAX_COMPENSATION_SAMPLES + 8,
+            )),
+            compensation_delay_r: Mutex::new(delay_line::DelayLine::new(
+                MAX_COMPENSATION_SAMPLES + 8,
+            )),
             instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
             gui_supported_cache: std::sync::OnceLock::new(),
             clap_gui: Mutex::new(None),
@@ -437,7 +459,10 @@ impl TrackHandle {
         }
     }
     pub fn is_note_active(&self, note: u8) -> bool {
-        self.active_notes.get(note as usize).map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+        self.active_notes
+            .get(note as usize)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(false)
     }
 
     /// `mix_callback`'s own note-scheduling loop only — see `scheduled_
@@ -459,7 +484,10 @@ impl TrackHandle {
         }
     }
     fn scheduled_note_off_sample(&self, note: u8) -> i64 {
-        self.scheduled_off_sample.get(note as usize).map(|c| c.load(Ordering::Relaxed)).unwrap_or(i64::MAX)
+        self.scheduled_off_sample
+            .get(note as usize)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(i64::MAX)
     }
 
     /// This track's own instrument's most recent block's CPU load, as a
@@ -529,8 +557,18 @@ impl TrackHandle {
     /// with its own gain (0..100) — see the `route_targets` field doc
     /// comment.
     pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
-        let same = |a: &Vec<(Arc<TrackHandle>, f32)>, b: &Vec<(Arc<TrackHandle>, f32)>| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| Arc::ptr_eq(&x.0, &y.0) && x.1 == y.1);
-        publish_if_changed(&self.route_targets_shadow, &self.route_targets, targets, same);
+        let same = |a: &Vec<(Arc<TrackHandle>, f32)>, b: &Vec<(Arc<TrackHandle>, f32)>| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| Arc::ptr_eq(&x.0, &y.0) && x.1 == y.1)
+        };
+        publish_if_changed(
+            &self.route_targets_shadow,
+            &self.route_targets,
+            targets,
+            same,
+        );
     }
 
     pub fn set_routes_to_master(&self, v: bool) {
@@ -546,11 +584,18 @@ impl TrackHandle {
     /// Called every GUI frame; only touches the audio-shared mutex when
     /// the list actually changed (see `publish_if_changed`).
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
-        publish_if_changed(&self.midi_notes_shadow, &self.midi_notes, notes, |a, b| a == b);
+        publish_if_changed(&self.midi_notes_shadow, &self.midi_notes, notes, |a, b| {
+            a == b
+        });
     }
 
     pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
-        publish_if_changed(&self.sample_notes_shadow, &self.sample_notes, notes, |a, b| a == b);
+        publish_if_changed(
+            &self.sample_notes_shadow,
+            &self.sample_notes,
+            notes,
+            |a, b| a == b,
+        );
     }
 
     /// The sole place `instrument`/`clap_gui` ever get replaced — see
@@ -577,7 +622,8 @@ impl TrackHandle {
         if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
             gui_state.destroy_if_created();
         }
-        let old_instrument = std::mem::replace(&mut *self.instrument.lock_ignore_poison(), instrument);
+        let old_instrument =
+            std::mem::replace(&mut *self.instrument.lock_ignore_poison(), instrument);
         drop(old_instrument);
         self.clap_gui.lock_ignore_poison().take();
         let mut guard = self.instrument.lock_ignore_poison();
@@ -585,15 +631,20 @@ impl TrackHandle {
         // stale live events must not reach the new instrument.
         self.live_events.discard_all();
         *self.note_names_cache.lock_ignore_poison() = None;
-        match guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) {
+        match guard.as_mut().and_then(|i| {
+            i.as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()
+        }) {
             Some(clap_instrument) => {
                 *self.clap_gui.lock_ignore_poison() = clap_instrument.take_gui_state();
                 *self.readouts.lock_ignore_poison() = clap_instrument.readouts();
-                self.instrument_preset_load_supported.store(clap_instrument.preset_load_supported(), Ordering::Relaxed);
+                self.instrument_preset_load_supported
+                    .store(clap_instrument.preset_load_supported(), Ordering::Relaxed);
             }
             None => {
                 *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
-                self.instrument_preset_load_supported.store(false, Ordering::Relaxed);
+                self.instrument_preset_load_supported
+                    .store(false, Ordering::Relaxed);
             }
         }
     }
@@ -606,7 +657,8 @@ impl TrackHandle {
 
     /// See `instrument_preset_load_supported`.
     pub fn instrument_preset_load_supported(&self) -> bool {
-        self.instrument_preset_load_supported.load(Ordering::Relaxed)
+        self.instrument_preset_load_supported
+            .load(Ordering::Relaxed)
     }
 
     /// The instrument's `clap.note-name` entries, cached — see
@@ -617,8 +669,15 @@ impl TrackHandle {
         if let Some(names) = cache.as_ref() {
             return names.clone();
         }
-        let Ok(mut guard) = self.instrument.try_lock_ignore_poison() else { return Vec::new() };
-        let Some(clap_instrument) = guard.as_mut().and_then(|i| i.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()) else { return Vec::new() };
+        let Ok(mut guard) = self.instrument.try_lock_ignore_poison() else {
+            return Vec::new();
+        };
+        let Some(clap_instrument) = guard.as_mut().and_then(|i| {
+            i.as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()
+        }) else {
+            return Vec::new();
+        };
         let names = clap_instrument.note_names();
         *cache = Some(names.clone());
         names
@@ -633,12 +692,14 @@ impl TrackHandle {
     /// and queues it for the audio thread — never locks `instrument`.
     pub fn note_on(&self, note: u8, velocity: u8) {
         self.mark_note_on(note);
-        self.live_events.push(crate::live_events::LiveEvent::NoteOn { note, velocity });
+        self.live_events
+            .push(crate::live_events::LiveEvent::NoteOn { note, velocity });
     }
 
     pub fn note_off(&self, note: u8) {
         self.mark_note_off(note);
-        self.live_events.push(crate::live_events::LiveEvent::NoteOff { note });
+        self.live_events
+            .push(crate::live_events::LiveEvent::NoteOff { note });
     }
 
     /// Hands every queued live event to `instrument` — the audio
@@ -646,10 +707,14 @@ impl TrackHandle {
     fn drain_live_events(&self, instrument: &mut dyn Instrument) {
         while let Some(event) = self.live_events.pop() {
             match event {
-                crate::live_events::LiveEvent::NoteOn { note, velocity } => instrument.note_on(note, velocity),
+                crate::live_events::LiveEvent::NoteOn { note, velocity } => {
+                    instrument.note_on(note, velocity)
+                }
                 crate::live_events::LiveEvent::NoteOff { note } => instrument.note_off(note),
                 crate::live_events::LiveEvent::PitchBend(value) => instrument.pitch_bend(value),
-                crate::live_events::LiveEvent::ControlChange { cc, value } => instrument.control_change(cc, value),
+                crate::live_events::LiveEvent::ControlChange { cc, value } => {
+                    instrument.control_change(cc, value)
+                }
             }
         }
     }
@@ -661,12 +726,14 @@ impl TrackHandle {
     /// caller, from `midi::handle_midi_message` on the MIDI input
     /// callback thread, for a real hardware pitch wheel.
     pub fn pitch_bend(&self, value_14bit: u16) {
-        self.live_events.push(crate::live_events::LiveEvent::PitchBend(value_14bit));
+        self.live_events
+            .push(crate::live_events::LiveEvent::PitchBend(value_14bit));
     }
 
     /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
     pub fn control_change(&self, cc: u8, value: u8) {
-        self.live_events.push(crate::live_events::LiveEvent::ControlChange { cc, value });
+        self.live_events
+            .push(crate::live_events::LiveEvent::ControlChange { cc, value });
     }
 
     /// Hard-silences this track's instrument (every voice, release tails
@@ -699,7 +766,10 @@ impl TrackHandle {
                     instrument.note_off(note as u8);
                 }
             }
-            if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
+            if let Some(clap_instrument) = instrument
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()
+            {
                 clap_instrument.flush_pending_events();
             }
         }
@@ -731,7 +801,10 @@ impl TrackHandle {
                     instrument.note_off(note as u8);
                 }
             }
-            if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
+            if let Some(clap_instrument) = instrument
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()
+            {
                 clap_instrument.flush_pending_events();
             }
         }
@@ -749,7 +822,10 @@ impl TrackHandle {
     /// `state.load()` is `[main-thread]`), same as `note_on`/`note_off`.
     pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
+            if let Some(clap_instrument) = instrument
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()
+            {
                 return clap_instrument.load_sample(&buffer);
             }
         }
@@ -763,10 +839,15 @@ impl TrackHandle {
     /// GUI embedding (`ClapInstrument::gui_*`, driven from
     /// `ui/effects_ui.rs`) — `[main-thread]` only, same as
     /// `instrument_load_sample`.
-    pub fn with_clap_instrument_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R) -> Option<R> {
+    pub fn with_clap_instrument_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
+    ) -> Option<R> {
         let mut guard = self.instrument.lock_ignore_poison();
         let instrument = guard.as_mut()?;
-        let clap_instrument = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>()?;
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapInstrument>()?;
         Some(f(clap_instrument))
     }
 
@@ -784,7 +865,10 @@ impl TrackHandle {
     /// unconditionally, every frame, with no risk of silently skipping
     /// GUI upkeep on lock contention the way the old, `instrument`-
     /// sharing `try_with_clap_instrument_mut` sometimes did.
-    pub fn with_clap_gui_mut<R>(&self, f: impl FnOnce(&mut crate::clap_host::ClapGuiState) -> R) -> Option<R> {
+    pub fn with_clap_gui_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapGuiState) -> R,
+    ) -> Option<R> {
         let mut guard = self.clap_gui.lock_ignore_poison();
         Some(f(guard.as_mut()?))
     }
@@ -818,11 +902,31 @@ impl TrackHandle {
     /// and confirm it actually produces audio, not just that its slot
     /// type matches.
     #[cfg(test)]
-    pub fn render_for_test(&self, output: &mut [f32], out_channels: usize, sample_rate: u32, gain_l: f32, gain_r: f32) {
+    pub fn render_for_test(
+        &self,
+        output: &mut [f32],
+        out_channels: usize,
+        sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+    ) {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             self.drain_live_events(instrument.as_mut());
-            let transport = crate::instrument::TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
-            instrument.render(output, out_channels, sample_rate, gain_l, gain_r, &transport);
+            let transport = crate::instrument::TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: false,
+                song_pos_beats: 0.0,
+            };
+            instrument.render(
+                output,
+                out_channels,
+                sample_rate,
+                gain_l,
+                gain_r,
+                &transport,
+            );
         }
     }
 }
@@ -856,7 +960,10 @@ impl TrackHandle {
 /// policy is testable without a real `cpal::Device`.
 fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
     const PREFERRED_SAMPLE_RATES: [u32; 6] = [48_000, 44_100, 192_000, 176_400, 96_000, 88_200];
-    PREFERRED_SAMPLE_RATES.into_iter().find(|r| (min_rate..=max_rate).contains(r)).unwrap_or(max_rate)
+    PREFERRED_SAMPLE_RATES
+        .into_iter()
+        .find(|r| (min_rate..=max_rate).contains(r))
+        .unwrap_or(max_rate)
 }
 
 /// The oversampling factor (see `oversampling`) a fresh engine starts
@@ -897,7 +1004,10 @@ fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConf
         .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
         .collect();
     f32_configs.sort_by_key(|c| if c.channels() == 2 { 0 } else { 1 });
-    f32_configs.into_iter().next().ok_or_else(|| "output device has no f32 stream format".to_string())
+    f32_configs
+        .into_iter()
+        .next()
+        .ok_or_else(|| "output device has no f32 stream format".to_string())
 }
 
 /// Every well-known sample rate this app understands, in natural
@@ -1021,7 +1131,9 @@ pub struct AudioEngine {
 impl AudioEngine {
     pub fn new() -> Result<Self, String> {
         let host = cpal::default_host();
-        let device = host.default_output_device().ok_or("no default output device")?;
+        let device = host
+            .default_output_device()
+            .ok_or("no default output device")?;
         let range = pick_output_config(&device)?;
 
         let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
@@ -1044,7 +1156,8 @@ impl AudioEngine {
         let time_sig_num = Arc::new(AtomicU32::new(4));
         let time_sig_den = Arc::new(AtomicU32::new(4));
         let loop_length_beats_bits = Arc::new(AtomicU32::new(total_beats(4).to_bits()));
-        let oversampling_factor_bits = Arc::new(AtomicU32::new(default_oversampling_factor(target_rate)));
+        let oversampling_factor_bits =
+            Arc::new(AtomicU32::new(default_oversampling_factor(target_rate)));
         let cpu_load_bits = Arc::new(AtomicU32::new(0f32.to_bits()));
         let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
@@ -1054,8 +1167,10 @@ impl AudioEngine {
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
-        let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> = Arc::new(Mutex::new(Vec::new()));
-        let midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>> = Arc::new(Mutex::new(Vec::new()));
+        let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>> =
+            Arc::new(Mutex::new(Vec::new()));
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
         let loop_wrapped = Arc::new(AtomicBool::new(false));
@@ -1158,13 +1273,23 @@ impl AudioEngine {
     /// `plans/D.Automation.md` actually needs them).
     /// Called every GUI frame; see `publish_if_changed`.
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
-        publish_if_changed(&self.automation_tracks_shadow, &self.automation_tracks, tracks, |a, b| a == b);
+        publish_if_changed(
+            &self.automation_tracks_shadow,
+            &self.automation_tracks,
+            tracks,
+            |a, b| a == b,
+        );
     }
 
     /// Replaces the full set of clip-bound automation lanes — see
     /// `crate::automation::PlacedMidiAutomation`'s own doc comment.
     pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
-        publish_if_changed(&self.midi_automation_shadow, &self.midi_automation, lanes, |a, b| a == b);
+        publish_if_changed(
+            &self.midi_automation_shadow,
+            &self.midi_automation,
+            lanes,
+            |a, b| a == b,
+        );
     }
 
     /// This device's own advertised `[min, max]` sample-rate range — see
@@ -1215,7 +1340,9 @@ impl AudioEngine {
     /// transport untouched.
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         let host = cpal::default_host();
-        let device = host.default_output_device().ok_or("no default output device")?;
+        let device = host
+            .default_output_device()
+            .ok_or("no default output device")?;
         let range = pick_output_config(&device)?;
         self.sample_rate_min = range.min_sample_rate().0;
         self.sample_rate_max = range.max_sample_rate().0;
@@ -1277,7 +1404,9 @@ impl AudioEngine {
     /// Removes a track from the mix entirely (used when a channel/track is
     /// deleted). Cheap and rare enough to just lock and retain.
     pub fn remove_track(&self, track: &Arc<TrackHandle>) {
-        self.tracks.lock_ignore_poison().retain(|t| !Arc::ptr_eq(t, track));
+        self.tracks
+            .lock_ignore_poison()
+            .retain(|t| !Arc::ptr_eq(t, track));
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -1368,7 +1497,8 @@ impl AudioEngine {
     /// `oversampling::ChannelOversampler`, so this doesn't need to
     /// validate `factor` itself.
     pub fn set_oversampling_factor(&self, factor: u32) {
-        self.oversampling_factor_bits.store(factor, Ordering::Relaxed);
+        self.oversampling_factor_bits
+            .store(factor, Ordering::Relaxed);
     }
 
     /// The most recent audio block's own raw CPU load reading (see
@@ -1490,13 +1620,16 @@ fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
 #[cfg(target_os = "linux")]
 pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
     let param = libc::sched_param { sched_priority: 80 };
-    let sched_fifo_ok = unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) == 0 };
+    let sched_fifo_ok =
+        unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) == 0 };
     if sched_fifo_ok {
         eprintln!("{label}: running at SCHED_FIFO real-time priority 80");
         return;
     }
 
-    let Ok(conn) = zbus::blocking::Connection::system() else { return };
+    let Ok(conn) = zbus::blocking::Connection::system() else {
+        return;
+    };
     let pid = std::process::id() as u64;
     // RealtimeKit's own real-time priority range is typically
     // capped well below the kernel's own 1..99 (a conservative
@@ -1616,14 +1749,19 @@ fn build_stream(
     let mut config: cpal::StreamConfig = supported.config();
     config.buffer_size = match frames {
         Some(n) => match range.buffer_size() {
-            cpal::SupportedBufferSize::Range { min, max } => cpal::BufferSize::Fixed(n.clamp(*min, *max)),
+            cpal::SupportedBufferSize::Range { min, max } => {
+                cpal::BufferSize::Fixed(n.clamp(*min, *max))
+            }
             cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Fixed(n),
         },
         None => cpal::BufferSize::Default,
     };
     let out_channels = config.channels as usize;
     let sample_rate = config.sample_rate.0;
-    eprintln!("Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}", config.buffer_size);
+    eprintln!(
+        "Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}",
+        config.buffer_size
+    );
 
     let mut track_scratch: Vec<f32> = Vec::new();
     let mut sidechain_scratch: Vec<f32> = Vec::new();
@@ -1634,14 +1772,20 @@ fn build_stream(
     // each channel's own filtered signal with the other channel's
     // history. Built once here (not per-callback) since each carries a
     // real filter state that must persist frame to frame.
-    let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels).map(|_| crate::metering::AWeighting::new(sample_rate as f32)).collect();
-    let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels).map(|_| crate::metering::KWeighting::new(sample_rate as f32)).collect();
+    let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels)
+        .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
+        .collect();
+    let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels)
+        .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
+        .collect();
     // One oversampled-clip state per output channel — see
     // `oversampling`'s own module doc. `effects::MAX_BLOCK_FRAMES` is
     // this app's own established "largest block we ever expect" bound
     // (already used for CLAP/LADSPA block-size negotiation), comfortably
     // covering every entry in `BUFFER_SIZE_OPTIONS` with room to spare.
-    let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels).map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)).collect();
+    let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels)
+        .map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES))
+        .collect();
     let mut priority_tid_sent = false;
     // The housekeeping thread does the actual (potentially slow, D-Bus-
     // involving) escalation work — see `raise_audio_thread_priority_
@@ -1661,7 +1805,10 @@ fn build_stream(
                     priority_tid_sent = true;
                     enable_flush_denormals();
                 }
-                observed_buffer_frames.store((output.len() / out_channels.max(1)) as u32, Ordering::Relaxed);
+                observed_buffer_frames.store(
+                    (output.len() / out_channels.max(1)) as u32,
+                    Ordering::Relaxed,
+                );
                 // A plain counter, not a timestamp — the GUI thread (see
                 // `SlimphonyApp::check_audio_watchdog`) only cares whether
                 // this is still moving at all, and a wrapping add can
@@ -1752,12 +1899,23 @@ fn build_stream(
 /// exists for `latency_compensation_tests`' own simple `Vec`-in/
 /// `Vec`-out calls.
 #[cfg(test)]
-fn compute_latency_compensation(own_latency: &[u32], order: &[usize], out_edges: &[Vec<usize>]) -> Vec<u32> {
+fn compute_latency_compensation(
+    own_latency: &[u32],
+    order: &[usize],
+    out_edges: &[Vec<usize>],
+) -> Vec<u32> {
     let n = own_latency.len();
     let mut incoming_max_latency = vec![0u32; n];
     let mut effective_latency = vec![0u32; n];
     let mut compensation = vec![0u32; n];
-    compute_latency_compensation_into(own_latency, order, out_edges, &mut incoming_max_latency, &mut effective_latency, &mut compensation);
+    compute_latency_compensation_into(
+        own_latency,
+        order,
+        out_edges,
+        &mut incoming_max_latency,
+        &mut effective_latency,
+        &mut compensation,
+    );
     compensation
 }
 
@@ -1771,7 +1929,14 @@ fn compute_latency_compensation(own_latency: &[u32], order: &[usize], out_edges:
 /// `incoming_max_latency`/`effective_latency` must already be
 /// zero-filled by the caller (`ensure_len` does this); `compensation`
 /// doesn't need pre-filling since every index is written here.
-fn compute_latency_compensation_into(own_latency: &[u32], order: &[usize], out_edges: &[Vec<usize>], incoming_max_latency: &mut [u32], effective_latency: &mut [u32], compensation: &mut [u32]) {
+fn compute_latency_compensation_into(
+    own_latency: &[u32],
+    order: &[usize],
+    out_edges: &[Vec<usize>],
+    incoming_max_latency: &mut [u32],
+    effective_latency: &mut [u32],
+    compensation: &mut [u32],
+) {
     for &i in order {
         effective_latency[i] = own_latency[i] + incoming_max_latency[i];
         for &j in &out_edges[i] {
@@ -1798,7 +1963,11 @@ mod latency_compensation_tests {
         let order = vec![0, 1, 2];
         let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
         let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
-        assert_eq!(compensation, vec![500, 300, 0], "each track should be delayed up to the slowest track's own latency");
+        assert_eq!(
+            compensation,
+            vec![500, 300, 0],
+            "each track should be delayed up to the slowest track's own latency"
+        );
     }
 
     #[test]
@@ -1821,7 +1990,10 @@ mod latency_compensation_tests {
         let own_latency = vec![0, 0, 0];
         let order = vec![0, 1, 2];
         let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
-        assert_eq!(compute_latency_compensation(&own_latency, &order, &out_edges), vec![0, 0, 0]);
+        assert_eq!(
+            compute_latency_compensation(&own_latency, &order, &out_edges),
+            vec![0, 0, 0]
+        );
     }
 }
 
@@ -1962,7 +2134,12 @@ impl RoutingScratch {
 /// every collision made the callback skip that data for a block. On a
 /// real change the swap is a pointer exchange and the old list is
 /// dropped only after the lock is released.
-fn publish_if_changed<T: Clone>(shadow: &Mutex<Vec<T>>, shared: &Mutex<Vec<T>>, mut fresh: Vec<T>, same: impl Fn(&Vec<T>, &Vec<T>) -> bool) {
+fn publish_if_changed<T: Clone>(
+    shadow: &Mutex<Vec<T>>,
+    shared: &Mutex<Vec<T>>,
+    mut fresh: Vec<T>,
+    same: impl Fn(&Vec<T>, &Vec<T>) -> bool,
+) {
     let mut shadow = shadow.lock_ignore_poison();
     if same(&shadow, &fresh) {
         return;
@@ -2024,10 +2201,23 @@ fn block_offset(sample: i64, block_start: i64, frame_count: usize) -> u32 {
 /// onset's offset, so the plugin sees off-then-on rather than a stale
 /// note-off cutting the new note short.
 #[allow(clippy::too_many_arguments)]
-fn queue_onset(track: &TrackHandle, note_offs: &mut Vec<(u8, u32)>, note_ons: &mut Vec<(u8, u8, u32)>, pitch: u8, velocity: u8, offset: u32, end_sample: i64, block_start: i64, frame_count: usize) {
+fn queue_onset(
+    track: &TrackHandle,
+    note_offs: &mut Vec<(u8, u32)>,
+    note_ons: &mut Vec<(u8, u8, u32)>,
+    pitch: u8,
+    velocity: u8,
+    offset: u32,
+    end_sample: i64,
+    block_start: i64,
+    frame_count: usize,
+) {
     let prior_due = track.scheduled_note_off_sample(pitch);
     if prior_due < i64::MAX {
-        note_offs.push((pitch, block_offset(prior_due, block_start, frame_count).min(offset)));
+        note_offs.push((
+            pitch,
+            block_offset(prior_due, block_start, frame_count).min(offset),
+        ));
     }
     track.mark_note_on(pitch);
     track.schedule_note_off(pitch, end_sample);
@@ -2103,7 +2293,11 @@ fn mix_callback(
     let report_load = |frame_count: usize| {
         let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
         let used_secs = block_start.elapsed().as_secs_f64();
-        let load_percent = if budget_secs > 0.0 { (used_secs / budget_secs * 100.0) as f32 } else { 0.0 };
+        let load_percent = if budget_secs > 0.0 {
+            (used_secs / budget_secs * 100.0) as f32
+        } else {
+            0.0
+        };
         store_f32(cpu_load_bits, load_percent);
     };
 
@@ -2179,8 +2373,14 @@ fn mix_callback(
                 let writes = &mut routing_scratch.automation_writes;
                 writes.clear();
                 for auto_track in automation_tracks.iter() {
-                    let Some(target) = auto_track.target else { continue };
-                    let Some(value_percent) = crate::automation::evaluate_track(auto_track, song_pos_beats as f32) else { continue };
+                    let Some(target) = auto_track.target else {
+                        continue;
+                    };
+                    let Some(value_percent) =
+                        crate::automation::evaluate_track(auto_track, song_pos_beats as f32)
+                    else {
+                        continue;
+                    };
                     match writes.iter_mut().find(|(id, _)| *id == target) {
                         Some((_, sum)) => *sum += value_percent,
                         None => writes.push((target, value_percent)),
@@ -2208,7 +2408,9 @@ fn mix_callback(
                         crate::parameters::ParameterOwner::TrackStrip(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                                 match index {
-                                    0 => handle.volume_control.apply_automated_percent(value_percent),
+                                    0 => {
+                                        handle.volume_control.apply_automated_percent(value_percent)
+                                    }
                                     1 => handle.pan_control.apply_automated_percent(value_percent),
                                     _ => {}
                                 }
@@ -2228,7 +2430,10 @@ fn mix_callback(
                         crate::parameters::ParameterOwner::Instrument(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                                 if let Ok(guard) = handle.instrument.try_lock_ignore_poison() {
-                                    if let Some(cell) = guard.as_ref().and_then(|inst| inst.param_cells().get(index)) {
+                                    if let Some(cell) = guard
+                                        .as_ref()
+                                        .and_then(|inst| inst.param_cells().get(index))
+                                    {
                                         cell.apply_automated_percent(value_percent);
                                     }
                                 }
@@ -2242,7 +2447,11 @@ fn mix_callback(
                         crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                                 if let Ok(slots) = handle.effects.slots.try_lock_ignore_poison() {
-                                    if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
+                                    if let Some(ctl) = slots
+                                        .iter()
+                                        .find(|s| s.id == slot_id)
+                                        .and_then(|slot| slot.controls.get(index))
+                                    {
                                         ctl.apply_automated_percent(value_percent);
                                     }
                                 }
@@ -2252,7 +2461,11 @@ fn mix_callback(
                         // slots.
                         crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
                             if let Ok(slots) = master_effects.slots.try_lock_ignore_poison() {
-                                if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
+                                if let Some(ctl) = slots
+                                    .iter()
+                                    .find(|s| s.id == slot_id)
+                                    .and_then(|slot| slot.controls.get(index))
+                                {
                                     ctl.apply_automated_percent(value_percent);
                                 }
                             }
@@ -2279,20 +2492,37 @@ fn mix_callback(
         if let Ok(midi_automation) = midi_automation.try_lock_ignore_poison() {
             if is_playing {
                 for entry in midi_automation.iter() {
-                    let Some(value_percent) = crate::automation::evaluate_track(&entry.track, song_pos_beats as f32) else { continue };
+                    let Some(value_percent) =
+                        crate::automation::evaluate_track(&entry.track, song_pos_beats as f32)
+                    else {
+                        continue;
+                    };
                     let value_percent = value_percent.clamp(0.0, 100.0);
-                    let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else { continue };
+                    let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else {
+                        continue;
+                    };
                     if let Ok(mut instrument) = handle.instrument.try_lock_ignore_poison() {
                         if let Some(instrument) = instrument.as_mut() {
                             match entry.target {
                                 crate::piano_roll::MidiAutomationTarget::Cc(cc) => {
-                                    instrument.control_change(cc, (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u8);
+                                    instrument.control_change(
+                                        cc,
+                                        (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0)
+                                            as u8,
+                                    );
                                 }
                                 crate::piano_roll::MidiAutomationTarget::ModWheel => {
-                                    instrument.control_change(1, (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u8);
+                                    instrument.control_change(
+                                        1,
+                                        (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0)
+                                            as u8,
+                                    );
                                 }
                                 crate::piano_roll::MidiAutomationTarget::PitchBend => {
-                                    let bend = (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0).round().clamp(0.0, 16383.0) as u16;
+                                    let bend = (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
+                                        .round()
+                                        .clamp(0.0, 16383.0)
+                                        as u16;
                                     instrument.pitch_bend(bend);
                                 }
                             }
@@ -2431,10 +2661,22 @@ fn mix_callback(
         // every path into master ends up carrying the exact same total
         // latency, master itself included.
         for (i, track) in tracks.iter().enumerate() {
-            let instrument_latency = track.instrument.try_lock_ignore_poison().ok().and_then(|g| g.as_ref().map(|inst| inst.latency_samples())).unwrap_or(0);
+            let instrument_latency = track
+                .instrument
+                .try_lock_ignore_poison()
+                .ok()
+                .and_then(|g| g.as_ref().map(|inst| inst.latency_samples()))
+                .unwrap_or(0);
             own_latency[i] = instrument_latency + track.effects.total_latency_samples();
         }
-        compute_latency_compensation_into(own_latency, order, out_edges, incoming_max_latency, effective_latency, compensation);
+        compute_latency_compensation_into(
+            own_latency,
+            order,
+            out_edges,
+            incoming_max_latency,
+            effective_latency,
+            compensation,
+        );
 
         // Pass zero: clear every track's incoming-routing accumulator
         // before anything sums into it this callback — several tracks
@@ -2468,8 +2710,12 @@ fn mix_callback(
         // `scratch` untouched) the same way the plugins themselves
         // already treat an unconnected sidechain port.
         let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> bool {
-            let Some(track) = tracks.iter().find(|t| t.id() == source_id) else { return false };
-            let Ok(tap) = track.sidechain_tap.try_lock_ignore_poison() else { return false };
+            let Some(track) = tracks.iter().find(|t| t.id() == source_id) else {
+                return false;
+            };
+            let Ok(tap) = track.sidechain_tap.try_lock_ignore_poison() else {
+                return false;
+            };
             if scratch.len() != tap.len() {
                 scratch.resize(tap.len(), 0.0);
             }
@@ -2519,9 +2765,15 @@ fn mix_callback(
                         // onset (it still ends after `block_start`).
                         if let Ok(notes) = track.midi_notes.try_lock_ignore_poison() {
                             for note in notes.iter() {
-                                let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
-                                let end_sample = beats_to_sample(note.start_beat as f64 + note.length_beats as f64, tempo64, sr64);
-                                let ordinary_onset = start_sample >= block_start && start_sample < block_end;
+                                let start_sample =
+                                    beats_to_sample(note.start_beat as f64, tempo64, sr64);
+                                let end_sample = beats_to_sample(
+                                    note.start_beat as f64 + note.length_beats as f64,
+                                    tempo64,
+                                    sr64,
+                                );
+                                let ordinary_onset =
+                                    start_sample >= block_start && start_sample < block_end;
                                 // The note's start already passed without
                                 // it firing: playback started or jumped
                                 // past it, or a tempo change moved it.
@@ -2529,10 +2781,26 @@ fn mix_callback(
                                 // also lets two genuinely overlapping
                                 // same-pitch notes both trigger via
                                 // `ordinary_onset`.
-                                let catch_up_onset = start_sample < block_start && end_sample > block_start && !track.is_note_active(note.note);
+                                let catch_up_onset = start_sample < block_start
+                                    && end_sample > block_start
+                                    && !track.is_note_active(note.note);
                                 if ordinary_onset || catch_up_onset {
-                                    let offset = if ordinary_onset { block_offset(start_sample, block_start, frame_count) } else { 0 };
-                                    queue_onset(track, note_offs, note_ons, note.note, note.velocity, offset, end_sample, block_start, frame_count);
+                                    let offset = if ordinary_onset {
+                                        block_offset(start_sample, block_start, frame_count)
+                                    } else {
+                                        0
+                                    };
+                                    queue_onset(
+                                        track,
+                                        note_offs,
+                                        note_ons,
+                                        note.note,
+                                        note.velocity,
+                                        offset,
+                                        end_sample,
+                                        block_start,
+                                        frame_count,
+                                    );
                                 }
                             }
                         }
@@ -2542,31 +2810,61 @@ fn mix_callback(
                         // an always-empty list on any other track kind.
                         if let Ok(notes) = track.sample_notes.try_lock_ignore_poison() {
                             for note in notes.iter() {
-                                let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
-                                let end_sample = beats_to_sample(note.start_beat as f64 + note.length_beats as f64, tempo64, sr64);
-                                let ordinary_onset = start_sample >= block_start && start_sample < block_end;
-                                let catch_up_onset = start_sample < block_start && end_sample > block_start && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
+                                let start_sample =
+                                    beats_to_sample(note.start_beat as f64, tempo64, sr64);
+                                let end_sample = beats_to_sample(
+                                    note.start_beat as f64 + note.length_beats as f64,
+                                    tempo64,
+                                    sr64,
+                                );
+                                let ordinary_onset =
+                                    start_sample >= block_start && start_sample < block_end;
+                                let catch_up_onset = start_sample < block_start
+                                    && end_sample > block_start
+                                    && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
                                 if ordinary_onset || catch_up_onset {
                                     // How far into the sample this trigger
                                     // begins: the clip's trim, plus — on a
                                     // catch-up — how far past the clip's
                                     // nominal start this block already is.
                                     let extra_beats = if catch_up_onset {
-                                        ((block_start as f64 / sr64 / 60.0 * tempo64) - note.start_beat as f64).max(0.0)
+                                        ((block_start as f64 / sr64 / 60.0 * tempo64)
+                                            - note.start_beat as f64)
+                                            .max(0.0)
                                     } else {
                                         0.0
                                     };
                                     let offset_beats = note.trim_start_beats as f64 + extra_beats;
                                     let offset_fraction = if note.natural_length_beats > 0.0 {
-                                        (offset_beats / note.natural_length_beats as f64).clamp(0.0, 1.0) as f32
+                                        (offset_beats / note.natural_length_beats as f64)
+                                            .clamp(0.0, 1.0)
+                                            as f32
                                     } else {
                                         0.0
                                     };
-                                    if let Some(clap_instrument) = instrument.as_any_mut().downcast_mut::<crate::clap_host::ClapInstrument>() {
-                                        clap_instrument.set_param_by_name("Start Offset", offset_fraction);
+                                    if let Some(clap_instrument) = instrument
+                                        .as_any_mut()
+                                        .downcast_mut::<crate::clap_host::ClapInstrument>(
+                                    ) {
+                                        clap_instrument
+                                            .set_param_by_name("Start Offset", offset_fraction);
                                     }
-                                    let offset = if ordinary_onset { block_offset(start_sample, block_start, frame_count) } else { 0 };
-                                    queue_onset(track, note_offs, note_ons, SAMPLE_CLIP_TRIGGER_NOTE, 127, offset, end_sample, block_start, frame_count);
+                                    let offset = if ordinary_onset {
+                                        block_offset(start_sample, block_start, frame_count)
+                                    } else {
+                                        0
+                                    };
+                                    queue_onset(
+                                        track,
+                                        note_offs,
+                                        note_ons,
+                                        SAMPLE_CLIP_TRIGGER_NOTE,
+                                        127,
+                                        offset,
+                                        end_sample,
+                                        block_start,
+                                        frame_count,
+                                    );
                                 }
                             }
                         }
@@ -2587,15 +2885,28 @@ fn mix_callback(
                             if due_at < i64::MAX && due_at < block_end {
                                 track.mark_note_off(pitch);
                                 track.clear_scheduled_note_off(pitch);
-                                instrument.note_off_at(pitch, block_offset(due_at, block_start, frame_count));
+                                instrument.note_off_at(
+                                    pitch,
+                                    block_offset(due_at, block_start, frame_count),
+                                );
                             }
                         }
                     }
                     let render_start = std::time::Instant::now();
-                    instrument.render(track_scratch, out_channels, sample_rate, in_gain, in_gain, &transport);
+                    instrument.render(
+                        track_scratch,
+                        out_channels,
+                        sample_rate,
+                        in_gain,
+                        in_gain,
+                        &transport,
+                    );
                     let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
                     if budget_secs > 0.0 {
-                        store_f32(&track.instrument_cpu_load_bits, (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
+                        store_f32(
+                            &track.instrument_cpu_load_bits,
+                            (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
+                        );
                     }
                 } else {
                     // No instrument loaded on this track (any more) —
@@ -2622,7 +2933,15 @@ fn mix_callback(
 
             // Insert effects run on the combined signal — post-gain,
             // pre-mix — before it's forwarded onward.
-            track.effects.process(track_scratch, out_channels, sample_rate, &transport, base_sample, sidechain_scratch, &mut sidechain_lookup);
+            track.effects.process(
+                track_scratch,
+                out_channels,
+                sample_rate,
+                &transport,
+                base_sample,
+                sidechain_scratch,
+                &mut sidechain_lookup,
+            );
 
             // Publish this block's post-effects, pre-fader signal for
             // any other track's sidechain-aware effect to read — see
@@ -2644,12 +2963,30 @@ fn mix_callback(
             if out_channels >= 2 {
                 let gain_l = out_gain * (1.0 - pan).sqrt();
                 let gain_r = out_gain * pan.sqrt();
-                let ended_l = ramp_gain(track_scratch, 0, out_channels, load_f32(&track.last_gain_l_bits), gain_l);
-                let ended_r = ramp_gain(track_scratch, 1, out_channels, load_f32(&track.last_gain_r_bits), gain_r);
+                let ended_l = ramp_gain(
+                    track_scratch,
+                    0,
+                    out_channels,
+                    load_f32(&track.last_gain_l_bits),
+                    gain_l,
+                );
+                let ended_r = ramp_gain(
+                    track_scratch,
+                    1,
+                    out_channels,
+                    load_f32(&track.last_gain_r_bits),
+                    gain_r,
+                );
                 store_f32(&track.last_gain_l_bits, ended_l);
                 store_f32(&track.last_gain_r_bits, ended_r);
             } else {
-                let ended = ramp_gain(track_scratch, 0, 1, load_f32(&track.last_gain_l_bits), out_gain);
+                let ended = ramp_gain(
+                    track_scratch,
+                    0,
+                    1,
+                    load_f32(&track.last_gain_l_bits),
+                    out_gain,
+                );
                 store_f32(&track.last_gain_l_bits, ended);
             }
 
@@ -2668,7 +3005,10 @@ fn mix_callback(
             // whichever track turns out to be the slowest one and so
             // needs no real compensation at all.
             if out_channels >= 2 {
-                if let (Ok(mut delay_l), Ok(mut delay_r)) = (track.compensation_delay_l.try_lock_ignore_poison(), track.compensation_delay_r.try_lock_ignore_poison()) {
+                if let (Ok(mut delay_l), Ok(mut delay_r)) = (
+                    track.compensation_delay_l.try_lock_ignore_poison(),
+                    track.compensation_delay_r.try_lock_ignore_poison(),
+                ) {
                     let comp = (compensation[i] as f32).max(1.0);
                     for frame in 0..(track_scratch.len() / out_channels) {
                         let base = frame * out_channels;
@@ -2683,7 +3023,10 @@ fn mix_callback(
             // For the mixer's volume-knob VU meter — this track's own
             // final level, exactly what its fader/pan just produced,
             // before it's summed into anything downstream.
-            store_f32(&track.level_dbfs_bits, crate::metering::dbfs_peak(track_scratch));
+            store_f32(
+                &track.level_dbfs_bits,
+                crate::metering::dbfs_peak(track_scratch),
+            );
 
             if direct_to_master[i] {
                 let edge_gain = direct_to_master_gain[i];
@@ -2719,7 +3062,15 @@ fn mix_callback(
     // own effect slots for exactly this reason (`ui/effects_ui.rs`), so
     // this always resolving to "no signal" is consistent with what the
     // UI actually offers today, not a silent gap.
-    master_effects.process(output, out_channels, sample_rate, &transport, base_sample, sidechain_scratch, &mut |_source_id, _scratch| false);
+    master_effects.process(
+        output,
+        out_channels,
+        sample_rate,
+        &transport,
+        base_sample,
+        sidechain_scratch,
+        &mut |_source_id, _scratch| false,
+    );
 
     // Master pan: a final stereo balance applied once, after all per-track
     // mixing, rather than a per-track parameter — same knob shape as every
@@ -2728,8 +3079,20 @@ fn mix_callback(
         let master_pan = (load_f32(master_pan_bits) / 100.0).clamp(0.0, 1.0);
         let mpan_l = (1.0 - master_pan).sqrt();
         let mpan_r = master_pan.sqrt();
-        routing_scratch.last_master_pan_l = ramp_gain(output, 0, out_channels, routing_scratch.last_master_pan_l, mpan_l);
-        routing_scratch.last_master_pan_r = ramp_gain(output, 1, out_channels, routing_scratch.last_master_pan_r, mpan_r);
+        routing_scratch.last_master_pan_l = ramp_gain(
+            output,
+            0,
+            out_channels,
+            routing_scratch.last_master_pan_l,
+            mpan_l,
+        );
+        routing_scratch.last_master_pan_r = ramp_gain(
+            output,
+            1,
+            out_channels,
+            routing_scratch.last_master_pan_r,
+            mpan_r,
+        );
     }
 
     // Hard clip: the final safety net on the actual output device, after
@@ -2748,7 +3111,6 @@ fn mix_callback(
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
-
     // For the mixer's Master volume-knob VU meter — after the hard clip,
     // so this can never itself read past 0dBFS.
     store_f32(master_level_dbfs_bits, crate::metering::dbfs_peak(output));
@@ -2760,7 +3122,11 @@ fn mix_callback(
     // `master_a_weighting`/`master_k_weighting`'s own doc comment), then
     // combined as BS.1770 does for a set of equally-weighted channels:
     // the mean of each channel's own mean-square.
-    if out_channels > 0 && frame_count > 0 && master_a_weighting.len() == out_channels && master_k_weighting.len() == out_channels {
+    if out_channels > 0
+        && frame_count > 0
+        && master_a_weighting.len() == out_channels
+        && master_k_weighting.len() == out_channels
+    {
         let mut k_mean_sq_sum = 0.0f64;
         let mut a_mean_sq_sum = 0.0f64;
         for ch in 0..out_channels {
@@ -2777,11 +3143,19 @@ fn mix_callback(
             a_mean_sq_sum += a_sum_sq / frame_count as f64;
         }
         let k_mean_sq = k_mean_sq_sum / out_channels as f64;
-        let lufs = if k_mean_sq > 0.0 { (-0.691 + 10.0 * k_mean_sq.log10()) as f32 } else { f32::NEG_INFINITY };
+        let lufs = if k_mean_sq > 0.0 {
+            (-0.691 + 10.0 * k_mean_sq.log10()) as f32
+        } else {
+            f32::NEG_INFINITY
+        };
         store_f32(master_level_lufs_bits, lufs);
 
         let a_mean_sq = a_mean_sq_sum / out_channels as f64;
-        let dba = if a_mean_sq > 0.0 { (10.0 * a_mean_sq.log10()) as f32 } else { f32::NEG_INFINITY };
+        let dba = if a_mean_sq > 0.0 {
+            (10.0 * a_mean_sq.log10()) as f32
+        } else {
+            f32::NEG_INFINITY
+        };
         store_f32(master_level_dba_bits, dba);
     }
 
@@ -2829,7 +3203,11 @@ const IMPORT_SINC_HALF_WIDTH: usize = 32;
 /// is scaled to the *target* Nyquist so content above it is removed
 /// rather than folded back (plain linear interpolation, which this
 /// replaced, did no filtering at all).
-pub(crate) fn resample_stereo_sinc(stereo_src: &[f32], src_rate: u32, target_rate: u32) -> Vec<f32> {
+pub(crate) fn resample_stereo_sinc(
+    stereo_src: &[f32],
+    src_rate: u32,
+    target_rate: u32,
+) -> Vec<f32> {
     let frame_count_src = stereo_src.len() / 2;
     let ratio = target_rate as f64 / src_rate as f64;
     let out_frames = ((frame_count_src as f64) * ratio).round() as usize;
@@ -2839,8 +3217,20 @@ pub(crate) fn resample_stereo_sinc(stereo_src: &[f32], src_rate: u32, target_rat
     let mut out = Vec::with_capacity(out_frames * 2);
     for i in 0..out_frames {
         let pos = i as f64 / ratio;
-        out.push(resampling::sinc_interpolate(&left[..], pos, cutoff_scale, IMPORT_SINC_HALF_WIDTH, None));
-        out.push(resampling::sinc_interpolate(&right[..], pos, cutoff_scale, IMPORT_SINC_HALF_WIDTH, None));
+        out.push(resampling::sinc_interpolate(
+            &left[..],
+            pos,
+            cutoff_scale,
+            IMPORT_SINC_HALF_WIDTH,
+            None,
+        ));
+        out.push(resampling::sinc_interpolate(
+            &right[..],
+            pos,
+            cutoff_scale,
+            IMPORT_SINC_HALF_WIDTH,
+            None,
+        ));
     }
     out
 }
@@ -2869,7 +3259,12 @@ pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> 
     }
 
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| format!("unrecognized audio format: {e}"))?;
     let mut format = probed.format;
 
@@ -2912,7 +3307,11 @@ pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> 
         let samples = sample_buf.samples();
         let channels = spec.channels.count().max(1);
         for frame in samples.chunks(channels) {
-            let (l, r) = if channels == 1 { (frame[0], frame[0]) } else { (frame[0], frame[1]) };
+            let (l, r) = if channels == 1 {
+                (frame[0], frame[0])
+            } else {
+                (frame[0], frame[1])
+            };
             stereo_src.push(l);
             stereo_src.push(r);
         }
@@ -2925,7 +3324,10 @@ pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> 
 /// Loads any supported audio file (see `decode_audio_file`), downmixes to
 /// stereo, and linearly resamples it to `target_sample_rate` so the audio
 /// callback never has to resample (or allocate) per-frame.
-pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result<Arc<AudioBuffer>, String> {
+pub fn load_audio_file_resampled(
+    path: &Path,
+    target_sample_rate: u32,
+) -> Result<Arc<AudioBuffer>, String> {
     let (stereo_src, src_rate) = decode_audio_file(path)?;
     let frame_count_src = stereo_src.len() / 2;
 
@@ -2936,7 +3338,10 @@ pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result
     };
 
     let frames = resampled.len() / 2;
-    Ok(Arc::new(AudioBuffer { samples: resampled, frames }))
+    Ok(Arc::new(AudioBuffer {
+        samples: resampled,
+        frames,
+    }))
 }
 
 /// Writes `interleaved` (stereo, left/right pairs) out as a plain
@@ -2949,7 +3354,11 @@ pub fn load_audio_file_resampled(path: &Path, target_sample_rate: u32) -> Result
 /// dependency for one call site, same reasoning as the Recorder
 /// plugin's own `WavFile` (a separate implementation; nothing can be
 /// shared across the `cdylib` plugin boundary).
-pub(crate) fn write_wav_stereo_f32(path: &Path, sample_rate: u32, interleaved: &[f32]) -> std::io::Result<()> {
+pub(crate) fn write_wav_stereo_f32(
+    path: &Path,
+    sample_rate: u32,
+    interleaved: &[f32],
+) -> std::io::Result<()> {
     use std::io::Write;
     let channels: u16 = 2;
     let bits_per_sample: u16 = 32;
@@ -2998,7 +3407,9 @@ pub fn compute_waveform_peaks(buffer: &AudioBuffer, num_points: usize) -> Vec<(f
     let mut peaks = Vec::with_capacity(num_points);
     for i in 0..num_points {
         let start = i * buffer.frames / num_points;
-        let end = ((i + 1) * buffer.frames / num_points).max(start + 1).min(buffer.frames);
+        let end = ((i + 1) * buffer.frames / num_points)
+            .max(start + 1)
+            .min(buffer.frames);
         let mut lo = 0.0f32;
         let mut hi = 0.0f32;
         for frame in start..end {
@@ -3026,7 +3437,8 @@ mod multi_format_decode_tests {
     }
 
     fn assert_decodes_to_real_audio(name: &str) {
-        let buf = load_audio_file_resampled(Path::new(&fixture(name)), 48000).unwrap_or_else(|e| panic!("{name} failed to decode: {e}"));
+        let buf = load_audio_file_resampled(Path::new(&fixture(name)), 48000)
+            .unwrap_or_else(|e| panic!("{name} failed to decode: {e}"));
         assert!(buf.frames > 0, "{name}: decoded zero frames");
         let energy: f32 = buf.samples.iter().map(|s| s.abs()).sum();
         assert!(energy > 0.0, "{name}: decoded silence");
@@ -3064,10 +3476,13 @@ mod multi_format_decode_tests {
     /// since that's the only thing that matters for a Recorder take's
     /// selection to end up correctly registered in the sample library.
     fn stereo_tone(freq_hz: f64, sample_rate: u32, frames: usize) -> Vec<f32> {
-        (0..frames).flat_map(|i| {
-            let s = (2.0 * std::f64::consts::PI * freq_hz * i as f64 / sample_rate as f64).sin() as f32;
-            [s, s]
-        }).collect()
+        (0..frames)
+            .flat_map(|i| {
+                let s = (2.0 * std::f64::consts::PI * freq_hz * i as f64 / sample_rate as f64).sin()
+                    as f32;
+                [s, s]
+            })
+            .collect()
     }
 
     fn rms(buf: &[f32]) -> f32 {
@@ -3082,7 +3497,11 @@ mod multi_format_decode_tests {
         let out = resample_stereo_sinc(&above, 96_000, 48_000);
         assert_eq!(out.len(), 4800 * 2);
         let interior = &out[1000..out.len() - 1000];
-        assert!(rms(interior) < 0.02, "30kHz content should be removed, got rms {}", rms(interior));
+        assert!(
+            rms(interior) < 0.02,
+            "30kHz content should be removed, got rms {}",
+            rms(interior)
+        );
     }
 
     #[test]
@@ -3092,16 +3511,24 @@ mod multi_format_decode_tests {
         assert_eq!(out.len(), 9600 * 2);
         let interior = &out[1000..out.len() - 1000];
         let expected = 1.0 / 2f32.sqrt();
-        assert!((rms(interior) - expected).abs() < 0.01, "1kHz tone should pass at unity, got rms {}", rms(interior));
+        assert!(
+            (rms(interior) - expected).abs() < 0.01,
+            "1kHz tone should pass at unity, got rms {}",
+            rms(interior)
+        );
     }
 
     #[test]
     fn write_wav_stereo_f32_round_trips_through_decode_audio_file() {
-        let path = std::env::temp_dir().join(format!("slimphony_test_write_wav_{}.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "slimphony_test_write_wav_{}.wav",
+            std::process::id()
+        ));
         let interleaved: Vec<f32> = vec![0.0, 0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25];
         write_wav_stereo_f32(&path, 44100, &interleaved).expect("write_wav_stereo_f32 failed");
 
-        let (decoded, sample_rate) = decode_audio_file(&path).expect("decode_audio_file failed to read it back");
+        let (decoded, sample_rate) =
+            decode_audio_file(&path).expect("decode_audio_file failed to read it back");
         assert_eq!(sample_rate, 44100);
         assert_eq!(decoded.len(), interleaved.len());
         for (a, b) in decoded.iter().zip(interleaved.iter()) {
@@ -3130,7 +3557,15 @@ mod bus_routing_tests {
     impl Instrument for ConstantInstrument {
         fn note_on(&mut self, _note: u8, _velocity: u8) {}
         fn note_off(&mut self, _note: u8) {}
-        fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, _transport: &crate::instrument::TransportInfo) {
+        fn render(
+            &mut self,
+            output: &mut [f32],
+            out_channels: usize,
+            _sample_rate: u32,
+            gain_l: f32,
+            gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
             for frame in output.chunks_mut(out_channels) {
                 if let [l, r, ..] = frame {
                     *l += gain_l;
@@ -3167,7 +3602,16 @@ mod bus_routing_tests {
         fn note_off(&mut self, note: u8) {
             self.off.lock_ignore_poison().push(note);
         }
-        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn render(
+            &mut self,
+            _output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+        }
         fn reset(&mut self) {}
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -3243,9 +3687,15 @@ mod bus_routing_tests {
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
             let mut routing_scratch = self.routing_scratch.lock_ignore_poison();
-            let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
-            let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
-            let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
+            let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2)
+                .map(|_| crate::metering::AWeighting::new(48000.0))
+                .collect();
+            let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2)
+                .map(|_| crate::metering::KWeighting::new(48000.0))
+                .collect();
+            let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2)
+                .map(|_| crate::oversampling::ChannelOversampler::new(256))
+                .collect();
             mix_callback(
                 &mut output,
                 2,
@@ -3279,7 +3729,6 @@ mod bus_routing_tests {
             );
             output
         }
-
     }
 
     /// Records every note event with the intra-block offset it was
@@ -3295,12 +3744,25 @@ mod bus_routing_tests {
             self.note_off_at(note, 0);
         }
         fn note_on_at(&mut self, note: u8, _velocity: u8, offset_frames: u32) {
-            self.events.lock_ignore_poison().push((note, true, offset_frames));
+            self.events
+                .lock_ignore_poison()
+                .push((note, true, offset_frames));
         }
         fn note_off_at(&mut self, note: u8, offset_frames: u32) {
-            self.events.lock_ignore_poison().push((note, false, offset_frames));
+            self.events
+                .lock_ignore_poison()
+                .push((note, false, offset_frames));
         }
-        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn render(
+            &mut self,
+            _output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+        }
         fn reset(&mut self) {}
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -3314,12 +3776,22 @@ mod bus_routing_tests {
     fn notes_are_delivered_with_their_sample_offset_inside_the_block() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(1);
-        track.set_instrument(Some(Box::new(OffsetTrackingInstrument { events: events.clone() })));
-        track.set_midi_notes(vec![PlacedMidiNote { start_beat: 100.0 / 24000.0, length_beats: 80.0 / 24000.0, note: 60, velocity: 100 }]);
+        track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+            events: events.clone(),
+        })));
+        track.set_midi_notes(vec![PlacedMidiNote {
+            start_beat: 100.0 / 24000.0,
+            length_beats: 80.0 / 24000.0,
+            note: 60,
+            velocity: 100,
+        }]);
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
         harness.render_block();
-        assert_eq!(*events.lock_ignore_poison(), vec![(60, true, 100), (60, false, 180)]);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(60, true, 100), (60, false, 180)]
+        );
     }
 
     /// A note ending mid-block used to be re-fired as a "catch-up"
@@ -3330,14 +3802,24 @@ mod bus_routing_tests {
     fn a_note_ending_mid_block_is_released_once_and_not_retriggered() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(1);
-        track.set_instrument(Some(Box::new(OffsetTrackingInstrument { events: events.clone() })));
-        track.set_midi_notes(vec![PlacedMidiNote { start_beat: 0.0, length_beats: 300.0 / 24000.0, note: 60, velocity: 100 }]);
+        track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+            events: events.clone(),
+        })));
+        track.set_midi_notes(vec![PlacedMidiNote {
+            start_beat: 0.0,
+            length_beats: 300.0 / 24000.0,
+            note: 60,
+            velocity: 100,
+        }]);
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
         for _ in 0..3 {
             harness.render_block();
         }
-        assert_eq!(*events.lock_ignore_poison(), vec![(60, true, 0), (60, false, 44)]);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(60, true, 0), (60, false, 44)]
+        );
     }
 
     /// Two overlapping same-pitch notes across a block boundary: the
@@ -3348,16 +3830,31 @@ mod bus_routing_tests {
     fn an_overlapping_same_pitch_retrigger_gets_off_then_on_at_the_new_onset() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(1);
-        track.set_instrument(Some(Box::new(OffsetTrackingInstrument { events: events.clone() })));
+        track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+            events: events.clone(),
+        })));
         track.set_midi_notes(vec![
-            PlacedMidiNote { start_beat: 0.0, length_beats: 300.0 / 24000.0, note: 60, velocity: 100 },
-            PlacedMidiNote { start_beat: 280.0 / 24000.0, length_beats: 2.0, note: 60, velocity: 100 },
+            PlacedMidiNote {
+                start_beat: 0.0,
+                length_beats: 300.0 / 24000.0,
+                note: 60,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                start_beat: 280.0 / 24000.0,
+                length_beats: 2.0,
+                note: 60,
+                velocity: 100,
+            },
         ]);
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
         harness.render_block();
         harness.render_block();
-        assert_eq!(*events.lock_ignore_poison(), vec![(60, true, 0), (60, false, 24), (60, true, 24)]);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(60, true, 0), (60, false, 24), (60, true, 24)]
+        );
     }
 
     /// A fader move must ramp across the next block, not step: after
@@ -3373,17 +3870,33 @@ mod bus_routing_tests {
         // Full level here is 0.5: the track's centered pan and the
         // master's centered pan each contribute sqrt(0.5).
         let first = harness.render_block();
-        assert!((first[0] - 0.5).abs() < 0.01, "first block should be at full level, got {}", first[0]);
+        assert!(
+            (first[0] - 0.5).abs() < 0.01,
+            "first block should be at full level, got {}",
+            first[0]
+        );
         track.set_output_gain(0.0);
         let second = harness.render_block();
         let start = second[0];
         let mid = second[128 * 2];
         let end = second[255 * 2];
-        assert!(start > 0.45, "the ramp should start near the old level, got {start}");
-        assert!(mid > 0.2 && mid < 0.3, "halfway through the block the gain should be about half, got {mid}");
-        assert!(end.abs() < 0.01, "the ramp should end at the new level, got {end}");
+        assert!(
+            start > 0.45,
+            "the ramp should start near the old level, got {start}"
+        );
+        assert!(
+            mid > 0.2 && mid < 0.3,
+            "halfway through the block the gain should be about half, got {mid}"
+        );
+        assert!(
+            end.abs() < 0.01,
+            "the ramp should end at the new level, got {end}"
+        );
         let third = harness.render_block();
-        assert!(third.iter().all(|&s| s == 0.0), "once settled the new level applies to the whole block");
+        assert!(
+            third.iter().all(|&s| s == 0.0),
+            "once settled the new level applies to the whole block"
+        );
     }
 
     #[test]
@@ -3391,7 +3904,10 @@ mod bus_routing_tests {
         enable_flush_denormals();
         let tiny = std::hint::black_box(f32::MIN_POSITIVE / 4.0);
         let product = std::hint::black_box(tiny) * std::hint::black_box(0.5);
-        assert_eq!(product, 0.0, "with FTZ/DAZ on, a subnormal result must flush to exactly zero");
+        assert_eq!(
+            product, 0.0,
+            "with FTZ/DAZ on, a subnormal result must flush to exactly zero"
+        );
     }
 
     /// Panics inside `render` exactly once (its first call), then behaves
@@ -3403,7 +3919,15 @@ mod bus_routing_tests {
     impl Instrument for PanicOnceInstrument {
         fn note_on(&mut self, _note: u8, _velocity: u8) {}
         fn note_off(&mut self, _note: u8) {}
-        fn render(&mut self, output: &mut [f32], _out_channels: usize, _sample_rate: u32, gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {
+        fn render(
+            &mut self,
+            output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
             if !self.panicked {
                 self.panicked = true;
                 panic!("simulated plugin crash inside render");
@@ -3429,17 +3953,23 @@ mod bus_routing_tests {
         track.set_instrument(Some(Box::new(PanicOnceInstrument { panicked: false })));
         track.set_input_gain(100.0);
         let harness = MixHarness::new(vec![track.clone()]);
-        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.render_block()));
+        let first =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.render_block()));
         assert!(first.is_err(), "the first block should have panicked");
-        assert!(harness.tracks.is_poisoned(), "the panic should have poisoned the track-list mutex");
+        assert!(
+            harness.tracks.is_poisoned(),
+            "the panic should have poisoned the track-list mutex"
+        );
         let second = harness.render_block();
-        assert!(energy(&second) > 0.0, "the block after a caught panic must still carry the instrument's signal");
+        assert!(
+            energy(&second) > 0.0,
+            "the block after a caught panic must still carry the instrument's signal"
+        );
     }
 
     fn energy(buf: &[f32]) -> f32 {
         buf.iter().map(|s| s.abs()).sum()
     }
-
 
     #[test]
     fn track_routed_to_a_bus_reaches_master_through_it() {
@@ -3459,7 +3989,10 @@ mod bus_routing_tests {
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
-        assert!(energy(&output) > 0.0, "expected the source track's signal to reach master via the bus, got silence");
+        assert!(
+            energy(&output) > 0.0,
+            "expected the source track's signal to reach master via the bus, got silence"
+        );
     }
 
     #[test]
@@ -3510,13 +4043,21 @@ mod bus_routing_tests {
     fn starting_playback_mid_note_still_triggers_it() {
         let on = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(0);
-        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone(), off: Arc::new(Mutex::new(Vec::new())) })));
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument {
+            on: on.clone(),
+            off: Arc::new(Mutex::new(Vec::new())),
+        })));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
         track.set_pan(50.0);
         // At the harness's 120bpm, one beat is 24000 samples @ 48kHz — a
         // 4-beat-long note spans samples [0, 96000).
-        track.set_midi_notes(vec![PlacedMidiNote { note: 60, velocity: 100, start_beat: 0.0, length_beats: 4.0 }]);
+        track.set_midi_notes(vec![PlacedMidiNote {
+            note: 60,
+            velocity: 100,
+            start_beat: 0.0,
+            length_beats: 4.0,
+        }]);
 
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
@@ -3534,11 +4075,19 @@ mod bus_routing_tests {
     fn mid_note_catch_up_does_not_repeat_on_later_blocks() {
         let on = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(0);
-        track.set_instrument(Some(Box::new(NoteTrackingInstrument { on: on.clone(), off: Arc::new(Mutex::new(Vec::new())) })));
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument {
+            on: on.clone(),
+            off: Arc::new(Mutex::new(Vec::new())),
+        })));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
         track.set_pan(50.0);
-        track.set_midi_notes(vec![PlacedMidiNote { note: 60, velocity: 100, start_beat: 0.0, length_beats: 4.0 }]);
+        track.set_midi_notes(vec![PlacedMidiNote {
+            note: 60,
+            velocity: 100,
+            start_beat: 0.0,
+            length_beats: 4.0,
+        }]);
 
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
@@ -3548,10 +4097,16 @@ mod bus_routing_tests {
         // actually advance `playhead_samples` itself — a real stream
         // would, via the engine's own playhead-advancing logic — so bump
         // it here by exactly one block's worth to simulate that).
-        harness.playhead_samples.store(10_000 + 256, Ordering::Relaxed);
+        harness
+            .playhead_samples
+            .store(10_000 + 256, Ordering::Relaxed);
         harness.render_block();
 
-        assert_eq!(*on.lock_ignore_poison(), vec![60], "expected exactly one note_on total, not a retrigger on the following continuous block");
+        assert_eq!(
+            *on.lock_ignore_poison(),
+            vec![60],
+            "expected exactly one note_on total, not a retrigger on the following continuous block"
+        );
     }
 
     #[test]
@@ -3566,7 +4121,10 @@ mod bus_routing_tests {
 
         let harness = MixHarness::new(vec![source]);
         let output = harness.render_block();
-        assert!(energy(&output) > 0.0, "expected an unrouted track's signal to reach master directly");
+        assert!(
+            energy(&output) > 0.0,
+            "expected an unrouted track's signal to reach master directly"
+        );
     }
 
     #[test]
@@ -3588,7 +4146,11 @@ mod bus_routing_tests {
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
-        assert_eq!(energy(&output), 0.0, "muting the bus should silence the source routed into it too");
+        assert_eq!(
+            energy(&output),
+            0.0,
+            "muting the bus should silence the source routed into it too"
+        );
     }
 
     #[test]
@@ -3613,7 +4175,11 @@ mod bus_routing_tests {
 
         let harness = MixHarness::new(vec![source, bus]);
         let output = harness.render_block();
-        assert_eq!(energy(&output), 0.0, "a routing edge with gain 0 should pass nothing through");
+        assert_eq!(
+            energy(&output),
+            0.0,
+            "a routing edge with gain 0 should pass nothing through"
+        );
     }
 
     #[test]
@@ -3643,8 +4209,10 @@ mod bus_routing_tests {
         loud_source.set_route_targets(vec![(bus.clone(), 100.0)]);
         loud_source.set_routes_to_master(false);
 
-        let quiet_only = energy(&MixHarness::new(vec![quiet_source.clone(), bus.clone()]).render_block());
-        let loud_only = energy(&MixHarness::new(vec![loud_source.clone(), bus.clone()]).render_block());
+        let quiet_only =
+            energy(&MixHarness::new(vec![quiet_source.clone(), bus.clone()]).render_block());
+        let loud_only =
+            energy(&MixHarness::new(vec![loud_source.clone(), bus.clone()]).render_block());
         assert!(
             loud_only > quiet_only * 2.0,
             "expected the 100%-gain connection to contribute noticeably more than the 25%-gain one, got quiet={quiet_only} loud={loud_only}"
@@ -3670,11 +4238,17 @@ mod bus_routing_tests {
         b.set_pan(50.0);
 
         let harness = MixHarness::new(vec![a, b]);
-        harness.master_volume_bits.store(100f32.to_bits(), Ordering::Relaxed);
+        harness
+            .master_volume_bits
+            .store(100f32.to_bits(), Ordering::Relaxed);
         let output = harness.render_block();
 
         assert!(output.iter().all(|&s| (-1.0..=1.0).contains(&s)), "expected every sample clamped within [-1.0, 1.0], found one outside that range: {output:?}");
-        assert!(output.iter().any(|&s| s.abs() > 0.99), "expected the summed signal to actually reach the clip boundary, got max {:?}", output.iter().cloned().fold(0.0f32, |m, s| m.max(s.abs())));
+        assert!(
+            output.iter().any(|&s| s.abs() > 0.99),
+            "expected the summed signal to actually reach the clip boundary, got max {:?}",
+            output.iter().cloned().fold(0.0f32, |m, s| m.max(s.abs()))
+        );
     }
 
     /// Regression guard for the fixed-8-bar loop this replaced: the
@@ -3689,15 +4263,25 @@ mod bus_routing_tests {
         // early only happens if the loop point really tracks the
         // custom value instead of that constant.
         let harness = MixHarness::new(vec![]);
-        harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
-        harness.loop_length_beats_bits.store(2.0f32.to_bits(), Ordering::Relaxed);
+        harness
+            .tempo_bpm_bits
+            .store(120f32.to_bits(), Ordering::Relaxed);
+        harness
+            .loop_length_beats_bits
+            .store(2.0f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
         // 200 samples before the loop point, so this one 256-frame
         // block crosses it.
-        harness.playhead_samples.store(48000 - 200, Ordering::Relaxed);
+        harness
+            .playhead_samples
+            .store(48000 - 200, Ordering::Relaxed);
         harness.render_block();
         let after = harness.playhead_samples.load(Ordering::Relaxed);
-        assert_eq!(after, 256 - 200, "expected the playhead to wrap at the 2-beat custom loop point, not run past it");
+        assert_eq!(
+            after,
+            256 - 200,
+            "expected the playhead to wrap at the 2-beat custom loop point, not run past it"
+        );
     }
 
     /// `AudioEngine::loop_wrapped` (via `take_loop_wrapped`) is how the
@@ -3709,19 +4293,31 @@ mod bus_routing_tests {
     #[test]
     fn loop_wrapped_flag_is_set_only_when_a_wrap_actually_happens() {
         let harness = MixHarness::new(vec![]);
-        harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
-        harness.loop_length_beats_bits.store(2.0f32.to_bits(), Ordering::Relaxed);
+        harness
+            .tempo_bpm_bits
+            .store(120f32.to_bits(), Ordering::Relaxed);
+        harness
+            .loop_length_beats_bits
+            .store(2.0f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
 
         // Nowhere near the loop point — no wrap this block.
         harness.playhead_samples.store(1000, Ordering::Relaxed);
         harness.render_block();
-        assert!(!harness.loop_wrapped.load(Ordering::Relaxed), "expected no wrap flagged when playback is nowhere near the loop point");
+        assert!(
+            !harness.loop_wrapped.load(Ordering::Relaxed),
+            "expected no wrap flagged when playback is nowhere near the loop point"
+        );
 
         // 200 samples before the loop point, so this block crosses it.
-        harness.playhead_samples.store(48000 - 200, Ordering::Relaxed);
+        harness
+            .playhead_samples
+            .store(48000 - 200, Ordering::Relaxed);
         harness.render_block();
-        assert!(harness.loop_wrapped.load(Ordering::Relaxed), "expected the wrap to be flagged when the playhead actually crosses the loop point");
+        assert!(
+            harness.loop_wrapped.load(Ordering::Relaxed),
+            "expected the wrap to be flagged when the playhead actually crosses the loop point"
+        );
     }
 
     /// plans/D.Automation.md section 2: "while a parameter is under
@@ -3733,24 +4329,43 @@ mod bus_routing_tests {
     fn manual_volume_drag_wins_over_automation_until_released() {
         let track = TrackHandle::new(1);
         let harness = MixHarness::new(vec![track.clone()]);
-        harness.tempo_bpm_bits.store(120f32.to_bits(), Ordering::Relaxed);
+        harness
+            .tempo_bpm_bits
+            .store(120f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
         harness.playhead_samples.store(0, Ordering::Relaxed);
-        *harness.automation_tracks.lock_ignore_poison() = vec![crate::automation::PlacedAutomationTrack {
-            target: Some(crate::parameters::ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackStrip(1), 0)),
-            clips: vec![crate::automation::PlacedAutomationClip {
-                start_beats: 0.0,
-                length_beats: 100.0,
-                points: vec![
-                    crate::automation::AutomationPoint { id: 1, time_beats: 0.0, value: 80.0, tension: 0.0 },
-                    crate::automation::AutomationPoint { id: 2, time_beats: 100.0, value: 80.0, tension: 0.0 },
-                ],
-            }],
-        }];
+        *harness.automation_tracks.lock_ignore_poison() =
+            vec![crate::automation::PlacedAutomationTrack {
+                target: Some(crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackStrip(1),
+                    0,
+                )),
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: 100.0,
+                    points: vec![
+                        crate::automation::AutomationPoint {
+                            id: 1,
+                            time_beats: 0.0,
+                            value: 80.0,
+                            tension: 0.0,
+                        },
+                        crate::automation::AutomationPoint {
+                            id: 2,
+                            time_beats: 100.0,
+                            value: 80.0,
+                            tension: 0.0,
+                        },
+                    ],
+                }],
+            }];
 
         harness.render_block();
         let automated_gain = track.output_gain();
-        assert!((automated_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01, "expected automation to drive the volume to 80%, got {automated_gain}");
+        assert!(
+            (automated_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01,
+            "expected automation to drive the volume to 80%, got {automated_gain}"
+        );
 
         // Simulate a manual knob drag in progress: automation must not
         // touch the parameter again until the drag ends, even though
@@ -3817,9 +4432,15 @@ mod bus_routing_tests {
         let mut track_scratch = Vec::new();
         let mut sidechain_scratch = Vec::new();
         let mut routing_scratch = RoutingScratch::new();
-        let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
-        let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
-        let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
+        let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2)
+            .map(|_| crate::metering::AWeighting::new(48000.0))
+            .collect();
+        let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2)
+            .map(|_| crate::metering::KWeighting::new(48000.0))
+            .collect();
+        let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2)
+            .map(|_| crate::oversampling::ChannelOversampler::new(256))
+            .collect();
 
         let mut run_one_block = || {
             mix_callback(
@@ -3888,17 +4509,27 @@ mod bus_routing_tests {
         let on = Arc::new(Mutex::new(Vec::new()));
         let off = Arc::new(Mutex::new(Vec::new()));
         let track = TrackHandle::new(0);
-        track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(on.clone(), off.clone()))));
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(
+            on.clone(),
+            off.clone(),
+        ))));
         track.set_input_gain(100.0);
         track.set_output_gain(100.0);
         track.set_pan(50.0);
         track.set_routes_to_master(true);
         // At 20bpm, 1 beat = 3s = 144_000 samples @ 48kHz -- this
         // note's own due-at, frozen the moment it triggers below.
-        track.set_midi_notes(vec![PlacedMidiNote { note: 60, velocity: 100, start_beat: 0.0, length_beats: 1.0 }]);
+        track.set_midi_notes(vec![PlacedMidiNote {
+            note: 60,
+            velocity: 100,
+            start_beat: 0.0,
+            length_beats: 1.0,
+        }]);
 
         let harness = MixHarness::new(vec![track]);
-        harness.tempo_bpm_bits.store(20f32.to_bits(), Ordering::Relaxed);
+        harness
+            .tempo_bpm_bits
+            .store(20f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
 
         // Advance to sample ~99_840 (still short of the 144_000-sample
@@ -3906,8 +4537,15 @@ mod bus_routing_tests {
         for _ in 0..390 {
             harness.render_block();
         }
-        assert_eq!(*on.lock_ignore_poison(), vec![60], "note should have started");
-        assert!(off.lock_ignore_poison().is_empty(), "note should still be sounding at this point, under the original tempo");
+        assert_eq!(
+            *on.lock_ignore_poison(),
+            vec![60],
+            "note should have started"
+        );
+        assert!(
+            off.lock_ignore_poison().is_empty(),
+            "note should still be sounding at this point, under the original tempo"
+        );
 
         // The user drags the tempo control mid-playback: 20bpm ->
         // 300bpm. Under the old, buggy per-block recompute this note's
@@ -3915,7 +4553,9 @@ mod bus_routing_tests {
         // already *behind* the current playhead (~99_840) -- which is
         // exactly what used to leave it stuck. The frozen deadline
         // (144_000) is unaffected by this.
-        harness.tempo_bpm_bits.store(300f32.to_bits(), Ordering::Relaxed);
+        harness
+            .tempo_bpm_bits
+            .store(300f32.to_bits(), Ordering::Relaxed);
 
         // A few more blocks, still well short of the frozen 144_000
         // deadline: the note must *not* have released yet.
@@ -3952,8 +4592,23 @@ mod bus_routing_tests {
     #[test]
     fn plugin_param_automation_writes_into_the_targeted_effect_control() {
         let track = TrackHandle::new(1);
-        let control = crate::effects::EffectControl::new("Amount".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(0.0)), 0.0, 200.0, 0.0);
-        let slot = crate::effects::EffectSlot::new("Test".to_string(), crate::effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, vec![control.clone()], Box::new(NoopEffect), None);
+        let control = crate::effects::EffectControl::new(
+            "Amount".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+            0.0,
+            200.0,
+            0.0,
+        );
+        let slot = crate::effects::EffectSlot::new(
+            "Test".to_string(),
+            crate::effects::EffectSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            vec![control.clone()],
+            Box::new(NoopEffect),
+            None,
+        );
         let slot_id = slot.id;
         track.effects.slots.lock_ignore_poison().push(slot);
 
@@ -3964,17 +4619,32 @@ mod bus_routing_tests {
         // still_triggers_it`'s own comment on why tests bump `playhead_
         // samples` by hand instead), so `song_pos_beats == 0.0` always
         // lands inside it.
-        harness.automation_tracks.lock_ignore_poison().push(crate::automation::PlacedAutomationTrack {
-            target: Some(crate::parameters::ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackEffect(1, slot_id), 0)),
-            clips: vec![crate::automation::PlacedAutomationClip {
-                start_beats: 0.0,
-                length_beats: 4.0,
-                points: vec![
-                    crate::automation::AutomationPoint { id: 1, time_beats: 0.0, value: 50.0, tension: 0.0 },
-                    crate::automation::AutomationPoint { id: 2, time_beats: 4.0, value: 50.0, tension: 0.0 },
-                ],
-            }],
-        });
+        harness.automation_tracks.lock_ignore_poison().push(
+            crate::automation::PlacedAutomationTrack {
+                target: Some(crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackEffect(1, slot_id),
+                    0,
+                )),
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: 4.0,
+                    points: vec![
+                        crate::automation::AutomationPoint {
+                            id: 1,
+                            time_beats: 0.0,
+                            value: 50.0,
+                            tension: 0.0,
+                        },
+                        crate::automation::AutomationPoint {
+                            id: 2,
+                            time_beats: 4.0,
+                            value: 50.0,
+                            tension: 0.0,
+                        },
+                    ],
+                }],
+            },
+        );
 
         harness.render_block();
         // 50% of a 0..200 range is 100 -- proves the automated percent
@@ -3993,7 +4663,11 @@ mod bus_routing_tests {
 
         control.set_user_controlled(false);
         harness.render_block();
-        assert_eq!(control.value.get(), 100.0, "automation should resume driving the control once the manual edit ends");
+        assert_eq!(
+            control.value.get(),
+            100.0,
+            "automation should resume driving the control once the manual edit ends"
+        );
     }
 }
 
@@ -4077,7 +4751,16 @@ mod stop_all_notes_tests {
         fn note_off(&mut self, note: u8) {
             self.note_offs.lock_ignore_poison().push(note);
         }
-        fn render(&mut self, _output: &mut [f32], _out_channels: usize, _sample_rate: u32, _gain_l: f32, _gain_r: f32, _transport: &crate::instrument::TransportInfo) {}
+        fn render(
+            &mut self,
+            _output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+        }
         fn reset(&mut self) {
             *self.reset_calls.lock_ignore_poison() += 1;
         }
@@ -4091,7 +4774,10 @@ mod stop_all_notes_tests {
         let track = TrackHandle::new(1);
         let reset_calls = Arc::new(Mutex::new(0u32));
         let note_offs = Arc::new(Mutex::new(Vec::new()));
-        track.set_instrument(Some(Box::new(SpyInstrument { reset_calls: reset_calls.clone(), note_offs: note_offs.clone() })));
+        track.set_instrument(Some(Box::new(SpyInstrument {
+            reset_calls: reset_calls.clone(),
+            note_offs: note_offs.clone(),
+        })));
         track.note_on(60, 100);
         track.note_on(64, 100);
 
@@ -4100,7 +4786,11 @@ mod stop_all_notes_tests {
         assert_eq!(*reset_calls.lock_ignore_poison(), 0, "stop_all_notes must never call Instrument::reset — that's reset_instrument's job, used only by an explicit Stop");
         let mut offs = note_offs.lock_ignore_poison().clone();
         offs.sort_unstable();
-        assert_eq!(offs, vec![60, 64], "stop_all_notes must send a note_off for every note that was actually held");
+        assert_eq!(
+            offs,
+            vec![60, 64],
+            "stop_all_notes must send a note_off for every note that was actually held"
+        );
     }
 
     #[test]
@@ -4108,12 +4798,19 @@ mod stop_all_notes_tests {
         let track = TrackHandle::new(1);
         let reset_calls = Arc::new(Mutex::new(0u32));
         let note_offs = Arc::new(Mutex::new(Vec::new()));
-        track.set_instrument(Some(Box::new(SpyInstrument { reset_calls: reset_calls.clone(), note_offs: note_offs.clone() })));
+        track.set_instrument(Some(Box::new(SpyInstrument {
+            reset_calls: reset_calls.clone(),
+            note_offs: note_offs.clone(),
+        })));
         track.note_on(60, 100);
 
         track.reset_instrument();
 
-        assert_eq!(*reset_calls.lock_ignore_poison(), 1, "an explicit Stop must still get the harder full-DSP reset");
+        assert_eq!(
+            *reset_calls.lock_ignore_poison(),
+            1,
+            "an explicit Stop must still get the harder full-DSP reset"
+        );
         assert_eq!(*note_offs.lock_ignore_poison(), vec![60]);
     }
 }

@@ -9,25 +9,8 @@ mod embedded_gui;
 // `fft` is now a standalone crate (crates/fft), not a module here — see
 // its own doc comment for why (shared with the Parametric EQ plugin's
 // Linear Phase mode, same reasoning as `biquad`).
-mod instrument;
-mod ladspa;
-mod live_events;
-mod lock;
-mod plugin_readouts;
-mod metering;
-mod midi;
-mod midi_file;
-mod name_color;
-mod oversampling;
-mod atomic_value;
-mod parameters;
-mod piano_roll;
-mod project;
-mod settings;
-mod theme;
-mod thread_pool;
-mod ui;
-mod vst3_host;
+#[cfg(test)]
+mod alloc_tracking;
 mod app_automation;
 mod app_clip_preview;
 mod app_midi;
@@ -36,9 +19,25 @@ mod app_samples;
 mod app_tracks;
 mod app_transport;
 mod app_undo;
-#[cfg(test)]
-mod alloc_tracking;
-
+mod atomic_value;
+mod instrument;
+mod ladspa;
+mod live_events;
+mod lock;
+mod metering;
+mod midi;
+mod midi_file;
+mod name_color;
+mod oversampling;
+mod parameters;
+mod piano_roll;
+mod plugin_readouts;
+mod project;
+mod settings;
+mod theme;
+mod thread_pool;
+mod ui;
+mod vst3_host;
 
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
@@ -70,7 +69,8 @@ use eframe::egui;
 /// reads it.
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator = alloc_tracking::CountingAllocator;
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
 
 /// Shared row height for the main panel's track rows and the mixer's
 /// track rows, so the two stay vertically aligned as tracks are
@@ -127,7 +127,15 @@ pub(crate) const GRID_OPTIONS: [u32; 7] = [1, 2, 3, 4, 6, 8, 12];
 /// device's own default; the rest are frames per callback, powers of two
 /// like every other audio app offers. Larger trades latency for headroom,
 /// which matters once a plugin-heavy chain is doing real work per block.
-const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [None, Some(64), Some(128), Some(256), Some(512), Some(1024), Some(2048)];
+const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [
+    None,
+    Some(64),
+    Some(128),
+    Some(256),
+    Some(512),
+    Some(1024),
+    Some(2048),
+];
 /// How long a press-and-hold on a MIDI tab entry takes to trigger a
 /// rename, in seconds.
 const LONG_PRESS_SECONDS: f64 = 0.5;
@@ -158,14 +166,6 @@ fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
     let step = 1.0 / grid_division as f32;
     (beat / step).round() * step
 }
-
-
-
-
-
-
-
-
 
 /// A piano roll's standalone "audition just this clip" playback — see
 /// `SlimphonyApp::step_clip_preview`. Never touches the song transport;
@@ -230,7 +230,11 @@ impl MidiClipInstance {
     fn effective_length(&self, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> f32 {
         match self.length {
             Some(v) => v,
-            None => midi_library.iter().find(|c| c.id == self.midi_id).map(|c| (c.length_beats(beats_per_bar) - self.trim_start).max(0.0)).unwrap_or(0.0),
+            None => midi_library
+                .iter()
+                .find(|c| c.id == self.midi_id)
+                .map(|c| (c.length_beats(beats_per_bar) - self.trim_start).max(0.0))
+                .unwrap_or(0.0),
         }
     }
 }
@@ -357,9 +361,15 @@ enum AnyPluginInfo {
 impl PartialEq for AnyPluginInfo {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (AnyPluginInfo::Ladspa(a), AnyPluginInfo::Ladspa(b)) => a.path == b.path && a.index == b.index,
-            (AnyPluginInfo::Clap(a), AnyPluginInfo::Clap(b)) => a.path == b.path && a.plugin_id == b.plugin_id,
-            (AnyPluginInfo::Vst3(a), AnyPluginInfo::Vst3(b)) => a.so_path == b.so_path && a.class_id == b.class_id,
+            (AnyPluginInfo::Ladspa(a), AnyPluginInfo::Ladspa(b)) => {
+                a.path == b.path && a.index == b.index
+            }
+            (AnyPluginInfo::Clap(a), AnyPluginInfo::Clap(b)) => {
+                a.path == b.path && a.plugin_id == b.plugin_id
+            }
+            (AnyPluginInfo::Vst3(a), AnyPluginInfo::Vst3(b)) => {
+                a.so_path == b.so_path && a.class_id == b.class_id
+            }
             _ => false,
         }
     }
@@ -403,8 +413,12 @@ impl AnyPluginInfo {
             AnyPluginInfo::Clap(p) if p.is_instrument => {
                 format!("{} (CLAP instrument)\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.", p.vendor)
             }
-            AnyPluginInfo::Clap(p) => format!("{} (CLAP)\nDrag onto a track or Master's chain.", p.vendor),
-            AnyPluginInfo::Vst3(_) => "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string(),
+            AnyPluginInfo::Clap(p) => {
+                format!("{} (CLAP)\nDrag onto a track or Master's chain.", p.vendor)
+            }
+            AnyPluginInfo::Vst3(_) => {
+                "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string()
+            }
         }
     }
 }
@@ -425,22 +439,36 @@ enum DragPayload {
     /// adds that destination to the source track's `route_targets`.
     /// Carries the source track's stable `id`, not its index, since the
     /// drag can outlive a reorder.
-    RouteConnection { source_track_id: u64 },
+    RouteConnection {
+        source_track_id: u64,
+    },
     /// `grab_offset_beats` is where within the instance the drag actually
     /// started (beats past its own `start_beat`) — the landing preview
     /// and the eventual drop both subtract it back out, so the point you
     /// grabbed stays under the cursor instead of the instance's left
     /// edge always snapping there.
-    MidiInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
+    MidiInstance {
+        source_track_idx: usize,
+        instance_id: u64,
+        grab_offset_beats: f32,
+    },
     MidiFromLibrary(u64),
     /// Same idea as `MidiInstance`, for a placed `SampleClipInstance` —
     /// only ever moves within/between Sample tracks.
-    SampleInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
+    SampleInstance {
+        source_track_idx: usize,
+        instance_id: u64,
+        grab_offset_beats: f32,
+    },
     /// Same idea again, for a placed `AutomationClipInstance` — only ever
     /// moves within/between `TrackKind::Automation` tracks. No edge-
     /// resize counterpart yet (see that struct's own doc comment), so
     /// this is always a body-drag move, never a trim.
-    AutomationInstance { source_track_idx: usize, instance_id: u64, grab_offset_beats: f32 },
+    AutomationInstance {
+        source_track_idx: usize,
+        instance_id: u64,
+        grab_offset_beats: f32,
+    },
     /// Same idea as `MidiFromLibrary`, for the Clips browser's own
     /// Automation section — dropping a fresh library clip onto an
     /// Automation track's lane places a new instance of it there.
@@ -450,7 +478,9 @@ enum DragPayload {
     /// another row moves it there. Indexed rather than id-keyed since the
     /// move is applied immediately on drop, the same frame the index is
     /// still valid.
-    TrackReorder { from_idx: usize },
+    TrackReorder {
+        from_idx: usize,
+    },
 }
 
 /// Something `ui/recorder_ui.rs::draw_panel` wants done that needs
@@ -499,9 +529,15 @@ enum RecorderPanelAction {
 /// build` always knows where it is), same as any other build-time
 /// constant. This only works for a locally built dev copy; a distributed
 /// build would need these resolved relative to the installed app instead.
-const BUNDLED_SAMPLER_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_sampler/sampler.clap");
+const BUNDLED_SAMPLER_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/slimphony_sampler/sampler.clap"
+);
 const BUNDLED_SAMPLER_ID: &str = "com.slimphony.sampler";
-const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/slimphony_triadic_synth/triadic_synth.clap");
+const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/slimphony_triadic_synth/triadic_synth.clap"
+);
 // Deliberately unchanged from the old "TriWave" id — see this
 // plugin's own `.id` field in `plugins/slimphony_triadic_synth/
 // triadic_synth_clap.c` for why a display-name rename doesn't also
@@ -598,8 +634,12 @@ impl InstrumentKind {
         match self {
             InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
             InstrumentKind::TriadicSynth => (BUNDLED_TRIADIC_SYNTH_PATH, BUNDLED_TRIADIC_SYNTH_ID),
-            InstrumentKind::Bus => unreachable!("Bus has no bundled plugin -- callers must special-case it before calling this"),
-            InstrumentKind::Sample => unreachable!("Sample has no bundled plugin -- callers must special-case it before calling this"),
+            InstrumentKind::Bus => unreachable!(
+                "Bus has no bundled plugin -- callers must special-case it before calling this"
+            ),
+            InstrumentKind::Sample => unreachable!(
+                "Sample has no bundled plugin -- callers must special-case it before calling this"
+            ),
         }
     }
     fn label(self) -> &'static str {
@@ -668,16 +708,6 @@ enum InstrumentSlot {
 // JSON against the JSON captured at the last save. Cheap (no file I/O, a
 // few KB of JSON) and, unlike a hand-maintained flag, can't drift out of
 // sync with what actually changed.
-
-
-
-
-
-
-
-
-
-
 
 fn instrument_viewport_id(track_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("instrument_editor", track_id))
@@ -925,7 +955,10 @@ impl Track {
             track,
             slot: InstrumentSlot::Empty,
             kind: TrackKind::Instrument,
-            route_targets: vec![RouteEdge { target: RouteTarget::Master, gain: 100.0 }],
+            route_targets: vec![RouteEdge {
+                target: RouteTarget::Master,
+                gain: 100.0,
+            }],
             show_editor: false,
             test_note_held: false,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
@@ -934,7 +967,10 @@ impl Track {
             gui_hidden_since: None,
             last_wrapper_pos: None,
             cached_effect_slots: Vec::new(),
-            vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
+            vu_peak_hold: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             loaded_sample_id: None,
@@ -1525,7 +1561,11 @@ struct SlimphonyApp {
 }
 
 impl SlimphonyApp {
-    fn new(ctx: egui::Context, audio: Option<audio::AudioEngine>, audio_error: Option<String>) -> Self {
+    fn new(
+        ctx: egui::Context,
+        audio: Option<audio::AudioEngine>,
+        audio_error: Option<String>,
+    ) -> Self {
         let preferred_midi_port = settings::load_last_midi_port();
         let egui_ctx = ctx.clone();
         #[cfg_attr(test, allow(unused_mut))]
@@ -1554,10 +1594,16 @@ impl SlimphonyApp {
             snap_enabled: true,
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
-            master_vu_peak_hold: metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND),
+            master_vu_peak_hold: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
             master_chart_mode: MasterChartMode::Lufs,
             master_chart_history: std::collections::VecDeque::new(),
-            master_chart_reading_hold: metering::PeakHold::new(metering::MASTER_CHART_READING_HOLD_SECONDS, metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND),
+            master_chart_reading_hold: metering::PeakHold::new(
+                metering::MASTER_CHART_READING_HOLD_SECONDS,
+                metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
+            ),
             playing: false,
             recording: false,
             playhead_beats: 0.0,
@@ -1585,7 +1631,10 @@ impl SlimphonyApp {
             rope_pluck_velocity: 0.0,
             drag_cable_visual_pos: None,
             drag_cable_velocity: egui::Vec2::ZERO,
-            sample_libraries: settings::load_sample_libraries().into_iter().map(|e| ui::SampleLibrary::new(e.name, e.path)).collect(),
+            sample_libraries: settings::load_sample_libraries()
+                .into_iter()
+                .map(|e| ui::SampleLibrary::new(e.name, e.path))
+                .collect(),
             sample_library_manager: None,
             status_message: None,
             audio_last_heartbeat: 0,
@@ -1639,7 +1688,10 @@ impl SlimphonyApp {
             audio_settings_popup_open: false,
             audio_settings_popup_rect: None,
             audio_settings_child_combo_open: false,
-            cpu_load_peak_hold: metering::PeakHold::new(metering::CPU_LOAD_HOLD_SECONDS, metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND),
+            cpu_load_peak_hold: metering::PeakHold::new(
+                metering::CPU_LOAD_HOLD_SECONDS,
+                metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
+            ),
             plugin_cpu_peak_holds: std::collections::HashMap::new(),
             audio,
             audio_error,
@@ -1647,8 +1699,16 @@ impl SlimphonyApp {
             available_plugins: ladspa::scan_plugins()
                 .into_iter()
                 .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
-                .chain(clap_host::scan_plugins().into_iter().map(|p| AnyPluginInfo::Clap(Arc::new(p))))
-                .chain(vst3_host::scan_plugins().into_iter().map(|p| AnyPluginInfo::Vst3(Arc::new(p))))
+                .chain(
+                    clap_host::scan_plugins()
+                        .into_iter()
+                        .map(|p| AnyPluginInfo::Clap(Arc::new(p))),
+                )
+                .chain(
+                    vst3_host::scan_plugins()
+                        .into_iter()
+                        .map(|p| AnyPluginInfo::Vst3(Arc::new(p))),
+                )
                 .collect(),
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
@@ -1657,104 +1717,6 @@ impl SlimphonyApp {
             preferred_midi_port,
         }
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 }
 
 /// A wall-clock timestamp for a log line meant to be found later in
@@ -1765,7 +1727,9 @@ impl SlimphonyApp {
 /// `SECONDS.MILLIS` Unix timestamp rather than pulling one in just for
 /// a handful of watchdog log lines.
 fn timestamp_str() -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
     format!("{}.{:03}", now.as_secs(), now.subsec_millis())
 }
 
@@ -1786,7 +1750,10 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 /// the ruler row silently taller than the mixer's matching spacer row,
 /// throwing every row below it out of alignment by the difference.
 fn row_prefix_spacer(ui: &mut egui::Ui, height: f32) {
-    ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, height), egui::Sense::hover());
+    ui.allocate_exact_size(
+        egui::vec2(REORDER_HANDLE_WIDTH, height),
+        egui::Sense::hover(),
+    );
     ui.allocate_exact_size(egui::vec2(KNOB_SIZE, height), egui::Sense::hover());
     ui.allocate_exact_size(egui::vec2(NAME_COL_WIDTH, height), egui::Sense::hover());
     ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, height), egui::Sense::hover());
@@ -1796,7 +1763,11 @@ fn row_prefix_spacer(ui: &mut egui::Ui, height: f32) {
 /// paint a selected track row's background as a faded wash of its own
 /// highlight color rather than the full-strength color, which would be
 /// too loud spread across a whole row.
-pub(crate) fn blend_color(base: egui::Color32, tint: egui::Color32, tint_fraction: f32) -> egui::Color32 {
+pub(crate) fn blend_color(
+    base: egui::Color32,
+    tint: egui::Color32,
+    tint_fraction: f32,
+) -> egui::Color32 {
     let base_fraction = 1.0 - tint_fraction;
     egui::Color32::from_rgb(
         (base.r() as f32 * base_fraction + tint.r() as f32 * tint_fraction).round() as u8,
@@ -1814,14 +1785,17 @@ pub(crate) fn blend_color(base: egui::Color32, tint: egui::Color32, tint_fractio
 /// quietly rot as the two grew apart; routing every row through one
 /// function is also what makes it tractable to later skip rows for a
 /// collapsed group in just one place.
-fn row_frame(ui: &mut egui::Ui, height: f32, add_contents: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+fn row_frame(
+    ui: &mut egui::Ui,
+    height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Rect {
     let response = ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
         ui.set_min_height(height);
         ui.horizontal_centered(add_contents);
     });
     response.response.rect
 }
-
 
 impl eframe::App for SlimphonyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1849,11 +1823,20 @@ impl eframe::App for SlimphonyApp {
             let (id, display_name) = match pending {
                 parameters::PendingTouch::Resolved(id, display_name) => (Some(id), display_name),
                 parameters::PendingTouch::Control(weak, fallback_name) => match &self.audio {
-                    Some(audio) => parameters::resolve_control_touch(&self.tracks, &audio.master_effects, &weak, &fallback_name),
+                    Some(audio) => parameters::resolve_control_touch(
+                        &self.tracks,
+                        &audio.master_effects,
+                        &weak,
+                        &fallback_name,
+                    ),
                     None => (None, fallback_name),
                 },
             };
-            self.last_touched_parameter = Some(parameters::LastTouchedParameter { id, display_name, at: self.ui_time });
+            self.last_touched_parameter = Some(parameters::LastTouchedParameter {
+                id,
+                display_name,
+                at: self.ui_time,
+            });
         }
         self.refresh_latency_caches();
         if let Some(audio) = &self.audio {
@@ -1889,7 +1872,11 @@ impl eframe::App for SlimphonyApp {
         }
 
         // Whichever track is selected receives live MIDI input.
-        self.midi.set_active_track(self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| c.track.clone()));
+        self.midi.set_active_track(
+            self.selected_track
+                .and_then(|i| self.tracks.get(i))
+                .map(|c| c.track.clone()),
+        );
 
         // Unsaved-changes indicator + window title: "Slimphony" alone
         // with no project open, "Slimphony - Name" once one exists,
@@ -1903,7 +1890,11 @@ impl eframe::App for SlimphonyApp {
             self.dirty = Some(self.dirty_fingerprint()) != self.last_saved_snapshot;
         }
         let title = match &self.project_dir {
-            Some(_) => format!("Slimphony - {}{}", self.project_name, if self.dirty { " *" } else { "" }),
+            Some(_) => format!(
+                "Slimphony - {}{}",
+                self.project_name,
+                if self.dirty { " *" } else { "" }
+            ),
             None => "Slimphony".to_string(),
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -1921,7 +1912,12 @@ impl eframe::App for SlimphonyApp {
         // roll/automation-editor open sites) hides it.
         let main_focused_now = ctx.input(|i| i.focused);
         if main_focused_now && !self.main_window_was_focused {
-            let open_ids: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll).map(|c| c.id).collect();
+            let open_ids: Vec<u64> = self
+                .midi_library
+                .iter()
+                .filter(|c| c.show_piano_roll)
+                .map(|c| c.id)
+                .collect();
             for id in open_ids {
                 self.close_piano_roll(id);
             }
@@ -1940,7 +1936,8 @@ impl eframe::App for SlimphonyApp {
                 let ctrl = i.modifiers.command;
                 (
                     ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                    (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z)) || (ctrl && i.key_pressed(egui::Key::Y)),
+                    (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                        || (ctrl && i.key_pressed(egui::Key::Y)),
                 )
             });
             if undo_pressed {
@@ -1957,11 +1954,28 @@ impl eframe::App for SlimphonyApp {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             if let Some(pos) = pointer_pos {
                 let text = match payload {
-                    DragPayload::Wav(wav) => format!("🎵 {}", wav.file_name().unwrap_or_default().to_string_lossy()),
-                    DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => format!("🎹 {}", self.dragged_midi_name(payload)),
-                    DragPayload::SampleInstance { source_track_idx, instance_id, .. } => format!("🎵 {}", self.dragged_sample_name(*source_track_idx, *instance_id)),
-                    DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => format!("🔗 {}", self.dragged_automation_name(payload)),
-                    DragPayload::Plugin(plugin) if plugin.is_instrument() => format!("🎛 {}", plugin.name()),
+                    DragPayload::Wav(wav) => format!(
+                        "🎵 {}",
+                        wav.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
+                        format!("🎹 {}", self.dragged_midi_name(payload))
+                    }
+                    DragPayload::SampleInstance {
+                        source_track_idx,
+                        instance_id,
+                        ..
+                    } => format!(
+                        "🎵 {}",
+                        self.dragged_sample_name(*source_track_idx, *instance_id)
+                    ),
+                    DragPayload::AutomationInstance { .. }
+                    | DragPayload::AutomationFromLibrary(_) => {
+                        format!("🔗 {}", self.dragged_automation_name(payload))
+                    }
+                    DragPayload::Plugin(plugin) if plugin.is_instrument() => {
+                        format!("🎛 {}", plugin.name())
+                    }
                     DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
                     DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
                     DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
@@ -2022,7 +2036,11 @@ impl eframe::App for SlimphonyApp {
         // Built once, ahead of the loop below, so resolving each
         // track's route target doesn't need a second borrow of
         // `self.tracks` while the loop already holds one.
-        let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self.tracks.iter().map(|c| (c.id, c.track.clone())).collect();
+        let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self
+            .tracks
+            .iter()
+            .map(|c| (c.id, c.track.clone()))
+            .collect();
         // Read once, ahead of the loop below (which needs `&mut self.
         // tracks` for `loaded_sample_id` bookkeeping — see its own
         // comment) rather than through `self.` field access inside it,
@@ -2046,7 +2064,10 @@ impl eframe::App for SlimphonyApp {
             // Parameter`'s own doc comment), so there's no separate GUI-
             // side copy left to push into it every frame.
             track.track.set_muted(track.effective_muted());
-            let master_edge = track.route_targets.iter().find(|e| e.target == RouteTarget::Master);
+            let master_edge = track
+                .route_targets
+                .iter()
+                .find(|e| e.target == RouteTarget::Master);
             let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = track
                 .route_targets
                 .iter()
@@ -2056,9 +2077,17 @@ impl eframe::App for SlimphonyApp {
                 })
                 .collect();
             track.track.set_routes_to_master(master_edge.is_some());
-            track.track.set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
+            track
+                .track
+                .set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
             track.track.set_route_targets(route_targets);
-            track.track.set_midi_notes(track.midi_instances.iter().flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar)).collect());
+            track.track.set_midi_notes(
+                track
+                    .midi_instances
+                    .iter()
+                    .flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar))
+                    .collect(),
+            );
 
             if track.kind == TrackKind::Sample {
                 // Keep the hidden Sampler loaded with whatever it should
@@ -2072,7 +2101,9 @@ impl eframe::App for SlimphonyApp {
                 // auto-swapping out from under that would just fight
                 // them — see `set_sample_editor_target`.
                 if !track.show_editor {
-                    if let Some(desired_id) = desired_sample_for_track(&track.sample_instances, playhead_beats) {
+                    if let Some(desired_id) =
+                        desired_sample_for_track(&track.sample_instances, playhead_beats)
+                    {
                         if track.loaded_sample_id != Some(desired_id) {
                             sample_reloads_needed.push((track_idx, desired_id));
                         }
@@ -2086,7 +2117,11 @@ impl eframe::App for SlimphonyApp {
                             start_beat: inst.start_beat,
                             length_beats: inst.length_beats,
                             trim_start_beats: inst.trim_start,
-                            natural_length_beats: sample_library.iter().find(|c| c.id == inst.sample_id).map(|c| c.natural_length_beats).unwrap_or(0.0),
+                            natural_length_beats: sample_library
+                                .iter()
+                                .find(|c| c.id == inst.sample_id)
+                                .map(|c| c.natural_length_beats)
+                                .unwrap_or(0.0),
                         })
                         .collect(),
                 );
@@ -2136,14 +2171,24 @@ impl eframe::App for SlimphonyApp {
 /// the clip's notes directly — this is what lets a track's block be
 /// stretched past the clip's own note content and have it repeat, rather
 /// than just leaving the extra space silent.
-fn instance_notes(instance: &MidiClipInstance, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> Vec<audio::PlacedMidiNote> {
-    let Some(clip) = midi_library.iter().find(|c| c.id == instance.midi_id) else { return Vec::new() };
+fn instance_notes(
+    instance: &MidiClipInstance,
+    midi_library: &[piano_roll::MidiClip],
+    beats_per_bar: f32,
+) -> Vec<audio::PlacedMidiNote> {
+    let Some(clip) = midi_library.iter().find(|c| c.id == instance.midi_id) else {
+        return Vec::new();
+    };
     let length = instance.effective_length(midi_library, beats_per_bar);
     let window_end = instance.trim_start + length;
 
     if clip.loop_point > 0.0 {
         let period = clip.loop_point;
-        let motif: Vec<&piano_roll::MidiNote> = clip.notes.iter().filter(|n| n.start_beat < period).collect();
+        let motif: Vec<&piano_roll::MidiNote> = clip
+            .notes
+            .iter()
+            .filter(|n| n.start_beat < period)
+            .collect();
         let first_cycle = (instance.trim_start / period).floor() as i64;
         let last_cycle = (window_end / period).ceil() as i64;
         let mut out = Vec::new();
@@ -2209,14 +2254,23 @@ fn instance_notes(instance: &MidiClipInstance, midi_library: &[piano_roll::MidiC
 /// sample-clip playback through a single per-track Sampler rather than
 /// one per placed clip, not something this function tries to paper
 /// over.
-fn desired_sample_for_track(sample_instances: &[SampleClipInstance], playhead_beats: f32) -> Option<u64> {
-    if let Some(inst) = sample_instances.iter().find(|inst| playhead_beats >= inst.start_beat && playhead_beats < inst.start_beat + inst.length_beats) {
+fn desired_sample_for_track(
+    sample_instances: &[SampleClipInstance],
+    playhead_beats: f32,
+) -> Option<u64> {
+    if let Some(inst) = sample_instances.iter().find(|inst| {
+        playhead_beats >= inst.start_beat && playhead_beats < inst.start_beat + inst.length_beats
+    }) {
         return Some(inst.sample_id);
     }
     sample_instances
         .iter()
         .filter(|inst| inst.start_beat >= playhead_beats)
-        .min_by(|a, b| a.start_beat.partial_cmp(&b.start_beat).unwrap_or(std::cmp::Ordering::Equal))
+        .min_by(|a, b| {
+            a.start_beat
+                .partial_cmp(&b.start_beat)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .map(|inst| inst.sample_id)
 }
 
@@ -2232,34 +2286,87 @@ mod instance_notes_tests {
         let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
         // Starts at beat 0, lasts 4 beats -- still sounding at beat 2,
         // exactly where this instance's trim point falls.
-        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 4.0, velocity: 100 });
+        clip.notes.push(piano_roll::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 4.0,
+            velocity: 100,
+        });
         let midi_library = vec![clip];
-        let inst = MidiClipInstance { id: 1, midi_id: 1, start_beat: 10.0, trim_start: 2.0, length: Some(4.0) };
+        let inst = MidiClipInstance {
+            id: 1,
+            midi_id: 1,
+            start_beat: 10.0,
+            trim_start: 2.0,
+            length: Some(4.0),
+        };
         let notes = instance_notes(&inst, &midi_library, 4.0);
-        assert_eq!(notes.len(), 1, "expected the straddling note to still play, just shortened");
-        assert_eq!(notes[0].start_beat, 10.0, "should start right at the instance's own beginning");
-        assert_eq!(notes[0].length_beats, 2.0, "should be cut down to whatever's left after the trim point");
+        assert_eq!(
+            notes.len(),
+            1,
+            "expected the straddling note to still play, just shortened"
+        );
+        assert_eq!(
+            notes[0].start_beat, 10.0,
+            "should start right at the instance's own beginning"
+        );
+        assert_eq!(
+            notes[0].length_beats, 2.0,
+            "should be cut down to whatever's left after the trim point"
+        );
     }
 
     #[test]
     fn a_note_entirely_before_trim_start_is_still_dropped() {
         let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
-        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 1.0, velocity: 100 });
+        clip.notes.push(piano_roll::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+        });
         let midi_library = vec![clip];
-        let inst = MidiClipInstance { id: 1, midi_id: 1, start_beat: 10.0, trim_start: 2.0, length: Some(4.0) };
+        let inst = MidiClipInstance {
+            id: 1,
+            midi_id: 1,
+            start_beat: 10.0,
+            trim_start: 2.0,
+            length: Some(4.0),
+        };
         let notes = instance_notes(&inst, &midi_library, 4.0);
-        assert!(notes.is_empty(), "a note that ends before the trim point shouldn't play at all");
+        assert!(
+            notes.is_empty(),
+            "a note that ends before the trim point shouldn't play at all"
+        );
     }
 
     #[test]
     fn a_looped_note_still_sounding_at_trim_start_is_cut_short() {
         let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
         clip.loop_point = 8.0;
-        clip.notes.push(piano_roll::MidiNote { id: 1, note: 60, start_beat: 0.0, length_beats: 4.0, velocity: 100 });
+        clip.notes.push(piano_roll::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 4.0,
+            velocity: 100,
+        });
         let midi_library = vec![clip];
-        let inst = MidiClipInstance { id: 1, midi_id: 1, start_beat: 10.0, trim_start: 2.0, length: Some(2.0) };
+        let inst = MidiClipInstance {
+            id: 1,
+            midi_id: 1,
+            start_beat: 10.0,
+            trim_start: 2.0,
+            length: Some(2.0),
+        };
         let notes = instance_notes(&inst, &midi_library, 4.0);
-        assert_eq!(notes.len(), 1, "expected the same cut-short treatment inside a looped motif");
+        assert_eq!(
+            notes.len(),
+            1,
+            "expected the same cut-short treatment inside a looped motif"
+        );
         assert_eq!(notes[0].start_beat, 10.0);
         assert_eq!(notes[0].length_beats, 2.0);
     }
@@ -2270,7 +2377,13 @@ mod desired_sample_for_track_tests {
     use super::*;
 
     fn inst(id: u64, sample_id: u64, start_beat: f32, length_beats: f32) -> SampleClipInstance {
-        SampleClipInstance { id, sample_id, start_beat, trim_start: 0.0, length_beats }
+        SampleClipInstance {
+            id,
+            sample_id,
+            start_beat,
+            trim_start: 0.0,
+            length_beats,
+        }
     }
 
     #[test]
@@ -2281,7 +2394,11 @@ mod desired_sample_for_track_tests {
 
     #[test]
     fn falls_back_to_the_earliest_upcoming_clip_when_playhead_is_in_a_gap() {
-        let instances = vec![inst(1, 100, 0.0, 2.0), inst(2, 200, 10.0, 2.0), inst(3, 300, 6.0, 2.0)];
+        let instances = vec![
+            inst(1, 100, 0.0, 2.0),
+            inst(2, 200, 10.0, 2.0),
+            inst(3, 300, 6.0, 2.0),
+        ];
         // Playhead at 3.0 is inside no clip (first ends at 2.0, next
         // starts at 6.0) — the nearer-upcoming one (id 300 at beat 6.0)
         // should win, not whichever happens to come first in the list.
@@ -2291,7 +2408,11 @@ mod desired_sample_for_track_tests {
     #[test]
     fn none_when_nothing_is_placed_at_or_after_the_playhead() {
         let instances = vec![inst(1, 100, 0.0, 2.0)];
-        assert_eq!(desired_sample_for_track(&instances, 5.0), None, "nothing upcoming to prepare for — leave whatever's loaded alone");
+        assert_eq!(
+            desired_sample_for_track(&instances, 5.0),
+            None,
+            "nothing upcoming to prepare for — leave whatever's loaded alone"
+        );
     }
 
     #[test]
@@ -2322,10 +2443,18 @@ mod last_touched_parameter_tests {
     }
 
     fn control(name: &str) -> effects::EffectControl {
-        effects::EffectControl::new(name.to_string(), Arc::new(atomic_value::AtomicF32::new(0.5)), 0.0, 1.0, 0.5)
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(atomic_value::AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.5,
+        )
     }
 
-    fn track_with_instrument_and_effect(track_id: u64) -> (Track, effects::EffectControl, effects::EffectControl) {
+    fn track_with_instrument_and_effect(
+        track_id: u64,
+    ) -> (Track, effects::EffectControl, effects::EffectControl) {
         let mut track = Track::new("Synth", audio::TrackHandle::new(track_id), track_id);
         let instrument_control = control("Cutoff");
         track.slot = InstrumentSlot::Clap(Arc::new(ClapInstrumentHandle {
@@ -2336,22 +2465,40 @@ mod last_touched_parameter_tests {
             sample_path: Mutex::new(None),
         }));
         let effect_control = control("Threshold");
-        let slot = effects::EffectSlot::new("Test Gate".to_string(), effects::EffectSource::Ladspa { path: PathBuf::new(), index: 0 }, vec![effect_control.clone()], Box::new(NoopEffect), None);
+        let slot = effects::EffectSlot::new(
+            "Test Gate".to_string(),
+            effects::EffectSource::Ladspa {
+                path: PathBuf::new(),
+                index: 0,
+            },
+            vec![effect_control.clone()],
+            Box::new(NoopEffect),
+            None,
+        );
         track.track.effects.slots.lock_ignore_poison().push(slot);
         (track, instrument_control, effect_control)
     }
 
     #[test]
     fn resolved_touch_round_trips_through_the_mailbox_unchanged() {
-        parameters::record_resolved_touch(ParameterId::PluginParam(ParameterOwner::TrackStrip(7), 0), "Kick — Volume".to_string());
+        parameters::record_resolved_touch(
+            ParameterId::PluginParam(ParameterOwner::TrackStrip(7), 0),
+            "Kick — Volume".to_string(),
+        );
         match parameters::take_pending_touch() {
             Some(parameters::PendingTouch::Resolved(id, name)) => {
-                assert_eq!(id, ParameterId::PluginParam(ParameterOwner::TrackStrip(7), 0));
+                assert_eq!(
+                    id,
+                    ParameterId::PluginParam(ParameterOwner::TrackStrip(7), 0)
+                );
                 assert_eq!(name, "Kick — Volume");
             }
             other => panic!("expected a Resolved touch, got {}", other.is_some()),
         }
-        assert!(parameters::take_pending_touch().is_none(), "the mailbox should be empty once drained");
+        assert!(
+            parameters::take_pending_touch().is_none(),
+            "the mailbox should be empty once drained"
+        );
     }
 
     #[test]
@@ -2364,8 +2511,16 @@ mod last_touched_parameter_tests {
             Some(parameters::PendingTouch::Control(weak, fallback)) => (weak, fallback),
             other => panic!("expected a Control touch, got {}", other.is_some()),
         };
-        let (id, name) = parameters::resolve_control_touch(std::slice::from_ref(&track), &master_effects, &weak, &fallback);
-        assert_eq!(id, Some(ParameterId::PluginParam(ParameterOwner::Instrument(1), 0)));
+        let (id, name) = parameters::resolve_control_touch(
+            std::slice::from_ref(&track),
+            &master_effects,
+            &weak,
+            &fallback,
+        );
+        assert_eq!(
+            id,
+            Some(ParameterId::PluginParam(ParameterOwner::Instrument(1), 0))
+        );
         assert_eq!(name, "Synth — Cutoff");
     }
 
@@ -2380,8 +2535,19 @@ mod last_touched_parameter_tests {
             Some(parameters::PendingTouch::Control(weak, fallback)) => (weak, fallback),
             other => panic!("expected a Control touch, got {}", other.is_some()),
         };
-        let (id, name) = parameters::resolve_control_touch(std::slice::from_ref(&track), &master_effects, &weak, &fallback);
-        assert_eq!(id, Some(ParameterId::PluginParam(ParameterOwner::TrackEffect(2, slot_id), 0)));
+        let (id, name) = parameters::resolve_control_touch(
+            std::slice::from_ref(&track),
+            &master_effects,
+            &weak,
+            &fallback,
+        );
+        assert_eq!(
+            id,
+            Some(ParameterId::PluginParam(
+                ParameterOwner::TrackEffect(2, slot_id),
+                0
+            ))
+        );
         assert_eq!(name, "Synth — Test Gate — Threshold");
     }
 
@@ -2390,7 +2556,16 @@ mod last_touched_parameter_tests {
         let tracks: Vec<Track> = Vec::new();
         let master_effects = effects::EffectChain::new();
         let master_control = control("Ceiling");
-        let slot = effects::EffectSlot::new("Test Limiter".to_string(), effects::EffectSource::Ladspa { path: PathBuf::new(), index: 0 }, vec![master_control.clone()], Box::new(NoopEffect), None);
+        let slot = effects::EffectSlot::new(
+            "Test Limiter".to_string(),
+            effects::EffectSource::Ladspa {
+                path: PathBuf::new(),
+                index: 0,
+            },
+            vec![master_control.clone()],
+            Box::new(NoopEffect),
+            None,
+        );
         let slot_id = slot.id;
         master_effects.slots.lock_ignore_poison().push(slot);
 
@@ -2399,11 +2574,22 @@ mod last_touched_parameter_tests {
             Some(parameters::PendingTouch::Control(weak, fallback)) => (weak, fallback),
             other => panic!("expected a Control touch, got {}", other.is_some()),
         };
-        let (id, name) = parameters::resolve_control_touch(&tracks, &master_effects, &weak, &fallback);
-        assert_eq!(id, Some(ParameterId::PluginParam(ParameterOwner::MasterEffect(slot_id), 0)));
+        let (id, name) =
+            parameters::resolve_control_touch(&tracks, &master_effects, &weak, &fallback);
+        assert_eq!(
+            id,
+            Some(ParameterId::PluginParam(
+                ParameterOwner::MasterEffect(slot_id),
+                0
+            ))
+        );
         assert_eq!(name, "Master — Test Limiter — Ceiling");
         if let Some(ParameterId::PluginParam(owner, _)) = id {
-            assert_eq!(owner.track_id(), None, "a Master-effect parameter isn't scoped to any one track");
+            assert_eq!(
+                owner.track_id(),
+                None,
+                "a Master-effect parameter isn't scoped to any one track"
+            );
         }
     }
 
@@ -2415,7 +2601,8 @@ mod last_touched_parameter_tests {
         let weak = std::sync::Arc::downgrade(&orphan.value);
         let tracks: Vec<Track> = Vec::new();
         let master_effects = effects::EffectChain::new();
-        let (id, name) = parameters::resolve_control_touch(&tracks, &master_effects, &weak, "Orphaned Param");
+        let (id, name) =
+            parameters::resolve_control_touch(&tracks, &master_effects, &weak, "Orphaned Param");
         assert_eq!(id, None);
         assert_eq!(name, "Orphaned Param");
     }
@@ -2428,8 +2615,15 @@ mod last_touched_parameter_tests {
     /// real, checked contract, not just a field list nothing reads yet.
     #[test]
     fn last_touched_parameter_carries_every_field_a_future_ui_would_need() {
-        let touch = parameters::LastTouchedParameter { id: Some(ParameterId::PluginParam(ParameterOwner::TrackStrip(3), 1)), display_name: "Kick — Pan".to_string(), at: 12.5 };
-        assert_eq!(touch.id, Some(ParameterId::PluginParam(ParameterOwner::TrackStrip(3), 1)));
+        let touch = parameters::LastTouchedParameter {
+            id: Some(ParameterId::PluginParam(ParameterOwner::TrackStrip(3), 1)),
+            display_name: "Kick — Pan".to_string(),
+            at: 12.5,
+        };
+        assert_eq!(
+            touch.id,
+            Some(ParameterId::PluginParam(ParameterOwner::TrackStrip(3), 1))
+        );
         assert_eq!(touch.display_name, "Kick — Pan");
         assert_eq!(touch.at, 12.5);
     }
@@ -2459,20 +2653,11 @@ fn main() -> eframe::Result<()> {
                 }
             };
 
-            Ok(Box::new(SlimphonyApp::new(cc.egui_ctx.clone(), audio, audio_error)))
+            Ok(Box::new(SlimphonyApp::new(
+                cc.egui_ctx.clone(),
+                audio,
+                audio_error,
+            )))
         }),
     )
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

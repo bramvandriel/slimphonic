@@ -91,8 +91,15 @@ use vst3_abi::*;
 /// process-wide linker lock. `RTLD_NOW` resolves everything up front,
 /// here, so a loaded plugin never touches the dynamic linker again
 /// afterward.
-fn open_library_eager(path: &std::path::Path) -> Result<libloading::os::unix::Library, libloading::Error> {
-    unsafe { libloading::os::unix::Library::open(Some(path), libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL) }
+fn open_library_eager(
+    path: &std::path::Path,
+) -> Result<libloading::os::unix::Library, libloading::Error> {
+    unsafe {
+        libloading::os::unix::Library::open(
+            Some(path),
+            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
+        )
+    }
 }
 
 // ============================================================
@@ -159,7 +166,10 @@ static VST3_ENTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// beyond `LADSPA_PATH`'s own single-variable precedent) — a small,
 /// easy follow-up if it turns out to matter.
 fn default_search_paths() -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from("/usr/lib/vst3"), PathBuf::from("/usr/lib/x86_64-linux-gnu/vst3")];
+    let mut paths = vec![
+        PathBuf::from("/usr/lib/vst3"),
+        PathBuf::from("/usr/lib/x86_64-linux-gnu/vst3"),
+    ];
     if let Some(home) = std::env::var_os("HOME") {
         paths.insert(0, PathBuf::from(home).join(".vst3"));
     }
@@ -218,14 +228,18 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
         .get_or_init(|| {
             let mut found = Vec::new();
             for root in default_search_paths() {
-                let Ok(entries) = std::fs::read_dir(&root) else { continue };
+                let Ok(entries) = std::fs::read_dir(&root) else {
+                    continue;
+                };
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
                         continue;
                     }
                     let so_dir = path.join(BUNDLE_SO_SUBDIR);
-                    let Ok(so_entries) = std::fs::read_dir(&so_dir) else { continue };
+                    let Ok(so_entries) = std::fs::read_dir(&so_dir) else {
+                        continue;
+                    };
                     for so_entry in so_entries.flatten() {
                         let so_path = so_entry.path();
                         if so_path.extension().and_then(|e| e.to_str()) == Some("so") {
@@ -262,14 +276,20 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     // for a real load.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let Ok(lib) = open_library_eager(so_path) else { return found };
-        let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else { return found };
+        let Ok(lib) = open_library_eager(so_path) else {
+            return found;
+        };
+        let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else {
+            return found;
+        };
         // Still required to exist (a well-formed VST3 module always
         // exports it) even though it's never actually called below.
         if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
             return found;
         }
-        let Ok(get_factory) = lib.get::<GetPluginFactoryFn>(b"GetPluginFactory\0") else { return found };
+        let Ok(get_factory) = lib.get::<GetPluginFactoryFn>(b"GetPluginFactory\0") else {
+            return found;
+        };
         let raw = lib.into_raw();
         if !(module_entry)(raw) {
             // Init itself failed — nothing was really activated inside
@@ -298,7 +318,12 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
                 // produce sound, not crash).
                 if category == "Audio Module Class" {
                     let is_instrument = class_has_event_input(vtbl, factory_obj, &info.cid);
-                    found.push(Vst3PluginInfo { so_path: so_path.to_path_buf(), class_id: info.cid, name: c_str_from_bytes(&info.name), is_instrument });
+                    found.push(Vst3PluginInfo {
+                        so_path: so_path.to_path_buf(),
+                        class_id: info.cid,
+                        name: c_str_from_bytes(&info.name),
+                        is_instrument,
+                    });
                 }
             }
         }
@@ -314,9 +339,16 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
 /// instantiate or initialize at this stage; `instantiate_instrument`
 /// (below) is what actually surfaces a real error if a user tries to
 /// load a broken plugin.
-unsafe fn class_has_event_input(factory_vtbl: &IPluginFactoryVtbl, factory_obj: *mut c_void, class_id: &TUid) -> bool {
+unsafe fn class_has_event_input(
+    factory_vtbl: &IPluginFactoryVtbl,
+    factory_obj: *mut c_void,
+    class_id: &TUid,
+) -> bool {
     let mut component_obj: *mut c_void = std::ptr::null_mut();
-    if (factory_vtbl.create_instance)(factory_obj, class_id, &IID_ICOMPONENT, &mut component_obj) != K_RESULT_OK || component_obj.is_null() {
+    if (factory_vtbl.create_instance)(factory_obj, class_id, &IID_ICOMPONENT, &mut component_obj)
+        != K_RESULT_OK
+        || component_obj.is_null()
+    {
         return false;
     }
     let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
@@ -324,7 +356,8 @@ unsafe fn class_has_event_input(factory_vtbl: &IPluginFactoryVtbl, factory_obj: 
         release(component_obj);
         return false;
     }
-    let has_event_in = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) > 0;
+    let has_event_in =
+        (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) > 0;
     (component_vtbl.terminate)(component_obj);
     release(component_obj);
     has_event_in
@@ -383,7 +416,11 @@ struct ParamValueQueueObj {
     value: f64,
 }
 
-unsafe extern "C" fn pvq_query_interface(_this: *mut c_void, _iid: *const TUid, obj: *mut *mut c_void) -> TResult {
+unsafe extern "C" fn pvq_query_interface(
+    _this: *mut c_void,
+    _iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
     *obj = std::ptr::null_mut();
     K_NO_INTERFACE
 }
@@ -399,7 +436,12 @@ unsafe extern "C" fn pvq_get_parameter_id(this: *mut c_void) -> u32 {
 unsafe extern "C" fn pvq_get_point_count(_this: *mut c_void) -> i32 {
     1
 }
-unsafe extern "C" fn pvq_get_point(this: *mut c_void, index: i32, sample_offset: *mut i32, value: *mut f64) -> TResult {
+unsafe extern "C" fn pvq_get_point(
+    this: *mut c_void,
+    index: i32,
+    sample_offset: *mut i32,
+    value: *mut f64,
+) -> TResult {
     if index != 0 {
         return K_INVALID_ARGUMENT;
     }
@@ -412,7 +454,12 @@ unsafe extern "C" fn pvq_get_point(this: *mut c_void, index: i32, sample_offset:
     }
     K_RESULT_OK
 }
-unsafe extern "C" fn pvq_add_point(_this: *mut c_void, _sample_offset: i32, _value: f64, index: *mut i32) -> TResult {
+unsafe extern "C" fn pvq_add_point(
+    _this: *mut c_void,
+    _sample_offset: i32,
+    _value: f64,
+    index: *mut i32,
+) -> TResult {
     // Only meaningful for the plugin -> host direction (`outputParameterChanges`), never attached by this host — see this module's own doc comment.
     if !index.is_null() {
         *index = 0;
@@ -436,7 +483,11 @@ struct ParamChangesObj {
     queues: Vec<ParamValueQueueObj>,
 }
 
-unsafe extern "C" fn pc_query_interface(_this: *mut c_void, _iid: *const TUid, obj: *mut *mut c_void) -> TResult {
+unsafe extern "C" fn pc_query_interface(
+    _this: *mut c_void,
+    _iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
     *obj = std::ptr::null_mut();
     K_NO_INTERFACE
 }
@@ -456,15 +507,25 @@ unsafe extern "C" fn pc_get_parameter_data(this: *mut c_void, index: i32) -> *mu
         None => std::ptr::null_mut(),
     }
 }
-unsafe extern "C" fn pc_add_parameter_data(_this: *mut c_void, _id: *const u32, index: *mut i32) -> *mut c_void {
+unsafe extern "C" fn pc_add_parameter_data(
+    _this: *mut c_void,
+    _id: *const u32,
+    index: *mut i32,
+) -> *mut c_void {
     if !index.is_null() {
         *index = -1;
     }
     std::ptr::null_mut()
 }
 
-static PARAM_CHANGES_VTBL: IParameterChangesVtbl =
-    IParameterChangesVtbl { query_interface: pc_query_interface, add_ref: pc_add_ref, release: pc_release, get_parameter_count: pc_get_parameter_count, get_parameter_data: pc_get_parameter_data, add_parameter_data: pc_add_parameter_data };
+static PARAM_CHANGES_VTBL: IParameterChangesVtbl = IParameterChangesVtbl {
+    query_interface: pc_query_interface,
+    add_ref: pc_add_ref,
+    release: pc_release,
+    get_parameter_count: pc_get_parameter_count,
+    get_parameter_data: pc_get_parameter_data,
+    add_parameter_data: pc_add_parameter_data,
+};
 
 // ============================================================
 // Host-implemented `IBStream` — a plain in-memory byte buffer. Used
@@ -488,7 +549,11 @@ struct MemBStreamObj {
     pos: usize,
 }
 
-unsafe extern "C" fn bs_query_interface(_this: *mut c_void, _iid: *const TUid, obj: *mut *mut c_void) -> TResult {
+unsafe extern "C" fn bs_query_interface(
+    _this: *mut c_void,
+    _iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
     *obj = std::ptr::null_mut();
     K_NO_INTERFACE
 }
@@ -498,7 +563,12 @@ unsafe extern "C" fn bs_add_ref(_this: *mut c_void) -> u32 {
 unsafe extern "C" fn bs_release(_this: *mut c_void) -> u32 {
     1
 }
-unsafe extern "C" fn bs_read(this: *mut c_void, buffer: *mut c_void, num_bytes: i32, num_bytes_read: *mut i32) -> TResult {
+unsafe extern "C" fn bs_read(
+    this: *mut c_void,
+    buffer: *mut c_void,
+    num_bytes: i32,
+    num_bytes_read: *mut i32,
+) -> TResult {
     let s = &mut *(this as *mut MemBStreamObj);
     let remaining = s.data.len().saturating_sub(s.pos);
     let n = (num_bytes.max(0) as usize).min(remaining);
@@ -511,7 +581,12 @@ unsafe extern "C" fn bs_read(this: *mut c_void, buffer: *mut c_void, num_bytes: 
     }
     K_RESULT_OK
 }
-unsafe extern "C" fn bs_write(this: *mut c_void, buffer: *const c_void, num_bytes: i32, num_bytes_written: *mut i32) -> TResult {
+unsafe extern "C" fn bs_write(
+    this: *mut c_void,
+    buffer: *const c_void,
+    num_bytes: i32,
+    num_bytes_written: *mut i32,
+) -> TResult {
     let s = &mut *(this as *mut MemBStreamObj);
     let n = num_bytes.max(0) as usize;
     if n > 0 {
@@ -530,9 +605,9 @@ unsafe extern "C" fn bs_write(this: *mut c_void, buffer: *const c_void, num_byte
 unsafe extern "C" fn bs_seek(this: *mut c_void, pos: i64, mode: i32, result: *mut i64) -> TResult {
     let s = &mut *(this as *mut MemBStreamObj);
     let new_pos = match mode {
-        0 => pos,                                // kIBSeekSet
-        1 => s.pos as i64 + pos,                  // kIBSeekCur
-        2 => s.data.len() as i64 + pos,           // kIBSeekEnd
+        0 => pos,                       // kIBSeekSet
+        1 => s.pos as i64 + pos,        // kIBSeekCur
+        2 => s.data.len() as i64 + pos, // kIBSeekEnd
         _ => return K_INVALID_ARGUMENT,
     };
     if new_pos < 0 {
@@ -552,7 +627,15 @@ unsafe extern "C" fn bs_tell(this: *mut c_void, pos: *mut i64) -> TResult {
     K_RESULT_OK
 }
 
-static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl { query_interface: bs_query_interface, add_ref: bs_add_ref, release: bs_release, read: bs_read, write: bs_write, seek: bs_seek, tell: bs_tell };
+static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl {
+    query_interface: bs_query_interface,
+    add_ref: bs_add_ref,
+    release: bs_release,
+    read: bs_read,
+    write: bs_write,
+    seek: bs_seek,
+    tell: bs_tell,
+};
 
 // ============================================================
 // Host-implemented `IEventList` — how a queued note-on/note-off reaches
@@ -584,7 +667,11 @@ struct EventListObj {
     notes: Vec<QueuedNote>,
 }
 
-unsafe extern "C" fn el_query_interface(_this: *mut c_void, _iid: *const TUid, obj: *mut *mut c_void) -> TResult {
+unsafe extern "C" fn el_query_interface(
+    _this: *mut c_void,
+    _iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
     *obj = std::ptr::null_mut();
     K_NO_INTERFACE
 }
@@ -602,7 +689,14 @@ unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event
         return K_INVALID_ARGUMENT;
     }
     let obj = &*(this as *mut EventListObj);
-    let Some(&QueuedNote { offset, note, velocity, is_on, .. }) = obj.notes.get(index as usize) else {
+    let Some(&QueuedNote {
+        offset,
+        note,
+        velocity,
+        is_on,
+        ..
+    }) = obj.notes.get(index as usize)
+    else {
         return K_INVALID_ARGUMENT;
     };
     let sample_offset = offset as i32;
@@ -613,7 +707,14 @@ unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event
             ppq_position: 0.0,
             flags: 0,
             event_type: K_NOTE_ON_EVENT,
-            data: EventData::note_on(NoteOnEvent { channel: 0, pitch: note as i16, tuning: 0.0, velocity: velocity as f32 / 127.0, length: 0, note_id: -1 }),
+            data: EventData::note_on(NoteOnEvent {
+                channel: 0,
+                pitch: note as i16,
+                tuning: 0.0,
+                velocity: velocity as f32 / 127.0,
+                length: 0,
+                note_id: -1,
+            }),
         }
     } else {
         Event {
@@ -622,7 +723,13 @@ unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event
             ppq_position: 0.0,
             flags: 0,
             event_type: K_NOTE_OFF_EVENT,
-            data: EventData::note_off(NoteOffEvent { channel: 0, pitch: note as i16, velocity: 0.0, note_id: -1, tuning: 0.0 }),
+            data: EventData::note_off(NoteOffEvent {
+                channel: 0,
+                pitch: note as i16,
+                velocity: 0.0,
+                note_id: -1,
+                tuning: 0.0,
+            }),
         }
     };
     std::ptr::write(out, event);
@@ -635,8 +742,14 @@ unsafe extern "C" fn el_add_event(_this: *mut c_void, _event: *mut Event) -> TRe
     K_NOT_IMPLEMENTED
 }
 
-static EVENT_LIST_VTBL: IEventListVtbl =
-    IEventListVtbl { query_interface: el_query_interface, add_ref: el_add_ref, release: el_release, get_event_count: el_get_event_count, get_event: el_get_event, add_event: el_add_event };
+static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
+    query_interface: el_query_interface,
+    add_ref: el_add_ref,
+    release: el_release,
+    get_event_count: el_get_event_count,
+    get_event: el_get_event,
+    add_event: el_add_event,
+};
 
 // ============================================================
 // Instantiation
@@ -649,15 +762,23 @@ static EVENT_LIST_VTBL: IEventListVtbl =
 /// this module's own top-of-file doc comment), and brings it up through
 /// the spec's own required call sequence (`initialize` -> `activateBus`
 /// x2 -> `setActive` -> `setupProcessing` -> `setProcessing`).
-pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+pub fn instantiate(
+    info: &Vst3PluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
     // load, dropped automatically on every return path (including the
     // early `?`s below).
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let lib = Arc::new(LeakedLibrary::new(open_library_eager(&info.so_path).map_err(|e| e.to_string())?));
-        let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
-        let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> = lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
+        let lib = Arc::new(LeakedLibrary::new(
+            open_library_eager(&info.so_path).map_err(|e| e.to_string())?,
+        ));
+        let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> =
+            lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
+        let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> =
+            lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
         // `lib` itself already owns the raw handle for the lifetime of
         // this `LeakedLibrary` (it's never dropped) — `ModuleEntry`
         // still needs to see *a* valid handle for this same module, and
@@ -683,7 +804,12 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
         let factory_vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
 
         let mut component_obj: *mut c_void = std::ptr::null_mut();
-        let r = (factory_vtbl.create_instance)(factory_obj, &info.class_id, &IID_ICOMPONENT, &mut component_obj);
+        let r = (factory_vtbl.create_instance)(
+            factory_obj,
+            &info.class_id,
+            &IID_ICOMPONENT,
+            &mut component_obj,
+        );
         if r != K_RESULT_OK || component_obj.is_null() {
             return Err("createInstance (IComponent) failed".to_string());
         }
@@ -712,11 +838,24 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
         let mut controller_is_separate_object = false;
         if controller.is_none() {
             let mut controller_cid: TUid = [0; 16];
-            if (component_vtbl.get_controller_class_id)(component_obj, &mut controller_cid) == K_RESULT_OK && controller_cid != [0u8; 16] {
+            if (component_vtbl.get_controller_class_id)(component_obj, &mut controller_cid)
+                == K_RESULT_OK
+                && controller_cid != [0u8; 16]
+            {
                 let mut controller_obj2: *mut c_void = std::ptr::null_mut();
-                if (factory_vtbl.create_instance)(factory_obj, &controller_cid, &IID_IEDIT_CONTROLLER, &mut controller_obj2) == K_RESULT_OK && !controller_obj2.is_null() {
-                    let controller_vtbl2 = &*(*(controller_obj2 as *const *const IEditControllerVtbl));
-                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut()) == K_RESULT_OK {
+                if (factory_vtbl.create_instance)(
+                    factory_obj,
+                    &controller_cid,
+                    &IID_IEDIT_CONTROLLER,
+                    &mut controller_obj2,
+                ) == K_RESULT_OK
+                    && !controller_obj2.is_null()
+                {
+                    let controller_vtbl2 =
+                        &*(*(controller_obj2 as *const *const IEditControllerVtbl));
+                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut())
+                        == K_RESULT_OK
+                    {
                         controller = Some(controller_obj2);
                         controller_is_separate_object = true;
                     } else {
@@ -735,7 +874,11 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
         // back empty) just keeps whatever parameter list it already
         // had either way, nothing here is fatal to instantiation.
         if let Some(controller_obj) = controller {
-            let mut state = Box::new(MemBStreamObj { vtbl: &MEM_BSTREAM_VTBL, data: Vec::new(), pos: 0 });
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
             let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
             if (component_vtbl.get_state)(component_obj, state_ptr) == K_RESULT_OK {
                 state.pos = 0;
@@ -757,7 +900,8 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
         };
         let processor_vtbl = &*(*(processor_obj as *const *const IAudioProcessorVtbl));
 
-        if (processor_vtbl.can_process_sample_size)(processor_obj, SAMPLE_SIZE_32) != K_RESULT_TRUE {
+        if (processor_vtbl.can_process_sample_size)(processor_obj, SAMPLE_SIZE_32) != K_RESULT_TRUE
+        {
             release(processor_obj);
             if let Some(c) = controller {
                 release(c);
@@ -769,8 +913,26 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
 
         let mut in_info = BusInfo::default();
         let mut out_info = BusInfo::default();
-        let has_in = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) > 0 && (component_vtbl.get_bus_info)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT, 0, &mut in_info) == K_RESULT_OK;
-        let has_out = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) > 0 && (component_vtbl.get_bus_info)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, &mut out_info) == K_RESULT_OK;
+        let has_in =
+            (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT)
+                > 0
+                && (component_vtbl.get_bus_info)(
+                    component_obj,
+                    MEDIA_TYPE_AUDIO,
+                    BUS_DIRECTION_INPUT,
+                    0,
+                    &mut in_info,
+                ) == K_RESULT_OK;
+        let has_out =
+            (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT)
+                > 0
+                && (component_vtbl.get_bus_info)(
+                    component_obj,
+                    MEDIA_TYPE_AUDIO,
+                    BUS_DIRECTION_OUTPUT,
+                    0,
+                    &mut out_info,
+                ) == K_RESULT_OK;
         // This pass's own "one main stereo bus" scope — see this
         // module's own doc comment. A plugin whose default bus 0 isn't
         // plain stereo either way is declined rather than mishandled.
@@ -781,17 +943,31 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
             }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
-            return Err(format!("plugin's main output bus isn't stereo (channel_count={})", out_info.channel_count));
+            return Err(format!(
+                "plugin's main output bus isn't stereo (channel_count={})",
+                out_info.channel_count
+            ));
         }
         let stereo_in = has_in && in_info.channel_count == 2;
 
         if stereo_in {
-            (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT, 0, 1);
+            (component_vtbl.activate_bus)(
+                component_obj,
+                MEDIA_TYPE_AUDIO,
+                BUS_DIRECTION_INPUT,
+                0,
+                1,
+            );
         }
         (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, 1);
         (component_vtbl.set_active)(component_obj, 1);
 
-        let mut setup = ProcessSetup { process_mode: 0, symbolic_sample_size: SAMPLE_SIZE_32, max_samples_per_block: max_block as i32, sample_rate: sample_rate as f64 };
+        let mut setup = ProcessSetup {
+            process_mode: 0,
+            symbolic_sample_size: SAMPLE_SIZE_32,
+            max_samples_per_block: max_block as i32,
+            sample_rate: sample_rate as f64,
+        };
         (processor_vtbl.setup_processing)(processor_obj, &mut setup);
         (processor_vtbl.set_processing)(processor_obj, 1);
 
@@ -806,7 +982,8 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
             let count = (controller_vtbl.get_parameter_count)(controller_obj);
             for i in 0..count {
                 let mut info: ParameterInfo = ParameterInfo::default();
-                if (controller_vtbl.get_parameter_info)(controller_obj, i, &mut info) != K_RESULT_OK {
+                if (controller_vtbl.get_parameter_info)(controller_obj, i, &mut info) != K_RESULT_OK
+                {
                     continue;
                 }
                 let name = char16_to_string(&info.title);
@@ -820,7 +997,13 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
                 // already exactly the range it needs, no per-param
                 // rescaling required the way CLAP's own arbitrary
                 // `min_value`/`max_value` ranges do.
-                controls.push(EffectControl::new(name, param_atomics.last().unwrap().clone(), 0.0, 1.0, default));
+                controls.push(EffectControl::new(
+                    name,
+                    param_atomics.last().unwrap().clone(),
+                    0.0,
+                    1.0,
+                    default,
+                ));
             }
         }
 
@@ -841,7 +1024,10 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
             param_ids,
             param_atomics,
             last_values,
-            param_changes: Box::new(ParamChangesObj { vtbl: &PARAM_CHANGES_VTBL, queues: Vec::new() }),
+            param_changes: Box::new(ParamChangesObj {
+                vtbl: &PARAM_CHANGES_VTBL,
+                queues: Vec::new(),
+            }),
         };
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
     }
@@ -852,7 +1038,8 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
 // ============================================================
 
 pub struct Vst3Effect {
-    #[allow(dead_code)] // kept alive for the instance's whole lifetime; never read directly again after `instantiate`
+    #[allow(dead_code)]
+    // kept alive for the instance's whole lifetime; never read directly again after `instantiate`
     _lib: Arc<LeakedLibrary>,
     component_obj: *mut c_void,
     processor_obj: *mut c_void,
@@ -934,7 +1121,11 @@ impl Effect for Vst3Effect {
         for frame in 0..frame_count {
             let base = frame * channels;
             self.in_l[frame] = buffer[base];
-            self.in_r[frame] = if channels >= 2 { buffer[base + 1] } else { buffer[base] };
+            self.in_r[frame] = if channels >= 2 {
+                buffer[base + 1]
+            } else {
+                buffer[base]
+            };
         }
 
         // Block-granular parameter diffing — see this module's own doc
@@ -943,16 +1134,31 @@ impl Effect for Vst3Effect {
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
             if (current - self.last_values[i]).abs() > f32::EPSILON {
-                self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: self.param_ids[i], value: current as f64 });
+                self.param_changes.queues.push(ParamValueQueueObj {
+                    vtbl: &PARAM_VALUE_QUEUE_VTBL,
+                    param_id: self.param_ids[i],
+                    value: current as f64,
+                });
                 self.last_values[i] = current;
             }
         }
 
         let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
         let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
-        let mut in_bus = AudioBusBuffers { num_channels: 2, silence_flags: 0, channel_buffers32: in_ptrs.as_mut_ptr() };
-        let mut out_bus = AudioBusBuffers { num_channels: 2, silence_flags: 0, channel_buffers32: out_ptrs.as_mut_ptr() };
-        let mut ctx = ProcessContext { sample_rate: self.sample_rate, ..Default::default() };
+        let mut in_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: in_ptrs.as_mut_ptr(),
+        };
+        let mut out_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: out_ptrs.as_mut_ptr(),
+        };
+        let mut ctx = ProcessContext {
+            sample_rate: self.sample_rate,
+            ..Default::default()
+        };
 
         let mut data = ProcessData {
             process_mode: 0,
@@ -960,9 +1166,14 @@ impl Effect for Vst3Effect {
             num_samples: frame_count as i32,
             num_inputs: if self.stereo_in { 1 } else { 0 },
             num_outputs: 1,
-            inputs: if self.stereo_in { &mut in_bus } else { std::ptr::null_mut() },
+            inputs: if self.stereo_in {
+                &mut in_bus
+            } else {
+                std::ptr::null_mut()
+            },
             outputs: &mut out_bus,
-            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj as *mut c_void,
+            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
+                as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
             input_events: std::ptr::null_mut(),
             output_events: std::ptr::null_mut(),
@@ -1002,14 +1213,22 @@ impl Effect for Vst3Effect {
 /// bus): activates that event bus instead of an audio input one, and
 /// returns a `Box<dyn Instrument>` (`Vst3Instrument`, below) instead of
 /// a `Box<dyn Effect>`.
-pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
+pub fn instantiate_instrument(
+    info: &Vst3PluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
     // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
     // load, same as `instantiate`'s own hold.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let lib = Arc::new(LeakedLibrary::new(open_library_eager(&info.so_path).map_err(|e| e.to_string())?));
-        let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> = lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
-        let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> = lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
+        let lib = Arc::new(LeakedLibrary::new(
+            open_library_eager(&info.so_path).map_err(|e| e.to_string())?,
+        ));
+        let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> =
+            lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
+        let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> =
+            lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
         // See `instantiate`'s own doc comment for why a second, short-
         // lived `Library` handle (rather than consuming `lib` itself) is
         // the correct way to hand `ModuleEntry` a valid raw handle.
@@ -1029,7 +1248,12 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
         let factory_vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
 
         let mut component_obj: *mut c_void = std::ptr::null_mut();
-        let r = (factory_vtbl.create_instance)(factory_obj, &info.class_id, &IID_ICOMPONENT, &mut component_obj);
+        let r = (factory_vtbl.create_instance)(
+            factory_obj,
+            &info.class_id,
+            &IID_ICOMPONENT,
+            &mut component_obj,
+        );
         if r != K_RESULT_OK || component_obj.is_null() {
             return Err("createInstance (IComponent) failed".to_string());
         }
@@ -1047,11 +1271,24 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
         let mut controller_is_separate_object = false;
         if controller.is_none() {
             let mut controller_cid: TUid = [0; 16];
-            if (component_vtbl.get_controller_class_id)(component_obj, &mut controller_cid) == K_RESULT_OK && controller_cid != [0u8; 16] {
+            if (component_vtbl.get_controller_class_id)(component_obj, &mut controller_cid)
+                == K_RESULT_OK
+                && controller_cid != [0u8; 16]
+            {
                 let mut controller_obj2: *mut c_void = std::ptr::null_mut();
-                if (factory_vtbl.create_instance)(factory_obj, &controller_cid, &IID_IEDIT_CONTROLLER, &mut controller_obj2) == K_RESULT_OK && !controller_obj2.is_null() {
-                    let controller_vtbl2 = &*(*(controller_obj2 as *const *const IEditControllerVtbl));
-                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut()) == K_RESULT_OK {
+                if (factory_vtbl.create_instance)(
+                    factory_obj,
+                    &controller_cid,
+                    &IID_IEDIT_CONTROLLER,
+                    &mut controller_obj2,
+                ) == K_RESULT_OK
+                    && !controller_obj2.is_null()
+                {
+                    let controller_vtbl2 =
+                        &*(*(controller_obj2 as *const *const IEditControllerVtbl));
+                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut())
+                        == K_RESULT_OK
+                    {
                         controller = Some(controller_obj2);
                         controller_is_separate_object = true;
                     } else {
@@ -1062,7 +1299,11 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
         }
 
         if let Some(controller_obj) = controller {
-            let mut state = Box::new(MemBStreamObj { vtbl: &MEM_BSTREAM_VTBL, data: Vec::new(), pos: 0 });
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
             let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
             if (component_vtbl.get_state)(component_obj, state_ptr) == K_RESULT_OK {
                 state.pos = 0;
@@ -1078,7 +1319,8 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
         };
         let processor_vtbl = &*(*(processor_obj as *const *const IAudioProcessorVtbl));
 
-        if (processor_vtbl.can_process_sample_size)(processor_obj, SAMPLE_SIZE_32) != K_RESULT_TRUE {
+        if (processor_vtbl.can_process_sample_size)(processor_obj, SAMPLE_SIZE_32) != K_RESULT_TRUE
+        {
             release(processor_obj);
             if let Some(c) = controller {
                 release(c);
@@ -1093,7 +1335,16 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
         // instrument whose default main output isn't plain stereo is
         // declined rather than mishandled.
         let mut out_info = BusInfo::default();
-        let has_out = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) > 0 && (component_vtbl.get_bus_info)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, &mut out_info) == K_RESULT_OK;
+        let has_out =
+            (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT)
+                > 0
+                && (component_vtbl.get_bus_info)(
+                    component_obj,
+                    MEDIA_TYPE_AUDIO,
+                    BUS_DIRECTION_OUTPUT,
+                    0,
+                    &mut out_info,
+                ) == K_RESULT_OK;
         if !has_out || out_info.channel_count != 2 {
             release(processor_obj);
             if let Some(c) = controller {
@@ -1101,17 +1352,33 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
-            return Err(format!("plugin's main output bus isn't stereo (channel_count={})", out_info.channel_count));
+            return Err(format!(
+                "plugin's main output bus isn't stereo (channel_count={})",
+                out_info.channel_count
+            ));
         }
 
-        let has_event_in = (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) > 0;
+        let has_event_in =
+            (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT)
+                > 0;
         if has_event_in {
-            (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT, 0, 1);
+            (component_vtbl.activate_bus)(
+                component_obj,
+                MEDIA_TYPE_EVENT,
+                BUS_DIRECTION_INPUT,
+                0,
+                1,
+            );
         }
         (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, 1);
         (component_vtbl.set_active)(component_obj, 1);
 
-        let mut setup = ProcessSetup { process_mode: 0, symbolic_sample_size: SAMPLE_SIZE_32, max_samples_per_block: max_block as i32, sample_rate: sample_rate as f64 };
+        let mut setup = ProcessSetup {
+            process_mode: 0,
+            symbolic_sample_size: SAMPLE_SIZE_32,
+            max_samples_per_block: max_block as i32,
+            sample_rate: sample_rate as f64,
+        };
         (processor_vtbl.setup_processing)(processor_obj, &mut setup);
         (processor_vtbl.set_processing)(processor_obj, 1);
 
@@ -1124,7 +1391,8 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             let count = (controller_vtbl.get_parameter_count)(controller_obj);
             for i in 0..count {
                 let mut info: ParameterInfo = ParameterInfo::default();
-                if (controller_vtbl.get_parameter_info)(controller_obj, i, &mut info) != K_RESULT_OK {
+                if (controller_vtbl.get_parameter_info)(controller_obj, i, &mut info) != K_RESULT_OK
+                {
                     continue;
                 }
                 let name = char16_to_string(&info.title);
@@ -1132,10 +1400,17 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
                 param_ids.push(info.id);
                 param_atomics.push(Arc::new(AtomicF32::new(default)));
                 last_values.push(default);
-                controls.push(EffectControl::new(name, param_atomics.last().unwrap().clone(), 0.0, 1.0, default));
+                controls.push(EffectControl::new(
+                    name,
+                    param_atomics.last().unwrap().clone(),
+                    0.0,
+                    1.0,
+                    default,
+                ));
             }
         }
-        let param_cells: Vec<crate::effects::ParamCell> = controls.iter().map(|c| c.cell()).collect();
+        let param_cells: Vec<crate::effects::ParamCell> =
+            controls.iter().map(|c| c.cell()).collect();
 
         // Pitch bend: VST3 has no raw-MIDI passthrough event (unlike
         // CLAP's own `CLAP_EVENT_MIDI`), so this host asks the plugin's
@@ -1151,7 +1426,14 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             if let Some(midi_mapping) = qi(controller_obj, &IID_IMIDI_MAPPING) {
                 let midi_mapping_vtbl = &*(*(midi_mapping as *const *const IMidiMappingVtbl));
                 let mut id: u32 = 0;
-                if (midi_mapping_vtbl.get_midi_controller_assignment)(midi_mapping, 0, 0, CTRL_NUMBER_PITCH_BEND, &mut id) == K_RESULT_TRUE {
+                if (midi_mapping_vtbl.get_midi_controller_assignment)(
+                    midi_mapping,
+                    0,
+                    0,
+                    CTRL_NUMBER_PITCH_BEND,
+                    &mut id,
+                ) == K_RESULT_TRUE
+                {
                     pitch_bend_param_id = Some(id);
                 }
                 release(midi_mapping);
@@ -1174,8 +1456,14 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             param_atomics,
             param_cells,
             last_values,
-            param_changes: Box::new(ParamChangesObj { vtbl: &PARAM_CHANGES_VTBL, queues: Vec::new() }),
-            event_list: Box::new(EventListObj { vtbl: &EVENT_LIST_VTBL, notes: Vec::new() }),
+            param_changes: Box::new(ParamChangesObj {
+                vtbl: &PARAM_CHANGES_VTBL,
+                queues: Vec::new(),
+            }),
+            event_list: Box::new(EventListObj {
+                vtbl: &EVENT_LIST_VTBL,
+                notes: Vec::new(),
+            }),
             pending_notes: Vec::new(),
             held_notes: Vec::new(),
             pitch_bend_param_id,
@@ -1265,7 +1553,13 @@ impl Drop for Vst3Instrument {
 impl Vst3Instrument {
     fn queue_note(&mut self, offset: u32, note: u8, velocity: u8, is_on: bool) {
         let seq = self.pending_notes.len() as u32;
-        self.pending_notes.push(QueuedNote { offset, seq, note, velocity, is_on });
+        self.pending_notes.push(QueuedNote {
+            offset,
+            seq,
+            note,
+            velocity,
+            is_on,
+        });
         if is_on {
             self.held_notes.push(note);
         } else {
@@ -1305,7 +1599,15 @@ impl Instrument for Vst3Instrument {
         &self.param_cells
     }
 
-    fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, _transport: &TransportInfo) {
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        _sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        _transport: &TransportInfo,
+    ) {
         if out_channels == 0 {
             return;
         }
@@ -1318,15 +1620,24 @@ impl Instrument for Vst3Instrument {
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
             if (current - self.last_values[i]).abs() > f32::EPSILON {
-                self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: self.param_ids[i], value: current as f64 });
+                self.param_changes.queues.push(ParamValueQueueObj {
+                    vtbl: &PARAM_VALUE_QUEUE_VTBL,
+                    param_id: self.param_ids[i],
+                    value: current as f64,
+                });
                 self.last_values[i] = current;
             }
         }
         // Pitch bend rides the same `IParamValueQueue` mechanism as any
         // other parameter, on whatever `ParamID` `IMidiMapping` named
         // for it — see `instantiate_instrument`'s own doc comment.
-        if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take()) {
-            self.param_changes.queues.push(ParamValueQueueObj { vtbl: &PARAM_VALUE_QUEUE_VTBL, param_id: id, value });
+        if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take())
+        {
+            self.param_changes.queues.push(ParamValueQueueObj {
+                vtbl: &PARAM_VALUE_QUEUE_VTBL,
+                param_id: id,
+                value,
+            });
         }
 
         // Time-ordered, offsets clamped into this block; `seq` keeps the
@@ -1335,13 +1646,21 @@ impl Instrument for Vst3Instrument {
         for n in self.pending_notes.iter_mut() {
             n.offset = n.offset.min(last_frame);
         }
-        self.pending_notes.sort_unstable_by_key(|n| (n.offset, n.seq));
+        self.pending_notes
+            .sort_unstable_by_key(|n| (n.offset, n.seq));
         self.event_list.notes.clear();
         self.event_list.notes.append(&mut self.pending_notes);
 
         let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
-        let mut out_bus = AudioBusBuffers { num_channels: 2, silence_flags: 0, channel_buffers32: out_ptrs.as_mut_ptr() };
-        let mut ctx = ProcessContext { sample_rate: self.sample_rate, ..Default::default() };
+        let mut out_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: out_ptrs.as_mut_ptr(),
+        };
+        let mut ctx = ProcessContext {
+            sample_rate: self.sample_rate,
+            ..Default::default()
+        };
 
         let mut data = ProcessData {
             process_mode: 0,
@@ -1351,9 +1670,14 @@ impl Instrument for Vst3Instrument {
             num_outputs: 1,
             inputs: std::ptr::null_mut(),
             outputs: &mut out_bus,
-            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj as *mut c_void,
+            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
+                as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
-            input_events: if self.has_event_in { self.event_list.as_mut() as *mut EventListObj as *mut c_void } else { std::ptr::null_mut() },
+            input_events: if self.has_event_in {
+                self.event_list.as_mut() as *mut EventListObj as *mut c_void
+            } else {
+                std::ptr::null_mut()
+            },
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
         };
@@ -1373,7 +1697,11 @@ impl Instrument for Vst3Instrument {
                 output[base + 1] += r * gain_r;
             }
             let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
-            for c in output.iter_mut().skip(base + 2).take(out_channels.saturating_sub(2)) {
+            for c in output
+                .iter_mut()
+                .skip(base + 2)
+                .take(out_channels.saturating_sub(2))
+            {
                 *c += mono;
             }
         }
@@ -1410,7 +1738,9 @@ mod surge_xt_hosting_tests {
     /// `parametric_eq_hosting_tests`' precedent for an environment-
     /// dependent real-plugin test.
     fn find_surge_effects() -> Option<Vst3PluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name.to_lowercase().contains("surge"))
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name.to_lowercase().contains("surge"))
     }
 
     #[test]
@@ -1419,7 +1749,8 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut effect, controls) = instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
+        let (mut effect, controls) =
+            instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
         // Not a hard assertion: Surge XT Effects' own controller
         // returns `kNotImplemented` from `setComponentState` (confirmed
         // by testing directly), so its own parameter list stays empty
@@ -1443,13 +1774,19 @@ mod surge_xt_hosting_tests {
         buffer[0] = 1.0;
         buffer[1] = 1.0;
         effect.process(&mut buffer, 2, 48_000);
-        assert!(buffer.iter().all(|s| s.is_finite()), "processed output should never be non-finite");
+        assert!(
+            buffer.iter().all(|s| s.is_finite()),
+            "processed output should never be non-finite"
+        );
 
         // A second block, silence in — proves the plugin keeps
         // processing cleanly block after block, not just for one call.
         let mut buffer2 = vec![0.0f32; 512 * 2];
         effect.process(&mut buffer2, 2, 48_000);
-        assert!(buffer2.iter().all(|s| s.is_finite()), "processed output on a second block should never be non-finite");
+        assert!(
+            buffer2.iter().all(|s| s.is_finite()),
+            "processed output on a second block should never be non-finite"
+        );
 
         // If real parameters *were* found, also prove the
         // `IParameterChanges`/`IParamValueQueue` delivery path works,
@@ -1458,7 +1795,10 @@ mod surge_xt_hosting_tests {
             controls[0].value.set(1.0 - controls[0].value.get());
             let mut buffer3 = vec![0.0f32; 512 * 2];
             effect.process(&mut buffer3, 2, 48_000);
-            assert!(buffer3.iter().all(|s| s.is_finite()), "processed output after a parameter change should never be non-finite");
+            assert!(
+                buffer3.iter().all(|s| s.is_finite()),
+                "processed output after a parameter change should never be non-finite"
+            );
         }
     }
 
@@ -1471,7 +1811,9 @@ mod surge_xt_hosting_tests {
     /// event delivery through the host-implemented `IEventList`,
     /// end-to-end, against a real synth.
     fn find_surge_instrument() -> Option<Vst3PluginInfo> {
-        scan_plugins().into_iter().find(|p| p.is_instrument && p.name.to_lowercase().contains("surge"))
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.is_instrument && p.name.to_lowercase().contains("surge"))
     }
 
     #[test]
@@ -1480,19 +1822,32 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("Surge XT instrument should instantiate cleanly");
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512)
+            .expect("Surge XT instrument should instantiate cleanly");
         if controls.is_empty() {
             eprintln!("note: Surge XT exposed 0 parameters through this host's current controller-activation sequence — proceeding to verify note-driven audio processing anyway");
         }
 
-        let transport = TransportInfo { tempo_bpm: 120.0, time_sig_num: 4, time_sig_den: 4, playing: false, song_pos_beats: 0.0 };
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
 
         // No note played yet — a synth should render silence, not noise
         // or garbage, before anything has ever triggered it.
         let mut silent = vec![0.0f32; 512 * 2];
         instrument.render(&mut silent, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(silent.iter().all(|s| s.is_finite()), "rendered output before any note should never be non-finite");
-        assert!(silent.iter().all(|&s| s == 0.0), "a synth with no note ever played should render silence");
+        assert!(
+            silent.iter().all(|s| s.is_finite()),
+            "rendered output before any note should never be non-finite"
+        );
+        assert!(
+            silent.iter().all(|&s| s == 0.0),
+            "a synth with no note ever played should render silence"
+        );
 
         // A held note across several blocks should produce real,
         // finite, non-silent audio — proof the note-on event actually
@@ -1503,7 +1858,10 @@ mod surge_xt_hosting_tests {
         for _ in 0..20 {
             let mut buf = vec![0.0f32; 512 * 2];
             instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-            assert!(buf.iter().all(|s| s.is_finite()), "rendered output while a note is held should never be non-finite");
+            assert!(
+                buf.iter().all(|s| s.is_finite()),
+                "rendered output while a note is held should never be non-finite"
+            );
             if buf.iter().any(|&s| s.abs() > 1e-6) {
                 heard_sound = true;
             }
@@ -1520,12 +1878,18 @@ mod surge_xt_hosting_tests {
         instrument.pitch_bend(4096); // a quarter-bend down from center
         let mut bent = vec![0.0f32; 512 * 2];
         instrument.render(&mut bent, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(bent.iter().all(|s| s.is_finite()), "rendered output right after a pitch-bend message should never be non-finite");
+        assert!(
+            bent.iter().all(|s| s.is_finite()),
+            "rendered output right after a pitch-bend message should never be non-finite"
+        );
 
         instrument.note_off(60);
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf.iter().all(|s| s.is_finite()), "rendered output right after note-off should never be non-finite");
+        assert!(
+            buf.iter().all(|s| s.is_finite()),
+            "rendered output right after note-off should never be non-finite"
+        );
 
         // `reset` (transport Stop) queues a note-off for anything still
         // held — just prove it doesn't error/panic, including with
@@ -1533,7 +1897,10 @@ mod surge_xt_hosting_tests {
         instrument.reset();
         let mut buf2 = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf2.iter().all(|s| s.is_finite()), "rendered output after reset should never be non-finite");
+        assert!(
+            buf2.iter().all(|s| s.is_finite()),
+            "rendered output after reset should never be non-finite"
+        );
     }
 
     #[test]
@@ -1543,7 +1910,9 @@ mod surge_xt_hosting_tests {
         // specific plugin happens to be installed.
         let found = scan_plugins();
         if found.is_empty() {
-            eprintln!("no VST3 plugins found under /usr/lib/vst3 or ~/.vst3 — nothing to assert here");
+            eprintln!(
+                "no VST3 plugins found under /usr/lib/vst3 or ~/.vst3 — nothing to assert here"
+            );
         }
     }
 }

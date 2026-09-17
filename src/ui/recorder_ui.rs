@@ -46,9 +46,13 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::{effects, theme};
 use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
-use super::widgets::{compute_waveform_peaks_with, draw_tempo_grid, heat_color, visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui, waveform_region_ui, whole_frac_to_visible_frac};
+use super::widgets::{
+    compute_waveform_peaks_with, draw_tempo_grid, heat_color, visible_frac_to_whole_frac,
+    waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui, waveform_region_ui,
+    whole_frac_to_visible_frac,
+};
+use crate::{effects, theme};
 
 const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
 const WAVEFORM_HEIGHT: f32 = 110.0;
@@ -175,7 +179,8 @@ fn marker_visible(visible_frac: f32) -> bool {
 /// ui.rs::ensure_waveform_cache`'s exact shape.
 fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
     if view.as_ref().map(|v| v.path.as_path()) != Some(path) {
-        let (samples, sample_rate) = crate::audio::decode_audio_file(path).unwrap_or((Vec::new(), 48_000));
+        let (samples, sample_rate) =
+            crate::audio::decode_audio_file(path).unwrap_or((Vec::new(), 48_000));
         let asset = sample_asset::SampleAsset::new(2, sample_rate, samples);
         let total_secs = asset.frame_count() as f32 / sample_rate.max(1) as f32;
         *view = Some(TakeView {
@@ -205,14 +210,20 @@ fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
     let sr = tv.asset.sample_rate as f32;
     let frame_count = tv.asset.frame_count() as i64;
     let start_frame = ((tv.scroll_secs * sr).round() as i64).clamp(0, frame_count);
-    let end_frame = (((tv.scroll_secs + tv.visible_secs) * sr).round() as i64).clamp(start_frame, frame_count);
+    let end_frame =
+        (((tv.scroll_secs + tv.visible_secs) * sr).round() as i64).clamp(start_frame, frame_count);
     let visible_frame_count = (end_frame - start_frame).max(0) as usize;
     let channels = tv.asset.channels;
     let raw = tv.asset.raw_data();
-    tv.peaks = compute_waveform_peaks_with(visible_frame_count, channels, WAVEFORM_BUCKET_COUNT, |ch, frame| {
-        let idx = (frame + start_frame) as usize * channels.max(1) as usize + ch;
-        raw.get(idx).copied().unwrap_or(0.0)
-    });
+    tv.peaks = compute_waveform_peaks_with(
+        visible_frame_count,
+        channels,
+        WAVEFORM_BUCKET_COUNT,
+        |ch, frame| {
+            let idx = (frame + start_frame) as usize * channels.max(1) as usize + ch;
+            raw.get(idx).copied().unwrap_or(0.0)
+        },
+    );
     tv.applied_view = Some(current_view);
 }
 
@@ -221,7 +232,10 @@ fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
 /// export below.
 fn selection_frame_range(tv: &TakeView) -> (usize, usize) {
     let total = tv.asset.frame_count();
-    let (lo, hi) = (tv.selection.0.min(tv.selection.1).clamp(0.0, 1.0), tv.selection.0.max(tv.selection.1).clamp(0.0, 1.0));
+    let (lo, hi) = (
+        tv.selection.0.min(tv.selection.1).clamp(0.0, 1.0),
+        tv.selection.0.max(tv.selection.1).clamp(0.0, 1.0),
+    );
     let start = (lo as f64 * total as f64).round() as usize;
     let end = ((hi as f64 * total as f64).round() as usize).clamp(start, total);
     (start, end)
@@ -250,7 +264,10 @@ fn replace_data(tv: &mut TakeView, new_data: Vec<f32>, length_changed: bool) {
     tv.spectrogram = None;
     tv.applied_view = None;
     tv.scroll_secs = tv.scroll_secs.min(tv.total_secs);
-    tv.visible_secs = tv.visible_secs.clamp(WAVEFORM_MIN_VISIBLE_SECS, tv.total_secs.max(WAVEFORM_MIN_VISIBLE_SECS));
+    tv.visible_secs = tv.visible_secs.clamp(
+        WAVEFORM_MIN_VISIBLE_SECS,
+        tv.total_secs.max(WAVEFORM_MIN_VISIBLE_SECS),
+    );
     if length_changed {
         tv.selection = (0.0, 1.0);
         tv.hitpoints.clear();
@@ -270,8 +287,20 @@ fn apply_edit(tv: &mut TakeView, op: EditOp) {
         EditOp::Trim => sample_asset::trim_to_range(&mut data, channels, start, end),
         EditOp::Delete => sample_asset::delete_range(&mut data, channels, start, end),
         EditOp::Silence => sample_asset::silence_range(&mut data, channels, start, end),
-        EditOp::FadeIn => sample_asset::apply_fade_range(&mut data, channels, start, end, sample_asset::FadeDirection::In),
-        EditOp::FadeOut => sample_asset::apply_fade_range(&mut data, channels, start, end, sample_asset::FadeDirection::Out),
+        EditOp::FadeIn => sample_asset::apply_fade_range(
+            &mut data,
+            channels,
+            start,
+            end,
+            sample_asset::FadeDirection::In,
+        ),
+        EditOp::FadeOut => sample_asset::apply_fade_range(
+            &mut data,
+            channels,
+            start,
+            end,
+            sample_asset::FadeDirection::Out,
+        ),
         EditOp::Reverse => sample_asset::reverse_range(&mut data, channels, start, end),
         EditOp::Gain(db) => sample_asset::apply_gain_range(&mut data, channels, start, end, db),
     }
@@ -292,7 +321,8 @@ fn undo(tv: &mut TakeView) {
 /// — called explicitly by "Save Edited Take", and implicitly by
 /// `ensure_saved` before any action that exports the take.
 fn save_take(tv: &mut TakeView) -> Result<(), String> {
-    crate::audio::write_wav_stereo_f32(&tv.path, tv.asset.sample_rate, tv.asset.raw_data()).map_err(|e| format!("Couldn't save {}: {e}", tv.path.display()))?;
+    crate::audio::write_wav_stereo_f32(&tv.path, tv.asset.sample_rate, tv.asset.raw_data())
+        .map_err(|e| format!("Couldn't save {}: {e}", tv.path.display()))?;
     tv.dirty = false;
     Ok(())
 }
@@ -309,9 +339,17 @@ fn ensure_saved(tv: &mut TakeView) -> Result<(), String> {
 /// uniquely-named file under `out_dir` — shared by the "Selection"
 /// library button, "Load selection onto a Sample track", and "Slice at
 /// Hitpoints" (called once per inter-hitpoint span).
-fn export_selection(asset: &sample_asset::SampleAsset, selection: (f32, f32), out_dir: &Path, name_hint: &str) -> Result<PathBuf, String> {
+fn export_selection(
+    asset: &sample_asset::SampleAsset,
+    selection: (f32, f32),
+    out_dir: &Path,
+    name_hint: &str,
+) -> Result<PathBuf, String> {
     let total = asset.frame_count();
-    let (lo, hi) = (selection.0.min(selection.1).clamp(0.0, 1.0), selection.0.max(selection.1).clamp(0.0, 1.0));
+    let (lo, hi) = (
+        selection.0.min(selection.1).clamp(0.0, 1.0),
+        selection.0.max(selection.1).clamp(0.0, 1.0),
+    );
     let start = (lo as f64 * total as f64).round() as usize;
     let end = ((hi as f64 * total as f64).round() as usize).clamp(start, total);
     if end <= start {
@@ -319,10 +357,19 @@ fn export_selection(asset: &sample_asset::SampleAsset, selection: (f32, f32), ou
     }
     let channels = asset.channels.max(1) as usize;
     let raw = asset.raw_data();
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("Couldn't create {}: {e}", out_dir.display()))?;
-    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Couldn't create {}: {e}", out_dir.display()))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     let out_path = out_dir.join(format!("{name_hint} {timestamp}.wav"));
-    crate::audio::write_wav_stereo_f32(&out_path, asset.sample_rate, &raw[start * channels..end * channels]).map_err(|e| format!("Couldn't write {}: {e}", out_path.display()))?;
+    crate::audio::write_wav_stereo_f32(
+        &out_path,
+        asset.sample_rate,
+        &raw[start * channels..end * channels],
+    )
+    .map_err(|e| format!("Couldn't write {}: {e}", out_path.display()))?;
     Ok(out_path)
 }
 
@@ -354,7 +401,11 @@ fn detect_hitpoints(asset: &sample_asset::SampleAsset, threshold_db: f32) -> Vec
                 n += 1;
             }
         }
-        let rms = if n > 0 { (sum_sq / n as f32).sqrt() } else { 0.0 };
+        let rms = if n > 0 {
+            (sum_sq / n as f32).sqrt()
+        } else {
+            0.0
+        };
         let db = 20.0 * rms.max(1e-6).log10();
         if frame > 0 && db - prev_db > threshold_db && db > -50.0 {
             let spaced_ok = last_hit.is_none_or(|lh| frame - lh >= min_spacing);
@@ -424,13 +475,21 @@ fn compute_spectrogram(asset: &sample_asset::SampleAsset) -> Vec<Vec<f32>> {
 /// for display" idea the waveform peaks already use, just for a 2D grid
 /// instead of a 1D min/max trace. Reuses `heat_color`, the exact
 /// colormap the Parametric EQ's own live heatmap uses.
-fn draw_spectrogram(painter: &egui::Painter, rect: egui::Rect, columns: &[Vec<f32>], visible_lo: f32, visible_hi: f32) {
+fn draw_spectrogram(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    columns: &[Vec<f32>],
+    visible_lo: f32,
+    visible_hi: f32,
+) {
     if columns.is_empty() {
         return;
     }
     let total_cols = columns.len();
-    let col0 = ((visible_lo.clamp(0.0, 1.0) * total_cols as f32).floor() as usize).min(total_cols.saturating_sub(1));
-    let col1 = ((visible_hi.clamp(0.0, 1.0) * total_cols as f32).ceil() as usize).clamp(col0 + 1, total_cols);
+    let col0 = ((visible_lo.clamp(0.0, 1.0) * total_cols as f32).floor() as usize)
+        .min(total_cols.saturating_sub(1));
+    let col1 = ((visible_hi.clamp(0.0, 1.0) * total_cols as f32).ceil() as usize)
+        .clamp(col0 + 1, total_cols);
     let visible_count = col1 - col0;
     let bins = columns[0].len();
     if bins == 0 || visible_count == 0 {
@@ -452,17 +511,29 @@ fn draw_spectrogram(painter: &egui::Painter, rect: egui::Rect, columns: &[Vec<f3
             mesh.colored_vertex(egui::pos2(x1, y0), color);
             mesh.colored_vertex(egui::pos2(x1, y1), color);
             mesh.colored_vertex(egui::pos2(x0, y1), color);
-            mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            mesh.indices
+                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn find_control<'a>(slot: &'a effects::EffectSlot, name: &str) -> Option<&'a effects::EffectControl> {
+fn find_control<'a>(
+    slot: &'a effects::EffectSlot,
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     slot.controls.iter().find(|c| c.name == name)
 }
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, project_dir: Option<&Path>, tempo_bpm: f32, beats_per_bar: u32, playhead_beats: f32, _is_playing: bool) -> Option<crate::RecorderPanelAction> {
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    project_dir: Option<&Path>,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+    playhead_beats: f32,
+    _is_playing: bool,
+) -> Option<crate::RecorderPanelAction> {
     // A CLAP effect has no notion of "the project folder" on its own —
     // tell the plugin where to write once a project directory is
     // available. Falls back to the plugin's own system-temp-directory

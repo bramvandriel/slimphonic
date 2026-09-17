@@ -44,7 +44,9 @@ pub struct TpdfDither {
 
 impl TpdfDither {
     pub fn new(seed: u32) -> Self {
-        Self { rng: Xorshift32::new(seed) }
+        Self {
+            rng: Xorshift32::new(seed),
+        }
     }
 
     /// One sample of TPDF dither noise, scaled to a `bits`-deep signed
@@ -69,7 +71,10 @@ mod tests {
         let lsb = 2f32.powi(-(16 - 1));
         for _ in 0..10_000 {
             let s = d.sample(16);
-            assert!(s.abs() <= lsb, "dither sample {s} exceeded one LSB ({lsb}) at 16-bit");
+            assert!(
+                s.abs() <= lsb,
+                "dither sample {s} exceeded one LSB ({lsb}) at 16-bit"
+            );
         }
     }
 
@@ -92,7 +97,10 @@ mod tests {
         let mut b = TpdfDither::new(2);
         let seq_a: Vec<f32> = (0..8).map(|_| a.sample(16)).collect();
         let seq_b: Vec<f32> = (0..8).map(|_| b.sample(16)).collect();
-        assert_ne!(seq_a, seq_b, "two independently seeded TpdfDither instances should not produce identical sequences");
+        assert_ne!(
+            seq_a, seq_b,
+            "two independently seeded TpdfDither instances should not produce identical sequences"
+        );
     }
 
     #[test]
@@ -103,6 +111,9 @@ mod tests {
         // still produces real, varying noise rather than silence.
         let mut d = TpdfDither::new(0);
         let samples: Vec<f32> = (0..8).map(|_| d.sample(16)).collect();
-        assert!(samples.iter().any(|&s| s != 0.0), "a zero-seeded TpdfDither should still produce real noise, not get stuck at zero");
+        assert!(
+            samples.iter().any(|&s| s != 0.0),
+            "a zero-seeded TpdfDither should still produce real noise, not get stuck at zero"
+        );
     }
 }

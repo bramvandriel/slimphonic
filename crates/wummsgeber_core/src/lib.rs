@@ -50,7 +50,12 @@ pub fn cycle_beats_for_rate_index(rate_index: u32) -> f32 {
 /// back to `0.0` (unity gain) over `release_frac`, which then holds at
 /// unity for whatever fraction of the cycle remains until it wraps
 /// back to `0.0` and the next trigger snaps it down again.
-pub fn build_shape_points(attack_frac: f32, hold_frac: f32, release_frac: f32, tension: f32) -> [curve::CurvePoint; 4] {
+pub fn build_shape_points(
+    attack_frac: f32,
+    hold_frac: f32,
+    release_frac: f32,
+    tension: f32,
+) -> [curve::CurvePoint; 4] {
     let attack_frac = attack_frac.clamp(0.0, 0.9);
     let hold_end = (attack_frac + hold_frac.max(0.0)).min(0.95);
     let release_end = (hold_end + release_frac.max(0.001)).clamp(hold_end + 0.001, 0.99);
@@ -58,10 +63,34 @@ pub fn build_shape_points(attack_frac: f32, hold_frac: f32, release_frac: f32, t
     // preserving the exact envelope shape this always produced before
     // `curve::PointKind` existed.
     [
-        curve::CurvePoint { id: 0, time: 0.0, value: 100.0, tension: 0.0, kind: curve::PointKind::Smooth },
-        curve::CurvePoint { id: 1, time: attack_frac, value: 100.0, tension: 0.0, kind: curve::PointKind::Smooth },
-        curve::CurvePoint { id: 2, time: hold_end, value: 100.0, tension: tension.clamp(-1.0, 1.0), kind: curve::PointKind::Smooth },
-        curve::CurvePoint { id: 3, time: release_end, value: 0.0, tension: 0.0, kind: curve::PointKind::Smooth },
+        curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 100.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        },
+        curve::CurvePoint {
+            id: 1,
+            time: attack_frac,
+            value: 100.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        },
+        curve::CurvePoint {
+            id: 2,
+            time: hold_end,
+            value: 100.0,
+            tension: tension.clamp(-1.0, 1.0),
+            kind: curve::PointKind::Smooth,
+        },
+        curve::CurvePoint {
+            id: 3,
+            time: release_end,
+            value: 0.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        },
     ]
 }
 
@@ -99,7 +128,14 @@ impl Default for TransientTrigger {
 
 impl TransientTrigger {
     pub fn new() -> Self {
-        Self { envelope: 0.0, smoothing_coeff: 1.0, threshold_linear: 10f32.powf(-20.0 / 20.0), was_above: false, retrigger_guard_samples: 0, samples_since_trigger: u32::MAX }
+        Self {
+            envelope: 0.0,
+            smoothing_coeff: 1.0,
+            threshold_linear: 10f32.powf(-20.0 / 20.0),
+            was_above: false,
+            retrigger_guard_samples: 0,
+            samples_since_trigger: u32::MAX,
+        }
     }
 
     /// `sensitivity_db`: the level (dBFS) the smoothed envelope must
@@ -107,13 +143,20 @@ impl TransientTrigger {
     /// time constant — see this struct's own doc comment on why this is
     /// exposed as a knob rather than fixed. `retrigger_guard_ms`: the
     /// minimum gap between two triggers.
-    pub fn set_params(&mut self, sensitivity_db: f32, smooth_ms: f32, retrigger_guard_ms: f32, sample_rate: f32) {
+    pub fn set_params(
+        &mut self,
+        sensitivity_db: f32,
+        smooth_ms: f32,
+        retrigger_guard_ms: f32,
+        sample_rate: f32,
+    ) {
         self.threshold_linear = 10f32.powf(sensitivity_db / 20.0);
         let smooth_secs = (smooth_ms / 1000.0).max(0.0001);
         // Standard one-pole time-constant coefficient: reaches ~63% of
         // a step change after `smooth_secs`.
         self.smoothing_coeff = 1.0 - (-1.0 / (smooth_secs * sample_rate.max(1.0))).exp();
-        self.retrigger_guard_samples = ((retrigger_guard_ms / 1000.0) * sample_rate.max(1.0)).max(0.0) as u32;
+        self.retrigger_guard_samples =
+            ((retrigger_guard_ms / 1000.0) * sample_rate.max(1.0)).max(0.0) as u32;
     }
 
     /// Feeds one sample; returns `true` on exactly the sample a new
@@ -243,7 +286,8 @@ impl WummsgeberEngine {
     /// reduction (`0..100`) scaled into `0..depth_db`, plus the final
     /// output trim, converted to linear.
     pub fn gain_linear_at_phase(&self, phase: f32) -> f32 {
-        let reduction_frac = (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let reduction_frac =
+            (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
         let gain_db = reduction_frac * self.depth_db + self.output_gain_db;
         10f32.powf(gain_db / 20.0)
     }
@@ -254,7 +298,8 @@ impl WummsgeberEngine {
     /// "the meter reports the real computed value, never a display-
     /// side approximation" contract `plans/O.Dynamics.md` established.
     pub fn reduction_db_at_phase(&self, phase: f32) -> f32 {
-        let reduction_frac = (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let reduction_frac =
+            (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
         reduction_frac * self.depth_db
     }
 
@@ -310,7 +355,10 @@ mod tests {
         let mut engine = WummsgeberEngine::new();
         engine.set_shape(0.02, 0.0, 0.3, 0.0);
         let recovered = engine.gain_linear_at_phase(0.9);
-        assert!((recovered - 1.0).abs() < 0.01, "expected full recovery well before the cycle wraps, got {recovered}");
+        assert!(
+            (recovered - 1.0).abs() < 0.01,
+            "expected full recovery well before the cycle wraps, got {recovered}"
+        );
     }
 
     #[test]
@@ -328,7 +376,10 @@ mod tests {
         engine.output_gain_db = 6.0;
         let at_unity = engine.gain_linear_at_phase(0.99); // recovered, no reduction
         let expected = 10f32.powf(6.0 / 20.0);
-        assert!((at_unity - expected).abs() < 0.01, "expected makeup gain to apply even with no reduction active, got {at_unity}");
+        assert!(
+            (at_unity - expected).abs() < 0.01,
+            "expected makeup gain to apply even with no reduction active, got {at_unity}"
+        );
     }
 
     #[test]
@@ -365,7 +416,10 @@ mod tests {
                 fired += 1;
             }
         }
-        assert_eq!(fired, 0, "expected no trigger for a signal that never crosses the threshold");
+        assert_eq!(
+            fired, 0,
+            "expected no trigger for a signal that never crosses the threshold"
+        );
     }
 
     /// Feeds `sample` repeatedly until `process` fires (or panics after
@@ -394,7 +448,10 @@ mod tests {
                 refired = true;
             }
         }
-        assert!(!refired, "expected the retrigger guard to block a second hit within its own window");
+        assert!(
+            !refired,
+            "expected the retrigger guard to block a second hit within its own window"
+        );
     }
 
     #[test]
@@ -408,8 +465,15 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(engine.audio_triggered_phase(), 0.0, "expected phase 0.0 on the sample a trigger fires");
+        assert_eq!(
+            engine.audio_triggered_phase(),
+            0.0,
+            "expected phase 0.0 on the sample a trigger fires"
+        );
         engine.advance_audio_triggered(2.0); // well past a 1.0-beat cycle
-        assert!((engine.audio_triggered_phase() - 1.0).abs() < 1e-6, "expected phase to clamp at 1.0 (held at full recovery), not keep climbing or wrap");
+        assert!(
+            (engine.audio_triggered_phase() - 1.0).abs() < 1e-6,
+            "expected phase to clamp at 1.0 (held at full recovery), not keep climbing or wrap"
+        );
     }
 }

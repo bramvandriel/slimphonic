@@ -97,7 +97,8 @@ pub(crate) struct SampleLibraryEntry {
 /// for why this exists rather than the more obvious `std::env::set_var`
 /// sandbox this replaced.
 #[cfg(test)]
-static TEST_SETTINGS_DIR_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> = std::sync::OnceLock::new();
+static TEST_SETTINGS_DIR_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
+    std::sync::OnceLock::new();
 
 fn settings_dir() -> Option<PathBuf> {
     // Tests sandbox this by setting `TEST_SETTINGS_DIR_OVERRIDE`
@@ -121,7 +122,12 @@ fn settings_dir() -> Option<PathBuf> {
     // OS env block entirely.
     #[cfg(test)]
     {
-        if let Some(dir) = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(dir) = TEST_SETTINGS_DIR_OVERRIDE
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             return Some(dir.join("slimphony"));
         }
     }
@@ -130,7 +136,9 @@ fn settings_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(xdg).join("slimphony"));
         }
     }
-    std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".config").join("slimphony"))
+    std::env::var("HOME")
+        .ok()
+        .map(|home| PathBuf::from(home).join(".config").join("slimphony"))
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -143,8 +151,12 @@ fn settings_path() -> Option<PathBuf> {
 /// caller has to handle, since "nothing configured yet" is exactly how
 /// a fresh install should behave anyway.
 fn read_settings_file() -> SettingsFile {
-    let Some(path) = settings_path() else { return SettingsFile::default() };
-    let Ok(text) = std::fs::read_to_string(&path) else { return SettingsFile::default() };
+    let Some(path) = settings_path() else {
+        return SettingsFile::default();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return SettingsFile::default();
+    };
     serde_json::from_str(&text).unwrap_or_default()
 }
 
@@ -180,7 +192,14 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
     let dir = settings_dir().ok_or("No home directory found — can't save settings.".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
-    let unique = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
     let tmp_path = dir.join(format!("settings.json.{unique}.tmp"));
     std::fs::write(&tmp_path, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp_path, dir.join("settings.json")).map_err(|e| e.to_string())
@@ -189,7 +208,14 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
 /// Loads the configured sample libraries — see `read_settings_file` for
 /// what an unreadable/missing file falls back to.
 pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
-    read_settings_file().sample_libraries.into_iter().map(|d| SampleLibraryEntry { name: d.name, path: PathBuf::from(d.path) }).collect()
+    read_settings_file()
+        .sample_libraries
+        .into_iter()
+        .map(|d| SampleLibraryEntry {
+            name: d.name,
+            path: PathBuf::from(d.path),
+        })
+        .collect()
 }
 
 /// Writes the given sample libraries to disk, leaving every other
@@ -199,7 +225,13 @@ pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
 /// save, there's no user work at risk of being lost).
 pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<(), String> {
     let mut file = read_settings_file();
-    file.sample_libraries = libraries.iter().map(|e| SampleLibraryData { name: e.name.clone(), path: e.path.display().to_string() }).collect();
+    file.sample_libraries = libraries
+        .iter()
+        .map(|e| SampleLibraryData {
+            name: e.name.clone(),
+            path: e.path.display().to_string(),
+        })
+        .collect();
     write_settings_file(&file)
 }
 
@@ -230,9 +262,18 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
         .into_iter()
         .map(|p| {
             let path = PathBuf::from(p);
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string());
-            let last_saved = std::fs::metadata(path.join("project.json")).and_then(|m| m.modified()).ok();
-            RecentProject { path, name, last_saved }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let last_saved = std::fs::metadata(path.join("project.json"))
+                .and_then(|m| m.modified())
+                .ok();
+            RecentProject {
+                path,
+                name,
+                last_saved,
+            }
         })
         .collect();
     sort_recent_by_last_saved(mapped)
@@ -248,8 +289,11 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
 pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut file = read_settings_file();
-    file.recent_projects.retain(|p| std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p)) != canonical);
-    file.recent_projects.insert(0, canonical.display().to_string());
+    file.recent_projects.retain(|p| {
+        std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p)) != canonical
+    });
+    file.recent_projects
+        .insert(0, canonical.display().to_string());
     file.recent_projects.truncate(RECENT_PROJECTS_MAX);
     write_settings_file(&file)
 }
@@ -289,7 +333,10 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
-    let prev = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(dir.clone());
+    let prev = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(dir.clone());
     let result = f();
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = prev;
     std::fs::remove_dir_all(&dir).ok();
@@ -311,8 +358,14 @@ mod tests {
     fn sample_libraries_round_trip_through_save_and_load() {
         with_temp_config_home(|| {
             let libs = vec![
-                SampleLibraryEntry { name: "Drums".to_string(), path: PathBuf::from("/home/user/Samples/Drums") },
-                SampleLibraryEntry { name: "Vocals".to_string(), path: PathBuf::from("/home/user/Samples/Vocals") },
+                SampleLibraryEntry {
+                    name: "Drums".to_string(),
+                    path: PathBuf::from("/home/user/Samples/Drums"),
+                },
+                SampleLibraryEntry {
+                    name: "Vocals".to_string(),
+                    path: PathBuf::from("/home/user/Samples/Vocals"),
+                },
             ];
             save_sample_libraries(&libs).expect("save should succeed");
 
@@ -345,7 +398,10 @@ mod tests {
     fn last_midi_port_round_trips_through_save_and_load() {
         with_temp_config_home(|| {
             save_last_midi_port("Arturia KeyLab Essential").expect("save should succeed");
-            assert_eq!(load_last_midi_port(), Some("Arturia KeyLab Essential".to_string()));
+            assert_eq!(
+                load_last_midi_port(),
+                Some("Arturia KeyLab Essential".to_string())
+            );
         });
     }
 
@@ -357,12 +413,24 @@ mod tests {
     fn saving_sample_libraries_and_last_midi_port_dont_clobber_each_other() {
         with_temp_config_home(|| {
             save_last_midi_port("Keyboard A").expect("save should succeed");
-            save_sample_libraries(&[SampleLibraryEntry { name: "Drums".to_string(), path: PathBuf::from("/home/user/Samples/Drums") }]).expect("save should succeed");
-            assert_eq!(load_last_midi_port(), Some("Keyboard A".to_string()), "saving sample libraries shouldn't have erased the previously saved MIDI port");
+            save_sample_libraries(&[SampleLibraryEntry {
+                name: "Drums".to_string(),
+                path: PathBuf::from("/home/user/Samples/Drums"),
+            }])
+            .expect("save should succeed");
+            assert_eq!(
+                load_last_midi_port(),
+                Some("Keyboard A".to_string()),
+                "saving sample libraries shouldn't have erased the previously saved MIDI port"
+            );
 
             save_last_midi_port("Keyboard B").expect("save should succeed");
             let loaded = load_sample_libraries();
-            assert_eq!(loaded.len(), 1, "saving the MIDI port shouldn't have erased the previously saved sample libraries");
+            assert_eq!(
+                loaded.len(),
+                1,
+                "saving the MIDI port shouldn't have erased the previously saved sample libraries"
+            );
             assert_eq!(loaded[0].name, "Drums");
         });
     }
@@ -376,16 +444,34 @@ mod tests {
         let now = std::time::SystemTime::now();
         let older = now - std::time::Duration::from_secs(60);
         let entries = vec![
-            RecentProject { path: PathBuf::from("/a"), name: "a".to_string(), last_saved: Some(older) },
-            RecentProject { path: PathBuf::from("/b"), name: "b".to_string(), last_saved: None },
-            RecentProject { path: PathBuf::from("/c"), name: "c".to_string(), last_saved: Some(now) },
+            RecentProject {
+                path: PathBuf::from("/a"),
+                name: "a".to_string(),
+                last_saved: Some(older),
+            },
+            RecentProject {
+                path: PathBuf::from("/b"),
+                name: "b".to_string(),
+                last_saved: None,
+            },
+            RecentProject {
+                path: PathBuf::from("/c"),
+                name: "c".to_string(),
+                last_saved: Some(now),
+            },
         ];
         let sorted = sort_recent_by_last_saved(entries);
-        assert_eq!(sorted.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["c", "a", "b"]);
+        assert_eq!(
+            sorted.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["c", "a", "b"]
+        );
     }
 
     fn temp_project_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("slimphony_recent_projects_test_{}_{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "slimphony_recent_projects_test_{}_{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("project.json"), "{}").unwrap();
@@ -421,8 +507,15 @@ mod tests {
             remember_recent_project(&b).expect("remember should succeed");
             remember_recent_project(&a).expect("remember should succeed");
             let stored = read_settings_file().recent_projects;
-            assert_eq!(stored.len(), 2, "re-remembering `a` shouldn't add a second entry for it");
-            assert_eq!(stored[0], std::fs::canonicalize(&a).unwrap().display().to_string());
+            assert_eq!(
+                stored.len(),
+                2,
+                "re-remembering `a` shouldn't add a second entry for it"
+            );
+            assert_eq!(
+                stored[0],
+                std::fs::canonicalize(&a).unwrap().display().to_string()
+            );
             std::fs::remove_dir_all(&a).ok();
             std::fs::remove_dir_all(&b).ok();
         });
@@ -431,7 +524,9 @@ mod tests {
     #[test]
     fn recent_projects_capped_at_max() {
         with_temp_config_home(|| {
-            let dirs: Vec<PathBuf> = (0..RECENT_PROJECTS_MAX + 4).map(|i| temp_project_dir(&format!("cap{i}"))).collect();
+            let dirs: Vec<PathBuf> = (0..RECENT_PROJECTS_MAX + 4)
+                .map(|i| temp_project_dir(&format!("cap{i}")))
+                .collect();
             for dir in &dirs {
                 remember_recent_project(dir).expect("remember should succeed");
             }
@@ -450,7 +545,11 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
 
             let loaded = load_recent_projects();
-            assert_eq!(loaded.len(), 1, "a renamed/deleted project should stay in the list, not be silently dropped");
+            assert_eq!(
+                loaded.len(),
+                1,
+                "a renamed/deleted project should stay in the list, not be silently dropped"
+            );
             assert_eq!(loaded[0].last_saved, None);
         });
     }

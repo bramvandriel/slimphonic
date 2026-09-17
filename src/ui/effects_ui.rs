@@ -11,10 +11,17 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::clap_host::ClapMenuItem;
-use crate::{blend_color, effects, instrument_viewport_id, parameters, theme, truncate_label, AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, SlimphonyApp, RouteTarget, Vst3InstrumentHandle};
 use super::tracks::track_color;
-use super::widgets::{draw_adsr_knob_cluster, knob_ui, percent_of_control, right_aligned_knob, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES};
+use super::widgets::{
+    draw_adsr_knob_cluster, knob_ui, percent_of_control, right_aligned_knob, AdsrLabels,
+    KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+};
+use crate::clap_host::ClapMenuItem;
+use crate::{
+    blend_color, effects, instrument_viewport_id, parameters, theme, truncate_label, AnyPluginInfo,
+    ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonyApp,
+    Vst3InstrumentHandle,
+};
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
@@ -62,15 +69,27 @@ fn apply_undo_events(app: &mut SlimphonyApp, events: Vec<crate::clap_host::Pendi
 fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click: impl FnMut(u32)) {
     for item in items {
         match item {
-            ClapMenuItem::Entry { label, enabled, action_id } => {
+            ClapMenuItem::Entry {
+                label,
+                enabled,
+                action_id,
+            } => {
                 if ui.add_enabled(*enabled, egui::Button::new(label)).clicked() {
                     on_click(*action_id);
                     ui.close_menu();
                 }
             }
-            ClapMenuItem::CheckEntry { label, enabled, checked, action_id } => {
+            ClapMenuItem::CheckEntry {
+                label,
+                enabled,
+                checked,
+                action_id,
+            } => {
                 let mut checked_mut = *checked;
-                if ui.add_enabled(*enabled, egui::Checkbox::new(&mut checked_mut, label)).clicked() {
+                if ui
+                    .add_enabled(*enabled, egui::Checkbox::new(&mut checked_mut, label))
+                    .clicked()
+                {
                     on_click(*action_id);
                     ui.close_menu();
                 }
@@ -85,7 +104,11 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
             ClapMenuItem::BeginSubmenu { label, enabled } => {
                 ui.separator();
                 let text = egui::RichText::new(label.as_str()).italics();
-                ui.label(if *enabled { text.weak() } else { text.weak().strikethrough() });
+                ui.label(if *enabled {
+                    text.weak()
+                } else {
+                    text.weak().strikethrough()
+                });
             }
             ClapMenuItem::EndSubmenu => {}
         }
@@ -132,7 +155,10 @@ const CENTRAL_PANEL_MARGIN: f32 = 8.0;
 /// `draw_instrument_windows`) so both agree on exactly what "big enough"
 /// means.
 fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
-    egui::vec2(native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN, native_size.1 as f32 / ppp + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN)
+    egui::vec2(
+        native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN,
+        native_size.1 as f32 / ppp + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+    )
 }
 
 // ============================================================
@@ -190,13 +216,19 @@ impl PluginGuiAccess for InstrumentGuiAccess<'_> {
     // `get_or_init`'s closure running once, ever, is deliberate, not
     // just an optimization.
     fn gui_supported(&self) -> bool {
-        *self.0.gui_supported_cache().get_or_init(|| self.0.with_clap_gui_mut(|gui| gui.gui_supported()).unwrap_or(false))
+        *self.0.gui_supported_cache().get_or_init(|| {
+            self.0
+                .with_clap_gui_mut(|gui| gui.gui_supported())
+                .unwrap_or(false)
+        })
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
         self.0.with_clap_gui_mut(|gui| gui.gui_create()).flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
-        self.0.with_clap_gui_mut(|gui| gui.gui_embed(x11_window)).unwrap_or(false)
+        self.0
+            .with_clap_gui_mut(|gui| gui.gui_embed(x11_window))
+            .unwrap_or(false)
     }
     fn gui_show(&self) {
         let _ = self.0.with_clap_gui_mut(|gui| gui.gui_show());
@@ -205,16 +237,22 @@ impl PluginGuiAccess for InstrumentGuiAccess<'_> {
         let _ = self.0.with_clap_gui_mut(|gui| gui.gui_hide());
     }
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
-        self.0.with_clap_gui_mut(|gui| gui.gui_set_size(width, height)).flatten()
+        self.0
+            .with_clap_gui_mut(|gui| gui.gui_set_size(width, height))
+            .flatten()
     }
     fn gui_pump(&self) {
         let _ = self.0.with_clap_gui_mut(|gui| gui.gui_pump());
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
-        self.0.with_clap_gui_mut(|gui| gui.gui_take_pending_resize()).flatten()
+        self.0
+            .with_clap_gui_mut(|gui| gui.gui_take_pending_resize())
+            .flatten()
     }
     fn gui_was_closed(&self) -> bool {
-        self.0.with_clap_gui_mut(|gui| gui.gui_was_closed()).unwrap_or(false)
+        self.0
+            .with_clap_gui_mut(|gui| gui.gui_was_closed())
+            .unwrap_or(false)
     }
     fn gui_destroy(&self) {
         let _ = self.0.with_clap_gui_mut(|gui| gui.gui_destroy());
@@ -229,13 +267,21 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
     // Cached, not a fresh `try_lock` every frame — see `effects::
     // EffectSlot::gui_supported_cache`'s own doc comment.
     fn gui_supported(&self) -> bool {
-        *self.0.gui_supported_cache.get_or_init(|| self.0.with_clap_effect_mut(|e| e.gui_supported()).unwrap_or(false))
+        *self.0.gui_supported_cache.get_or_init(|| {
+            self.0
+                .with_clap_effect_mut(|e| e.gui_supported())
+                .unwrap_or(false)
+        })
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0.try_with_clap_effect_mut(|e| e.gui_create()).flatten()
+        self.0
+            .try_with_clap_effect_mut(|e| e.gui_create())
+            .flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
-        self.0.with_clap_effect_mut(|e| e.gui_embed(x11_window)).unwrap_or(false)
+        self.0
+            .with_clap_effect_mut(|e| e.gui_embed(x11_window))
+            .unwrap_or(false)
     }
     fn gui_show(&self) {
         let _ = self.0.try_with_clap_effect_mut(|e| e.gui_show());
@@ -244,16 +290,22 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
         let _ = self.0.with_clap_effect_mut(|e| e.gui_hide());
     }
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
-        self.0.try_with_clap_effect_mut(|e| e.gui_set_size(width, height)).flatten()
+        self.0
+            .try_with_clap_effect_mut(|e| e.gui_set_size(width, height))
+            .flatten()
     }
     fn gui_pump(&self) {
         let _ = self.0.try_with_clap_effect_mut(|e| e.gui_pump());
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
-        self.0.try_with_clap_effect_mut(|e| e.gui_take_pending_resize()).flatten()
+        self.0
+            .try_with_clap_effect_mut(|e| e.gui_take_pending_resize())
+            .flatten()
     }
     fn gui_was_closed(&self) -> bool {
-        self.0.try_with_clap_effect_mut(|e| e.gui_was_closed()).unwrap_or(false)
+        self.0
+            .try_with_clap_effect_mut(|e| e.gui_was_closed())
+            .unwrap_or(false)
     }
     fn gui_destroy(&self) {
         let _ = self.0.with_clap_effect_mut(|e| e.gui_destroy());
@@ -349,7 +401,8 @@ fn draw_native_gui_or_fallback(
     // own doc comment for what the cooldown itself guards against.
     const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
     let now = ctx.input(|i| i.time);
-    let cooldown_elapsed = any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
+    let cooldown_elapsed = any_gui_destroyed_at
+        .is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
 
     if embedded_gui.is_none() && cooldown_elapsed {
         let created = gui.gui_create();
@@ -402,7 +455,9 @@ fn draw_native_gui_or_fallback(
         // currently moving is unambiguously still "in use" by this app,
         // regardless of what the OS focus flag reports during the WM's
         // own move/resize grab.
-        let current_pos = ctx.input(|i| i.viewport().inner_rect).map(|r| (r.min.x, r.min.y));
+        let current_pos = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map(|r| (r.min.x, r.min.y));
         let window_is_moving = matches!((last_wrapper_pos.as_ref(), current_pos.as_ref()), (Some(last), Some(current)) if last != current);
         if let Some(pos) = current_pos {
             *last_wrapper_pos = Some(pos);
@@ -417,7 +472,10 @@ fn draw_native_gui_or_fallback(
         // embedded content read as "switched to a different app
         // entirely" and unmapped it — see that method's own doc
         // comment for the full mechanism.
-        let own_app_focused = main_window_focused || ctx.input(|i| i.focused) || window_is_moving || win.has_input_focus();
+        let own_app_focused = main_window_focused
+            || ctx.input(|i| i.focused)
+            || window_is_moving
+            || win.has_input_focus();
         if !own_app_focused {
             // The companion window is X11 `override_redirect` (see
             // `embedded_gui.rs`'s own doc comment for why) — which
@@ -453,7 +511,10 @@ fn draw_native_gui_or_fallback(
             // request.
             if let Some((w, h)) = gui.gui_take_pending_resize() {
                 let ppp = ctx.pixels_per_point();
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32 / ppp, h as f32 / ppp + WRAPPER_BAR_HEIGHT)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    w as f32 / ppp,
+                    h as f32 / ppp + WRAPPER_BAR_HEIGHT,
+                )));
             }
 
             // Always *try* to follow the wrapper's own reserved content
@@ -487,7 +548,8 @@ fn draw_native_gui_or_fallback(
                 let content_w = (content_rect.width() * ppp).round() as u32;
                 let content_h = (content_rect.height() * ppp).round() as u32;
                 let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
-                let (mut target_w, mut target_h) = applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
+                let (mut target_w, mut target_h) =
+                    applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
                 target_w = target_w.min(content_w.max(1));
                 target_h = target_h.min(content_h.max(1));
                 let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
@@ -504,14 +566,17 @@ fn draw_native_gui_or_fallback(
                     if let Some(native) = native_size {
                         if native.0 > content_w || native.1 > content_h {
                             let msg = format!("{slot_label} needs at least {}x{} — enlarge this window to see all of it", native.0, native.1);
-                            egui::Area::new(egui::Id::new(("gui_overflow_hint", overflow_hint_salt)))
-                                .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
-                                .order(egui::Order::Foreground)
-                                .show(ctx, |ui| {
-                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                        ui.colored_label(theme::palette().status_error, msg);
-                                    });
+                            egui::Area::new(egui::Id::new((
+                                "gui_overflow_hint",
+                                overflow_hint_salt,
+                            )))
+                            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
+                            .order(egui::Order::Foreground)
+                            .show(ctx, |ui| {
+                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.colored_label(theme::palette().status_error, msg);
                                 });
+                            });
                         }
                     }
                 }
@@ -551,7 +616,14 @@ fn draw_instrument_panel(
     if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
         super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
     } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
-        super::sampler_ui::draw_sampler_panel(ui, handle, track, sampler_waveform_cache, tempo_bpm, beats_per_bar);
+        super::sampler_ui::draw_sampler_panel(
+            ui,
+            handle,
+            track,
+            sampler_waveform_cache,
+            tempo_bpm,
+            beats_per_bar,
+        );
     } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
         super::drumkit_ui::draw_panel(ui, handle, track);
     } else {
@@ -567,7 +639,12 @@ fn draw_instrument_panel(
 /// implement `IPlugView` embedding yet — see that module's own doc
 /// comment). A Test Note button plus one slider per control is the
 /// whole of this pass's own VST3 instrument editor.
-fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool) {
+fn draw_vst3_instrument_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<Vst3InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    test_note_held: &mut bool,
+) {
     ui.horizontal(|ui| {
         let test_btn = ui.button("Test Note (hold)");
         if test_btn.is_pointer_button_down_on() {
@@ -611,9 +688,19 @@ fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHand
 /// plain note-on/off), the loaded sample's file name if the plugin has
 /// one, the ADSR knob cluster if the plugin's params match
 /// `ADSR_PARAM_NAMES`, and a plain slider for every other param.
-fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, track: &Arc<crate::audio::TrackHandle>, test_note_held: &mut bool) {
+fn draw_generic_instrument_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<ClapInstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    test_note_held: &mut bool,
+) {
     ui.horizontal(|ui| {
-        if let Some(name) = handle.sample_path.lock_ignore_poison().as_ref().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())) {
+        if let Some(name) = handle
+            .sample_path
+            .lock_ignore_poison()
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        {
             ui.label(format!("Sample: {name}"));
         }
         let test_btn = ui.button("Test Note (hold)");
@@ -629,15 +716,24 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     });
     ui.separator();
 
-    let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES.iter().map(|want| handle.controls.iter().position(|c| c.name == *want)).collect();
+    let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES
+        .iter()
+        .map(|want| handle.controls.iter().position(|c| c.name == *want))
+        .collect();
     // Same opt-in-by-name-match idea as the ADSR cluster: the bundled
     // TriadicSynth's "Osc N Waveform"/"Osc N Level" pairs (N = 1, 2, 3)
     // get the waveform-icon-picker-plus-level-knob layout; any other
     // plugin's params just fall through to plain sliders below.
     let osc_indices: Vec<(usize, usize)> = (1..=3u32)
         .filter_map(|n| {
-            let wf = handle.controls.iter().position(|c| c.name == format!("Osc {n} Waveform"))?;
-            let lvl = handle.controls.iter().position(|c| c.name == format!("Osc {n} Level"))?;
+            let wf = handle
+                .controls
+                .iter()
+                .position(|c| c.name == format!("Osc {n} Waveform"))?;
+            let lvl = handle
+                .controls
+                .iter()
+                .position(|c| c.name == format!("Osc {n} Level"))?;
             Some((wf, lvl))
         })
         .collect();
@@ -648,7 +744,13 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
         if !osc_indices.is_empty() {
             ui.horizontal(|ui| {
                 for (osc_num, &(wf_idx, lvl_idx)) in osc_indices.iter().enumerate() {
-                    draw_osc_control(ui, osc_num + 1, salt, &handle.controls[wf_idx], &handle.controls[lvl_idx]);
+                    draw_osc_control(
+                        ui,
+                        osc_num + 1,
+                        salt,
+                        &handle.controls[wf_idx],
+                        &handle.controls[lvl_idx],
+                    );
                 }
             });
             ui.separator();
@@ -658,7 +760,9 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             ui.separator();
         }
         for (i, control) in handle.controls.iter().enumerate() {
-            if adsr_indices.as_ref().is_some_and(|idx| idx.contains(&i)) || osc_flat_indices.contains(&i) {
+            if adsr_indices.as_ref().is_some_and(|idx| idx.contains(&i))
+                || osc_flat_indices.contains(&i)
+            {
                 continue; // already drawn above
             }
             ui.horizontal(|ui| {
@@ -684,7 +788,14 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
 /// The six waveform shapes the bundled TriadicSynth's oscillators support,
 /// matching `Waveform`'s own numbering in the C plugin exactly (0 = Saw,
 /// 1 = Sine, 2 = Pyramid, 3 = Block, 4 = Saw+Block hybrid, 5 = Noise).
-pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [("Saw", 0), ("Sine", 1), ("Pyramid", 2), ("Block", 3), ("SawBlk", 4), ("Noise", 5)];
+pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [
+    ("Saw", 0),
+    ("Sine", 1),
+    ("Pyramid", 2),
+    ("Block", 3),
+    ("SawBlk", 4),
+    ("Noise", 5),
+];
 
 /// One cycle of `waveform`'s shape at `phase` (0..1), scaled -1..1 — just
 /// enough to draw a recognizable icon, not an actual oscillator (the real
@@ -731,11 +842,19 @@ fn waveform_shape(waveform: u8, phase: f32) -> f32 {
 
 /// One waveform-shape icon button: a small hand-drawn plot of the shape,
 /// highlighted when it's the currently selected one. Click to select.
-pub(crate) fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bool) -> egui::Response {
+pub(crate) fn waveform_icon_button(
+    ui: &mut egui::Ui,
+    waveform: u8,
+    selected: bool,
+) -> egui::Response {
     let size = egui::vec2(24.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals().clone();
-    let bg = if selected { visuals.selection.bg_fill } else { visuals.extreme_bg_color };
+    let bg = if selected {
+        visuals.selection.bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
     let stroke_color = if selected {
         visuals.selection.stroke.color
     } else if response.hovered() {
@@ -751,10 +870,16 @@ pub(crate) fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bo
         .map(|i| {
             let x = i as f32 / n as f32;
             let y = waveform_shape(waveform, x);
-            egui::pos2(rect.left() + 3.0 + x * (rect.width() - 6.0), rect.center().y - y * (rect.height() * 0.35))
+            egui::pos2(
+                rect.left() + 3.0 + x * (rect.width() - 6.0),
+                rect.center().y - y * (rect.height() * 0.35),
+            )
         })
         .collect();
-    painter.add(egui::Shape::line(pts, egui::Stroke::new(1.3_f32, stroke_color)));
+    painter.add(egui::Shape::line(
+        pts,
+        egui::Stroke::new(1.3_f32, stroke_color),
+    ));
     response
 }
 
@@ -762,20 +887,38 @@ pub(crate) fn waveform_icon_button(ui: &mut egui::Ui, waveform: u8, selected: bo
 /// underneath, the same pairing (and the same icon shapes) the old
 /// hand-rolled TriadicSynth panel used before it became a generic CLAP
 /// plugin.
-fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_control: &effects::EffectControl, level_control: &effects::EffectControl) {
+fn draw_osc_control(
+    ui: &mut egui::Ui,
+    osc_num: usize,
+    salt: usize,
+    waveform_control: &effects::EffectControl,
+    level_control: &effects::EffectControl,
+) {
     ui.vertical(|ui| {
         ui.label(format!("Osc {osc_num}"));
         let current_wf = waveform_control.value.get().round() as u8;
         ui.horizontal(|ui| {
             for (name, val) in WAVEFORM_ICONS {
-                if waveform_icon_button(ui, val, current_wf == val).on_hover_text(name).clicked() {
+                if waveform_icon_button(ui, val, current_wf == val)
+                    .on_hover_text(name)
+                    .clicked()
+                {
                     parameters::record_control_touch(waveform_control);
                     waveform_control.value.set(val as f32);
                 }
             }
         });
         let mut lvl = level_control.value.get();
-        let level_resp = knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KnobSize::L, level_control.default, percent_of_control(level_control));
+        let level_resp = knob_ui(
+            ui,
+            egui::Id::new((salt, "osclvl", osc_num)),
+            &mut lvl,
+            level_control.min,
+            level_control.max,
+            KnobSize::L,
+            level_control.default,
+            percent_of_control(level_control),
+        );
         if level_resp.changed() {
             parameters::record_control_touch(level_control);
         }
@@ -847,7 +990,14 @@ fn draw_effect_editor_window(
     // there) — see `audio::mix_callback`'s master-effects call site for
     // why. `plans/P.Sidechain.md`.
     let has_sidechain_port = owner_track_id.is_some() && slot.has_sidechain_port;
-    let effective_tab = slot.wrapper_tab.lock_ignore_poison().unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
+    let effective_tab = slot
+        .wrapper_tab
+        .lock_ignore_poison()
+        .unwrap_or(if gui_supported {
+            crate::WrapperTab::Native
+        } else {
+            crate::WrapperTab::Generic
+        });
 
     // Dedicated panels (Parametric EQ, Recorder) each already have a
     // real, measured default size for their own generic-tab content;
@@ -856,7 +1006,11 @@ fn draw_effect_editor_window(
     // Either way, `WRAPPER_BAR_HEIGHT` is added on top now that every
     // effect editor gets the same tab strip an instrument's does, not
     // just the ones with a real `clap.gui` to embed.
-    let native_size_hint = if gui_supported { access.gui_create() } else { None };
+    let native_size_hint = if gui_supported {
+        access.gui_create()
+    } else {
+        None
+    };
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
         [v.x, v.y]
@@ -893,34 +1047,57 @@ fn draw_effect_editor_window(
         // MARGIN` add-back `wrapper_size_for_native` already does for a
         // native GUI's own reported size, for the identical reason.
         let content = super::delay_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_reverb {
         // Same measured-layout approach as `is_delay` above, applied
         // from the start this time rather than after hitting the
         // "12px too small" bug once already — see `reverb_ui.rs`'s own
         // top-of-file doc comment.
         let content = super::reverb_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_gate {
         // Same measured-layout approach as `is_delay`/`is_reverb` above.
         let content = super::gate_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_compressor {
         let content = super::compressor_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_limiter {
         let content = super::limiter_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_wummsgeber {
         let content = super::wummsgeber_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_saturation {
         let content = super::saturation_ui::measure_panel_size();
-        [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+        [
+            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let builder = egui::ViewportBuilder::default().with_title(slot.display_name.clone()).with_inner_size(size);
+    let builder = egui::ViewportBuilder::default()
+        .with_title(slot.display_name.clone())
+        .with_inner_size(size);
     let mut close_requested = false;
     let mut space_toggled = false;
     let mut recorder_action = None;
@@ -1140,25 +1317,47 @@ fn draw_effect_editor_window(
 /// why that still works), so those sort first with a "(likely
 /// candidate)" hint rather than the dropdown just listing every track
 /// in plain track order.
-fn draw_sidechain_routing_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, owner_track_id: Option<u64>, track_picker: &[(u64, String, f32)]) {
+fn draw_sidechain_routing_panel(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    owner_track_id: Option<u64>,
+    track_picker: &[(u64, String, f32)],
+) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label("Sidechain source:");
         let current = slot.sidechain_source();
-        let current_label = current.and_then(|id| track_picker.iter().find(|(tid, _, _)| *tid == id).map(|(_, name, _)| name.clone())).unwrap_or_else(|| "None".to_string());
-        egui::ComboBox::from_id_salt(("sidechain_source", slot.id)).selected_text(current_label).show_ui(ui, |ui| {
-            if ui.selectable_label(current.is_none(), "None").clicked() {
-                slot.set_sidechain_source(None);
-            }
-            let mut candidates: Vec<&(u64, String, f32)> = track_picker.iter().filter(|(id, _, _)| Some(*id) != owner_track_id).collect();
-            candidates.sort_by(|a, b| (a.2 > 0.0).cmp(&(b.2 > 0.0)).then_with(|| a.1.cmp(&b.1)));
-            for (id, name, volume) in candidates {
-                let label = if *volume <= 0.0 { format!("{name} (likely candidate)") } else { name.clone() };
-                if ui.selectable_label(current == Some(*id), label).clicked() {
-                    slot.set_sidechain_source(Some(*id));
+        let current_label = current
+            .and_then(|id| {
+                track_picker
+                    .iter()
+                    .find(|(tid, _, _)| *tid == id)
+                    .map(|(_, name, _)| name.clone())
+            })
+            .unwrap_or_else(|| "None".to_string());
+        egui::ComboBox::from_id_salt(("sidechain_source", slot.id))
+            .selected_text(current_label)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_none(), "None").clicked() {
+                    slot.set_sidechain_source(None);
                 }
-            }
-        });
+                let mut candidates: Vec<&(u64, String, f32)> = track_picker
+                    .iter()
+                    .filter(|(id, _, _)| Some(*id) != owner_track_id)
+                    .collect();
+                candidates
+                    .sort_by(|a, b| (a.2 > 0.0).cmp(&(b.2 > 0.0)).then_with(|| a.1.cmp(&b.1)));
+                for (id, name, volume) in candidates {
+                    let label = if *volume <= 0.0 {
+                        format!("{name} (likely candidate)")
+                    } else {
+                        name.clone()
+                    };
+                    if ui.selectable_label(current == Some(*id), label).clicked() {
+                        slot.set_sidechain_source(Some(*id));
+                    }
+                }
+            });
     });
     ui.add_space(6.0);
     ui.weak("Any track can be a sidechain source. A track with its own\nVolume fader pulled to 0 is usually one dedicated to feeding\nthis — it still renders, it's just not heard on its own.");
@@ -1203,8 +1402,13 @@ fn draw_effect_chain_ui(
     // to cross app boundaries the way `self.dragging` payloads do (this
     // function operates directly on the chain's own `Mutex`, no `&mut
     // self` at all).
-    let reorder_drag_id = ui.id().with(("effect_reorder_drag", chain as *const effects::EffectChain as usize));
-    let dragging_slot: Option<usize> = ui.memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id)).flatten();
+    let reorder_drag_id = ui.id().with((
+        "effect_reorder_drag",
+        chain as *const effects::EffectChain as usize,
+    ));
+    let dragging_slot: Option<usize> = ui
+        .memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id))
+        .flatten();
     let mut reorder: Option<(usize, usize)> = None;
 
     // Middle-mouse-drag panning, same "grab and drag" convention as the
@@ -1214,7 +1418,11 @@ fn draw_effect_chain_ui(
     // (`Ui::scroll_with_delta` stashes it in a single process-wide slot
     // that the very next `ScrollArea::show` call reads and clears).
     if let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
-        if row_rect.contains(pos) && ui.ctx().input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
+        if row_rect.contains(pos)
+            && ui
+                .ctx()
+                .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
+        {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             let delta_x = ui.ctx().input(|i| i.pointer.delta().x);
             if delta_x != 0.0 {
@@ -1223,155 +1431,216 @@ fn draw_effect_chain_ui(
         }
     }
 
-    egui::ScrollArea::horizontal().id_salt(("effect_chain_scroll", chain as *const effects::EffectChain as usize)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let mut remove_idx: Option<usize> = None;
-            {
-                // Cloning the `Vec<Arc<EffectSlot>>` (cheap — bumping a
-                // handful of refcounts) and dropping the guard
-                // immediately, rather than holding `chain.slots`'s own
-                // lock for this whole drawing pass, matters for real:
-                // `EffectChain::process` only ever `try_lock()`s this
-                // same Mutex on the audio thread and silently skips the
-                // *entire* block (no processing at all, not even
-                // advancing a delay/reverb's own internal state) if it's
-                // contended — so a blocking hold here, on every single
-                // GUI frame this panel is visible (which mouse movement
-                // alone repaints constantly), was directly capable of
-                // dropping audio blocks and producing exactly the
-                // crackle/jitter reported during effect GUI interaction.
-                let slots: Vec<Arc<effects::EffectSlot>> = chain.slots.lock_ignore_poison().clone();
-                for (i, slot) in slots.iter().enumerate() {
-                    let bypassed = slot.bypassed.load(Ordering::Relaxed);
-                    let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
-                    let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
-                    // The whole box is the drag source (and the right-
-                    // click target — see the `context_menu` below) now,
-                    // not a dedicated "☰" handle — reported directly as
-                    // "I want the entire black background box... to be
-                    // draggable", freeing up the name's own width too.
-                    // Registered *before* the box's own content is drawn
-                    // (below) so egui's own hit-test rules let the
-                    // smaller click-only children (the name label, the
-                    // Bypass button, each parameter knob) drawn on top
-                    // still win their own plain clicks — a big drag-
-                    // sense widget behind smaller click widgets is
-                    // exactly the "ScrollArea behind a Button" case
-                    // egui's own `hit_test` is built to resolve
-                    // correctly; only registering this *after* the
-                    // content (as the old handle-only approach could
-                    // have gotten away without worrying about) would
-                    // instead have let it swallow their clicks.
-                    let drag_id = ui.id().with(("effect_slot_drag", chain as *const effects::EffectChain as usize, slot.id));
-                    let drag_response = ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
-                    if drag_response.dragged() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    } else if drag_response.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                    }
-                    if drag_response.drag_started() {
-                        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
-                    }
-                    drag_response.context_menu(|ui| {
-                        // Matches the rest of the app's own convention
-                        // (`draw_track_context_menu` et al.) — right-
-                        // click for destructive/structural actions,
-                        // rather than the small trash-can icon this
-                        // used to have of its own.
-                        if ui.button("Remove").clicked() {
-                            remove_idx = Some(i);
-                            ui.close_menu();
+    egui::ScrollArea::horizontal()
+        .id_salt((
+            "effect_chain_scroll",
+            chain as *const effects::EffectChain as usize,
+        ))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut remove_idx: Option<usize> = None;
+                {
+                    // Cloning the `Vec<Arc<EffectSlot>>` (cheap — bumping a
+                    // handful of refcounts) and dropping the guard
+                    // immediately, rather than holding `chain.slots`'s own
+                    // lock for this whole drawing pass, matters for real:
+                    // `EffectChain::process` only ever `try_lock()`s this
+                    // same Mutex on the audio thread and silently skips the
+                    // *entire* block (no processing at all, not even
+                    // advancing a delay/reverb's own internal state) if it's
+                    // contended — so a blocking hold here, on every single
+                    // GUI frame this panel is visible (which mouse movement
+                    // alone repaints constantly), was directly capable of
+                    // dropping audio blocks and producing exactly the
+                    // crackle/jitter reported during effect GUI interaction.
+                    let slots: Vec<Arc<effects::EffectSlot>> =
+                        chain.slots.lock_ignore_poison().clone();
+                    for (i, slot) in slots.iter().enumerate() {
+                        let bypassed = slot.bypassed.load(Ordering::Relaxed);
+                        let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
+                        let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
+                        // The whole box is the drag source (and the right-
+                        // click target — see the `context_menu` below) now,
+                        // not a dedicated "☰" handle — reported directly as
+                        // "I want the entire black background box... to be
+                        // draggable", freeing up the name's own width too.
+                        // Registered *before* the box's own content is drawn
+                        // (below) so egui's own hit-test rules let the
+                        // smaller click-only children (the name label, the
+                        // Bypass button, each parameter knob) drawn on top
+                        // still win their own plain clicks — a big drag-
+                        // sense widget behind smaller click widgets is
+                        // exactly the "ScrollArea behind a Button" case
+                        // egui's own `hit_test` is built to resolve
+                        // correctly; only registering this *after* the
+                        // content (as the old handle-only approach could
+                        // have gotten away without worrying about) would
+                        // instead have let it swallow their clicks.
+                        let drag_id = ui.id().with((
+                            "effect_slot_drag",
+                            chain as *const effects::EffectChain as usize,
+                            slot.id,
+                        ));
+                        let drag_response =
+                            ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
+                        if drag_response.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        } else if drag_response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                         }
-                    });
+                        if drag_response.drag_started() {
+                            ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
+                        }
+                        drag_response.context_menu(|ui| {
+                            // Matches the rest of the app's own convention
+                            // (`draw_track_context_menu` et al.) — right-
+                            // click for destructive/structural actions,
+                            // rather than the small trash-can icon this
+                            // used to have of its own.
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(i);
+                                ui.close_menu();
+                            }
+                        });
 
-                    let slot_response = egui::Frame::group(ui.style())
-                        .fill(if bypassed { ui.visuals().faint_bg_color } else { ui.visuals().extreme_bg_color })
-                        .show(ui, |ui| {
-                            ui.set_width(EFFECT_SLOT_WIDTH);
-                            ui.set_height(EFFECT_SLOT_HEIGHT);
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    let label = ui
-                                        .add(egui::Label::new(truncate_label(&slot.display_name, 16)).sense(egui::Sense::click()).selectable(false))
-                                        .on_hover_text(format!("{} — click to edit parameters", slot.display_name));
-                                    if label.clicked() {
-                                        slot.show_editor.store(true, Ordering::Relaxed);
-                                        // Bring it to the foreground even
-                                        // if it was already open — see
-                                        // `EffectSlot::focus_until`'s own
-                                        // doc comment.
-                                        *slot.focus_until.lock_ignore_poison() = Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
-                                    }
-                                    // Bypass now sits top-right, level
-                                    // with the name — Remove moved to the
-                                    // right-click menu above, freeing
-                                    // this row for just these two.
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button(if bypassed { "🔇" } else { "🔊" }).on_hover_text("Bypass").clicked() {
-                                            slot.bypassed.store(!bypassed, Ordering::Relaxed);
-                                        }
-                                    });
-                                });
-                                ui.separator();
-                                // The generic parameter list — every
-                                // loaded effect's own controls, plain
-                                // name-left/knob-right rows, same shared
-                                // widget the dedicated panels use
-                                // (`right_aligned_knob`). Scrolls instead
-                                // of growing the box for a plugin with
-                                // more parameters than fit — per the
-                                // user's own "there is a lot more room in
-                                // the effect now; let's use that to
-                                // expose the generic interface" call.
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("effect_slot_params", chain as *const effects::EffectChain as usize, slot.id))
-                                    .max_height((EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT).max(0.0))
-                                    .show(ui, |ui| {
-                                        for (p, control) in slot.controls.iter().enumerate() {
-                                            right_aligned_knob(
-                                                ui,
-                                                &control.name,
-                                                (chain as *const effects::EffectChain as usize, slot.id, p),
-                                                control,
-                                                KnobSize::S,
-                                                KnobFormat::Raw { decimals: 2, suffix: "" },
+                        let slot_response = egui::Frame::group(ui.style())
+                            .fill(if bypassed {
+                                ui.visuals().faint_bg_color
+                            } else {
+                                ui.visuals().extreme_bg_color
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(EFFECT_SLOT_WIDTH);
+                                ui.set_height(EFFECT_SLOT_HEIGHT);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        let label = ui
+                                            .add(
+                                                egui::Label::new(truncate_label(
+                                                    &slot.display_name,
+                                                    16,
+                                                ))
+                                                .sense(egui::Sense::click())
+                                                .selectable(false),
+                                            )
+                                            .on_hover_text(format!(
+                                                "{} — click to edit parameters",
+                                                slot.display_name
+                                            ));
+                                        if label.clicked() {
+                                            slot.show_editor.store(true, Ordering::Relaxed);
+                                            // Bring it to the foreground even
+                                            // if it was already open — see
+                                            // `EffectSlot::focus_until`'s own
+                                            // doc comment.
+                                            *slot.focus_until.lock_ignore_poison() = Some(
+                                                ui.input(|i| i.time)
+                                                    + crate::VIEWPORT_FOCUS_RETRY_SECS,
                                             );
                                         }
+                                        // Bypass now sits top-right, level
+                                        // with the name — Remove moved to the
+                                        // right-click menu above, freeing
+                                        // this row for just these two.
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button(if bypassed {
+                                                        "🔇"
+                                                    } else {
+                                                        "🔊"
+                                                    })
+                                                    .on_hover_text("Bypass")
+                                                    .clicked()
+                                                {
+                                                    slot.bypassed
+                                                        .store(!bypassed, Ordering::Relaxed);
+                                                }
+                                            },
+                                        );
                                     });
-                            });
-                        })
-                        .response;
-                    if let Some(from) = dragging_slot {
-                        if from != i {
-                            if let Some(pos) = pointer_pos {
-                                if slot_response.rect.contains(pos) {
-                                    // Live reflow — applied the instant the
-                                    // drag crosses into another slot's own
-                                    // rect, not just on release, mirroring
-                                    // Track reordering's own `DragPayload::
-                                    // TrackReorder` handling: the dragged
-                                    // effect's neighbors make room for it
-                                    // right away, so the user can see
-                                    // exactly where it will land before
-                                    // ever letting go — reported directly.
-                                    reorder = Some((from, i));
+                                    ui.separator();
+                                    // The generic parameter list — every
+                                    // loaded effect's own controls, plain
+                                    // name-left/knob-right rows, same shared
+                                    // widget the dedicated panels use
+                                    // (`right_aligned_knob`). Scrolls instead
+                                    // of growing the box for a plugin with
+                                    // more parameters than fit — per the
+                                    // user's own "there is a lot more room in
+                                    // the effect now; let's use that to
+                                    // expose the generic interface" call.
+                                    egui::ScrollArea::vertical()
+                                        .id_salt((
+                                            "effect_slot_params",
+                                            chain as *const effects::EffectChain as usize,
+                                            slot.id,
+                                        ))
+                                        .max_height(
+                                            (EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT)
+                                                .max(0.0),
+                                        )
+                                        .show(ui, |ui| {
+                                            for (p, control) in slot.controls.iter().enumerate() {
+                                                right_aligned_knob(
+                                                    ui,
+                                                    &control.name,
+                                                    (
+                                                        chain as *const effects::EffectChain
+                                                            as usize,
+                                                        slot.id,
+                                                        p,
+                                                    ),
+                                                    control,
+                                                    KnobSize::S,
+                                                    KnobFormat::Raw {
+                                                        decimals: 2,
+                                                        suffix: "",
+                                                    },
+                                                );
+                                            }
+                                        });
+                                });
+                            })
+                            .response;
+                        if let Some(from) = dragging_slot {
+                            if from != i {
+                                if let Some(pos) = pointer_pos {
+                                    if slot_response.rect.contains(pos) {
+                                        // Live reflow — applied the instant the
+                                        // drag crosses into another slot's own
+                                        // rect, not just on release, mirroring
+                                        // Track reordering's own `DragPayload::
+                                        // TrackReorder` handling: the dragged
+                                        // effect's neighbors make room for it
+                                        // right away, so the user can see
+                                        // exactly where it will land before
+                                        // ever letting go — reported directly.
+                                        reorder = Some((from, i));
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                // A small "holding" ghost label follows the cursor while
-                // reordering — the same "physically attached to the
-                // cursor" idea `main.rs`'s own app-global `dragging_
-                // ghost` uses for every other drag payload, reimplemented
-                // locally here since this function has no `&mut self` to
-                // route through that shared one. Reported directly:
-                // dragging via the old small handle didn't feel like it
-                // was really "holding" the effect.
-                if let Some(from) = dragging_slot {
-                    if let Some(pos) = pointer_pos {
-                        if let Some(dragged_name) = slots.get(from).map(|s| s.display_name.clone()) {
-                            egui::Area::new(ui.id().with(("effect_drag_ghost", chain as *const effects::EffectChain as usize)))
+                    // A small "holding" ghost label follows the cursor while
+                    // reordering — the same "physically attached to the
+                    // cursor" idea `main.rs`'s own app-global `dragging_
+                    // ghost` uses for every other drag payload, reimplemented
+                    // locally here since this function has no `&mut self` to
+                    // route through that shared one. Reported directly:
+                    // dragging via the old small handle didn't feel like it
+                    // was really "holding" the effect.
+                    if let Some(from) = dragging_slot {
+                        if let Some(pos) = pointer_pos {
+                            if let Some(dragged_name) =
+                                slots.get(from).map(|s| s.display_name.clone())
+                            {
+                                egui::Area::new(ui.id().with((
+                                    "effect_drag_ghost",
+                                    chain as *const effects::EffectChain as usize,
+                                )))
                                 .fixed_pos(pos + egui::vec2(12.0, 12.0))
                                 .order(egui::Order::Tooltip)
                                 .interactable(false)
@@ -1380,97 +1649,129 @@ fn draw_effect_chain_ui(
                                         ui.label(format!("🔌 {dragged_name}"));
                                     });
                                 });
-                        }
-                    }
-                }
-            }
-            if pointer_released && dragging_slot.is_some() {
-                ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
-            }
-            if let Some((from, to)) = reorder {
-                {
-                    let mut slots = chain.slots.lock_ignore_poison();
-                    let moved = slots.remove(from);
-                    slots.insert(to, moved);
-                }
-                // The dragged effect now sits at `to` — keep tracking it
-                // from there so next frame's own crossing check compares
-                // against its *current* spot, not where it started (same
-                // "reorder_target" live-tracking `ui/tracks.rs`'s own
-                // Track reordering already does).
-                if !pointer_released {
-                    ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
-                }
-            }
-            if let Some(idx) = remove_idx {
-                let mut slots = chain.slots.lock_ignore_poison();
-                if let Some(slot) = slots.get(idx) {
-                    // Torn down explicitly, *before* the `Vec::remove` below
-                    // drops this slot's last `Arc` — not just relying on
-                    // `ClapEffect`'s own `Drop` safety net to eventually get
-                    // to it, since that drop and this frame's viewport loop
-                    // no longer requesting this slot's window would
-                    // otherwise both land in the very same tick, the same
-                    // simultaneous-teardown race `main.rs`'s own
-                    // `remove_track` guards against (see its doc comment).
-                    if slot.embedded_gui.lock_ignore_poison().is_some() {
-                        gui_destroyed = true;
-                    }
-                    slot.close_editor();
-                }
-                slots.remove(idx);
-            }
-    
-            // `try_lock`, not a blocking `.lock()` — same reasoning as
-            // the slot-drawing clone above: never contend with the audio
-            // thread's own `try_lock()` in `EffectChain::process` on a
-            // GUI frame. Defaults to "can't add" (`MAX_CHAIN_LEN`, never
-            // `< MAX_CHAIN_LEN`) on contention — self-corrects next
-            // frame, and momentarily hiding the "+" zone for one frame
-            // is harmless next to risking a dropped audio block.
-            let can_add = chain.slots.try_lock_ignore_poison().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
-            if can_add {
-                // Same `Frame::group` (fill, stroke, padding) as a real slot
-                // box just above — a bare `allocate_exact_size` rect here
-                // used to sit slightly lower than the slots beside it, since
-                // it had none of the group frame's own top padding baked in.
-                let weak_color = ui.visuals().weak_text_color();
-                let group_response = egui::Frame::group(ui.style()).fill(ui.visuals().extreme_bg_color).show(ui, |ui| {
-                    ui.set_width(48.0);
-                    ui.set_height(EFFECT_SLOT_HEIGHT);
-                    ui.centered_and_justified(|ui| {
-                        ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
-                    });
-                });
-                let response = ui.interact(group_response.response.rect, ui.id().with(("add_effect_slot", chain as *const effects::EffectChain as usize)), egui::Sense::click());
-                let popup_id = ui.make_persistent_id(("add_effect_popup", chain as *const effects::EffectChain as usize));
-                if response.clicked() {
-                    ui.memory_mut(|m| m.toggle_popup(popup_id));
-                }
-                egui::popup_below_widget(ui, popup_id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                    ui.set_min_width(160.0);
-                    if available_effects.is_empty() {
-                        ui.weak("No effects found.");
-                    } else {
-                        for plugin in available_effects {
-                            if ui.button(plugin.name()).clicked() {
-                                result = Some(plugin.clone());
                             }
                         }
                     }
-                });
-            }
+                }
+                if pointer_released && dragging_slot.is_some() {
+                    ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
+                }
+                if let Some((from, to)) = reorder {
+                    {
+                        let mut slots = chain.slots.lock_ignore_poison();
+                        let moved = slots.remove(from);
+                        slots.insert(to, moved);
+                    }
+                    // The dragged effect now sits at `to` — keep tracking it
+                    // from there so next frame's own crossing check compares
+                    // against its *current* spot, not where it started (same
+                    // "reorder_target" live-tracking `ui/tracks.rs`'s own
+                    // Track reordering already does).
+                    if !pointer_released {
+                        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
+                    }
+                }
+                if let Some(idx) = remove_idx {
+                    let mut slots = chain.slots.lock_ignore_poison();
+                    if let Some(slot) = slots.get(idx) {
+                        // Torn down explicitly, *before* the `Vec::remove` below
+                        // drops this slot's last `Arc` — not just relying on
+                        // `ClapEffect`'s own `Drop` safety net to eventually get
+                        // to it, since that drop and this frame's viewport loop
+                        // no longer requesting this slot's window would
+                        // otherwise both land in the very same tick, the same
+                        // simultaneous-teardown race `main.rs`'s own
+                        // `remove_track` guards against (see its doc comment).
+                        if slot.embedded_gui.lock_ignore_poison().is_some() {
+                            gui_destroyed = true;
+                        }
+                        slot.close_editor();
+                    }
+                    slots.remove(idx);
+                }
+
+                // `try_lock`, not a blocking `.lock()` — same reasoning as
+                // the slot-drawing clone above: never contend with the audio
+                // thread's own `try_lock()` in `EffectChain::process` on a
+                // GUI frame. Defaults to "can't add" (`MAX_CHAIN_LEN`, never
+                // `< MAX_CHAIN_LEN`) on contention — self-corrects next
+                // frame, and momentarily hiding the "+" zone for one frame
+                // is harmless next to risking a dropped audio block.
+                let can_add = chain
+                    .slots
+                    .try_lock_ignore_poison()
+                    .map(|s| s.len())
+                    .unwrap_or(effects::MAX_CHAIN_LEN)
+                    < effects::MAX_CHAIN_LEN;
+                if can_add {
+                    // Same `Frame::group` (fill, stroke, padding) as a real slot
+                    // box just above — a bare `allocate_exact_size` rect here
+                    // used to sit slightly lower than the slots beside it, since
+                    // it had none of the group frame's own top padding baked in.
+                    let weak_color = ui.visuals().weak_text_color();
+                    let group_response = egui::Frame::group(ui.style())
+                        .fill(ui.visuals().extreme_bg_color)
+                        .show(ui, |ui| {
+                            ui.set_width(48.0);
+                            ui.set_height(EFFECT_SLOT_HEIGHT);
+                            ui.centered_and_justified(|ui| {
+                                ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
+                            });
+                        });
+                    let response = ui.interact(
+                        group_response.response.rect,
+                        ui.id().with((
+                            "add_effect_slot",
+                            chain as *const effects::EffectChain as usize,
+                        )),
+                        egui::Sense::click(),
+                    );
+                    let popup_id = ui.make_persistent_id((
+                        "add_effect_popup",
+                        chain as *const effects::EffectChain as usize,
+                    ));
+                    if response.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        popup_id,
+                        &response,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(160.0);
+                            if available_effects.is_empty() {
+                                ui.weak("No effects found.");
+                            } else {
+                                for plugin in available_effects {
+                                    if ui.button(plugin.name()).clicked() {
+                                        result = Some(plugin.clone());
+                                    }
+                                }
+                            }
+                        },
+                    );
+                }
+            });
         });
-    });
 
     // `try_lock`, not a blocking `.lock()` — same reasoning as `can_add`
     // above.
-    let can_add_drop = chain.slots.try_lock_ignore_poison().map(|s| s.len()).unwrap_or(effects::MAX_CHAIN_LEN) < effects::MAX_CHAIN_LEN;
+    let can_add_drop = chain
+        .slots
+        .try_lock_ignore_poison()
+        .map(|s| s.len())
+        .unwrap_or(effects::MAX_CHAIN_LEN)
+        < effects::MAX_CHAIN_LEN;
     if can_add_drop {
         if let Some(dragged) = dragging_effect {
             if let Some(pos) = pointer_pos {
                 if row_rect.contains(pos) {
-                    ui.painter().rect_stroke(row_rect.shrink(2.0), 4.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
+                    ui.painter().rect_stroke(
+                        row_rect.shrink(2.0),
+                        4.0,
+                        egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+                    );
                     if pointer_released {
                         result = Some(dragged.clone());
                     }
@@ -1504,14 +1805,21 @@ impl SlimphonyApp {
         let chain_owner = if self.master_selected {
             Some(ChainOwner::Master)
         } else {
-            self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| ChainOwner::Track(c.track.clone()))
+            self.selected_track
+                .and_then(|i| self.tracks.get(i))
+                .map(|c| ChainOwner::Track(c.track.clone()))
         };
         let master_chain = self.audio.as_ref().map(|a| a.master_effects.clone());
         let dragging_effect = match &self.dragging {
             Some(DragPayload::Plugin(p)) if !p.is_instrument() => Some(p.clone()),
             _ => None,
         };
-        let available_effects: Vec<AnyPluginInfo> = self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().collect();
+        let available_effects: Vec<AnyPluginInfo> = self
+            .available_plugins
+            .iter()
+            .filter(|p| !p.is_instrument())
+            .cloned()
+            .collect();
         let mut picked_effect: Option<AnyPluginInfo> = None;
 
         // Matches the selected track row's own highlight (`ui/
@@ -1523,8 +1831,13 @@ impl SlimphonyApp {
         // below (not the whole panel) — the effect-slots area underneath
         // stays the standard panel background regardless of which
         // track/Master is selected.
-        let panel_bg =
-            if self.master_selected { None } else { self.selected_track.and_then(|i| self.tracks.get(i)).map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15)) };
+        let panel_bg = if self.master_selected {
+            None
+        } else {
+            self.selected_track
+                .and_then(|i| self.tracks.get(i))
+                .map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15))
+        };
 
         let panel_frame = egui::Frame::side_top_panel(&ctx.style());
         // The frame's own inner margin insets `ui.max_rect()`/
@@ -1551,7 +1864,8 @@ impl SlimphonyApp {
         // horizontal scrollbar (`draw_effect_chain_ui`'s `ScrollArea`,
         // needed now that up to `MAX_CHAIN_LEN` slots can outgrow the
         // panel's width) sitting just below the slots.
-        let panel_height: f32 = panel_margin.top + header_height + EFFECT_SLOT_HEIGHT + panel_margin.bottom + 20.0;
+        let panel_height: f32 =
+            panel_margin.top + header_height + EFFECT_SLOT_HEIGHT + panel_margin.bottom + 20.0;
 
         egui::TopBottomPanel::bottom("bottom_panel")
             .frame(panel_frame)
@@ -1567,7 +1881,10 @@ impl SlimphonyApp {
                     // from the plain background.
                     let header_rect = egui::Rect::from_min_size(
                         ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
-                        egui::vec2(ui.available_width() + panel_margin.left + panel_margin.right, header_height + panel_margin.top),
+                        egui::vec2(
+                            ui.available_width() + panel_margin.left + panel_margin.right,
+                            header_height + panel_margin.top,
+                        ),
                     );
                     ui.painter().rect_filled(header_rect, 0.0, bg);
                 }
@@ -1576,9 +1893,18 @@ impl SlimphonyApp {
                     let inputs: Vec<String> = self
                         .tracks
                         .iter()
-                        .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Master).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
+                        .filter_map(|c| {
+                            c.route_targets
+                                .iter()
+                                .find(|e| e.target == RouteTarget::Master)
+                                .map(|e| format!("{} ({:.0}%)", c.name, e.gain))
+                        })
                         .collect();
-                    let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
+                    let inputs = if inputs.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        inputs.join(", ")
+                    };
                     ui.horizontal(|ui| {
                         ui.strong("Filters & Effects");
                         ui.separator();
@@ -1595,21 +1921,39 @@ impl SlimphonyApp {
                                 .tracks
                                 .iter()
                                 .filter(|c| c.id != track.id)
-                                .filter_map(|c| c.route_targets.iter().find(|e| e.target == RouteTarget::Track(track.id)).map(|e| format!("{} ({:.0}%)", c.name, e.gain)))
+                                .filter_map(|c| {
+                                    c.route_targets
+                                        .iter()
+                                        .find(|e| e.target == RouteTarget::Track(track.id))
+                                        .map(|e| format!("{} ({:.0}%)", c.name, e.gain))
+                                })
                                 .collect();
-                            let inputs = if inputs.is_empty() { "(none)".to_string() } else { inputs.join(", ") };
+                            let inputs = if inputs.is_empty() {
+                                "(none)".to_string()
+                            } else {
+                                inputs.join(", ")
+                            };
                             let outputs: Vec<String> = track
                                 .route_targets
                                 .iter()
                                 .map(|edge| {
                                     let name = match edge.target {
                                         RouteTarget::Master => "Master".to_string(),
-                                        RouteTarget::Track(id) => self.tracks.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| "?".to_string()),
+                                        RouteTarget::Track(id) => self
+                                            .tracks
+                                            .iter()
+                                            .find(|c| c.id == id)
+                                            .map(|c| c.name.clone())
+                                            .unwrap_or_else(|| "?".to_string()),
                                     };
                                     format!("{name} ({:.0}%)", edge.gain)
                                 })
                                 .collect();
-                            let outputs = if outputs.is_empty() { "(none)".to_string() } else { outputs.join(", ") };
+                            let outputs = if outputs.is_empty() {
+                                "(none)".to_string()
+                            } else {
+                                outputs.join(", ")
+                            };
                             let name = track.name.clone();
                             ui.horizontal(|ui| {
                                 ui.strong("Filters & Effects");
@@ -1631,14 +1975,28 @@ impl SlimphonyApp {
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {
                         Some(chain) => {
-                            (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(ui, chain, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
+                            (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(
+                                ui,
+                                chain,
+                                dragging_effect.as_ref(),
+                                pointer_pos,
+                                pointer_released,
+                                &available_effects,
+                            );
                         }
                         None => {
                             ui.weak("No audio device — effects unavailable.");
                         }
                     },
                     Some(ChainOwner::Track(track)) => {
-                        (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(ui, &track.effects, dragging_effect.as_ref(), pointer_pos, pointer_released, &available_effects);
+                        (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(
+                            ui,
+                            &track.effects,
+                            dragging_effect.as_ref(),
+                            pointer_pos,
+                            pointer_released,
+                            &available_effects,
+                        );
                     }
                     None => {}
                 }
@@ -1669,7 +2027,10 @@ impl SlimphonyApp {
     /// Returns whether Space was pressed in one of these windows — the
     /// caller (which has `&mut self`) applies `toggle_playback` for it,
     /// since this method itself only needs `&self`.
-    pub(crate) fn draw_effect_windows(&mut self, ctx: &egui::Context) -> (bool, Vec<crate::RecorderPanelAction>) {
+    pub(crate) fn draw_effect_windows(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> (bool, Vec<crate::RecorderPanelAction>) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000);
         // Same global recreate-cooldown timestamp the instrument
         // wrapper's own `draw_instrument_windows` reads — see `any_gui_
@@ -1686,7 +2047,11 @@ impl SlimphonyApp {
         // The Routing tab's own source dropdown (`plans/P.Sidechain.md`)
         // — every track's `(id, name, output-fader volume)`, built once
         // here rather than per slot.
-        let track_picker: Vec<(u64, String, f32)> = self.tracks.iter().map(|t| (t.id, t.name.clone(), t.track.output_gain())).collect();
+        let track_picker: Vec<(u64, String, f32)> = self
+            .tracks
+            .iter()
+            .map(|t| (t.id, t.name.clone(), t.track.output_gain()))
+            .collect();
         // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
         // every frame, for every track, on the same `Mutex` `EffectChain::
         // process` itself `try_lock()`s every audio block (held for the
@@ -1708,8 +2073,20 @@ impl SlimphonyApp {
             }
             let slots = &track.cached_effect_slots;
             for slot in slots {
-                let (toggled, action) =
-                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, self.main_window_focused, Some(track.id), &track_picker);
+                let (toggled, action) = draw_effect_editor_window(
+                    ctx,
+                    slot,
+                    sample_rate,
+                    self.project_dir.as_deref(),
+                    self.tempo_bpm,
+                    self.time_sig_num,
+                    self.playhead_beats,
+                    self.playing,
+                    any_gui_destroyed_at,
+                    self.main_window_focused,
+                    Some(track.id),
+                    &track_picker,
+                );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
                 // `try_with_clap_effect_mut` — same reasoning as `try_
@@ -1729,8 +2106,20 @@ impl SlimphonyApp {
         if self.audio.is_some() {
             let slots = self.cached_master_effect_slots.clone();
             for slot in &slots {
-                let (toggled, action) =
-                    draw_effect_editor_window(ctx, slot, sample_rate, self.project_dir.as_deref(), self.tempo_bpm, self.time_sig_num, self.playhead_beats, self.playing, any_gui_destroyed_at, self.main_window_focused, None, &track_picker);
+                let (toggled, action) = draw_effect_editor_window(
+                    ctx,
+                    slot,
+                    sample_rate,
+                    self.project_dir.as_deref(),
+                    self.tempo_bpm,
+                    self.time_sig_num,
+                    self.playhead_beats,
+                    self.playing,
+                    any_gui_destroyed_at,
+                    self.main_window_focused,
+                    None,
+                    &track_picker,
+                );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
                 if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
@@ -1821,8 +2210,17 @@ impl SlimphonyApp {
             // unsupported.
             // Cached, not a fresh `try_lock` every frame — see `audio::
             // TrackHandle::gui_supported_cache`'s own doc comment.
-            let gui_supported = *track.track.gui_supported_cache().get_or_init(|| track.track.with_clap_gui_mut(|gui| gui.gui_supported()).unwrap_or(false));
-            let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported { crate::WrapperTab::Native } else { crate::WrapperTab::Generic });
+            let gui_supported = *track.track.gui_supported_cache().get_or_init(|| {
+                track
+                    .track
+                    .with_clap_gui_mut(|gui| gui.gui_supported())
+                    .unwrap_or(false)
+            });
+            let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported {
+                crate::WrapperTab::Native
+            } else {
+                crate::WrapperTab::Generic
+            });
 
             let viewport_id = instrument_viewport_id(track.id);
             // `gui_create` doesn't need a window to call into — CLAP's
@@ -1849,7 +2247,14 @@ impl SlimphonyApp {
             // wrapper bar reserved above it. The fallback for every case
             // below that isn't TriadicSynth's own measured size.
             let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
-            let native_size_hint = if gui_supported { track.track.with_clap_gui_mut(|gui| gui.gui_create()).flatten() } else { None };
+            let native_size_hint = if gui_supported {
+                track
+                    .track
+                    .with_clap_gui_mut(|gui| gui.gui_create())
+                    .flatten()
+            } else {
+                None
+            };
             let default_size = if let Some(native_size) = native_size_hint {
                 let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
                 [v.x, v.y]
@@ -1888,7 +2293,10 @@ impl SlimphonyApp {
                     // `wrapper_size_for_native` already does for a native
                     // GUI's own reported size, for the identical reason.
                     let content = super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                    [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+                    [
+                        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                    ]
                 } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
                     // The Sampler's own dedicated panel (`sampler_ui`) —
                     // wide/tall enough for the Envelope/AHDSR/Gain row
@@ -1907,7 +2315,10 @@ impl SlimphonyApp {
                     // pass the way `triadic_synth_ui`'s own equivalent
                     // is).
                     let content = super::drumkit_ui::measure_panel_size();
-                    [content.x + 2.0 * CENTRAL_PANEL_MARGIN, content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN]
+                    [
+                        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                    ]
                 } else {
                     generic_default
                 }
@@ -1919,7 +2330,11 @@ impl SlimphonyApp {
             // pad drag-and-drop (this is the instrument-editor viewport
             // the Drum Kit's own panel opens inside), and harmless for
             // every other instrument panel besides.
-            let mut builder = egui::ViewportBuilder::default().with_title(format!("{} — {}", track.name, slot_label)).with_inner_size(default_size).with_visible(editor_visible_now).with_drag_and_drop(true);
+            let mut builder = egui::ViewportBuilder::default()
+                .with_title(format!("{} — {}", track.name, slot_label))
+                .with_inner_size(default_size)
+                .with_visible(editor_visible_now)
+                .with_drag_and_drop(true);
             if let Some(main_rect) = main_window_rect {
                 // Centered on the main window, with a small per-track
                 // cascade so several instrument windows opened at once
@@ -1928,8 +2343,13 @@ impl SlimphonyApp {
                 // `ViewportBuilder::with_position`'s own doc comment), so
                 // it never fights a window the user has since dragged
                 // elsewhere.
-                let cascade = egui::vec2((track_index % 6) as f32 * 24.0, (track_index % 6) as f32 * 24.0);
-                let top_left = main_rect.center() - egui::vec2(default_size[0], default_size[1]) / 2.0 + cascade;
+                let cascade = egui::vec2(
+                    (track_index % 6) as f32 * 24.0,
+                    (track_index % 6) as f32 * 24.0,
+                );
+                let top_left = main_rect.center()
+                    - egui::vec2(default_size[0], default_size[1]) / 2.0
+                    + cascade;
                 builder = builder.with_position(top_left);
             }
 
@@ -1977,53 +2397,80 @@ impl SlimphonyApp {
                 // though real content (TriadicSynth's own dedicated panel, or
                 // the generic knob/slider one) was already rendering
                 // right below it the whole time.
-                egui::TopBottomPanel::top("instrument_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        if gui_supported {
-                            if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
-                                *wrapper_tab = Some(crate::WrapperTab::Native);
+                egui::TopBottomPanel::top("instrument_wrapper_bar")
+                    .exact_height(WRAPPER_BAR_HEIGHT)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            if gui_supported {
+                                if ui
+                                    .selectable_label(
+                                        effective_tab == crate::WrapperTab::Native,
+                                        "Native",
+                                    )
+                                    .clicked()
+                                {
+                                    *wrapper_tab = Some(crate::WrapperTab::Native);
+                                }
+                                if ui
+                                    .selectable_label(
+                                        effective_tab == crate::WrapperTab::Generic,
+                                        "Generic",
+                                    )
+                                    .clicked()
+                                {
+                                    *wrapper_tab = Some(crate::WrapperTab::Generic);
+                                }
+                            } else {
+                                // No native GUI to embed — no Native option
+                                // to offer, just the one (permanently
+                                // active) Generic tab.
+                                let _ = ui.selectable_label(true, "Generic");
                             }
-                            if ui.selectable_label(effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
-                                *wrapper_tab = Some(crate::WrapperTab::Generic);
-                            }
-                        } else {
-                            // No native GUI to embed — no Native option
-                            // to offer, just the one (permanently
-                            // active) Generic tab.
-                            let _ = ui.selectable_label(true, "Generic");
-                        }
 
-                        // `clap.preset-load` — same plain path-field +
-                        // Load button as `draw_effect_editor_window`'s
-                        // own identical wrapper-bar addition; see that
-                        // call site's own doc comment.
-                        if track_handle.instrument_preset_load_supported() {
-                            ui.separator();
-                            let path_id = egui::Id::new(("preset_load_path", track.id));
-                            let status_id = egui::Id::new(("preset_load_status", track.id));
-                            let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
-                            ui.add(egui::TextEdit::singleline(&mut path).hint_text("preset file path...").desired_width(180.0));
-                            if ui.button("Load").clicked() {
-                                let trimmed = path.trim().to_string();
-                                if !trimmed.is_empty() {
-                                    track_handle.with_clap_instrument_mut(|inst| inst.load_preset(&trimmed));
+                            // `clap.preset-load` — same plain path-field +
+                            // Load button as `draw_effect_editor_window`'s
+                            // own identical wrapper-bar addition; see that
+                            // call site's own doc comment.
+                            if track_handle.instrument_preset_load_supported() {
+                                ui.separator();
+                                let path_id = egui::Id::new(("preset_load_path", track.id));
+                                let status_id = egui::Id::new(("preset_load_status", track.id));
+                                let mut path = ui
+                                    .memory(|m| m.data.get_temp::<String>(path_id))
+                                    .unwrap_or_default();
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut path)
+                                        .hint_text("preset file path...")
+                                        .desired_width(180.0),
+                                );
+                                if ui.button("Load").clicked() {
+                                    let trimmed = path.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        track_handle.with_clap_instrument_mut(|inst| {
+                                            inst.load_preset(&trimmed)
+                                        });
+                                    }
+                                }
+                                ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                                if let Some(result) = track_handle
+                                    .with_clap_gui_mut(|gui| gui.take_preset_result())
+                                    .flatten()
+                                {
+                                    let text = match result {
+                                        Ok(()) => "Preset loaded.".to_string(),
+                                        Err(msg) => format!("Preset load failed: {msg}"),
+                                    };
+                                    ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                                }
+                                if let Some(status) =
+                                    ui.memory(|m| m.data.get_temp::<String>(status_id))
+                                {
+                                    ui.weak(status);
                                 }
                             }
-                            ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                            if let Some(result) = track_handle.with_clap_gui_mut(|gui| gui.take_preset_result()).flatten() {
-                                let text = match result {
-                                    Ok(()) => "Preset loaded.".to_string(),
-                                    Err(msg) => format!("Preset load failed: {msg}"),
-                                };
-                                ui.memory_mut(|m| m.data.insert_temp(status_id, text));
-                            }
-                            if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                                ui.weak(status);
-                            }
-                        }
+                        });
                     });
-                });
                 // Same nested-theme scope as the effect editor viewport
                 // above (`theme::plugin_visuals()`) — see that call
                 // site's own doc comment.
@@ -2045,11 +2492,26 @@ impl SlimphonyApp {
                                     any_gui_destroyed_at,
                                     viewport_id,
                                     &slot_label,
-                                    |ui| draw_instrument_panel(ui, handle, track_handle, test_note_held, sampler_waveform_cache, tempo_bpm, beats_per_bar),
+                                    |ui| {
+                                        draw_instrument_panel(
+                                            ui,
+                                            handle,
+                                            track_handle,
+                                            test_note_held,
+                                            sampler_waveform_cache,
+                                            tempo_bpm,
+                                            beats_per_bar,
+                                        )
+                                    },
                                 );
                             }
                             InstrumentSlot::Vst3(handle) => {
-                                draw_vst3_instrument_panel(ui, handle, track_handle, test_note_held);
+                                draw_vst3_instrument_panel(
+                                    ui,
+                                    handle,
+                                    track_handle,
+                                    test_note_held,
+                                );
                             }
                             InstrumentSlot::Empty => {
                                 ui.weak("No instrument loaded.");
@@ -2068,7 +2530,10 @@ impl SlimphonyApp {
                 // embedded window's own `pump()` just drained. Folded
                 // into the same `space_toggled` the wrapper window's own
                 // (non-embedded) Space check feeds below.
-                if embedded_gui.as_mut().is_some_and(|w| w.take_space_pressed()) {
+                if embedded_gui
+                    .as_mut()
+                    .is_some_and(|w| w.take_space_pressed())
+                {
                     space_toggled = true;
                 }
                 // Its own OS window — the main window's own key checks
@@ -2093,7 +2558,9 @@ impl SlimphonyApp {
                 // change what the spacebar does to the transport. A
                 // sample preview is still one click away on the generic
                 // panel's own "Test Note" button.
-                if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl) {
+                if !ctx.wants_keyboard_input()
+                    && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
+                {
                     space_toggled = true;
                 }
             });

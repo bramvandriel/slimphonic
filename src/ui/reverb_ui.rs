@@ -47,8 +47,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::effects;
 use super::widgets::{labeled_knob_control_sized, styled_pane, KnobFormat, KnobSize};
+use crate::effects;
 
 const ROW_GAP: f32 = 3.0;
 
@@ -63,12 +63,18 @@ const ROW_GAP: f32 = 3.0;
 /// "one or two short words" length class that factor already covers.
 const KNOB_WIDTH_FACTOR: f32 = 3.8;
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
 fn percent_format() -> KnobFormat {
-    KnobFormat::Raw { decimals: 0, suffix: "%" }
+    KnobFormat::Raw {
+        decimals: 0,
+        suffix: "%",
+    }
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -105,16 +111,57 @@ fn draw_space_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui.strong("Space");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Predelay") {
-                    labeled_knob_control_sized(ui, "Predelay", (salt, "predelay"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " ms" }, KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Predelay",
+                        (salt, "predelay"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: " ms",
+                        },
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Size") {
-                    labeled_knob_control_sized(ui, "Size", (salt, "size"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "" }, KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Size",
+                        (salt, "size"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "",
+                        },
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Decay") {
-                    labeled_knob_control_sized(ui, "Decay", (salt, "decay"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " s" }, KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Decay",
+                        (salt, "decay"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " s",
+                        },
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Distance") {
-                    labeled_knob_control_sized(ui, "Distance", (salt, "distance"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Distance",
+                        (salt, "distance"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
             });
         });
@@ -127,10 +174,26 @@ fn draw_diffusion_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
             ui.strong("Diffusion");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Diffusion") {
-                    labeled_knob_control_sized(ui, "Diffusion", (salt, "diffusion"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Diffusion",
+                        (salt, "diffusion"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Width") {
-                    labeled_knob_control_sized(ui, "Width", (salt, "width"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Width",
+                        (salt, "width"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
             });
         });
@@ -143,10 +206,29 @@ fn draw_modulation_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: u
             ui.strong("Modulation");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Mod Rate") {
-                    labeled_knob_control_sized(ui, "Mod Rate", (salt, "modrate"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: " Hz" }, KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Mod Rate",
+                        (salt, "modrate"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 2,
+                            suffix: " Hz",
+                        },
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Mod Depth") {
-                    labeled_knob_control_sized(ui, "Mod Depth", (salt, "moddepth"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Mod Depth",
+                        (salt, "moddepth"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
             });
         });
@@ -163,14 +245,34 @@ fn draw_damping_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
             ui.strong("Damping");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "HF Damping") {
-                    labeled_knob_control_sized(ui, "HF Damping", (salt, "hfdamp"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "HF Damping",
+                        (salt, "hfdamp"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "LF Damping") {
-                    labeled_knob_control_sized(ui, "LF Damping", (salt, "lfdamp"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "LF Damping",
+                        (salt, "lfdamp"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
             });
-            let hf = find(c, "HF Damping").map(|c| c.value.get() / 100.0).unwrap_or(0.0);
-            let lf = find(c, "LF Damping").map(|c| c.value.get() / 100.0).unwrap_or(0.0);
+            let hf = find(c, "HF Damping")
+                .map(|c| c.value.get() / 100.0)
+                .unwrap_or(0.0);
+            let lf = find(c, "LF Damping")
+                .map(|c| c.value.get() / 100.0)
+                .unwrap_or(0.0);
             let rt60 = find(c, "Decay").map(|c| c.value.get()).unwrap_or(2.5);
             draw_decay_graph(ui, hf, lf, rt60);
         });
@@ -183,10 +285,26 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
             ui.strong("Output");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Shimmer") {
-                    labeled_knob_control_sized(ui, "Shimmer", (salt, "shimmer"), ctrl, KnobSize::M, percent_format(), KNOB_WIDTH_FACTOR);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Shimmer",
+                        (salt, "shimmer"),
+                        ctrl,
+                        KnobSize::M,
+                        percent_format(),
+                        KNOB_WIDTH_FACTOR,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Mix") {
-                    labeled_knob_control_sized(ui, "Mix", (salt, "mix"), ctrl, KnobSize::L, percent_format(), 1.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Mix",
+                        (salt, "mix"),
+                        ctrl,
+                        KnobSize::L,
+                        percent_format(),
+                        1.0,
+                    );
                 }
             });
         });
@@ -216,11 +334,34 @@ fn damping_gain_db(amount: f32) -> f32 {
 
 /// Verbatim mirror of `dsp::decay_time_at_freq` — see that function's
 /// own doc comment for the full derivation.
-fn decay_time_at_freq(freq_hz: f32, rt60_seconds: f32, hf_damping: f32, lf_damping: f32, sample_rate: f32) -> f32 {
+fn decay_time_at_freq(
+    freq_hz: f32,
+    rt60_seconds: f32,
+    hf_damping: f32,
+    lf_damping: f32,
+    sample_rate: f32,
+) -> f32 {
     let avg_delay_seconds = AVG_TANK_DELAY_MS / 1000.0;
-    let hf_coeffs = biquad::BiquadCoeffs::from_params(&biquad::FilterParams { kind: biquad::FilterKind::HighShelf, freq_hz: HF_DAMPING_FREQ_HZ, gain_db: damping_gain_db(hf_damping), q: std::f32::consts::FRAC_1_SQRT_2 }, sample_rate);
-    let lf_coeffs = biquad::BiquadCoeffs::from_params(&biquad::FilterParams { kind: biquad::FilterKind::LowShelf, freq_hz: LF_DAMPING_FREQ_HZ, gain_db: damping_gain_db(lf_damping), q: std::f32::consts::FRAC_1_SQRT_2 }, sample_rate);
-    let shelf_db = hf_coeffs.magnitude_response_db(freq_hz, sample_rate) + lf_coeffs.magnitude_response_db(freq_hz, sample_rate);
+    let hf_coeffs = biquad::BiquadCoeffs::from_params(
+        &biquad::FilterParams {
+            kind: biquad::FilterKind::HighShelf,
+            freq_hz: HF_DAMPING_FREQ_HZ,
+            gain_db: damping_gain_db(hf_damping),
+            q: std::f32::consts::FRAC_1_SQRT_2,
+        },
+        sample_rate,
+    );
+    let lf_coeffs = biquad::BiquadCoeffs::from_params(
+        &biquad::FilterParams {
+            kind: biquad::FilterKind::LowShelf,
+            freq_hz: LF_DAMPING_FREQ_HZ,
+            gain_db: damping_gain_db(lf_damping),
+            q: std::f32::consts::FRAC_1_SQRT_2,
+        },
+        sample_rate,
+    );
+    let shelf_db = hf_coeffs.magnitude_response_db(freq_hz, sample_rate)
+        + lf_coeffs.magnitude_response_db(freq_hz, sample_rate);
     let base_db_per_sec = 60.0 / rt60_seconds.max(0.01);
     let extra_db_per_sec = (-shelf_db).max(0.0) / avg_delay_seconds;
     60.0 / (base_db_per_sec + extra_db_per_sec)
@@ -250,14 +391,28 @@ fn draw_decay_graph(ui: &mut egui::Ui, hf_damping: f32, lf_damping: f32, rt60_se
         .map(|i| {
             let t = i as f32 / (GRAPH_CURVE_SAMPLES - 1) as f32;
             let freq = 10f32.powf(log_min + t * (log_max - log_min));
-            let decay = decay_time_at_freq(freq, rt60_seconds, hf_damping, lf_damping, GRAPH_SAMPLE_RATE_REF).clamp(0.0, max_decay);
+            let decay = decay_time_at_freq(
+                freq,
+                rt60_seconds,
+                hf_damping,
+                lf_damping,
+                GRAPH_SAMPLE_RATE_REF,
+            )
+            .clamp(0.0, max_decay);
             let x = rect.left() + t * rect.width();
             let y = rect.bottom() - (decay / max_decay) * rect.height();
             egui::pos2(x, y)
         })
         .collect();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, visuals.selection.bg_fill)));
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5_f32, visuals.selection.bg_fill),
+    ));
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
+    );
 }
 
 // ============================================================
@@ -288,7 +443,15 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Mix", 0.0, 100.0, 30.0),
     ]
     .into_iter()
-    .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
+    .map(|(name, min, max, default)| {
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(default)),
+            min,
+            max,
+            default,
+        )
+    })
     .collect()
 }
 
@@ -344,7 +507,13 @@ mod tests {
     #[test]
     fn no_pane_balloons_in_an_ultra_wide_row() {
         let controls = probe_controls();
-        let panes: [(&str, PaneFn); 5] = [("Space", draw_space_pane), ("Diffusion", draw_diffusion_pane), ("Modulation", draw_modulation_pane), ("Damping", draw_damping_pane), ("Output", draw_output_pane)];
+        let panes: [(&str, PaneFn); 5] = [
+            ("Space", draw_space_pane),
+            ("Diffusion", draw_diffusion_pane),
+            ("Modulation", draw_modulation_pane),
+            ("Damping", draw_damping_pane),
+            ("Output", draw_output_pane),
+        ];
         for (name, draw) in panes {
             let width = width_in_ultra_wide_row(|ui| {
                 draw(ui, &controls, 1);
@@ -370,13 +539,24 @@ mod tests {
         let rt60 = 2.0;
         let low = decay_time_at_freq(200.0, rt60, 0.8, 0.0, 48_000.0);
         let high = decay_time_at_freq(8_000.0, rt60, 0.8, 0.0, 48_000.0);
-        assert!(high < low, "with HF damping applied, 8kHz should decay faster than 200Hz: high={high} low={low}");
+        assert!(
+            high < low,
+            "with HF damping applied, 8kHz should decay faster than 200Hz: high={high} low={low}"
+        );
     }
 
     #[test]
     fn measure_panel_size_reports_a_sane_nonzero_size() {
         let size = measure_panel_size();
-        assert!(size.x > 100.0 && size.x < 1200.0, "expected a sane measured width, got {}", size.x);
-        assert!(size.y > 50.0 && size.y < 800.0, "expected a sane measured height, got {}", size.y);
+        assert!(
+            size.x > 100.0 && size.x < 1200.0,
+            "expected a sane measured width, got {}",
+            size.x
+        );
+        assert!(
+            size.y > 50.0 && size.y < 800.0,
+            "expected a sane measured height, got {}",
+            size.y
+        );
     }
 }

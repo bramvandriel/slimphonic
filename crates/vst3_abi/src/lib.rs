@@ -102,7 +102,10 @@ const fn tuid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUid {
     let b = l2.to_be_bytes();
     let c = l3.to_be_bytes();
     let d = l4.to_be_bytes();
-    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3], d[0], d[1], d[2], d[3]]
+    [
+        a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3], d[0], d[1], d[2],
+        d[3],
+    ]
 }
 
 // The 4-long values themselves are quoted verbatim from each
@@ -120,7 +123,8 @@ pub const IID_IEDIT_CONTROLLER: TUid = tuid(0xDCD7BBE3, 0x7742448D, 0xA874AACC, 
 /// ever constructs a bare `FUnknownVtbl` value.
 #[repr(C)]
 pub struct FUnknownVtbl {
-    pub query_interface: unsafe extern "C" fn(this: *mut c_void, iid: *const TUid, obj: *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(this: *mut c_void, iid: *const TUid, obj: *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(this: *mut c_void) -> u32,
     pub release: unsafe extern "C" fn(this: *mut c_void) -> u32,
 }
@@ -156,7 +160,8 @@ pub struct PClassInfo {
 
 #[repr(C)]
 pub struct IPluginFactoryVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub get_factory_info: unsafe extern "C" fn(*mut c_void, *mut PFactoryInfo) -> TResult,
@@ -166,7 +171,8 @@ pub struct IPluginFactoryVtbl {
     /// the caller always passes a raw 16-byte `TUID` reinterpreted as
     /// that pointer type — modeled directly as `*const TUid` here since
     /// that's what it actually points at, not a NUL-terminated string.
-    pub create_instance: unsafe extern "C" fn(*mut c_void, *const TUid, *const TUid, *mut *mut c_void) -> TResult,
+    pub create_instance:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *const TUid, *mut *mut c_void) -> TResult,
 }
 
 #[repr(C)]
@@ -216,7 +222,8 @@ impl Default for BusInfo {
 
 #[repr(C)]
 pub struct IComponentVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub initialize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
@@ -316,10 +323,12 @@ pub struct ProcessData {
 
 #[repr(C)]
 pub struct IAudioProcessorVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
-    pub set_bus_arrangements: unsafe extern "C" fn(*mut c_void, *mut u64, i32, *mut u64, i32) -> TResult,
+    pub set_bus_arrangements:
+        unsafe extern "C" fn(*mut c_void, *mut u64, i32, *mut u64, i32) -> TResult,
     pub get_bus_arrangement: unsafe extern "C" fn(*mut c_void, i32, i32, *mut u64) -> TResult,
     pub can_process_sample_size: unsafe extern "C" fn(*mut c_void, i32) -> TResult,
     pub get_latency_samples: unsafe extern "C" fn(*mut c_void) -> u32,
@@ -365,7 +374,8 @@ impl Default for ParameterInfo {
 
 #[repr(C)]
 pub struct IEditControllerVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub initialize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
@@ -375,8 +385,10 @@ pub struct IEditControllerVtbl {
     pub get_state: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
     pub get_parameter_count: unsafe extern "C" fn(*mut c_void) -> i32,
     pub get_parameter_info: unsafe extern "C" fn(*mut c_void, i32, *mut ParameterInfo) -> TResult,
-    pub get_param_string_by_value: unsafe extern "C" fn(*mut c_void, u32, f64, *mut Char16) -> TResult,
-    pub get_param_value_by_string: unsafe extern "C" fn(*mut c_void, u32, *mut Char16, *mut f64) -> TResult,
+    pub get_param_string_by_value:
+        unsafe extern "C" fn(*mut c_void, u32, f64, *mut Char16) -> TResult,
+    pub get_param_value_by_string:
+        unsafe extern "C" fn(*mut c_void, u32, *mut Char16, *mut f64) -> TResult,
     pub normalized_param_to_plain: unsafe extern "C" fn(*mut c_void, u32, f64) -> f64,
     pub plain_param_to_normalized: unsafe extern "C" fn(*mut c_void, u32, f64) -> f64,
     pub get_param_normalized: unsafe extern "C" fn(*mut c_void, u32) -> f64,
@@ -401,7 +413,8 @@ pub struct IEditController {
 
 #[repr(C)]
 pub struct IBStreamVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub read: unsafe extern "C" fn(*mut c_void, *mut c_void, i32, *mut i32) -> TResult,
@@ -422,7 +435,8 @@ pub struct IBStreamVtbl {
 
 #[repr(C)]
 pub struct IParamValueQueueVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub get_parameter_id: unsafe extern "C" fn(*mut c_void) -> u32,
@@ -433,7 +447,8 @@ pub struct IParamValueQueueVtbl {
 
 #[repr(C)]
 pub struct IParameterChangesVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub get_parameter_count: unsafe extern "C" fn(*mut c_void) -> i32,
@@ -536,7 +551,8 @@ pub const IID_IEVENT_LIST: TUid = tuid(0x3A2C4214, 0x346349FE, 0xB2C4F397, 0xB96
 
 #[repr(C)]
 pub struct IEventListVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     pub get_event_count: unsafe extern "C" fn(*mut c_void) -> i32,
@@ -566,13 +582,15 @@ pub const CTRL_NUMBER_PITCH_BEND: i16 = 129;
 
 #[repr(C)]
 pub struct IMidiMappingVtbl {
-    pub query_interface: unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     /// `busIndex`/`channel`/`midiControllerNumber` in, the mapped
     /// `ParamID` out (`kResultTrue` if this controller number is
     /// actually mapped to something).
-    pub get_midi_controller_assignment: unsafe extern "C" fn(*mut c_void, i32, i16, i16, *mut u32) -> TResult,
+    pub get_midi_controller_assignment:
+        unsafe extern "C" fn(*mut c_void, i32, i16, i16, *mut u32) -> TResult,
 }
 
 // ============================================================

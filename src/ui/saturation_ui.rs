@@ -26,7 +26,10 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{dynamics_waveform_overlay_ui, drag_point_2d, labeled_knob_control_sized, pill_button, pill_row, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{
+    drag_point_2d, dynamics_waveform_overlay_ui, labeled_knob_control_sized, pill_button, pill_row,
+    styled_pane, KnobFormat, KnobSize,
+};
 use crate::effects;
 use crate::theme;
 use waveshaping::Waveshaper;
@@ -48,12 +51,17 @@ const CUSTOM_CURVE_POINT_TIMES: [f32; 6] = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
 const CHARACTER_LABELS: [&str; 6] = ["Tube", "Tape", "Transistor", "Diode", "Digital", "Crush"];
 const OVERSAMPLING_LABELS: [&str; 3] = ["Off", "Light", "Heavy"];
 
-fn find<'a>(controls: &'a [effects::EffectControl], name: &str) -> Option<&'a effects::EffectControl> {
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
 }
 
 fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
-    find(c, name).map(|ctrl| ctrl.value.get()).unwrap_or(default)
+    find(c, name)
+        .map(|ctrl| ctrl.value.get())
+        .unwrap_or(default)
 }
 
 /// The selected Character's own real curve, evaluated at `x` — mirrors
@@ -125,7 +133,12 @@ fn draw_graph_and_character(ui: &mut egui::Ui, c: &[effects::EffectControl], sal
 /// height, click a point to flip Smooth/Corner) when it's on. See this
 /// file's own top-of-file doc comment for why this is new widget code
 /// rather than an extension of `widgets::transfer_curve_graph`.
-fn saturation_curve_graph(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, c: &[effects::EffectControl]) {
+fn saturation_curve_graph(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    size: egui::Vec2,
+    c: &[effects::EffectControl],
+) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let bg_color = ui.visuals().extreme_bg_color;
     let weak_text_color = ui.visuals().weak_text_color();
@@ -140,34 +153,81 @@ fn saturation_curve_graph(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, c: 
     for &g in &[-1.0, -0.5, 0.0, 0.5, 1.0] {
         let x = to_x(g);
         let y = to_y(g);
-        ui.painter().line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0_f32, weak_text_color.gamma_multiply(0.25)));
-        ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(1.0_f32, weak_text_color.gamma_multiply(0.25)));
+        ui.painter().line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, weak_text_color.gamma_multiply(0.25)),
+        );
+        ui.painter().line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            egui::Stroke::new(1.0_f32, weak_text_color.gamma_multiply(0.25)),
+        );
     }
-    ui.painter().line_segment([egui::pos2(to_x(-1.0), to_y(-1.0)), egui::pos2(to_x(1.0), to_y(1.0))], egui::Stroke::new(1.0_f32, weak_text_color));
+    ui.painter().line_segment(
+        [
+            egui::pos2(to_x(-1.0), to_y(-1.0)),
+            egui::pos2(to_x(1.0), to_y(1.0)),
+        ],
+        egui::Stroke::new(1.0_f32, weak_text_color),
+    );
 
     let accent = theme::palette().active_note;
     let custom_enabled = get(c, "Custom Curve", 0.0) >= 0.5;
 
     if custom_enabled {
-        let values: [f32; 6] = std::array::from_fn(|i| get(c, &format!("Curve Point {} Value", i + 1), CUSTOM_CURVE_POINT_TIMES[i]));
-        let kinds: [bool; 6] = std::array::from_fn(|i| get(c, &format!("Curve Point {} Kind", i + 1), 0.0) >= 0.5);
+        let values: [f32; 6] = std::array::from_fn(|i| {
+            get(
+                c,
+                &format!("Curve Point {} Value", i + 1),
+                CUSTOM_CURVE_POINT_TIMES[i],
+            )
+        });
+        let kinds: [bool; 6] =
+            std::array::from_fn(|i| get(c, &format!("Curve Point {} Kind", i + 1), 0.0) >= 0.5);
         let tension = get(c, "Curve Tension", 0.0);
         let points: Vec<curve::CurvePoint> = (0..6)
-            .map(|i| curve::CurvePoint { id: i as u64, time: CUSTOM_CURVE_POINT_TIMES[i], value: values[i], tension, kind: if kinds[i] { curve::PointKind::Corner } else { curve::PointKind::Smooth } })
+            .map(|i| curve::CurvePoint {
+                id: i as u64,
+                time: CUSTOM_CURVE_POINT_TIMES[i],
+                value: values[i],
+                tension,
+                kind: if kinds[i] {
+                    curve::PointKind::Corner
+                } else {
+                    curve::PointKind::Smooth
+                },
+            })
             .collect();
 
         let steps = (rect.width().round() as usize).max(2);
         let curve_line: Vec<egui::Pos2> = (0..=steps)
             .map(|i| {
                 let x_v = -1.0 + 2.0 * i as f32 / steps as f32;
-                let y_v = curve::evaluate_curve(&points, x_v).unwrap_or(x_v).clamp(-1.0, 1.0);
+                let y_v = curve::evaluate_curve(&points, x_v)
+                    .unwrap_or(x_v)
+                    .clamp(-1.0, 1.0);
                 egui::pos2(to_x(x_v), to_y(y_v))
             })
             .collect();
-        ui.painter().add(egui::Shape::line(curve_line, egui::Stroke::new(2.0_f32, accent)));
+        ui.painter().add(egui::Shape::line(
+            curve_line,
+            egui::Stroke::new(2.0_f32, accent),
+        ));
 
-        let point_positions: Vec<(usize, egui::Pos2)> = (0..6).map(|i| (i, egui::pos2(to_x(CUSTOM_CURVE_POINT_TIMES[i]), to_y(values[i])))).collect();
-        let grabbed = drag_point_2d(ui, id.with("points"), rect, 10.0, point_positions.iter().copied());
+        let point_positions: Vec<(usize, egui::Pos2)> = (0..6)
+            .map(|i| {
+                (
+                    i,
+                    egui::pos2(to_x(CUSTOM_CURVE_POINT_TIMES[i]), to_y(values[i])),
+                )
+            })
+            .collect();
+        let grabbed = drag_point_2d(
+            ui,
+            id.with("points"),
+            rect,
+            10.0,
+            point_positions.iter().copied(),
+        );
 
         if let Some(point_index) = grabbed {
             if response.dragged() {
@@ -197,11 +257,20 @@ fn saturation_curve_graph(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, c: 
                 // different shape from the circle every Smooth point
                 // gets, so the distinction reads at a glance.
                 let half = 4.5;
-                ui.painter().rect_filled(egui::Rect::from_center_size(pos, egui::Vec2::splat(half * 2.0)), 1.0, accent);
-                ui.painter().rect_stroke(egui::Rect::from_center_size(pos, egui::Vec2::splat(half * 2.0)), 1.0, egui::Stroke::new(1.0_f32, strong_text_color));
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(pos, egui::Vec2::splat(half * 2.0)),
+                    1.0,
+                    accent,
+                );
+                ui.painter().rect_stroke(
+                    egui::Rect::from_center_size(pos, egui::Vec2::splat(half * 2.0)),
+                    1.0,
+                    egui::Stroke::new(1.0_f32, strong_text_color),
+                );
             } else {
                 ui.painter().circle_filled(pos, 4.5, accent);
-                ui.painter().circle_stroke(pos, 4.5, egui::Stroke::new(1.0_f32, strong_text_color));
+                ui.painter()
+                    .circle_stroke(pos, 4.5, egui::Stroke::new(1.0_f32, strong_text_color));
             }
         }
     } else {
@@ -215,10 +284,14 @@ fn saturation_curve_graph(ui: &mut egui::Ui, id: egui::Id, size: egui::Vec2, c: 
                 egui::pos2(to_x(x_v), to_y(y_v))
             })
             .collect();
-        ui.painter().add(egui::Shape::line(curve_line, egui::Stroke::new(2.0_f32, accent)));
+        ui.painter().add(egui::Shape::line(
+            curve_line,
+            egui::Stroke::new(2.0_f32, accent),
+        ));
     }
 
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    ui.painter()
+        .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
 }
 
 fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
@@ -227,15 +300,42 @@ fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
             ui.strong("Character");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Drive") {
-                    labeled_knob_control_sized(ui, "Drive", (salt, "drive"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" }, 2.4);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Drive",
+                        (salt, "drive"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                        2.4,
+                    );
                 }
                 if let Some(ctrl) = find(c, "Tone") {
-                    labeled_knob_control_sized(ui, "Tone", (salt, "tone"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "" }, 2.0);
+                    labeled_knob_control_sized(
+                        ui,
+                        "Tone",
+                        (salt, "tone"),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "",
+                        },
+                        2.0,
+                    );
                 }
             });
             if let Some(ctrl) = find(c, "Punish") {
                 let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Punish", on).on_hover_text("A fixed extra chunk of drive, for when Drive alone isn't enough").clicked() {
+                if pill_button(ui, "Punish", on)
+                    .on_hover_text(
+                        "A fixed extra chunk of drive, for when Drive alone isn't enough",
+                    )
+                    .clicked()
+                {
                     ctrl.value.set(if on { 0.0 } else { 1.0 });
                 }
             }
@@ -303,7 +403,8 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
                 size = draw_panel(ui, &slot);
             });
         });
-        egui::vec2(size.x.max(GRAPH_SIZE.x), size.y + GRAPH_SIZE.y + ROW_GAP) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        egui::vec2(size.x.max(GRAPH_SIZE.x), size.y + GRAPH_SIZE.y + ROW_GAP)
+            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -325,17 +426,47 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Curve Tension", -1.0, 1.0, 0.0),
     ];
     for (i, &time) in CUSTOM_CURVE_POINT_TIMES.iter().enumerate() {
-        controls.push((Box::leak(format!("Curve Point {} Value", i + 1).into_boxed_str()), -1.0, 1.0, time));
-        controls.push((Box::leak(format!("Curve Point {} Kind", i + 1).into_boxed_str()), 0.0, 1.0, 0.0));
+        controls.push((
+            Box::leak(format!("Curve Point {} Value", i + 1).into_boxed_str()),
+            -1.0,
+            1.0,
+            time,
+        ));
+        controls.push((
+            Box::leak(format!("Curve Point {} Kind", i + 1).into_boxed_str()),
+            0.0,
+            1.0,
+            0.0,
+        ));
     }
-    controls.into_iter().map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default)).collect()
+    controls
+        .into_iter()
+        .map(|(name, min, max, default)| {
+            effects::EffectControl::new(
+                name.to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                min,
+                max,
+                default,
+            )
+        })
+        .collect()
 }
 
 /// A throwaway `EffectSlot` wrapping `controls`, purely so `measure_
 /// panel_size`'s probe pass can call the real `draw_panel` — same
 /// reasoning `gate_ui::probe_slot`'s own doc comment gives.
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new("Saturation".to_string(), effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, controls, Box::new(NoopEffect), None)
+    effects::EffectSlot::new(
+        "Saturation".to_string(),
+        effects::EffectSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        controls,
+        Box::new(NoopEffect),
+        None,
+    )
 }
 
 struct NoopEffect;
@@ -376,8 +507,14 @@ mod tests {
         // Corner point) so the custom-curve rendering branch actually
         // exercises `curve::evaluate_curve` on real data, not just the
         // flat default.
-        find(&controls, "Curve Point 3 Value").unwrap().value.set(0.7);
-        find(&controls, "Curve Point 3 Kind").unwrap().value.set(1.0);
+        find(&controls, "Curve Point 3 Value")
+            .unwrap()
+            .value
+            .set(0.7);
+        find(&controls, "Curve Point 3 Kind")
+            .unwrap()
+            .value
+            .set(1.0);
         let slot = probe_slot(controls);
         let ctx = egui::Context::default();
         let mut size = egui::Vec2::ZERO;
