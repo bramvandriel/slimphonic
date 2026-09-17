@@ -13,7 +13,17 @@ instead of SDK crates) exist specifically to keep that true.
 > highest letter for the most recent plan. `plans/` is gitignored on
 > purpose (working notes, not shipped project content), so it's local
 > to whoever's working on the project at the time, not part of the
-> repo history.
+> repo history. A finished plan moves to `plans/done/` rather than
+> being deleted.
+>
+> `StyleGuideAndTips.md`, at the project root (tracked, not
+> gitignored — unlike everything in `plans/`), is different in kind:
+> not a feature plan but a living reference for *how* to build/fix
+> things in this codebase (recurring egui layout bugs, CLAP-hosting
+> conventions, reuse-before-build notes, ...), distilled from past
+> feature work and updated whenever a new class of mistake gets made
+> and fixed. Read it before touching `ui/*.rs` or `clap_host.rs`/
+> `crates/clap_abi`.
 
 ## Tech stack
 
@@ -288,6 +298,101 @@ conversation, not ad hoc descriptions like "the left panel":
 Knobs have no native widget — hand-drawn with `egui::Painter`
 (`ui/widgets.rs`), driven by drag or scroll-to-adjust; double-click
 enters an exact value.
+
+## Where things live (`crates/`, `plugins/`, and the rest of `src/`)
+
+The `app_*.rs` split above and the five UI regions below cover the
+session-model/GUI core, but a lot of this codebase's own weight lives
+in two directories neither section names: `crates/` (shared DSP,
+17 of them) and `plugins/` (the bundled CLAP plugins themselves, 13 of
+them). Both follow the same convention — small, focused, one concern
+per crate/plugin, not one big shared DSP or plugin-template blob — so
+"where's the compressor's gain-reduction math" and "where's the
+compressor's own CLAP plumbing" are two different, smaller places to
+look, not one large file.
+
+**`crates/`** — pure DSP/data, no CLAP ABI, no `egui`, each
+independently `cargo test`-able:
+- `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
+  every other plugin's Tone/DC-block stage).
+- `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
+  both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
+  CLAP plugin build against — one shared, byte-for-byte-correct
+  source of truth for the wire format, not copied per plugin.
+- `compressor` / `dynamics_core` — `compressor` is an older, small
+  bus-compressor core; `dynamics_core` is the newer shared core behind
+  the three real Dynamics plugins (Gate, Compressor, Limiter) — check
+  which one a given plugin actually depends on before assuming.
+- `curve` — the free-draw point+tension curve model automation and the
+  Wummsgeber envelope shape are both built from.
+- `delay_line` — the circular-buffer/fractional-delay primitive behind
+  the Delay plugin's own taps *and* the Reverb's FDN tank.
+- `dither` — TPDF dither (the master bus's own always-on dithering,
+  and the Limiter's own optional one).
+- `fft` — hand-rolled radix-2 FFT (Parametric EQ's Linear Phase mode,
+  the Recorder's spectrogram view).
+- `idf` / `sfz` — importers for two third-party drum-kit/instrument
+  formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
+- `mix_law` — the one shared dry/wet mixing curve.
+- `resampling` — pitch-ratio/playback-rate core behind the Sampler's
+  own voice architecture.
+- `sample_asset` — `SampleAsset` plus its non-destructive edit list
+  (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
+  UI all actually edit.
+- `saturation` (lowercase — not `plugins/slimphony_saturation`) — an
+  older, small tape-warmth waveshaper; `waveshaping` (below) is the
+  newer, bigger library the actual Saturation plugin is built from —
+  the two coexist deliberately, see that plugin's own doc comment for
+  which does what.
+- `waveshaping` — the Saturation plugin's own ADAA/oversampled curve
+  library (hard clip, soft clip, tanh, tube, diode, bitcrusher,
+  custom-curve).
+- `wummsgeber_core` — the Wummsgeber ducker/shaper's own DSP, shared
+  the same "core crate + thin CLAP wrapper" shape as `dynamics_core`.
+
+**`plugins/`** — one Cargo project per bundled CLAP plugin (except
+`slimphony_triadic_synth`, a raw C source file + prebuilt `.clap`, no
+Cargo project at all — `plugins/common/adsr.h` is a small shared C
+header for it), each building a `.clap` binary that's *committed to
+the repo*, not built as part of the main `cargo build` — see any one
+plugin's own `Cargo.toml` doc comment for that convention:
+`slimphony_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
+`_parametric_eq`, `_recorder`, `_reverb`, `_sampler`, `_saturation`,
+`_wummsgeber` (all Rust, all effects except Sampler), `_triadic_synth`
+(C, instrument), and `_portable_gain` (an experimental effect that
+carries its own native `clap.gui` rather than using a Slimphony-side
+panel — see "beyond the five regions" below for why it has no
+`_ui.rs` file unlike the others).
+
+**`src/ui/` beyond the five regions**: one file per bundled plugin's
+own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
+`gate_ui.rs`, `limiter_ui.rs`, `parametric_eq_ui.rs`, `recorder_ui.rs`,
+`reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
+`triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
+id from `effects_ui.rs`'s `is_gate`/`is_compressor`/... branches (a
+hosted third-party plugin, or `slimphony_portable_gain`, falls back to
+a generic slider panel instead of getting one of these). Plus
+`automation_ui.rs` (the automation-lane editor, not a plugin panel)
+and `timeline.rs` (the shared waveform/timeline-view widget the
+Sampler/Recorder waveform editors and the track lanes are all built
+from).
+
+**The rest of `src/`** not named above: `effects.rs` (the `Effect`
+trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted
+through) and `instrument.rs` (the matching `Instrument` trait) are the
+two core plugin-hosting abstractions everything else in this list
+implements — start there for "how does a hosted effect/instrument
+actually plug in" questions. Smaller, single-purpose modules:
+`atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
+in "Audio engine" above), `metering.rs` (peak/LUFS/dB(A) measurement +
+VU-meter ballistics), `midi.rs` (device I/O via `midir`, separate from
+`midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
+clip color-coding), `settings.rs` (the on-disk app-settings file —
+last MIDI port, etc. — separate from `project.rs`'s per-project one),
+`theme.rs` (the OKLCH color palette), and `thread_pool.rs` (the host
+side of `clap.thread-pool`, see "Audio engine" above for why its
+workers are raised to the same real-time priority the callback thread
+itself uses).
 
 ## Established conventions
 
