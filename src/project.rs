@@ -1,7 +1,7 @@
 //! The on-disk project format: a plain folder containing `project.json`
 //! (everything except the raw media), a `samples/` folder of the WAVs the
 //! project actually uses, and a `midi/` folder of one real `.mid` file per
-//! channel with piano-roll notes. Nothing here is a custom binary format —
+//! track with piano-roll notes. Nothing here is a custom binary format —
 //! zip the folder and you have a complete, portable project; the samples
 //! and MIDI are independently openable in anything else, too.
 
@@ -24,90 +24,60 @@ pub struct ProjectFile {
     pub master_volume: f32,
     pub master_pan: f32,
     /// Every named MIDI clip in the project's shared library, independent
-    /// of which channel(s) place an instance of it — see `MidiLibraryData`.
+    /// of which track(s) place an instance of it — see `MidiLibraryData`.
     pub midi_library: Vec<MidiLibraryData>,
     /// Every named sample in the project's shared library, independent
-    /// of which channel(s) place an instance of it — see
-    /// `SampleLibraryData`. Defaulted for a project saved before sample
-    /// tracks existed.
-    #[serde(default)]
+    /// of which track(s) place an instance of it — see `SampleLibraryData`.
     pub sample_library: Vec<SampleLibraryData>,
     /// Every track-bound automation clip in the project's shared
-    /// library, independent of which Automation channel(s) place an
-    /// instance of it — see `AutomationLibraryData`. Defaulted for a
-    /// project saved before automation existed.
-    #[serde(default)]
+    /// library, independent of which Automation track(s) place an
+    /// instance of it — see `AutomationLibraryData`.
     pub automation_library: Vec<AutomationLibraryData>,
     /// The Master bus's own Filters & Effects chain — see
-    /// `ChannelData::effects` for the per-track equivalent. Defaulted
-    /// for a project saved before effect-chain persistence existed.
-    #[serde(default)]
+    /// `TrackData::effects` for the per-track equivalent.
     pub master_effects: Vec<EffectSlotData>,
-    pub channels: Vec<ChannelData>,
+    pub tracks: Vec<TrackData>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct ChannelData {
+pub struct TrackData {
     pub name: String,
     pub input_volume: f32,
     pub output_volume: f32,
     pub pan: f32,
     pub muted: bool,
-    /// User-set Solo toggle. Defaulted for a project saved before Solo
-    /// existed. Whichever *other* channels end up silenced because of it
-    /// (`Track::daw_muted`) isn't itself saved — it's fully determined by
-    /// every channel's own `solo` flag, recomputed right after load.
-    #[serde(default)]
+    /// User-set Solo toggle. Whichever *other* tracks end up silenced
+    /// because of it (`Track::daw_muted`) isn't itself saved — it's
+    /// fully determined by every track's own `solo` flag, recomputed
+    /// right after load.
     pub solo: bool,
-    /// `"instrument"`, `"bus"`, or `"sample"` — a plain string tag rather
-    /// than an enum with `#[serde(tag = ...)]` so a project saved before
-    /// this field existed still parses (falls back to `"instrument"`,
-    /// its only possible kind at the time).
-    #[serde(default = "default_kind")]
+    /// `"instrument"`, `"bus"`, `"sample"`, or `"automation"` — a plain
+    /// string tag rather than an enum with `#[serde(tag = ...)]`,
+    /// matching every other `kind`-as-plain-string field in this file.
     pub kind: String,
-    /// Placements of library MIDI clips on this channel's lane — see
+    /// Placements of library MIDI clips on this track's lane — see
     /// `MidiInstanceData`.
     pub midi_instances: Vec<MidiInstanceData>,
-    /// Samples placed on this channel's lane — only ever non-empty for a
-    /// `"sample"`-kind channel. See `SampleInstanceData`. Defaulted for
-    /// the same backward-compatibility reason as `kind`.
-    #[serde(default)]
+    /// Samples placed on this track's lane — only ever non-empty for a
+    /// `"sample"`-kind track. See `SampleInstanceData`.
     pub sample_instances: Vec<SampleInstanceData>,
-    /// This channel's own automation "connect" target — only ever
-    /// meaningful for an `"automation"`-kind channel. Defaulted for a
-    /// project saved before automation existed.
-    #[serde(default)]
+    /// This track's own automation "connect" target — only ever
+    /// meaningful for an `"automation"`-kind track.
     pub automation_target: Option<AutomationTargetData>,
-    /// Automation clips placed on this channel's lane — only ever
-    /// non-empty for an `"automation"`-kind channel. See
-    /// `AutomationInstanceData`. Defaulted for the same reason as
-    /// `automation_target`.
-    #[serde(default)]
+    /// Automation clips placed on this track's lane — only ever
+    /// non-empty for an `"automation"`-kind track. See
+    /// `AutomationInstanceData`.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
-    /// This channel's own Filters & Effects chain, in processing order
-    /// — see `EffectSlotData`. Defaulted for a project saved before
-    /// effect-chain persistence existed.
-    #[serde(default)]
+    /// This track's own Filters & Effects chain, in processing order —
+    /// see `EffectSlotData`.
     pub effects: Vec<EffectSlotData>,
-    /// Every destination this channel's output goes to — see
-    /// `RouteEdgeData`. Defaulted (to the single-edge "Master, full
-    /// gain" a freshly created channel always starts with) for a
-    /// project saved before routing persistence existed, so an old
-    /// project still loads with the same routing it always used to.
-    #[serde(default = "default_route_targets")]
+    /// Every destination this track's output goes to — see
+    /// `RouteEdgeData`.
     pub route_targets: Vec<RouteEdgeData>,
 }
 
-fn default_kind() -> String {
-    "instrument".to_string()
-}
-
-fn default_route_targets() -> Vec<RouteEdgeData> {
-    vec![RouteEdgeData { target: RouteTargetData::Master, gain: 100.0 }]
-}
-
-/// One loaded effect plugin sitting in a channel's (or Master's)
+/// One loaded effect plugin sitting in a track's (or Master's)
 /// Filters & Effects chain — see `effects::EffectSlot`/`EffectSource`
 /// on the Rust-side model this mirrors. `plugin_path` is stored as an
 /// absolute path, same reasoning as `InstrumentData::Clap`'s own
@@ -127,16 +97,14 @@ pub enum EffectSlotData {
         bypassed: bool,
         /// This slot's own `EffectSlot::sidechain_source`
         /// (`plans/P.Sidechain.md`), saved by the source track's
-        /// *position* in this file's own `channels` array — same
-        /// convention as `RouteTargetData::Track`'s own `channel_
-        /// index`, for the identical reason (a runtime `Track::id`
-        /// isn't stable across a reload). `#[serde(default)]` for a
-        /// project saved before sidechain routing existed. LADSPA
-        /// itself has no sidechain concept, but the field lives on
-        /// every variant uniformly rather than only `Clap`/`Vst3`, same
-        /// as `bypassed` above.
-        #[serde(default)]
-        sidechain_source_channel_index: Option<usize>,
+        /// *position* in this file's own `tracks` array — same
+        /// convention as `RouteTargetData::Track`'s own `track_index`,
+        /// for the identical reason (a runtime `Track::id` isn't stable
+        /// across a reload). LADSPA itself has no
+        /// sidechain concept, but the field lives on every variant
+        /// uniformly rather than only `Clap`/`Vst3`, same as `bypassed`
+        /// above.
+        sidechain_source_track_index: Option<usize>,
     },
     Clap {
         plugin_path: String,
@@ -144,8 +112,7 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
-        #[serde(default)]
-        sidechain_source_channel_index: Option<usize>,
+        sidechain_source_track_index: Option<usize>,
     },
     /// `vst3_host`'s own first pass — see that module's own doc
     /// comment for scope. `class_id` is the plugin's own raw 16-byte
@@ -156,33 +123,32 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
-        #[serde(default)]
-        sidechain_source_channel_index: Option<usize>,
+        sidechain_source_track_index: Option<usize>,
     },
 }
 
 impl EffectSlotData {
-    pub fn sidechain_source_channel_index(&self) -> Option<usize> {
+    pub fn sidechain_source_track_index(&self) -> Option<usize> {
         match self {
-            EffectSlotData::Ladspa { sidechain_source_channel_index, .. }
-            | EffectSlotData::Clap { sidechain_source_channel_index, .. }
-            | EffectSlotData::Vst3 { sidechain_source_channel_index, .. } => *sidechain_source_channel_index,
+            EffectSlotData::Ladspa { sidechain_source_track_index, .. }
+            | EffectSlotData::Clap { sidechain_source_track_index, .. }
+            | EffectSlotData::Vst3 { sidechain_source_track_index, .. } => *sidechain_source_track_index,
         }
     }
 }
 
 /// Same idea as `AutomationTargetData`: a route's destination track is
-/// saved by its *position* in this file's own `channels` array
-/// (`channel_index`), not the runtime `Track::id` — see that type's
+/// saved by its *position* in this file's own `tracks` array
+/// (`track_index`), not the runtime `Track::id` — see that type's
 /// own doc comment for why.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum RouteTargetData {
     Master,
-    Track { channel_index: usize },
+    Track { track_index: usize },
 }
 
-/// One of a channel's outgoing routing connections — see
+/// One of a track's outgoing routing connections — see
 /// `RouteEdge`/`RouteTarget` on the Rust-side model this mirrors.
 #[derive(Serialize, Deserialize)]
 pub struct RouteEdgeData {
@@ -202,7 +168,7 @@ pub struct SampleLibraryData {
     pub natural_length_beats: f32,
 }
 
-/// One placement of a library sample (`sample_id`) on a channel's lane —
+/// One placement of a library sample (`sample_id`) on a track's lane —
 /// see `SampleClipInstance` on the Rust-side model this mirrors.
 #[derive(Serialize, Deserialize)]
 pub struct SampleInstanceData {
@@ -220,14 +186,12 @@ pub struct MidiLibraryData {
     /// real standalone Standard MIDI File.
     pub midi_file: String,
     /// Clip-bound automation lanes (plans/D.Automation.md section 4.2)
-    /// — see `MidiAutomationLaneData`. Defaulted for a project saved
-    /// before clip-bound automation existed.
-    #[serde(default)]
+    /// — see `MidiAutomationLaneData`.
     pub automation_lanes: Vec<MidiAutomationLaneData>,
 }
 
 /// Same idea as `AutomationTargetData`, for a clip-bound automation
-/// lane — see `piano_roll::MidiAutomationTarget`. No `channel_index`
+/// lane — see `piano_roll::MidiAutomationTarget`. No `track_index`
 /// (or any track/plugin reference at all): a clip-bound lane must never
 /// point at a specific track/plugin, only a MIDI-protocol concept every
 /// instrument understands the same way, per that section's own spec.
@@ -246,7 +210,7 @@ pub struct MidiAutomationLaneData {
     pub instances: Vec<AutomationInstanceData>,
 }
 
-/// One placement of a library clip (`midi_id`) on a channel's lane: where
+/// One placement of a library clip (`midi_id`) on a track's lane: where
 /// it starts in the song, and which trimmed window of the clip's own
 /// notes it plays — `trim_start`/`length` let the same clip be dropped
 /// several times with a different portion of it audible each time,
@@ -284,7 +248,7 @@ pub struct AutomationPointData {
 }
 
 /// One placement of a library automation clip (`clip_id`) on an
-/// Automation channel's lane — see `AutomationClipInstance` on the
+/// Automation track's lane — see `AutomationClipInstance` on the
 /// Rust-side model this mirrors.
 #[derive(Serialize, Deserialize)]
 pub struct AutomationInstanceData {
@@ -292,55 +256,41 @@ pub struct AutomationInstanceData {
     pub start_beat: f32,
 }
 
-/// What an Automation channel's own "connect" target actually is. Saved
-/// by *position* in this file's own `channels` array (`channel_index`),
-/// not the runtime `Track::id` — this format has no persisted stable
-/// per-track id at all yet (channel identity here has always been
-/// positional; see e.g. how `channels` itself round-trips), and position
-/// is stable across a save/load round-trip since `channels` always
-/// reconstructs its tracks in the exact order it was written in.
-/// `PluginParam` follows the identical positional reasoning, one level
-/// deeper — see `PluginParamOwnerData`'s own doc comment for why an
-/// effect-chain slot is also named by position, not by `EffectSlot::id`.
-///
-/// `TrackVolume`/`TrackPan` are runtime-wise just two of `PluginParam`'s
-/// own `ParameterOwner::TrackStrip` (indices `0`/`1` — see that variant's
-/// own doc comment in `parameters.rs`), not a separate mechanism, since
-/// `plans/Y.DawNativeControlsAsClapPlugins.md` folded the DAW's own
-/// built-in Volume/Pan onto the same `effects::EffectControl` addressing
-/// every hosted plugin parameter already uses. They're still saved under
-/// these two dedicated, plainer variants rather than a `TrackStrip`-
-/// named `PluginParamOwnerData` case — deliberately: it keeps the on-
-/// disk shape exactly as it was before that refactor (an old project
-/// file still loads unchanged, and a freshly-saved one reads the same
-/// way), since nothing about *what* gets saved for these two needed to
-/// change, only how they're addressed once loaded back into memory.
+/// What an Automation track's own "connect" target actually is —
+/// mirrors `parameters::ParameterId::PluginParam(ParameterOwner, index)`
+/// exactly, one variant, since every automatable parameter (this DAW's
+/// own built-in Volume/Pan included — see `ParameterOwnerData::
+/// TrackStrip`) is addressed the same way now. Saved by *position*
+/// (`ParameterOwnerData`'s own fields), not the runtime `Track::id`/
+/// `EffectSlot::id` — this format has no persisted stable id for either
+/// (track identity here has always been positional; an `EffectSlot::id`
+/// is freshly assigned from a process-wide counter every time a plugin
+/// loads, `effects::EffectSlot::new`) — and position is stable across a
+/// save/load round-trip since `tracks` and each track's own `effects`
+/// always reconstruct in the exact order they were written in.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub enum AutomationTargetData {
-    TrackVolume { channel_index: usize },
-    TrackPan { channel_index: usize },
-    PluginParam { owner: PluginParamOwnerData, param_index: usize },
+pub struct AutomationTargetData {
+    pub owner: ParameterOwnerData,
+    pub param_index: usize,
 }
 
-/// Which loaded plugin a `AutomationTargetData::PluginParam` names,
-/// mirroring `parameters::ParameterOwner` — but by *position*, the same
-/// reasoning `AutomationTargetData`'s own doc comment gives for
-/// `channel_index`: an `EffectSlot::id` is freshly assigned from a
-/// process-wide counter every time a plugin loads (`effects::EffectSlot::
-/// new`), never persisted, so it can't be saved directly either. Position
-/// in a channel's (or Master's) own effect list is stable across a save/
-/// load round-trip for the same reason `channel_index` is — the list is
-/// always reconstructed in the exact order it was written in.
+/// Which parameter owner an `AutomationTargetData` names, mirroring
+/// `parameters::ParameterOwner` one-to-one — see `AutomationTargetData`'s
+/// own doc comment for why every field here is a position, not a
+/// persisted id.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "owner_kind")]
-pub enum PluginParamOwnerData {
-    Instrument { channel_index: usize },
-    TrackEffect { channel_index: usize, slot_index: usize },
+pub enum ParameterOwnerData {
+    /// This DAW's own built-in Volume (`param_index` `0`) or Pan (`1`)
+    /// knob — see `parameters::ParameterOwner::TrackStrip`'s own doc
+    /// comment for why that mapping is fixed.
+    TrackStrip { track_index: usize },
+    Instrument { track_index: usize },
+    TrackEffect { track_index: usize, slot_index: usize },
     MasterEffect { slot_index: usize },
 }
 
-/// A channel's loaded instrument — every instrument, bundled (Sampler,
+/// A track's loaded instrument — every instrument, bundled (Sampler,
 /// TriadicSynth) or third-party, is a CLAP plugin, so one variant
 /// covers all of them: enough to reload the exact same plugin and put its
 /// params back where they were. `plugin_path` is stored as an absolute
@@ -522,8 +472,8 @@ mod tests {
                 length_beats: 4.0,
             }],
             master_effects: Vec::new(),
-            channels: vec![
-                ChannelData {
+            tracks: vec![
+                TrackData {
                     name: "0. Sampler".to_string(),
                     input_volume: 80.0,
                     output_volume: 75.0,
@@ -543,9 +493,9 @@ mod tests {
                         sample_path: Some("samples/kick.wav".to_string()),
                     },
                     effects: Vec::new(),
-                    route_targets: default_route_targets(),
+                    route_targets: vec![RouteEdgeData { target: RouteTargetData::Master, gain: 100.0 }],
                 },
-                ChannelData {
+                TrackData {
                     name: "Automation".to_string(),
                     input_volume: 0.0,
                     output_volume: 0.0,
@@ -555,13 +505,13 @@ mod tests {
                     kind: "automation".to_string(),
                     midi_instances: Vec::new(),
                     sample_instances: Vec::new(),
-                    // Targets channel 0 (the Sampler above) by position —
+                    // Targets track 0 (the Sampler above) by position —
                     // see `AutomationTargetData`'s own doc comment.
-                    automation_target: Some(AutomationTargetData::TrackVolume { channel_index: 0 }),
+                    automation_target: Some(AutomationTargetData { owner: ParameterOwnerData::TrackStrip { track_index: 0 }, param_index: 0 }),
                     automation_instances: vec![AutomationInstanceData { clip_id: 1, start_beat: 0.0 }],
                     instrument: InstrumentData::Empty,
                     effects: Vec::new(),
-                    route_targets: default_route_targets(),
+                    route_targets: vec![RouteEdgeData { target: RouteTargetData::Master, gain: 100.0 }],
                 },
             ],
         };
@@ -585,30 +535,30 @@ mod tests {
         assert_eq!(read_back.sample_library.len(), 1);
         assert_eq!(read_back.sample_library[0].name, "Kick");
         assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
-        assert_eq!(read_back.channels.len(), 2);
-        assert_eq!(read_back.channels[0].name, "0. Sampler");
-        assert_eq!(read_back.channels[0].kind, "instrument");
-        assert_eq!(read_back.channels[0].sample_instances.len(), 1);
-        assert_eq!(read_back.channels[0].sample_instances[0].sample_id, 1);
-        assert_eq!(read_back.channels[0].sample_instances[0].start_beat, 8.0);
-        assert!(read_back.channels[0].muted);
-        assert_eq!(read_back.channels[0].midi_instances.len(), 1);
-        assert_eq!(read_back.channels[0].midi_instances[0].midi_id, 1);
-        assert!((read_back.channels[0].midi_instances[0].length.unwrap() - 4.0).abs() < 0.001);
+        assert_eq!(read_back.tracks.len(), 2);
+        assert_eq!(read_back.tracks[0].name, "0. Sampler");
+        assert_eq!(read_back.tracks[0].kind, "instrument");
+        assert_eq!(read_back.tracks[0].sample_instances.len(), 1);
+        assert_eq!(read_back.tracks[0].sample_instances[0].sample_id, 1);
+        assert_eq!(read_back.tracks[0].sample_instances[0].start_beat, 8.0);
+        assert!(read_back.tracks[0].muted);
+        assert_eq!(read_back.tracks[0].midi_instances.len(), 1);
+        assert_eq!(read_back.tracks[0].midi_instances[0].midi_id, 1);
+        assert!((read_back.tracks[0].midi_instances[0].length.unwrap() - 4.0).abs() < 0.001);
 
         assert_eq!(read_back.automation_library.len(), 1);
         assert_eq!(read_back.automation_library[0].name, "Fade");
         assert_eq!(read_back.automation_library[0].points.len(), 2);
         assert!((read_back.automation_library[0].points[1].tension - 0.5).abs() < 0.001);
 
-        assert_eq!(read_back.channels[1].kind, "automation");
-        assert_eq!(read_back.channels[1].automation_instances.len(), 1);
-        assert_eq!(read_back.channels[1].automation_instances[0].clip_id, 1);
-        match &read_back.channels[1].automation_target {
-            Some(AutomationTargetData::TrackVolume { channel_index }) => assert_eq!(*channel_index, 0),
-            other => panic!("expected TrackVolume{{channel_index: 0}}, got {other:?}"),
+        assert_eq!(read_back.tracks[1].kind, "automation");
+        assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
+        assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
+        match &read_back.tracks[1].automation_target {
+            Some(AutomationTargetData { owner: ParameterOwnerData::TrackStrip { track_index }, param_index: 0 }) => assert_eq!(*track_index, 0),
+            other => panic!("expected TrackStrip{{track_index: 0}}, param_index 0, got {other:?}"),
         }
-        match &read_back.channels[0].instrument {
+        match &read_back.tracks[0].instrument {
             InstrumentData::Clap { sample_path, params, plugin_id, .. } => {
                 assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));
                 assert_eq!(plugin_id, "com.slimphony.sampler");
@@ -618,27 +568,6 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// A project saved before `ChannelData::kind`/`sample_instances`
-    /// existed has neither field in its JSON at all — must still parse,
-    /// defaulting `kind` to `"instrument"` (the only kind that existed
-    /// back then) and `sample_instances` to empty, not fail the whole
-    /// project load.
-    #[test]
-    fn channel_data_without_kind_or_sample_instances_defaults_cleanly() {
-        let json = r#"{
-            "name": "Old Track",
-            "input_volume": 100.0,
-            "output_volume": 100.0,
-            "pan": 50.0,
-            "muted": false,
-            "midi_instances": [],
-            "instrument": {"kind": "Empty"}
-        }"#;
-        let channel: ChannelData = serde_json::from_str(json).expect("old-format channel data must still parse");
-        assert_eq!(channel.kind, "instrument");
-        assert!(channel.sample_instances.is_empty());
     }
 
     #[test]
@@ -690,18 +619,18 @@ mod tests {
             display_name: "Surge XT Effects".to_string(),
             params: vec![("Mix".to_string(), 0.75)],
             bypassed: true,
-            sidechain_source_channel_index: Some(2),
+            sidechain_source_track_index: Some(2),
         };
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
         match read_back {
-            EffectSlotData::Vst3 { so_path, class_id, display_name, params, bypassed, sidechain_source_channel_index } => {
+            EffectSlotData::Vst3 { so_path, class_id, display_name, params, bypassed, sidechain_source_track_index } => {
                 assert_eq!(so_path, "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so");
                 assert_eq!(class_id, [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]);
                 assert_eq!(display_name, "Surge XT Effects");
                 assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
                 assert!(bypassed);
-                assert_eq!(sidechain_source_channel_index, Some(2));
+                assert_eq!(sidechain_source_track_index, Some(2));
             }
             other => panic!("expected Vst3 slot data, got a differently-tagged variant: {}", serde_json::to_string(&other).unwrap()),
         }

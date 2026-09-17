@@ -43,7 +43,7 @@
 //!   fixed convention (`0` = Volume, `1` = Pan — see that variant's own
 //!   doc comment). `project::AutomationTargetData` round-trips it by
 //!   *position* instead (which channel, which effect-chain slot, which
-//!   param index) — the same reasoning `channel_index` already uses
+//!   param index) — the same reasoning `track_index` already uses
 //!   everywhere else in `project.rs`, since neither an `EffectSlot::id`
 //!   nor a `TrackStrip`'s own "index" is ever persisted itself.
 //! - `ParameterOwner` covers this DAW's own per-track Volume/Pan
@@ -78,11 +78,9 @@ pub(crate) enum ParameterOwner {
     /// fields, `volume_control`/`pan_control`, not an indexable `Vec`)
     /// mirrored everywhere this owner is resolved: `audio::mix_callback`'s
     /// automation pass, `track_volume`/`track_pan` below, and
-    /// `app_project_io.rs`'s save/load mapping (which — deliberately —
-    /// still writes/reads the *old*, more readable `AutomationTargetData::
-    /// TrackVolume`/`TrackPan` on-disk shape for these two indices, not a
-    /// new `TrackStrip`-named one, so this refactor needed zero project-
-    /// file schema changes; see that type's own doc comment).
+    /// `app_project_io.rs`'s save/load mapping (`project::
+    /// ParameterOwnerData::TrackStrip`, the same on-disk shape every
+    /// other owner kind here uses).
     TrackStrip(u64 /* track id */),
     /// A track's own instrument slot.
     Instrument(u64 /* track id */),

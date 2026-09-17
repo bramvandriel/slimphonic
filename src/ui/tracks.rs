@@ -5,9 +5,10 @@
 
 use eframe::egui;
 
+use crate::app_midi::{first_instance_of, tracks_placing};
 use crate::ui::KnobSize;
 use crate::{
-    automation, blend_color, tracks_placing, first_instance_of, instance_notes, instrument_viewport_id, name_color, parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
+    automation, blend_color, instance_notes, instrument_viewport_id, name_color, parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
     theme, truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, Track, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SlimphonyApp, SampleClipInstance, SampleLibraryClip, KNOB_SIZE,
     LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
     NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,

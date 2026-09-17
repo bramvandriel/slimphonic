@@ -37,11 +37,6 @@ mod app_undo;
 mod alloc_tracking;
 
 
-// `first_instance_of`/`tracks_placing` moved into `app_midi` (`plans/
-// S.MainRsRefactor.md`); re-exported here so `ui/tracks.rs`'s existing
-// `use crate::{..., tracks_placing, first_instance_of, ...}` keeps
-// working unchanged.
-pub(crate) use app_midi::{first_instance_of, tracks_placing};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -729,7 +724,7 @@ enum TrackKind {
 }
 
 impl TrackKind {
-    /// The `project::ChannelData::kind` string tag this maps to/from —
+    /// The `project::TrackData::kind` string tag this maps to/from —
     /// see that field's own doc comment for why it's a plain string
     /// rather than a serde-tagged enum shared with `project.rs`.
     fn as_project_str(self) -> &'static str {

@@ -149,73 +149,72 @@ impl SlimphonyApp {
         }
         self.next_automation_clip_id = max_automation_clip_id;
 
-        // `project::AutomationTargetData::TrackVolume`/`TrackPan` name
-        // the target track by its position among `project_file.channels`
-        // (see that type's own doc comment) — a *different* channel's
-        // position may not have its `Track` created yet at the point a
-        // given channel is loaded below (a target can point at a track
-        // later in the file), so every `(owning track index, requested
-        // target)` pair is only recorded here and resolved in one pass
-        // once every channel below has been turned into a real `Track`.
+        // A target's owner names the track it's on by its position among
+        // `project_file.tracks` (see `project::AutomationTargetData`'s
+        // own doc comment) — a *different* track's position may not
+        // have its own `Track` created yet at the point a given track is
+        // loaded below (a target can point at a track later in the
+        // file), so every `(owning track index, requested target)` pair
+        // is only recorded here and resolved in one pass once every
+        // track below has been turned into a real `Track`.
         let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> = Vec::new();
-        // Same "resolve by position once every channel exists" reasoning
+        // Same "resolve by position once every track exists" reasoning
         // as `pending_automation_targets`, for a route's own destination
         // track.
         let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
-        // Same "resolve by position once every channel exists"
-        // reasoning as the two above, for an effect slot's own
-        // `sidechain_source` (`plans/P.Sidechain.md`) — the slot itself
-        // (not an owning track index) is what gets resolved onto, since
-        // an effect slot has no stable index of its own the way a
-        // track does.
+        // Same "resolve by position once every track exists" reasoning
+        // as the two above, for an effect slot's own `sidechain_source`
+        // (`plans/P.Sidechain.md`) — the slot itself (not an owning
+        // track index) is what gets resolved onto, since an effect slot
+        // has no stable index of its own the way a track does.
         let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, usize)> = Vec::new();
 
-        for cd in project_file.channels {
-            let idx = self.add_track_with_name(cd.name);
-            match cd.instrument {
+        for td in project_file.tracks {
+            let idx = self.add_track_with_name(td.name);
+            match td.instrument {
                 project::InstrumentData::Empty => {}
                 project::InstrumentData::Clap { plugin_path, plugin_id, display_name, params, sample_path } => {
                     let params: Vec<(String, f32)> = params.into_iter().collect();
                     let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                    self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs, TrackKind::from_project_str(&cd.kind) != TrackKind::Sample);
+                    self.load_clap_instrument_onto_track(idx, Path::new(&plugin_path), &plugin_id, &display_name, &params, &sample_path_abs, TrackKind::from_project_str(&td.kind) != TrackKind::Sample);
                 }
                 project::InstrumentData::Vst3 { so_path, class_id, display_name, params } => {
                     self.load_vst3_instrument_onto_track(idx, Path::new(&so_path), class_id, &display_name, &params);
                 }
             }
             let Some(track) = self.tracks.get_mut(idx) else { continue };
-            track.input_volume = cd.input_volume;
-            track.track.set_output_gain(cd.output_volume);
-            track.track.set_pan(cd.pan);
-            track.muted = cd.muted;
-            track.solo = cd.solo;
-            track.kind = TrackKind::from_project_str(&cd.kind);
+            track.input_volume = td.input_volume;
+            track.track.set_output_gain(td.output_volume);
+            track.track.set_pan(td.pan);
+            track.muted = td.muted;
+            track.solo = td.solo;
+            track.kind = TrackKind::from_project_str(&td.kind);
 
-            for mid in cd.midi_instances {
+            for mid in td.midi_instances {
                 let id = self.next_midi_instance_id;
                 self.next_midi_instance_id += 1;
                 track.midi_instances.push(MidiClipInstance { id, midi_id: mid.midi_id, start_beat: mid.start_beat, trim_start: mid.trim_start, length: mid.length });
             }
-            for sd in cd.sample_instances {
+            for sd in td.sample_instances {
                 let id = self.next_sample_instance_id;
                 self.next_sample_instance_id += 1;
                 track.sample_instances.push(SampleClipInstance { id, sample_id: sd.sample_id, start_beat: sd.start_beat, trim_start: sd.trim_start, length_beats: sd.length_beats });
             }
-            for ad in cd.automation_instances {
+            for ad in td.automation_instances {
                 let id = self.next_automation_instance_id;
                 self.next_automation_instance_id += 1;
                 track.automation_instances.push(AutomationClipInstance { id, clip_id: ad.clip_id, start_beat: ad.start_beat });
             }
-            if let Some(target) = cd.automation_target {
+            if let Some(target) = td.automation_target {
                 pending_automation_targets.push((idx, target));
             }
-            pending_route_targets.push((idx, cd.route_targets));
+            pending_route_targets.push((idx, td.route_targets));
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
-                for effect_data in &cd.effects {
+                for effect_data in &td.effects {
                     if let Some(slot) = self.load_effect_onto_chain(&handle.effects, effect_data) {
-                        if let Some(channel_index) = effect_data.sidechain_source_channel_index() {
-                            pending_sidechain_sources.push((slot, channel_index));
+                        if let Some(track_index) = effect_data.sidechain_source_track_index() {
+                            pending_sidechain_sources.push((slot, track_index));
                         }
                     }
                 }
@@ -228,7 +227,7 @@ impl SlimphonyApp {
                 .filter_map(|edge| {
                     let target = match edge.target {
                         project::RouteTargetData::Master => RouteTarget::Master,
-                        project::RouteTargetData::Track { channel_index } => RouteTarget::Track(self.tracks.get(channel_index)?.id),
+                        project::RouteTargetData::Track { track_index } => RouteTarget::Track(self.tracks.get(track_index)?.id),
                     };
                     Some(RouteEdge { target, gain: edge.gain })
                 })
@@ -252,54 +251,44 @@ impl SlimphonyApp {
             }
         }
 
-        // Resolved only now, after every channel's own effect chain
-        // *and* Master's (just above) have both finished loading — a
-        // `PluginParam` target naming a `TrackEffect`/`MasterEffect`
-        // slot needs that slot to already exist to resolve its position
-        // into a real (now freshly-assigned) `EffectSlot::id` (see
-        // `project::PluginParamOwnerData`'s own doc comment); `TrackVolume`/
-        // `TrackPan` have no such dependency but are resolved here too
-        // rather than splitting this into two passes.
+        // Resolved only now, after every track's own effect chain *and*
+        // Master's (just above) have both finished loading — a target
+        // naming a `TrackEffect`/`MasterEffect` slot needs that slot to
+        // already exist to resolve its position into a real (now
+        // freshly-assigned) `EffectSlot::id` (see `project::
+        // ParameterOwnerData`'s own doc comment); `TrackStrip`/
+        // `Instrument` targets have no such dependency but are resolved
+        // here too rather than splitting this into two passes.
         for (owner_idx, target) in pending_automation_targets {
-            let resolved = match target {
-                project::AutomationTargetData::TrackVolume { channel_index } => {
-                    self.tracks.get(channel_index).map(|t| parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(t.id), 0))
-                }
-                project::AutomationTargetData::TrackPan { channel_index } => {
-                    self.tracks.get(channel_index).map(|t| parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(t.id), 1))
-                }
-                project::AutomationTargetData::PluginParam { owner, param_index } => {
-                    // A plain `match` here can't use `?` (this function
-                    // returns `Result<(), String>`, not `Option`) — an
-                    // immediately-invoked closure gives the `TrackEffect`/
-                    // `MasterEffect` arms their own `Option`-returning
-                    // scope to short-circuit in, same reason `save_
-                    // project`'s own `automation_target_data` above is a
-                    // real closure rather than inline code.
-                    let resolve_owner = |owner: project::PluginParamOwnerData| -> Option<parameters::ParameterOwner> {
-                        match owner {
-                            project::PluginParamOwnerData::Instrument { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterOwner::Instrument(t.id)),
-                            project::PluginParamOwnerData::TrackEffect { channel_index, slot_index } => {
-                                let track = self.tracks.get(channel_index)?;
-                                let slot_id = track.track.effects.slots.lock().ok()?.get(slot_index)?.id;
-                                Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
-                            }
-                            project::PluginParamOwnerData::MasterEffect { slot_index } => {
-                                let slot_id = self.audio.as_ref()?.master_effects.slots.lock().ok()?.get(slot_index)?.id;
-                                Some(parameters::ParameterOwner::MasterEffect(slot_id))
-                            }
-                        }
-                    };
-                    resolve_owner(owner).map(|owner| parameters::ParameterId::PluginParam(owner, param_index))
+            // A plain function body here can't use `?` directly (this
+            // function returns `Result<(), String>`, not `Option`) — an
+            // immediately-invoked closure gives this its own `Option`-
+            // returning scope to short-circuit in, same reason `save_
+            // project`'s own `automation_target_data` below is a real
+            // closure rather than inline code.
+            let resolve_owner = |owner: project::ParameterOwnerData| -> Option<parameters::ParameterOwner> {
+                match owner {
+                    project::ParameterOwnerData::TrackStrip { track_index } => self.tracks.get(track_index).map(|t| parameters::ParameterOwner::TrackStrip(t.id)),
+                    project::ParameterOwnerData::Instrument { track_index } => self.tracks.get(track_index).map(|t| parameters::ParameterOwner::Instrument(t.id)),
+                    project::ParameterOwnerData::TrackEffect { track_index, slot_index } => {
+                        let track = self.tracks.get(track_index)?;
+                        let slot_id = track.track.effects.slots.lock().ok()?.get(slot_index)?.id;
+                        Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
+                    }
+                    project::ParameterOwnerData::MasterEffect { slot_index } => {
+                        let slot_id = self.audio.as_ref()?.master_effects.slots.lock().ok()?.get(slot_index)?.id;
+                        Some(parameters::ParameterOwner::MasterEffect(slot_id))
+                    }
                 }
             };
+            let resolved = resolve_owner(target.owner).map(|owner| parameters::ParameterId::PluginParam(owner, target.param_index));
             if let Some(track) = self.tracks.get_mut(owner_idx) {
                 track.automation_target = resolved;
             }
         }
 
-        for (slot, channel_index) in pending_sidechain_sources {
-            if let Some(track) = self.tracks.get(channel_index) {
+        for (slot, track_index) in pending_sidechain_sources {
+            if let Some(track) = self.tracks.get(track_index) {
                 slot.set_sidechain_source(Some(track.id));
             }
         }
@@ -406,39 +395,20 @@ impl SlimphonyApp {
         // guard) is just dropped rather than saving a dangling reference.
         let automation_target_data = |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
             let parameters::ParameterId::PluginParam(owner, param_index) = target?;
-            match owner {
-                // Still saved as the *old*, plain `TrackVolume`/`TrackPan`
-                // shape, not a new `PluginParamOwnerData::TrackStrip`
-                // variant — see `ParameterOwner::TrackStrip`'s own doc
-                // comment for why keeping the on-disk shape exactly as it
-                // was is deliberate, not an oversight.
-                parameters::ParameterOwner::TrackStrip(id) => {
-                    let channel_index = self.tracks.iter().position(|t| t.id == id)?;
-                    match param_index {
-                        0 => Some(project::AutomationTargetData::TrackVolume { channel_index }),
-                        1 => Some(project::AutomationTargetData::TrackPan { channel_index }),
-                        _ => None,
-                    }
-                }
-                // Same positional reasoning as `TrackStrip` above, one
-                // level deeper for an effect-chain slot — see
-                // `project::PluginParamOwnerData`'s own doc comment for
-                // why a slot is named by position too, not its (also
-                // unpersisted) `EffectSlot::id`.
-                parameters::ParameterOwner::Instrument(track_id) => {
-                    let owner_data = self.tracks.iter().position(|t| t.id == track_id).map(|channel_index| project::PluginParamOwnerData::Instrument { channel_index });
-                    owner_data.map(|owner| project::AutomationTargetData::PluginParam { owner, param_index })
-                }
+            let owner_data = match owner {
+                parameters::ParameterOwner::TrackStrip(id) => self.tracks.iter().position(|t| t.id == id).map(|track_index| project::ParameterOwnerData::TrackStrip { track_index }),
+                parameters::ParameterOwner::Instrument(track_id) => self.tracks.iter().position(|t| t.id == track_id).map(|track_index| project::ParameterOwnerData::Instrument { track_index }),
                 parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                    let channel_index = self.tracks.iter().position(|t| t.id == track_id)?;
-                    let slot_index = self.tracks[channel_index].track.effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
-                    Some(project::AutomationTargetData::PluginParam { owner: project::PluginParamOwnerData::TrackEffect { channel_index, slot_index }, param_index })
+                    let track_index = self.tracks.iter().position(|t| t.id == track_id)?;
+                    let slot_index = self.tracks[track_index].track.effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                    Some(project::ParameterOwnerData::TrackEffect { track_index, slot_index })
                 }
                 parameters::ParameterOwner::MasterEffect(slot_id) => {
                     let slot_index = self.audio.as_ref()?.master_effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
-                    Some(project::AutomationTargetData::PluginParam { owner: project::PluginParamOwnerData::MasterEffect { slot_index }, param_index })
+                    Some(project::ParameterOwnerData::MasterEffect { slot_index })
                 }
-            }
+            };
+            owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
         };
 
         // Same "runtime id isn't itself persisted, resolve to position
@@ -450,7 +420,7 @@ impl SlimphonyApp {
                 .filter_map(|edge| {
                     let target = match edge.target {
                         RouteTarget::Master => project::RouteTargetData::Master,
-                        RouteTarget::Track(id) => project::RouteTargetData::Track { channel_index: self.tracks.iter().position(|t| t.id == id)? },
+                        RouteTarget::Track(id) => project::RouteTargetData::Track { track_index: self.tracks.iter().position(|t| t.id == id)? },
                     };
                     Some(project::RouteEdgeData { target, gain: edge.gain })
                 })
@@ -466,10 +436,10 @@ impl SlimphonyApp {
                 .map(|slot| {
                     let params: Vec<(String, f32)> = slot.controls.iter().map(|ctl| (ctl.name.clone(), ctl.value.get())).collect();
                     let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
-                    let sidechain_source_channel_index = slot.sidechain_source().and_then(|id| self.tracks.iter().position(|t| t.id == id));
+                    let sidechain_source_track_index = slot.sidechain_source().and_then(|id| self.tracks.iter().position(|t| t.id == id));
                     match &slot.source {
                         effects::EffectSource::Ladspa { path, index } => {
-                            project::EffectSlotData::Ladspa { plugin_path: path.display().to_string(), index: *index, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_channel_index }
+                            project::EffectSlotData::Ladspa { plugin_path: path.display().to_string(), index: *index, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_track_index }
                         }
                         effects::EffectSource::Clap { path, plugin_id } => project::EffectSlotData::Clap {
                             plugin_path: path.display().to_string(),
@@ -477,10 +447,10 @@ impl SlimphonyApp {
                             display_name: slot.display_name.clone(),
                             params,
                             bypassed,
-                            sidechain_source_channel_index,
+                            sidechain_source_track_index,
                         },
                         effects::EffectSource::Vst3 { so_path, class_id } => {
-                            project::EffectSlotData::Vst3 { so_path: so_path.display().to_string(), class_id: *class_id, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_channel_index }
+                            project::EffectSlotData::Vst3 { so_path: so_path.display().to_string(), class_id: *class_id, display_name: slot.display_name.clone(), params, bypassed, sidechain_source_track_index }
                         }
                     }
                 })
@@ -488,14 +458,6 @@ impl SlimphonyApp {
         };
         let master_effects_data = self.audio.as_ref().map(|a| effect_chain_data(&a.master_effects)).unwrap_or_default();
 
-        // `project::ChannelData`/`ProjectFile::channels` keep their old
-        // names on purpose, unlike the in-app `Channel` → `Track` rename —
-        // this is the on-disk project format (plain field-name-keyed
-        // JSON, no `#[serde(rename)]`), and changing it here would silently
-        // break loading every project saved before this rename, including
-        // `demo_song/`. The two sides are already fully decoupled by this
-        // explicit field-by-field mapping, so there's no cost to leaving
-        // them named differently.
         let mut track_data = Vec::with_capacity(self.tracks.len());
         for track in &self.tracks {
             let midi_instances =
@@ -525,7 +487,7 @@ impl SlimphonyApp {
                 },
             };
 
-            track_data.push(project::ChannelData {
+            track_data.push(project::TrackData {
                 name: track.name.clone(),
                 input_volume: track.input_volume,
                 output_volume: track.track.output_gain(),
@@ -557,7 +519,7 @@ impl SlimphonyApp {
             sample_library: sample_library_data,
             automation_library: automation_library_data,
             master_effects: master_effects_data,
-            channels: track_data,
+            tracks: track_data,
         };
 
         project::write(&dir, &project_file)?;

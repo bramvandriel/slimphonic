@@ -230,11 +230,7 @@ mechanism (see `plans/D.Automation.md` for the full design):
   (`effects::EffectControl::user_controlled`, set from every knob/
   slider widget's own drag-start/drag-release — uniformly for the DAW's
   own controls and a hosted plugin's own parameter alike now), resuming
-  automation on release. The on-disk project format still saves/loads
-  the DAW's own Volume/Pan targets under their old, more specifically-
-  named `AutomationTargetData::TrackVolume`/`TrackPan` shape (see that
-  type's own doc comment in `project.rs`) — this refactor changed the
-  runtime addressing, not the file format.
+  automation on release.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
@@ -252,17 +248,17 @@ mechanism (see `plans/D.Automation.md` for the full design):
 A plain folder: `project.json` (everything except raw media) +
 `samples/` (WAVs the project uses, copied in on save if not already
 there) + `midi/` (one real `.mid` file per MIDI clip). The on-disk
-schema (`ChannelData`, `MidiInstanceData`, `InstrumentData`, ...) is
+schema (`TrackData`, `MidiInstanceData`, `InstrumentData`, ...) is
 hand-written and explicitly field-mapped to/from the runtime session
 structs in `save_project`/`open_project` — not a `#[derive]` straight on
-`Track`/`MidiClip` — specifically so the on-disk shape can stay stable
-(with `#[serde(default)]` fields for backward compatibility) while the
-runtime shape evolves freely. `channels` (its own deliberately-kept-old
-name, predating the in-app `Channel` → `Track` rename) has no persisted
-per-track id yet — cross-references (e.g. an automation track's target)
-are saved by *position* in that array, resolved back to the reloaded
-track's own freshly-assigned runtime id in one pass once every channel
-has loaded.
+`Track`/`MidiClip` — so the runtime shape can evolve independently of
+the on-disk one. No backward-compatibility obligation applies to this
+schema pre-1.0 (see "Established conventions" below) — a field is
+required, not `#[serde(default)]`-guarded, unless there's a real reason
+for it to be optional. `tracks` has no persisted per-track id yet —
+cross-references (e.g. an automation track's target) are saved by
+*position* in that array, resolved back to the reloaded track's own
+freshly-assigned runtime id in one pass once every track has loaded.
 
 ## UI layout
 

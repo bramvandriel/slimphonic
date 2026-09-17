@@ -1205,21 +1205,21 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
     true
 }
 
-/// The old C Sampler's own `clap.state` format (see its doc comment,
-/// preserved in git history): just `[frame_count: u32 LE][frame_count*2
-/// interleaved stereo f32 samples]` — no magic, no version, no
-/// params, no path. `src/clap_host.rs`'s `ClapInstrument::load_sample`
-/// still sends *exactly* this (used by dragging a `.wav` from the
-/// Browser's Samples tab onto a track, and by Sample-track clip
-/// content), so `state_load` below has to keep recognizing it or that
-/// drag-and-drop flow silently breaks — which is exactly what happened
-/// when this plugin's own state format was first introduced, before this
-/// fallback was added back. The host always pre-decodes *and*
-/// pre-resamples the file to the session's own rate before calling this
-/// (see `audio::load_audio_file_resampled`), so the resulting
-/// `SampleAsset`'s `sample_rate` is simply this plugin's own current
-/// session rate, not something the blob itself carries.
-unsafe fn state_load_legacy_pcm(inst: &mut PluginInstance, stream: *const ClapIStream, frame_count: u32) -> bool {
+/// The live in-session sample-delivery format `src/clap_host.rs`'s
+/// `ClapInstrument::load_sample` actually sends — distinct from (and
+/// simpler than) `state_save`'s own versioned/magic'd format used for
+/// real project-file persistence: just `[frame_count: u32 LE][frame_
+/// count*2 interleaved stereo f32 samples]`, no magic, no version, no
+/// params, no path. Used every time a `.wav` is dropped from the
+/// Browser's Samples tab onto a track, or a Sample-track clip loads —
+/// `state_load` below has to keep recognizing this shape, not just the
+/// versioned one, or that drag-and-drop flow breaks outright. The host
+/// always pre-decodes *and* pre-resamples the file to the session's own
+/// rate before calling this (see `audio::load_audio_file_resampled`),
+/// so the resulting `SampleAsset`'s `sample_rate` is simply this
+/// plugin's own current session rate, not something the blob itself
+/// carries.
+unsafe fn state_load_raw_pcm(inst: &mut PluginInstance, stream: *const ClapIStream, frame_count: u32) -> bool {
     let frame_count = frame_count as usize;
     let mut byte_buf = vec![0u8; frame_count * 2 * 4];
     if !stream_read_exact(stream, &mut byte_buf) {
@@ -1241,7 +1241,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     }
     let first_u32 = u32::from_le_bytes(first4);
     if first_u32 != STATE_MAGIC {
-        let ok = state_load_legacy_pcm(inst, stream, first_u32);
+        let ok = state_load_raw_pcm(inst, stream, first_u32);
         if ok {
             inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
         }

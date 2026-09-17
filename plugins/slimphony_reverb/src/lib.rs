@@ -122,8 +122,6 @@ const SIZE_SMOOTH_MS: f32 = 60.0;
 const MIX_SMOOTH_MS: f32 = 10.0;
 
 struct PluginInstance {
-    #[allow(dead_code)] // kept for parity with the EQ's/Delay's own instance shape; this plugin reports no latency, so nothing reads it back yet
-    host: *const ClapHost,
     sample_rate: f64,
 
     predelay_ms: AtomicF32,
@@ -163,12 +161,11 @@ struct PluginInstance {
 }
 
 impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
+    fn new() -> Self {
         // A placeholder rate — real DSP sizing happens in `activate()`,
         // once the host tells us the real one, same as `slimphony_delay`.
         let sample_rate = 48_000.0f32;
         Self {
-            host,
             sample_rate: sample_rate as f64,
             predelay_ms: AtomicF32::new(DEFAULT_PREDELAY_MS as f32),
             size: AtomicF32::new(DEFAULT_SIZE as f32),
@@ -764,12 +761,12 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
+unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
     let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
-    let instance = Box::new(PluginInstance::new(host));
+    let instance = Box::new(PluginInstance::new());
     let plugin = ClapPlugin {
         desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
         plugin_data: Box::into_raw(instance) as *mut c_void,
@@ -817,13 +814,13 @@ mod tests {
     use super::*;
 
     fn instance_at(sample_rate: f64) -> PluginInstance {
-        let mut inst = PluginInstance::new(std::ptr::null());
+        let mut inst = PluginInstance::new();
         inst.activate(sample_rate);
         inst
     }
 
     fn instance_with_params(sample_rate: f64, params: &[(u32, f64)]) -> PluginInstance {
-        let mut inst = PluginInstance::new(std::ptr::null());
+        let mut inst = PluginInstance::new();
         for &(id, value) in params {
             inst.apply_param_value(id, value);
         }

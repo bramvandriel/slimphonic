@@ -110,8 +110,6 @@ const RMS_TIME_CONSTANT_MS: f32 = 300.0;
 const MAX_BLOCK_FRAMES: usize = 8192;
 
 struct PluginInstance {
-    #[allow(dead_code)] // kept for parity with every other bundled plugin's own instance shape; nothing reads it back yet (see `plugins/slimphony_delay`'s own identical field)
-    host: *const ClapHost,
     sample_rate: f64,
 
     character: AtomicF32,
@@ -144,14 +142,13 @@ struct PluginInstance {
 }
 
 impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
+    fn new() -> Self {
         // A placeholder rate — real DSP sizing happens in `activate()`,
         // once the host tells us the real one, same as every other
         // bundled Rust plugin's own `PluginInstance::new`.
         let sample_rate = 48_000.0f32;
         let default_kind = CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
         Self {
-            host,
             sample_rate: sample_rate as f64,
             character: AtomicF32::new(DEFAULT_CHARACTER as f32),
             drive_db: AtomicF32::new(DEFAULT_DRIVE_DB as f32),
@@ -813,12 +810,12 @@ unsafe extern "C" fn factory_get_plugin_descriptor(_factory: *const ClapPluginFa
     DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
 }
 
-unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
+unsafe extern "C" fn factory_create_plugin(_factory: *const ClapPluginFactory, _host: *const ClapHost, plugin_id: *const c_char) -> *const ClapPlugin {
     let Ok(id) = CStr::from_ptr(plugin_id).to_str() else { return std::ptr::null() };
     if id != PLUGIN_ID.to_str().unwrap() {
         return std::ptr::null();
     }
-    let instance = Box::new(PluginInstance::new(host));
+    let instance = Box::new(PluginInstance::new());
     let plugin = ClapPlugin {
         desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
         plugin_data: Box::into_raw(instance) as *mut c_void,
@@ -868,7 +865,7 @@ mod tests {
     use super::*;
 
     fn instance_with_params(sample_rate: f64, params: &[(u32, f64)]) -> PluginInstance {
-        let mut inst = PluginInstance::new(std::ptr::null());
+        let mut inst = PluginInstance::new();
         for &(id, value) in params {
             inst.apply_param_value(id, value);
         }
@@ -997,7 +994,7 @@ mod tests {
 
     #[test]
     fn state_round_trips_every_parameter() {
-        let inst = PluginInstance::new(std::ptr::null());
+        let inst = PluginInstance::new();
         let test_values: Vec<(u32, f64)> = (0..TOTAL_PARAM_COUNT).map(|i| (i, (i as f64 * 3.0) % 7.0 - 2.0)).collect();
         for &(id, value) in &test_values {
             inst.apply_param_value(id, value);
@@ -1014,7 +1011,7 @@ mod tests {
             bytes.extend_from_slice(&inst.param_value(id).unwrap().to_le_bytes());
         }
 
-        let loaded = PluginInstance::new(std::ptr::null());
+        let loaded = PluginInstance::new();
         let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
         let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
         assert_eq!(magic, STATE_MAGIC);

@@ -340,13 +340,13 @@ mod automation_persistence_tests {
     }
 
     /// Same coverage as `automation_target_and_clip_survive_save_and_
-    /// reload` just above, for a `ParameterId::PluginParam` target
-    /// instead of a built-in `TrackVolume`/`TrackPan` one — this is the
-    /// one path that resolves by *two* levels of position (`channel_
-    /// index` and, for an effect-chain slot, `slot_index` too — see
-    /// `project::PluginParamOwnerData`'s own doc comment), so it needs
-    /// its own dedicated round-trip check rather than trusting the
-    /// simpler `TrackVolume` case to stand in for it.
+    /// reload` just above, for a target on a track's own *instrument*
+    /// slot instead of its built-in Volume/Pan (`ParameterOwner::
+    /// TrackStrip`) — this is the one path that resolves by *two* levels
+    /// of position (`track_index` and, for an effect-chain slot,
+    /// `slot_index` too — see `project::ParameterOwnerData`'s own doc
+    /// comment), so it needs its own dedicated round-trip check rather
+    /// than trusting the simpler `TrackStrip` case to stand in for it.
     #[test]
     pub(crate) fn plugin_param_automation_target_survives_save_and_reload() {
         let ctx = egui::Context::default();
@@ -439,7 +439,7 @@ mod automation_persistence_tests {
     /// LADSPA if one happens to be installed) on a track. Written after
     /// an assessment found two real gaps this test exists to pin down:
     /// effect chains and routing weren't persisted at all before
-    /// `EffectSlot::source`/`EffectSlotData`/`ChannelData::route_targets`
+    /// `EffectSlot::source`/`EffectSlotData`/`TrackData::route_targets`
     /// (see their own doc comments).
     #[test]
     pub(crate) fn full_demo_song_survives_save_and_reload() {

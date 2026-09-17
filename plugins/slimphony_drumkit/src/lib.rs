@@ -90,17 +90,9 @@ const GLUE_PARAM_ID: u32 = (PAD_COUNT as u32) * SLOTS_PER_PAD;
 const WARMTH_PARAM_ID: u32 = GLUE_PARAM_ID + 1;
 /// One bool-valued param per pad (`0.0`/`1.0`), appended *after*
 /// `WARMTH_PARAM_ID` rather than interleaved into the per-pad
-/// `SLOT_*` block above — keeps every existing param id stable
-/// (`state_load`'s own version-1 backward-compat path relies on that:
-/// old saved states only ever wrote ids `0..V1_PARAM_COUNT`, so an old
-/// project loads cleanly with every pad defaulting to `false` here,
-/// which is also this param's own correct default — see this file's
-/// own top doc comment on note-off behavior).
+/// `SLOT_*` block above — see this file's own top doc comment on
+/// note-off behavior for what this actually does.
 const CHOKE_ON_RELEASE_BASE_ID: u32 = WARMTH_PARAM_ID + 1;
-/// `clap.state` version 1's own total param count — kept as a named
-/// constant (not just "66") purely for `state_load`'s backward-compat
-/// branch to read against.
-const V1_PARAM_COUNT: u32 = WARMTH_PARAM_ID + 1;
 const TOTAL_PARAM_COUNT: u32 = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT as u32;
 
 const VOLUME_MIN_DB: f64 = -60.0;
@@ -871,12 +863,6 @@ static PARAMS_EXT: ClapPluginParams =
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                        // recognizable, unlikely-to-collide tag
-/// Bumped to 2 when `CHOKE_ON_RELEASE_BASE_ID`'s params were appended
-/// (`TOTAL_PARAM_COUNT` grew from `V1_PARAM_COUNT` to include them).
-/// `state_load` still reads version-1 streams (see its own doc
-/// comment) — old projects load cleanly, every pad's new "note-off
-/// stops sample" setting just comes back at its correct default
-/// (`false`), never lost data, no forced re-save.
 const STATE_VERSION: u32 = 2;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
@@ -932,18 +918,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     }
     let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
     let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    // Version 1 wrote `V1_PARAM_COUNT` param values (no choke-on-release
-    // params yet, ids identical to today's — see `CHOKE_ON_RELEASE_
-    // BASE_ID`'s own doc comment on why appending kept every old id
-    // stable) before the same per-pad sample-path block version 2 also
-    // uses — so an old stream reads cleanly, just with fewer param
-    // values to apply, leaving the new ones at their `Pad::new` default.
-    let param_count = match (magic, version) {
-        (STATE_MAGIC, 1) => V1_PARAM_COUNT,
-        (STATE_MAGIC, 2) => TOTAL_PARAM_COUNT,
-        _ => return false, // an unrecognized/future format — decline rather than misread it
-    };
-    for id in 0..param_count {
+    if magic != STATE_MAGIC || version != STATE_VERSION {
+        return false; // an unrecognized/future format — decline rather than misread it
+    }
+    for id in 0..TOTAL_PARAM_COUNT {
         let mut buf = [0u8; 8];
         if !stream_read_exact(stream, &mut buf) {
             return false;
