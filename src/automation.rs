@@ -58,7 +58,7 @@ use crate::parameters::ParameterId;
 /// `main.rs`/`ui/automation_ui.rs` keeps working unchanged; `to_curve`/
 /// `from_curve` below are the only two places that ever convert
 /// between the two shapes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AutomationPoint {
     /// Stable identity within its clip, independent of position in the
     /// `points` `Vec` — same reason `piano_roll::MidiNote` has one.
@@ -153,6 +153,7 @@ impl AutomationLibraryClip {
 /// that same absolute space. Rebuilt fresh every frame
 /// (`SlimphonyApp::resolve_automation_tracks`), mirroring
 /// `audio::PlacedMidiNote`.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedAutomationClip {
     pub start_beats: f32,
     pub length_beats: f32,
@@ -172,6 +173,7 @@ impl PlacedAutomationClip {
 /// to absolute time. `AudioEngine::set_automation_tracks` takes a
 /// `Vec` of these; `mix_callback` never sees the GUI's own library/
 /// instance model at all.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedAutomationTrack {
     pub target: Option<ParameterId>,
     pub clips: Vec<PlacedAutomationClip>,
@@ -190,6 +192,7 @@ pub(crate) struct PlacedAutomationTrack {
 /// `None` and ignored here: it's reused purely as the vehicle for
 /// `evaluate_track`'s curve/hold-last-value logic, which never actually
 /// reads that field itself.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedMidiAutomation {
     pub track_id: u64,
     pub target: crate::piano_roll::MidiAutomationTarget,

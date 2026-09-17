@@ -104,6 +104,7 @@ impl PreviewPlayer {
 /// A note from a channel's piano roll, mirrored here from the GUI-side
 /// `piano_roll::MidiNote` list every frame so the audio thread can trigger
 /// it during playback without ever touching GUI state directly.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedMidiNote {
     pub note: u8,
     pub start_beat: f32,
@@ -121,6 +122,7 @@ pub struct PlacedMidiNote {
 /// (a trimmed clip's own left edge, or the transport starting/seeking to
 /// somewhere already inside the clip's span — see `mix_callback`'s own
 /// trigger loop for exactly how these combine).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedSampleNote {
     pub start_beat: f32,
     pub length_beats: f32,
@@ -329,6 +331,13 @@ pub struct TrackHandle {
     /// (`invalidate_note_names`). Filled via `try_lock` so a miss on a
     /// busy frame just retries next frame.
     note_names_cache: Mutex<Option<Vec<crate::clap_host::ClapNoteNameEntry>>>,
+    /// GUI-side copies of what was last published into `midi_notes`/
+    /// `sample_notes`/`route_targets`, so the per-frame `set_*` calls
+    /// only take the audio-shared mutex when something actually changed
+    /// (see `publish_if_changed`). The audio thread never touches these.
+    midi_notes_shadow: Mutex<Vec<PlacedMidiNote>>,
+    sample_notes_shadow: Mutex<Vec<PlacedSampleNote>>,
+    route_targets_shadow: Mutex<Vec<(Arc<TrackHandle>, f32)>>,
     /// The fader/pan gain pair the previous block *ended* on, `NaN`
     /// until the first block — written only by the audio thread, so a
     /// fader move ramps linearly across the next block instead of
@@ -411,6 +420,9 @@ impl TrackHandle {
             instrument_preset_load_supported: AtomicBool::new(false),
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
+            midi_notes_shadow: Mutex::new(Vec::new()),
+            sample_notes_shadow: Mutex::new(Vec::new()),
+            route_targets_shadow: Mutex::new(Vec::new()),
         })
     }
 
@@ -517,7 +529,8 @@ impl TrackHandle {
     /// with its own gain (0..100) — see the `route_targets` field doc
     /// comment.
     pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
-        *self.route_targets.lock_ignore_poison() = targets;
+        let same = |a: &Vec<(Arc<TrackHandle>, f32)>, b: &Vec<(Arc<TrackHandle>, f32)>| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| Arc::ptr_eq(&x.0, &y.0) && x.1 == y.1);
+        publish_if_changed(&self.route_targets_shadow, &self.route_targets, targets, same);
     }
 
     pub fn set_routes_to_master(&self, v: bool) {
@@ -530,12 +543,14 @@ impl TrackHandle {
         store_f32(&self.master_gain_bits, v);
     }
 
+    /// Called every GUI frame; only touches the audio-shared mutex when
+    /// the list actually changed (see `publish_if_changed`).
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
-        *self.midi_notes.lock_ignore_poison() = notes;
+        publish_if_changed(&self.midi_notes_shadow, &self.midi_notes, notes, |a, b| a == b);
     }
 
     pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
-        *self.sample_notes.lock_ignore_poison() = notes;
+        publish_if_changed(&self.sample_notes_shadow, &self.sample_notes, notes, |a, b| a == b);
     }
 
     /// The sole place `instrument`/`clap_gui` ever get replaced — see
@@ -972,6 +987,10 @@ pub struct AudioEngine {
     /// why this is a separate mechanism from `automation_tracks` rather
     /// than resolved through `parameters::ParameterId`.
     midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
+    /// GUI-only copies of the last published automation lists — see
+    /// `publish_if_changed`.
+    automation_tracks_shadow: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
+    midi_automation_shadow: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     /// A pending `stop()`/`seek()` position, applied by the callback
     /// itself as the first thing it does each block — see `mix_callback`'s
     /// own comment at its read site for why this (not a direct GUI-thread
@@ -1099,6 +1118,8 @@ impl AudioEngine {
             master_effects,
             automation_tracks,
             midi_automation,
+            automation_tracks_shadow: Mutex::new(Vec::new()),
+            midi_automation_shadow: Mutex::new(Vec::new()),
             pending_seek,
             heartbeat,
             loop_wrapped,
@@ -1135,14 +1156,15 @@ impl AudioEngine {
     /// way any exist right now, since there's no automation-track UI yet
     /// (`add`/`remove`-single-entry methods can come once phase 4 of
     /// `plans/D.Automation.md` actually needs them).
+    /// Called every GUI frame; see `publish_if_changed`.
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
-        *self.automation_tracks.lock_ignore_poison() = tracks;
+        publish_if_changed(&self.automation_tracks_shadow, &self.automation_tracks, tracks, |a, b| a == b);
     }
 
     /// Replaces the full set of clip-bound automation lanes — see
     /// `crate::automation::PlacedMidiAutomation`'s own doc comment.
     pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
-        *self.midi_automation.lock_ignore_poison() = lanes;
+        publish_if_changed(&self.midi_automation_shadow, &self.midi_automation, lanes, |a, b| a == b);
     }
 
     /// This device's own advertised `[min, max]` sample-rate range — see
@@ -1620,19 +1642,6 @@ fn build_stream(
     // (already used for CLAP/LADSPA block-size negotiation), comfortably
     // covering every entry in `BUFFER_SIZE_OPTIONS` with room to spare.
     let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels).map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)).collect();
-    // Very subtle, always-on TPDF dither on the master bus's own final
-    // output (`plans/C.AudioQual.md`'s own "master-bus dithering" ask) —
-    // one `dither::TpdfDither` per output channel (independent PRNG
-    // state/seed per channel, same reasoning `plugins/slimphony_
-    // limiter`'s own `dither_l`/`dither_r` fields have), each seeded
-    // differently so two channels never produce correlated noise. Fixed
-    // at 24-bit rather than a user-facing control — this is meant to be
-    // inaudible insurance against quantization artifacts further down
-    // the chain, not a mastering-stage feature with its own settings;
-    // `plugins/slimphony_limiter`'s own Dither toggle (16-/24-bit,
-    // on/off) is still there for whoever wants deliberate control over
-    // this right before a final bit-depth-reducing export.
-    let mut master_dither: Vec<dither::TpdfDither> = (0..out_channels).map(|ch| dither::TpdfDither::new(0x9E37_79B9_u32.wrapping_add(ch as u32))).collect();
     let mut priority_tid_sent = false;
     // The housekeeping thread does the actual (potentially slow, D-Bus-
     // involving) escalation work — see `raise_audio_thread_priority_
@@ -1693,7 +1702,6 @@ fn build_stream(
                         &mut master_a_weighting,
                         &mut master_k_weighting,
                         &mut oversamplers,
-                        &mut master_dither,
                         &cpu_load_bits,
                         &automation_tracks,
                         &midi_automation,
@@ -1947,6 +1955,26 @@ impl RoutingScratch {
     }
 }
 
+/// GUI-side publish of a freshly built list into an audio-shared mutex,
+/// skipped entirely when it equals the last published copy (`shadow`,
+/// a GUI-only mutex). The GUI rebuilds these lists every frame; without
+/// this it took the audio-shared lock 60 times a second per list, and
+/// every collision made the callback skip that data for a block. On a
+/// real change the swap is a pointer exchange and the old list is
+/// dropped only after the lock is released.
+fn publish_if_changed<T: Clone>(shadow: &Mutex<Vec<T>>, shared: &Mutex<Vec<T>>, mut fresh: Vec<T>, same: impl Fn(&Vec<T>, &Vec<T>) -> bool) {
+    let mut shadow = shadow.lock_ignore_poison();
+    if same(&shadow, &fresh) {
+        return;
+    }
+    *shadow = fresh.clone();
+    {
+        let mut guard = shared.lock_ignore_poison();
+        std::mem::swap(&mut *guard, &mut fresh);
+    }
+    drop(fresh);
+}
+
 /// Applies a gain to one interleaved channel of `buf`, ramping linearly
 /// from `from` (the value the previous block ended on) to `to` across
 /// the block, and returns the value the block ended on. `from == NaN`
@@ -2056,7 +2084,6 @@ fn mix_callback(
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
-    master_dither: &mut [dither::TpdfDither],
     cpu_load_bits: &AtomicU32,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
@@ -2721,19 +2748,6 @@ fn mix_callback(
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
-    // Very subtle, always-on TPDF dither — the last thing that touches
-    // the signal before it leaves the digital domain, same "dither is
-    // the final stage" convention `plugins/slimphony_limiter`'s own
-    // Dither toggle follows. Fixed at 24-bit (see `master_dither`'s own
-    // construction comment in `build_stream` for why this has no
-    // user-facing control) — its own magnitude is a small fraction of
-    // one 24-bit LSB, negligible next to the hard clip that already ran,
-    // so there's no need to re-clip after adding it.
-    for (ch, dither) in master_dither.iter_mut().enumerate().take(out_channels) {
-        for frame in 0..frame_count {
-            output[frame * out_channels + ch] += dither.sample(24);
-        }
-    }
 
     // For the mixer's Master volume-knob VU meter — after the hard clip,
     // so this can never itself read past 0dBFS.
@@ -3232,14 +3246,6 @@ mod bus_routing_tests {
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
             let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
-            // Empty, not one-per-channel like the real `build_stream`
-            // does — `mix_callback`'s own dither loop is bounded by
-            // *this* slice's length, so an empty one is a clean way to
-            // keep dither inert here without a second code path: several
-            // tests using this harness assert exact sample values, which
-            // even TPDF dither's own tiny (~1 LSB at 24-bit) noise would
-            // perturb.
-            let mut master_dither: Vec<dither::TpdfDither> = Vec::new();
             mix_callback(
                 &mut output,
                 2,
@@ -3264,7 +3270,6 @@ mod bus_routing_tests {
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
-                &mut master_dither,
                 &self.cpu_load_bits,
                 &self.automation_tracks,
                 &self.midi_automation,
@@ -3275,55 +3280,6 @@ mod bus_routing_tests {
             output
         }
 
-        /// Same as `render_block`, but with a real, one-per-channel
-        /// `master_dither` — used only by the dither regression test
-        /// itself, kept separate from `render_block` so every other
-        /// test using this harness stays exempt from even TPDF dither's
-        /// own tiny perturbation (see `render_block`'s own comment on
-        /// why it passes an empty `master_dither`).
-        fn render_block_with_master_dither(&self) -> Vec<f32> {
-            let mut output = vec![0.0f32; 256 * 2];
-            let mut track_scratch = Vec::new();
-            let mut sidechain_scratch = Vec::new();
-            let mut routing_scratch = self.routing_scratch.lock_ignore_poison();
-            let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
-            let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
-            let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
-            let mut master_dither: Vec<dither::TpdfDither> = (0..2).map(|ch| dither::TpdfDither::new(1 + ch as u32)).collect();
-            mix_callback(
-                &mut output,
-                2,
-                48000,
-                &self.playing,
-                &self.playhead_samples,
-                &self.tempo_bpm_bits,
-                &self.time_sig_num,
-                &self.time_sig_den,
-                &self.loop_length_beats_bits,
-                &self.oversampling_factor_bits,
-                &self.master_volume_bits,
-                &self.master_pan_bits,
-                &self.master_level_dbfs_bits,
-                &self.master_level_lufs_bits,
-                &self.master_level_dba_bits,
-                &self.tracks,
-                &self.master_effects,
-                &mut track_scratch,
-                &mut sidechain_scratch,
-                &mut routing_scratch,
-                &mut a_weighting,
-                &mut k_weighting,
-                &mut oversamplers,
-                &mut master_dither,
-                &self.cpu_load_bits,
-                &self.automation_tracks,
-                &self.midi_automation,
-                &self.pending_seek,
-                &self.loop_wrapped,
-                &self.preview,
-            );
-            output
-        }
     }
 
     /// Records every note event with the intra-block offset it was
@@ -3484,16 +3440,6 @@ mod bus_routing_tests {
         buf.iter().map(|s| s.abs()).sum()
     }
 
-    #[test]
-    fn master_dither_adds_a_tiny_amount_of_noise_to_an_otherwise_silent_block() {
-        let harness = MixHarness::new(vec![]);
-        let dithered = harness.render_block_with_master_dither();
-        assert!(dithered.iter().any(|&s| s != 0.0), "expected TPDF dither to add some non-zero noise to an otherwise silent block");
-        // "Very subtle" — every sample should stay within a couple of
-        // 24-bit LSBs, nowhere close to an audible level.
-        let lsb_24 = 2f32.powi(-(24 - 1));
-        assert!(dithered.iter().all(|&s| s.abs() < lsb_24 * 2.0), "expected dither noise to stay within a couple of 24-bit LSBs, found a sample exceeding that");
-    }
 
     #[test]
     fn track_routed_to_a_bus_reaches_master_through_it() {
@@ -3874,7 +3820,6 @@ mod bus_routing_tests {
         let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2).map(|_| crate::metering::AWeighting::new(48000.0)).collect();
         let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2).map(|_| crate::metering::KWeighting::new(48000.0)).collect();
         let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2).map(|_| crate::oversampling::ChannelOversampler::new(256)).collect();
-        let mut master_dither: Vec<dither::TpdfDither> = Vec::new();
 
         let mut run_one_block = || {
             mix_callback(
@@ -3901,7 +3846,6 @@ mod bus_routing_tests {
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
-                &mut master_dither,
                 &harness.cpu_load_bits,
                 &harness.automation_tracks,
                 &harness.midi_automation,

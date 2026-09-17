@@ -70,11 +70,6 @@ idf = { path = "crates/idf" }
 # own transfer-curve graph from the exact same `GainComputer` math the
 # plugin itself runs, instead of a second hand-derived copy.
 dynamics_core = { path = "crates/dynamics_core" }
-# TPDF dither (plans/C.AudioQual.md's own "master-bus dithering" ask) —
-# same standalone-crate reasoning as the others above: shared with
-# `plugins/slimphony_limiter`'s own Dither param, which used to hand-roll
-# this exact math itself.
-dither = { path = "crates/dither" }
 # The shared point+tension "free-draw" curve model (plans/
 # Q.EnvelopeShaper.md) — extracted out of `src/automation.rs`'s own
 # `AutomationPoint`/`interpolate`, which had this exact shape already;

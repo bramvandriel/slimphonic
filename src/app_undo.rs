@@ -330,7 +330,28 @@ impl SlimphonyApp {
     /// successful save, and after a fresh New/Open so a just-opened
     /// project doesn't immediately show as unsaved.
     pub(crate) fn mark_saved(&mut self) {
-        self.last_saved_snapshot = serde_json::to_string(&self.build_dirty_snapshot()).ok();
+        self.last_saved_snapshot = Some(self.dirty_fingerprint());
+        self.last_dirty_check = f64::NEG_INFINITY;
+    }
+
+    /// A 64-bit hash of the session model's saveable state — what the
+    /// unsaved-changes indicator compares against the last save.
+    /// Streams the JSON through a hasher rather than building a string.
+    pub(crate) fn dirty_fingerprint(&self) -> u64 {
+        use std::hash::Hasher;
+        struct HashWriter(std::collections::hash_map::DefaultHasher);
+        impl std::io::Write for HashWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.write(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
+        let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
+        w.0.finish()
     }
 
 }

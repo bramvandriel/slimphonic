@@ -75,6 +75,10 @@ static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator = alloc_track
 /// Shared row height for the main panel's track rows and the mixer's
 /// track rows, so the two stay vertically aligned as tracks are
 /// added/removed.
+/// How often the unsaved-changes indicator re-fingerprints the session
+/// model (`SlimphonyApp::dirty_fingerprint`).
+const DIRTY_CHECK_INTERVAL_SECS: f64 = 0.25;
+
 const ROW_HEIGHT: f32 = 38.0;
 /// Shared vertical gap between consecutive rows in both the Tracks pane
 /// and the Mixer — set explicitly (rather than left at egui's own
@@ -1295,7 +1299,9 @@ struct SlimphonyApp {
     /// JSON of the project state as of the last successful save/new/open —
     /// compared each frame against the current state to drive the
     /// unsaved-changes indicator (see `DirtySnapshot`).
-    last_saved_snapshot: Option<String>,
+    last_saved_snapshot: Option<u64>,
+    /// `ui_time` of the last dirty-flag recomputation — see `update`.
+    last_dirty_check: f64,
     dirty: bool,
 
     /// Index of the track currently being renamed in-place, if any.
@@ -1595,6 +1601,7 @@ impl SlimphonyApp {
             project_dir: None,
             folder_picker: None,
             last_saved_snapshot: None,
+            last_dirty_check: f64::NEG_INFINITY,
             dirty: false,
             renaming_track: None,
             rename_buffer: String::new(),
@@ -1887,11 +1894,13 @@ impl eframe::App for SlimphonyApp {
         // Unsaved-changes indicator + window title: "Slimphony" alone
         // with no project open, "Slimphony - Name" once one exists,
         // "Slimphony - Name *" while it differs from the last save.
-        if self.project_dir.is_some() {
-            let current = serde_json::to_string(&self.build_dirty_snapshot()).ok();
-            self.dirty = current != self.last_saved_snapshot;
-        } else {
+        // Recomputed a few times a second, not every frame: the
+        // fingerprint serializes the whole session model.
+        if self.project_dir.is_none() {
             self.dirty = false;
+        } else if self.ui_time - self.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
+            self.last_dirty_check = self.ui_time;
+            self.dirty = Some(self.dirty_fingerprint()) != self.last_saved_snapshot;
         }
         let title = match &self.project_dir {
             Some(_) => format!("Slimphony - {}{}", self.project_name, if self.dirty { " *" } else { "" }),
