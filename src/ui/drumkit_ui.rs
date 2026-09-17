@@ -592,7 +592,7 @@ mod pad_settings_height_check {
     /// already in use, not all 16.
     #[test]
     fn pad_settings_content_fits_within_side_pane_height() {
-        let controls: Vec<effects::EffectControl> = (0..82).map(|i| effects::EffectControl { name: format!("c{i}"), value: Arc::new(crate::atomic_value::AtomicF32::new(0.0)), min: 0.0, max: 1.0, default: 0.0 }).collect();
+        let controls: Vec<effects::EffectControl> = (0..82).map(|i| effects::EffectControl::new(format!("c{i}"), Arc::new(crate::atomic_value::AtomicF32::new(0.0)), 0.0, 1.0, 0.0)).collect();
         controls[3].value.set(1.0); // pad 0 -> choke group 1 ("A")
         controls[SLOTS_PER_PAD + 3].value.set(1.0); // pad 1 -> choke group 1 ("A")
         controls[2 * SLOTS_PER_PAD + 3].value.set(2.0); // pad 2 -> choke group 2 ("B")

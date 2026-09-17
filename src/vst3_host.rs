@@ -806,7 +806,7 @@ pub fn instantiate(info: &Vst3PluginInfo, sample_rate: u32, max_block: usize) ->
                 // already exactly the range it needs, no per-param
                 // rescaling required the way CLAP's own arbitrary
                 // `min_value`/`max_value` ranges do.
-                controls.push(EffectControl { name, value: param_atomics.last().unwrap().clone(), min: 0.0, max: 1.0, default });
+                controls.push(EffectControl::new(name, param_atomics.last().unwrap().clone(), 0.0, 1.0, default));
             }
         }
 
@@ -1118,9 +1118,10 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
                 param_ids.push(info.id);
                 param_atomics.push(Arc::new(AtomicF32::new(default)));
                 last_values.push(default);
-                controls.push(EffectControl { name, value: param_atomics.last().unwrap().clone(), min: 0.0, max: 1.0, default });
+                controls.push(EffectControl::new(name, param_atomics.last().unwrap().clone(), 0.0, 1.0, default));
             }
         }
+        let param_cells: Vec<crate::effects::ParamCell> = controls.iter().map(|c| c.cell()).collect();
 
         // Pitch bend: VST3 has no raw-MIDI passthrough event (unlike
         // CLAP's own `CLAP_EVENT_MIDI`), so this host asks the plugin's
@@ -1157,6 +1158,7 @@ pub fn instantiate_instrument(info: &Vst3PluginInfo, sample_rate: u32, max_block
             out_r: vec![0.0; max_block],
             param_ids,
             param_atomics,
+            param_cells,
             last_values,
             param_changes: Box::new(ParamChangesObj { vtbl: &PARAM_CHANGES_VTBL, queues: Vec::new() }),
             event_list: Box::new(EventListObj { vtbl: &EVENT_LIST_VTBL, notes: Vec::new() }),
@@ -1190,6 +1192,9 @@ pub struct Vst3Instrument {
     out_r: Vec<f32>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
+    /// See `clap_host::ClapInstrument`'s own identically-named field's
+    /// doc comment.
+    param_cells: Vec<crate::effects::ParamCell>,
     last_values: Vec<f32>,
     param_changes: Box<ParamChangesObj>,
     event_list: Box<EventListObj>,
@@ -1262,6 +1267,10 @@ impl Instrument for Vst3Instrument {
 
     fn latency_samples(&self) -> u32 {
         unsafe { ((*self.processor_vtbl).get_latency_samples)(self.processor_obj) }
+    }
+
+    fn param_cells(&self) -> &[crate::effects::ParamCell] {
+        &self.param_cells
     }
 
     fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, _transport: &TransportInfo) {

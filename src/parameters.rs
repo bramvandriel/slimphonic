@@ -1,18 +1,22 @@
-//! The parameter abstraction automation (`plans/D.Automation.md`) will
-//! eventually drive: one uniform way to *discover*, *address*, and
-//! *read/write* every automatable value in the session, whether it's a
-//! built-in mixer control or a value living inside a hosted CLAP plugin.
-//! This module only covers phases 1-2 of that plan — the abstraction
-//! itself, migrating the mixer's own volume/pan knobs onto it, and
-//! exposing a hosted CLAP instrument's parameters through it. No
-//! `AutomationTrack`/`AutomationClip`/automation UI exists yet; this is
-//! purely the foundation those will sit on top of.
+//! The parameter abstraction automation (`plans/D.Automation.md`) drives:
+//! one uniform way to *discover*, *address*, and *read/write* every
+//! automatable value in the session, whether it's a built-in mixer
+//! control or a value living inside a hosted CLAP/VST3 plugin —
+//! instrument or effect, on any track or Master. `list_parameters` is
+//! the "discover" half, consumed by an Automation track's own "connect"
+//! picker (`ui/tracks.rs`); `audio::mix_callback`'s own automation-
+//! evaluation pass is the real-time "write" half, for every
+//! `ParameterId` variant including `PluginParam` (see that pass's own
+//! doc comment for how it reaches a track's instrument vs. an effect-
+//! chain slot differently, and `effects::EffectControl::user_controlled`
+//! for how a manual edit still wins over automation while it's in
+//! progress, the same guarantee `TrackVolume`/`TrackPan` already give).
 //!
 //! Deliberate deviations from the plan document's own pseudocode, since
 //! it was written assuming a `clack`-based CLAP host and a `vst3-host`
 //! backend, neither of which this app actually uses (see `CLAUDE.md` and
-//! `clap_host.rs`'s own doc comment — this project hand-rolls its own
-//! CLAP host, and VST3 hosting doesn't exist yet):
+//! `clap_host.rs`'s own doc comment — this project hand-rolls both its
+//! CLAP and VST3 hosts):
 //! - Values stay in each parameter's own native `min..=max` range rather
 //!   than forced into `0.0..=1.0` — `clack`/`vst3-host` normalize for
 //!   you; this app's hand-rolled host doesn't, and every existing knob
@@ -29,9 +33,12 @@
 //! - `PluginParam` addresses a parameter by its *index* into the owning
 //!   `controls` list rather than a persistence-stable id — stable for
 //!   the lifetime of a loaded plugin instance (its parameter list never
-//!   changes after load), but not yet safe to round-trip through
-//!   save/load; that's phase 6's concern ("persistence"), not phase
-//!   1/2's.
+//!   changes after load). `project::AutomationTargetData::PluginParam`
+//!   round-trips it by *position* instead (which channel, which effect-
+//!   chain slot, which param index) — the same reasoning `channel_index`
+//!   already uses for `TrackVolume`/`TrackPan`, since a plugin's own
+//!   `EffectSlot::id` is freshly assigned on every load, not persisted
+//!   either.
 //! - `ParameterOwner` (below) covers a track's own instrument slot
 //!   (CLAP or VST3 — the format itself doesn't matter for addressing,
 //!   since `EffectControl` is already the same shape either way), one
@@ -179,22 +186,61 @@ pub(crate) fn track_pan(track: &Track) -> Parameter {
     }
 }
 
-pub(crate) fn list_parameters(tracks: &[Track]) -> Vec<Parameter> {
+/// Every parameter one `ParameterOwner`'s own `controls` list holds,
+/// pushed onto `params` — the one place `Parameter`'s own `PluginParam`
+/// shape actually gets built, shared by every owner kind `list_
+/// parameters` walks below (a track's instrument, a track's own effect-
+/// chain slots, Master's own effect-chain slots) so the four call sites
+/// can't drift out of sync with each other.
+fn push_plugin_params(params: &mut Vec<Parameter>, owner: ParameterOwner, label_prefix: &str, controls: &[effects::EffectControl]) {
+    for (index, ctl) in controls.iter().enumerate() {
+        params.push(Parameter {
+            id: ParameterId::PluginParam(owner, index),
+            display_name: format!("{label_prefix} — {}", ctl.name),
+            min: ctl.min,
+            max: ctl.max,
+            default: ctl.default,
+            format: ui::percent_of_control(ctl),
+            accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
+        });
+    }
+}
+
+/// Every automatable parameter currently reachable from the main window:
+/// each track's own built-in volume/pan, its hosted instrument's own
+/// parameters (CLAP or VST3 — `EffectControl` is already the same shape
+/// either way), every slot in its own insert-effect chain, and — if an
+/// audio engine is up to own one — Master's own insert-effect chain.
+/// `master_effects` is `None` when there's no live audio engine to host
+/// one (see this function's own callers): Master's own chain lives on
+/// `audio::AudioEngine`, not anywhere reachable from `tracks` alone, so
+/// there's nothing to list for it in that case — every other parameter
+/// here is still listed regardless, since a `Track`'s own `TrackHandle`
+/// and instrument/effect slots exist independent of whether the audio
+/// engine itself came up.
+pub(crate) fn list_parameters(tracks: &[Track], master_effects: Option<&effects::EffectChain>) -> Vec<Parameter> {
     let mut params = Vec::new();
     for track in tracks {
         params.push(track_volume(track));
         params.push(track_pan(track));
-        if let InstrumentSlot::Clap(handle) = &track.slot {
-            for (index, ctl) in handle.controls.iter().enumerate() {
-                params.push(Parameter {
-                    id: ParameterId::PluginParam(ParameterOwner::Instrument(track.id), index),
-                    display_name: format!("{} — {}", track.name, ctl.name),
-                    min: ctl.min,
-                    max: ctl.max,
-                    default: ctl.default,
-                    format: ui::percent_of_control(ctl),
-                    accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
-                });
+        let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
+            InstrumentSlot::Clap(handle) => Some(&handle.controls),
+            InstrumentSlot::Vst3(handle) => Some(&handle.controls),
+            InstrumentSlot::Empty => None,
+        };
+        if let Some(controls) = instrument_controls {
+            push_plugin_params(&mut params, ParameterOwner::Instrument(track.id), &track.name, controls);
+        }
+        if let Ok(slots) = track.track.effects.slots.lock() {
+            for slot in slots.iter() {
+                push_plugin_params(&mut params, ParameterOwner::TrackEffect(track.id, slot.id), &format!("{} — {}", track.name, slot.display_name), &slot.controls);
+            }
+        }
+    }
+    if let Some(master_effects) = master_effects {
+        if let Ok(slots) = master_effects.slots.lock() {
+            for slot in slots.iter() {
+                push_plugin_params(&mut params, ParameterOwner::MasterEffect(slot.id), &format!("Master — {}", slot.display_name), &slot.controls);
             }
         }
     }

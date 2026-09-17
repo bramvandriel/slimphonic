@@ -277,7 +277,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Dither Bit Depth", 0.0, 1.0, 0.0),
     ]
     .into_iter()
-    .map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default })
+    .map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default))
     .collect()
 }
 

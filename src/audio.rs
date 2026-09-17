@@ -1981,12 +1981,61 @@ fn mix_callback(
                                 }
                             }
                         }
-                        // Plugin-parameter automation targets aren't
-                        // resolvable from the audio thread yet — see
-                        // `parameters.rs`'s own doc comment on why only
-                        // a track's built-in volume/pan are wired up so
-                        // far.
-                        crate::parameters::ParameterId::PluginParam(..) => {}
+                        // A hosted plugin's own parameter — `effects::
+                        // EffectControl::apply_automated_percent`/
+                        // `effects::ParamCell::apply_automated_percent`
+                        // both already check the same "is a manual edit
+                        // in progress" gate `is_volume_user_controlled`/
+                        // `is_pan_user_controlled` check above, just
+                        // living on the control itself (see `EffectControl::
+                        // user_controlled`'s own doc comment for why —
+                        // a hosted plugin's own parameter has no
+                        // `TrackHandle` of its own to carry that flag).
+                        crate::parameters::ParameterId::PluginParam(owner, index) => match owner {
+                            // A track's own *instrument* slot sits behind
+                            // `dyn Instrument`'s type erasure — reached
+                            // via `param_cells()`, not a plain
+                            // `&EffectControl`, since the audio thread
+                            // never sees the concrete `ClapInstrument`/
+                            // `Vst3Instrument` type. `try_lock`, never
+                            // blocks, same as every other cross-thread
+                            // read/write here — a GUI-thread edit mid-
+                            // block (loading a new instrument onto this
+                            // slot) just means this automation write
+                            // waits for the next block.
+                            crate::parameters::ParameterOwner::Instrument(track_id) => {
+                                if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
+                                    if let Ok(guard) = handle.instrument.try_lock() {
+                                        if let Some(cell) = guard.as_ref().and_then(|inst| inst.param_cells().get(index)) {
+                                            cell.apply_automated_percent(value_percent);
+                                        }
+                                    }
+                                }
+                            }
+                            // One of a track's own insert-effect-chain
+                            // slots — reached directly, the same way
+                            // `EffectChain::process` itself already
+                            // walks `handle.effects.slots` further below
+                            // in this same function.
+                            crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                                if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
+                                    if let Ok(slots) = handle.effects.slots.try_lock() {
+                                        if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
+                                            ctl.apply_automated_percent(value_percent);
+                                        }
+                                    }
+                                }
+                            }
+                            // One of Master's own insert-effect-chain
+                            // slots.
+                            crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
+                                if let Ok(slots) = master_effects.slots.try_lock() {
+                                    if let Some(ctl) = slots.iter().find(|s| s.id == slot_id).and_then(|slot| slot.controls.get(index)) {
+                                        ctl.apply_automated_percent(value_percent);
+                                    }
+                                }
+                            }
+                        },
                     }
                 }
             }
@@ -3540,6 +3589,71 @@ mod bus_routing_tests {
             harness.render_block();
         }
         assert_eq!(*off.lock().unwrap(), vec![60], "note should still release once the playhead actually reaches its own original, frozen deadline -- not stay stuck on forever");
+    }
+
+    /// A no-op `Effect` just so an `EffectSlot` can be constructed —
+    /// these tests only care about `EffectControl::value`, never actual
+    /// DSP.
+    struct NoopEffect;
+    impl crate::effects::Effect for NoopEffect {
+        fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// End-to-end coverage for `ParameterId::PluginParam`'s own
+    /// automation resolution (`mix_callback`'s automation-evaluation
+    /// pass) — the stub this used to be (`PluginParam(..) => {}`) meant
+    /// an Automation track connected to a hosted plugin's own parameter
+    /// silently did nothing at all. Targets a `TrackEffect`-owned
+    /// control (an effect-chain slot), the simplest of the three
+    /// `ParameterOwner` shapes to fabricate directly in a test.
+    #[test]
+    fn plugin_param_automation_writes_into_the_targeted_effect_control() {
+        let track = TrackHandle::new(1);
+        let control = crate::effects::EffectControl::new("Amount".to_string(), Arc::new(crate::atomic_value::AtomicF32::new(0.0)), 0.0, 200.0, 0.0);
+        let slot = crate::effects::EffectSlot::new("Test".to_string(), crate::effects::EffectSource::Ladspa { path: std::path::PathBuf::new(), index: 0 }, vec![control.clone()], Box::new(NoopEffect), None);
+        let slot_id = slot.id;
+        track.effects.slots.lock().unwrap().push(slot);
+
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        // A flat 50%-valued clip covering beat 0 (the playhead never
+        // advances in this harness — see `starting_playback_mid_note_
+        // still_triggers_it`'s own comment on why tests bump `playhead_
+        // samples` by hand instead), so `song_pos_beats == 0.0` always
+        // lands inside it.
+        harness.automation_tracks.lock().unwrap().push(crate::automation::PlacedAutomationTrack {
+            target: Some(crate::parameters::ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackEffect(1, slot_id), 0)),
+            clips: vec![crate::automation::PlacedAutomationClip {
+                start_beats: 0.0,
+                length_beats: 4.0,
+                points: vec![
+                    crate::automation::AutomationPoint { id: 1, time_beats: 0.0, value: 50.0, tension: 0.0 },
+                    crate::automation::AutomationPoint { id: 2, time_beats: 4.0, value: 50.0, tension: 0.0 },
+                ],
+            }],
+        });
+
+        harness.render_block();
+        // 50% of a 0..200 range is 100 -- proves the automated percent
+        // was actually scaled into the control's own native range, not
+        // written as a raw 0..100 value regardless of `min`/`max`.
+        assert_eq!(control.value.get(), 100.0, "automation should have scaled its 50% value into the control's own 0..200 native range and written it");
+
+        // Now simulate the user grabbing this exact knob mid-automation
+        // -- the manual edit must win for as long as the drag lasts,
+        // the same guarantee `TrackVolume`/`TrackPan` already give (see
+        // `EffectControl::user_controlled`'s own doc comment).
+        control.set_user_controlled(true);
+        control.value.set(7.0);
+        harness.render_block();
+        assert_eq!(control.value.get(), 7.0, "a manual edit in progress should win over automation, not get immediately overwritten on the next block");
+
+        control.set_user_controlled(false);
+        harness.render_block();
+        assert_eq!(control.value.get(), 100.0, "automation should resume driving the control once the manual edit ends");
     }
 }
 

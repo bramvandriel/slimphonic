@@ -299,15 +299,32 @@ pub struct AutomationInstanceData {
 /// positional; see e.g. how `channels` itself round-trips), and position
 /// is stable across a save/load round-trip since `channels` always
 /// reconstructs its tracks in the exact order it was written in.
-/// `PluginParam` has no variant here on purpose: plugin-parameter
-/// automation isn't wired up on the audio thread or reachable from the
-/// UI at all yet (see `parameters.rs`'s own doc comment), so there's
-/// nothing meaningful to save for it.
+/// `PluginParam` follows the identical positional reasoning, one level
+/// deeper — see `PluginParamOwnerData`'s own doc comment for why an
+/// effect-chain slot is also named by position, not by `EffectSlot::id`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AutomationTargetData {
     TrackVolume { channel_index: usize },
     TrackPan { channel_index: usize },
+    PluginParam { owner: PluginParamOwnerData, param_index: usize },
+}
+
+/// Which loaded plugin a `AutomationTargetData::PluginParam` names,
+/// mirroring `parameters::ParameterOwner` — but by *position*, the same
+/// reasoning `AutomationTargetData`'s own doc comment gives for
+/// `channel_index`: an `EffectSlot::id` is freshly assigned from a
+/// process-wide counter every time a plugin loads (`effects::EffectSlot::
+/// new`), never persisted, so it can't be saved directly either. Position
+/// in a channel's (or Master's) own effect list is stable across a save/
+/// load round-trip for the same reason `channel_index` is — the list is
+/// always reconstructed in the exact order it was written in.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "owner_kind")]
+pub enum PluginParamOwnerData {
+    Instrument { channel_index: usize },
+    TrackEffect { channel_index: usize, slot_index: usize },
+    MasterEffect { slot_index: usize },
 }
 
 /// A channel's loaded instrument — every instrument, bundled (Sampler,

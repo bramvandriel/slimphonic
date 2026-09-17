@@ -63,4 +63,18 @@ pub trait Instrument: Send {
     /// why this must only ever be called from the main thread, and by
     /// whom.
     fn refresh_latency_cache(&self) {}
+    /// This instrument's own parameters, as `effects::ParamCell`s — the
+    /// same `value`/`user_controlled` cells its GUI-facing `EffectControl`
+    /// list already exposes (`clap_host::ClapInstrument`/`vst3_host::
+    /// Vst3Instrument` both build theirs from the exact same
+    /// `EffectControl::cell()` at load time), reachable here too because
+    /// `audio::mix_callback`'s automation-evaluation pass only ever has
+    /// `&dyn Instrument` for a track's own instrument slot — unlike an
+    /// effect-chain slot, which it reaches directly via `EffectSlot::
+    /// controls` and so never needs this trait method for. `&[]` default:
+    /// only the two real implementors above have parameters to automate
+    /// at all.
+    fn param_cells(&self) -> &[crate::effects::ParamCell] {
+        &[]
+    }
 }

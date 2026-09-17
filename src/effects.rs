@@ -146,8 +146,8 @@ pub trait Effect: Send {
 /// GUI (which writes new values from a knob) and the plugin's own
 /// processor (which reads the latest one every block) — same pattern as
 /// every instrument module's params. `Clone` is cheap and meaningful
-/// (the same live `value` cell, not a detached copy) — every field here
-/// is either a plain `f32`/`String` or an `Arc`.
+/// (the same live `value`/`user_controlled` cells, not a detached copy)
+/// — every field here is either a plain `f32`/`String` or an `Arc`.
 #[derive(Clone)]
 pub struct EffectControl {
     pub name: String,
@@ -157,6 +157,83 @@ pub struct EffectControl {
     /// The plugin's own declared default for this param — what a knob
     /// bound to it resets to on double-click.
     pub default: f32,
+    /// Set for as long as the user is actively dragging a widget bound
+    /// to this control (drag-start to drag-release — see `ui/widgets.rs`'s
+    /// shared knob widgets and `ui/effects_ui.rs`'s generic-panel
+    /// sliders). Checked by `audio::mix_callback`'s automation-evaluation
+    /// pass, once a `parameters::ParameterId::PluginParam` automation
+    /// target resolves to this control, so a manual edit wins for the
+    /// duration of the drag instead of automation overwriting it on the
+    /// very next block — the exact same `plans/D.Automation.md` section 2
+    /// behavior `audio::TrackHandle::volume_user_controlled`/
+    /// `pan_user_controlled` already give the DAW's own built-in
+    /// controls, just living on `EffectControl` instead since a hosted
+    /// plugin's own parameter has no `TrackHandle` of its own.
+    pub user_controlled: Arc<AtomicBool>,
+}
+
+impl EffectControl {
+    pub fn new(name: String, value: Arc<AtomicF32>, min: f32, max: f32, default: f32) -> Self {
+        Self { name, value, min, max, default, user_controlled: Arc::new(AtomicBool::new(false)) }
+    }
+
+    pub fn is_user_controlled(&self) -> bool {
+        self.user_controlled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_user_controlled(&self, controlled: bool) {
+        self.user_controlled.store(controlled, Ordering::Relaxed);
+    }
+
+    /// Writes `value_percent` (`0.0..=100.0`, automation's own always-
+    /// percent unit — see `automation.rs`'s own doc comment) scaled into
+    /// this control's own native `min..=max` range, unless a manual edit
+    /// is currently in progress (`is_user_controlled`) — `audio::
+    /// mix_callback`'s own automation-evaluation pass is the one caller,
+    /// for a `ParameterId::PluginParam` target resolved to an effect-
+    /// chain slot's control directly. See `ParamCell::apply_automated_
+    /// percent` for the identical operation on a track's own *instrument*
+    /// parameters, which the audio thread can't reach as a plain
+    /// `&EffectControl` (see that type's own doc comment).
+    pub fn apply_automated_percent(&self, value_percent: f32) {
+        if !self.is_user_controlled() {
+            self.value.set(self.min + value_percent / 100.0 * (self.max - self.min));
+        }
+    }
+
+    /// This control's own live value + manual-override-gate cells, paired
+    /// with its native range — everything `audio::mix_callback`'s
+    /// automation pass needs to write an automated value in, without
+    /// needing a full `&EffectControl` reference. Exists specifically for
+    /// `instrument::Instrument::param_cells` — a track's own *instrument*
+    /// slot sits behind that trait's type erasure on the audio thread
+    /// (unlike an effect-chain slot, which the audio thread already
+    /// reaches directly via `EffectSlot::controls`), so this is the one
+    /// place `EffectControl` itself isn't reachable and a plain `Arc`-cell
+    /// bundle has to cross that boundary instead.
+    pub fn cell(&self) -> ParamCell {
+        ParamCell { value: self.value.clone(), user_controlled: self.user_controlled.clone(), min: self.min, max: self.max }
+    }
+}
+
+/// See `EffectControl::cell`'s own doc comment for why this exists
+/// alongside `EffectControl` rather than instead of it.
+pub struct ParamCell {
+    pub value: Arc<AtomicF32>,
+    pub user_controlled: Arc<AtomicBool>,
+    pub min: f32,
+    pub max: f32,
+}
+
+impl ParamCell {
+    /// See `EffectControl::apply_automated_percent`'s own doc comment —
+    /// identical operation, just on this type's own bare `Arc` cells
+    /// instead of a full `&EffectControl`.
+    pub fn apply_automated_percent(&self, value_percent: f32) {
+        if !self.user_controlled.load(Ordering::Relaxed) {
+            self.value.set(self.min + value_percent / 100.0 * (self.max - self.min));
+        }
+    }
 }
 
 /// A single loaded plugin sitting in a chain slot. Shared via `Arc`

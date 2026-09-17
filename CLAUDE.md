@@ -214,14 +214,20 @@ mechanism (see `plans/D.Automation.md` for the full design):
 
 - **Track-bound** (`parameters.rs` + `automation.rs`): a
   `TrackKind::Automation` track's clip drives any `parameters::
-  Parameter` — today, a track's own Volume/Pan (`ParameterId::
-  TrackVolume`/`TrackPan`); a hosted CLAP plugin's own parameters are
-  discoverable (`parameters::list_parameters`) but not yet wired up to
-  be automation targets on the audio thread. Several automation tracks
-  targeting the same parameter *sum*, then hard-clip — never last-
-  write-wins. A manual knob drag in progress wins over automation for
-  as long as the drag lasts (`TrackHandle::{volume,pan}_user_
-  controlled`), resuming automation on release.
+  Parameter` — a track's own Volume/Pan (`ParameterId::TrackVolume`/
+  `TrackPan`), or any hosted CLAP/VST3 plugin's own parameter
+  (`ParameterId::PluginParam`, addressed by `parameters::ParameterOwner`
+  — a track's own instrument slot, one of its own insert-effect-chain
+  slots, or one of Master's own), instrument or effect, discoverable via
+  `parameters::list_parameters` and resolved on the audio thread by
+  `audio::mix_callback`'s own automation-evaluation pass. Several
+  automation tracks targeting the same parameter *sum*, then hard-clip —
+  never last-write-wins. A manual knob drag in progress wins over
+  automation for as long as the drag lasts (`TrackHandle::{volume,pan}_
+  user_controlled` for the DAW's own built-in controls;
+  `effects::EffectControl::user_controlled` for a hosted plugin's own
+  parameter, since it has no `TrackHandle` of its own to carry that
+  flag), resuming automation on release.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)

@@ -962,6 +962,16 @@ pub(crate) fn labeled_knob_control_sized(ui: &mut egui::Ui, label: &str, salt: i
             parameters::record_control_touch(control);
         }
         control.value.set(v);
+        // A manual drag wins over automation for as long as it lasts —
+        // see `effects::EffectControl::user_controlled`'s own doc
+        // comment. `drag_started`/`drag_stopped` (not `dragged`, checked
+        // every frame) since this only needs to flip the gate on the two
+        // frames that actually matter.
+        if resp.drag_started() {
+            control.set_user_controlled(true);
+        } else if resp.drag_stopped() {
+            control.set_user_controlled(false);
+        }
     });
 }
 
@@ -1116,6 +1126,13 @@ pub(crate) fn right_aligned_knob(ui: &mut egui::Ui, label: &str, salt: impl std:
                 parameters::record_control_touch(control);
             }
             control.value.set(v);
+            // See `labeled_knob_control_sized`'s own identical hook for
+            // why this exists.
+            if resp.drag_started() {
+                control.set_user_controlled(true);
+            } else if resp.drag_stopped() {
+                control.set_user_controlled(false);
+            }
             if label.is_empty() {
                 resp.on_hover_text("Amount");
             }
@@ -1178,6 +1195,19 @@ fn nested_knob_control(
         }
         if inner_resp.changed() {
             parameters::record_control_touch(inner_control);
+        }
+        // See `labeled_knob_control_sized`'s own identical hook for why
+        // this exists — done before `on_hover_text` below, which
+        // consumes each `Response`.
+        if outer_resp.drag_started() {
+            outer_control.set_user_controlled(true);
+        } else if outer_resp.drag_stopped() {
+            outer_control.set_user_controlled(false);
+        }
+        if inner_resp.drag_started() {
+            inner_control.set_user_controlled(true);
+        } else if inner_resp.drag_stopped() {
+            inner_control.set_user_controlled(false);
         }
         outer_resp.on_hover_text(outer_label);
         inner_resp.on_hover_text(inner_label);
@@ -1911,7 +1941,7 @@ mod width_ballooning_regression_probe {
     fn synthetic_adsr_handle() -> Arc<ClapInstrumentHandle> {
         let controls = ADSR_PARAM_NAMES
             .iter()
-            .map(|name| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(0.5)), min: 0.0, max: 1.0, default: 0.5 })
+            .map(|name| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(0.5)), 0.0, 1.0, 0.5))
             .collect();
         Arc::new(ClapInstrumentHandle { plugin_path: PathBuf::new(), plugin_id: "probe".to_string(), display_name: "probe".to_string(), controls, sample_path: Mutex::new(None) })
     }

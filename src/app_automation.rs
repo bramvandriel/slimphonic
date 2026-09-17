@@ -339,6 +339,47 @@ mod automation_persistence_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Same coverage as `automation_target_and_clip_survive_save_and_
+    /// reload` just above, for a `ParameterId::PluginParam` target
+    /// instead of a built-in `TrackVolume`/`TrackPan` one — this is the
+    /// one path that resolves by *two* levels of position (`channel_
+    /// index` and, for an effect-chain slot, `slot_index` too — see
+    /// `project::PluginParamOwnerData`'s own doc comment), so it needs
+    /// its own dedicated round-trip check rather than trusting the
+    /// simpler `TrackVolume` case to stand in for it.
+    #[test]
+    pub(crate) fn plugin_param_automation_target_survives_save_and_reload() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonyApp::new(ctx, None, None);
+        let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
+        let synth_id = app.tracks[synth_idx].id;
+        let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else { panic!("TriadicSynth should load as a CLAP instrument") };
+        assert!(!handle.controls.is_empty(), "TriadicSynth should expose at least one real CLAP param to target");
+        let param_name = handle.controls[0].name.clone();
+
+        let auto_idx = app.add_automation_track();
+        app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(synth_id), 0));
+
+        let dir = temp_project_dir("plugin_param");
+        app.project_dir = Some(dir.clone());
+        app.save_project().expect("save should succeed");
+
+        let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+        reloaded.open_project(dir.clone()).expect("reload should succeed");
+
+        let reloaded_auto = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Automation).expect("automation track should survive reload");
+        let reloaded_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument).expect("instrument track should survive reload");
+        let InstrumentSlot::Clap(reloaded_handle) = &reloaded_synth.slot else { panic!("TriadicSynth should reload as a CLAP instrument") };
+        assert_eq!(reloaded_handle.controls[0].name, param_name, "reloading should rebuild the exact same param list, same order");
+        assert_eq!(
+            reloaded_auto.automation_target,
+            Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(reloaded_synth.id), 0)),
+            "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Regression coverage distinct from `project_json_round_trips`
     /// (`project.rs`) and `automation_target_and_clip_survive_save_and_
     /// reload` above: neither exercises a MIDI clip with *no notes yet*

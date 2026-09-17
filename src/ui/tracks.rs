@@ -1048,18 +1048,21 @@ impl SlimphonyApp {
                 Some(DragPayload::AutomationInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 _ => 0.0,
             };
-            // Every built-in parameter (Volume/Pan) currently offered by
-            // an automation track's own "connect" picker — computed once
-            // here (needs `&self.tracks`, which can't be borrowed once
-            // the per-row loop below takes `self.tracks.iter_mut()`) and
-            // referenced from inside it; a `Parameter`'s own accessor is
-            // independent of `self.tracks`'s lifetime once built, so this
-            // is safe to keep around past that point. Plugin params are
-            // deliberately excluded — see `parameters.rs`'s own note on
-            // why `ParameterId::PluginParam` writes aren't resolved on
-            // the audio thread yet.
+            // Every automatable parameter currently offered by an
+            // automation track's own "connect" picker — built-in Volume/
+            // Pan plus every hosted plugin's own parameters, instrument
+            // and effect-chain alike — computed once here (needs
+            // `&self.tracks`, which can't be borrowed once the per-row
+            // loop below takes `self.tracks.iter_mut()`) and referenced
+            // from inside it; a `Parameter`'s own accessor is independent
+            // of `self.tracks`'s lifetime once built, so this is safe to
+            // keep around past that point. `master_effects` is `None`
+            // only if the audio engine itself never came up (see `list_
+            // parameters`'s own doc comment) — Master's own effect
+            // params just don't show up in that degraded case, same as
+            // every other Master-dependent picker/panel in this app.
             let automation_target_params: Vec<parameters::Parameter> =
-                parameters::list_parameters(&self.tracks).into_iter().filter(|p| matches!(p.id, parameters::ParameterId::TrackVolume(_) | parameters::ParameterId::TrackPan(_))).collect();
+                parameters::list_parameters(&self.tracks, self.audio.as_ref().map(|a| a.master_effects.as_ref()));
 
             // A visible, draggable indicator of where the current view
             // sits within the song's own full length — before this,
@@ -1252,11 +1255,23 @@ impl SlimphonyApp {
                                     ui.set_min_width(180.0);
                                     ui.weak(&target_label);
                                     ui.separator();
-                                    for param in &automation_target_params {
-                                        if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
-                                            track.automation_target = Some(param.id);
+                                    // Bounded, not `ui.button` per param
+                                    // laid out straight into the popup —
+                                    // once a hosted plugin's own dozens
+                                    // of parameters are offered here too
+                                    // (not just Volume/Pan, now that
+                                    // `list_parameters` lists every
+                                    // effect-chain/instrument control),
+                                    // an unbounded popup on a heavily-
+                                    // loaded track could otherwise run
+                                    // off the bottom of the screen.
+                                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                                        for param in &automation_target_params {
+                                            if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
+                                                track.automation_target = Some(param.id);
+                                            }
                                         }
-                                    }
+                                    });
                                     if track.automation_target.is_some() {
                                         ui.separator();
                                         if ui.button("Disconnect").clicked() {

@@ -2280,7 +2280,7 @@ mod last_touched_parameter_tests {
     }
 
     fn control(name: &str) -> effects::EffectControl {
-        effects::EffectControl { name: name.to_string(), value: Arc::new(atomic_value::AtomicF32::new(0.5)), min: 0.0, max: 1.0, default: 0.5 }
+        effects::EffectControl::new(name.to_string(), Arc::new(atomic_value::AtomicF32::new(0.5)), 0.0, 1.0, 0.5)
     }
 
     fn track_with_instrument_and_effect(track_id: u64) -> (Track, effects::EffectControl, effects::EffectControl) {

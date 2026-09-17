@@ -222,16 +222,6 @@ impl SlimphonyApp {
             }
         }
 
-        for (owner_idx, target) in pending_automation_targets {
-            let resolved = match target {
-                project::AutomationTargetData::TrackVolume { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackVolume(t.id)),
-                project::AutomationTargetData::TrackPan { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackPan(t.id)),
-            };
-            if let Some(track) = self.tracks.get_mut(owner_idx) {
-                track.automation_target = resolved;
-            }
-        }
-
         for (owner_idx, route_data) in pending_route_targets {
             let resolved: Vec<RouteEdge> = route_data
                 .into_iter()
@@ -259,6 +249,48 @@ impl SlimphonyApp {
                 // it) just has nothing to resolve it onto — no pending
                 // entry is pushed.
                 self.load_effect_onto_chain(&master_effects, effect_data);
+            }
+        }
+
+        // Resolved only now, after every channel's own effect chain
+        // *and* Master's (just above) have both finished loading — a
+        // `PluginParam` target naming a `TrackEffect`/`MasterEffect`
+        // slot needs that slot to already exist to resolve its position
+        // into a real (now freshly-assigned) `EffectSlot::id` (see
+        // `project::PluginParamOwnerData`'s own doc comment); `TrackVolume`/
+        // `TrackPan` have no such dependency but are resolved here too
+        // rather than splitting this into two passes.
+        for (owner_idx, target) in pending_automation_targets {
+            let resolved = match target {
+                project::AutomationTargetData::TrackVolume { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackVolume(t.id)),
+                project::AutomationTargetData::TrackPan { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterId::TrackPan(t.id)),
+                project::AutomationTargetData::PluginParam { owner, param_index } => {
+                    // A plain `match` here can't use `?` (this function
+                    // returns `Result<(), String>`, not `Option`) — an
+                    // immediately-invoked closure gives the `TrackEffect`/
+                    // `MasterEffect` arms their own `Option`-returning
+                    // scope to short-circuit in, same reason `save_
+                    // project`'s own `automation_target_data` above is a
+                    // real closure rather than inline code.
+                    let resolve_owner = |owner: project::PluginParamOwnerData| -> Option<parameters::ParameterOwner> {
+                        match owner {
+                            project::PluginParamOwnerData::Instrument { channel_index } => self.tracks.get(channel_index).map(|t| parameters::ParameterOwner::Instrument(t.id)),
+                            project::PluginParamOwnerData::TrackEffect { channel_index, slot_index } => {
+                                let track = self.tracks.get(channel_index)?;
+                                let slot_id = track.track.effects.slots.lock().ok()?.get(slot_index)?.id;
+                                Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
+                            }
+                            project::PluginParamOwnerData::MasterEffect { slot_index } => {
+                                let slot_id = self.audio.as_ref()?.master_effects.slots.lock().ok()?.get(slot_index)?.id;
+                                Some(parameters::ParameterOwner::MasterEffect(slot_id))
+                            }
+                        }
+                    };
+                    resolve_owner(owner).map(|owner| parameters::ParameterId::PluginParam(owner, param_index))
+                }
+            };
+            if let Some(track) = self.tracks.get_mut(owner_idx) {
+                track.automation_target = resolved;
             }
         }
 
@@ -373,7 +405,28 @@ impl SlimphonyApp {
             match target? {
                 parameters::ParameterId::TrackVolume(id) => self.tracks.iter().position(|t| t.id == id).map(|channel_index| project::AutomationTargetData::TrackVolume { channel_index }),
                 parameters::ParameterId::TrackPan(id) => self.tracks.iter().position(|t| t.id == id).map(|channel_index| project::AutomationTargetData::TrackPan { channel_index }),
-                parameters::ParameterId::PluginParam(..) => None,
+                // Same positional reasoning as the two arms above, one
+                // level deeper for an effect-chain slot — see
+                // `project::PluginParamOwnerData`'s own doc comment for
+                // why a slot is named by position too, not its (also
+                // unpersisted) `EffectSlot::id`.
+                parameters::ParameterId::PluginParam(owner, param_index) => {
+                    let owner_data = match owner {
+                        parameters::ParameterOwner::Instrument(track_id) => {
+                            self.tracks.iter().position(|t| t.id == track_id).map(|channel_index| project::PluginParamOwnerData::Instrument { channel_index })
+                        }
+                        parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                            let channel_index = self.tracks.iter().position(|t| t.id == track_id)?;
+                            let slot_index = self.tracks[channel_index].track.effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                            Some(project::PluginParamOwnerData::TrackEffect { channel_index, slot_index })
+                        }
+                        parameters::ParameterOwner::MasterEffect(slot_id) => {
+                            let slot_index = self.audio.as_ref()?.master_effects.slots.lock().ok()?.iter().position(|s| s.id == slot_id)?;
+                            Some(project::PluginParamOwnerData::MasterEffect { slot_index })
+                        }
+                    };
+                    owner_data.map(|owner| project::AutomationTargetData::PluginParam { owner, param_index })
+                }
             }
         };
 

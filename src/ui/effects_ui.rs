@@ -585,9 +585,17 @@ fn draw_vst3_instrument_panel(ui: &mut egui::Ui, handle: &Arc<Vst3InstrumentHand
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
-                if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                if resp.changed() {
                     parameters::record_control_touch(control);
                     control.value.set(value);
+                }
+                // See `ui/widgets.rs`'s `labeled_knob_control_sized` for
+                // why this exists.
+                if resp.drag_started() {
+                    control.set_user_controlled(true);
+                } else if resp.drag_stopped() {
+                    control.set_user_controlled(false);
                 }
             });
         }
@@ -655,9 +663,17 @@ fn draw_generic_instrument_panel(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
-                if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                if resp.changed() {
                     parameters::record_control_touch(control);
                     control.value.set(value);
+                }
+                // See `ui/widgets.rs`'s `labeled_knob_control_sized` for
+                // why this exists.
+                if resp.drag_started() {
+                    control.set_user_controlled(true);
+                } else if resp.drag_stopped() {
+                    control.set_user_controlled(false);
                 }
             });
         }
@@ -761,6 +777,14 @@ fn draw_osc_control(ui: &mut egui::Ui, osc_num: usize, salt: usize, waveform_con
         let level_resp = knob_ui(ui, egui::Id::new((salt, "osclvl", osc_num)), &mut lvl, level_control.min, level_control.max, KnobSize::L, level_control.default, percent_of_control(level_control));
         if level_resp.changed() {
             parameters::record_control_touch(level_control);
+        }
+        // See `ui/widgets.rs`'s `labeled_knob_control_sized` for why
+        // this exists — done before `on_hover_text` below, which
+        // consumes this `Response`.
+        if level_resp.drag_started() {
+            level_control.set_user_controlled(true);
+        } else if level_resp.drag_stopped() {
+            level_control.set_user_controlled(false);
         }
         level_resp.on_hover_text("Level");
         level_control.value.set(lvl);
@@ -1025,9 +1049,18 @@ fn draw_effect_editor_window(
                                 let row = ui.horizontal(|ui| {
                                     ui.add(egui::Label::new(&control.name).truncate());
                                     let mut value = control.value.get();
-                                    if ui.add(egui::Slider::new(&mut value, control.min..=control.max)).changed() {
+                                    let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                                    if resp.changed() {
                                         parameters::record_control_touch(control);
                                         control.value.set(value);
+                                    }
+                                    // See `ui/widgets.rs`'s
+                                    // `labeled_knob_control_sized` for
+                                    // why this exists.
+                                    if resp.drag_started() {
+                                        control.set_user_controlled(true);
+                                    } else if resp.drag_stopped() {
+                                        control.set_user_controlled(false);
                                     }
                                 });
                                 // `clap.context-menu` — right-click this

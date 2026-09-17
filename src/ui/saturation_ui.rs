@@ -328,7 +328,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         controls.push((Box::leak(format!("Curve Point {} Value", i + 1).into_boxed_str()), -1.0, 1.0, time));
         controls.push((Box::leak(format!("Curve Point {} Kind", i + 1).into_boxed_str()), 0.0, 1.0, 0.0));
     }
-    controls.into_iter().map(|(name, min, max, default)| effects::EffectControl { name: name.to_string(), value: Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default }).collect()
+    controls.into_iter().map(|(name, min, max, default)| effects::EffectControl::new(name.to_string(), Arc::new(crate::atomic_value::AtomicF32::new(default)), min, max, default)).collect()
 }
 
 /// A throwaway `EffectSlot` wrapping `controls`, purely so `measure_

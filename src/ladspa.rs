@@ -391,7 +391,7 @@ pub fn instantiate(info: &LadspaPluginInfo, sample_rate: u32, max_block: usize) 
                 let atomic = Arc::new(AtomicF32::new(default));
                 control_input_storage_indices.push(storage_idx);
                 control_atomics.push(atomic.clone());
-                controls_out.push(EffectControl { name, value: atomic, min, max, default });
+                controls_out.push(EffectControl::new(name, atomic, min, max, default));
             } else if is_control {
                 // Control OUTPUT port (a meter, say) — every port must be
                 // connected somewhere or `run` may crash; nothing reads

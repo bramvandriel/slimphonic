@@ -1738,7 +1738,7 @@ unsafe fn enumerate_params(plugin_ptr: *const ClapPlugin) -> (Vec<u32>, Vec<Arc<
             param_ids.push(param_info.id);
             param_atomics.push(atomic.clone());
             last_values.push(default);
-            controls.push(EffectControl { name, value: atomic, min: param_info.min_value as f32, max: param_info.max_value as f32, default });
+            controls.push(EffectControl::new(name, atomic, param_info.min_value as f32, param_info.max_value as f32, default));
         }
     }
     (param_ids, param_atomics, last_values, controls)
@@ -2350,6 +2350,14 @@ pub struct ClapInstrument {
     pending_events: EventList,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
+    /// Parallel to `param_ids`/`param_atomics`, one `effects::ParamCell`
+    /// per param (the same `value`/`user_controlled` cells the GUI-facing
+    /// `EffectControl` list holds) — see `instrument::Instrument::
+    /// param_cells`'s own doc comment for why this exists on the audio-
+    /// side struct too: `mix_callback`'s automation pass only ever has
+    /// `&dyn Instrument`, never this concrete type, for a track's own
+    /// instrument slot.
+    param_cells: Vec<crate::effects::ParamCell>,
     /// Parallel to `param_ids`/`param_atomics` — kept on this (audio-side)
     /// struct too, not just the GUI-facing `EffectControl` list, so
     /// `set_param_by_name` can look a param up without needing any
@@ -2456,6 +2464,10 @@ impl crate::instrument::Instrument for ClapInstrument {
 
     fn refresh_latency_cache(&self) {
         ClapInstrument::refresh_latency_cache(self)
+    }
+
+    fn param_cells(&self) -> &[crate::effects::ParamCell] {
+        &self.param_cells
     }
 
     fn render(&mut self, output: &mut [f32], out_channels: usize, _sample_rate: u32, gain_l: f32, gain_r: f32, transport: &crate::instrument::TransportInfo) {
@@ -2922,6 +2934,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
 
         let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
         let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
+        let param_cells: Vec<crate::effects::ParamCell> = controls.iter().map(|c| c.cell()).collect();
 
         let state_ext = {
             let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_STATE.as_ptr() as *const c_char) as *const ClapPluginState;
@@ -3005,6 +3018,7 @@ pub fn instantiate_instrument(info: &ClapPluginInfo, sample_rate: u32, max_block
             pending_events: EventList::default(),
             param_ids,
             param_atomics,
+            param_cells,
             param_names,
             last_values,
             pending_notes: Vec::new(),
