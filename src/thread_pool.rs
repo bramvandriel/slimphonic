@@ -79,6 +79,7 @@ impl ThreadPool {
                         // fine for a worker: it has no deadline until its
                         // first task arrives.
                         crate::audio::raise_thread_priority_sync(crate::audio::current_thread_id(), "clap.thread-pool worker");
+                        crate::audio::enable_flush_denormals();
                         worker_loop(&shared)
                     })
                     .expect("failed to spawn a clap.thread-pool worker thread")

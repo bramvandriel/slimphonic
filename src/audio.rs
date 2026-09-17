@@ -329,6 +329,12 @@ pub struct TrackHandle {
     /// (`invalidate_note_names`). Filled via `try_lock` so a miss on a
     /// busy frame just retries next frame.
     note_names_cache: Mutex<Option<Vec<crate::clap_host::ClapNoteNameEntry>>>,
+    /// The fader/pan gain pair the previous block *ended* on, `NaN`
+    /// until the first block — written only by the audio thread, so a
+    /// fader move ramps linearly across the next block instead of
+    /// stepping (zipper noise). See `ramp_gain`.
+    last_gain_l_bits: AtomicU32,
+    last_gain_r_bits: AtomicU32,
     /// Whether the current instrument implements `clap.preset-load`;
     /// read once in `set_instrument` so the editor doesn't lock
     /// `instrument` every frame to ask.
@@ -403,6 +409,8 @@ impl TrackHandle {
             readouts: Mutex::new(Arc::new(Default::default())),
             note_names_cache: Mutex::new(None),
             instrument_preset_load_supported: AtomicBool::new(false),
+            last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
+            last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
         })
     }
 
@@ -1503,6 +1511,34 @@ pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn raise_thread_priority_sync(_tid: i32, _label: &str) {}
 
+/// Puts the calling thread's FPU into flush-to-zero / denormals-are-zero
+/// mode. Denormal (subnormal) floats are handled in microcode, tens of
+/// times slower than normal ones, and a decaying filter/reverb tail
+/// reaches them naturally once input stops — the classic "CPU spikes
+/// after Stop" glitch. The bundled DSP crates flush their own state, but
+/// third-party plugins and the C TriadicSynth don't necessarily; setting
+/// the mode on the audio thread (and every thread-pool worker) covers
+/// everything, the same way JUCE's `ScopedNoDenormals` and most hosts do.
+/// A no-op on architectures without the flag.
+pub(crate) fn enable_flush_denormals() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        // MXCSR bit 15 = FTZ, bit 6 = DAZ.
+        let mut csr: u32 = 0;
+        std::arch::asm!("stmxcsr [{0}]", in(reg) &mut csr, options(nostack, preserves_flags));
+        csr |= 0x8040;
+        std::arch::asm!("ldmxcsr [{0}]", in(reg) &csr, options(nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        // FPCR bit 24 = FZ (flush-to-zero, covers both directions).
+        let mut fpcr: u64;
+        std::arch::asm!("mrs {0}, fpcr", out(reg) fpcr, options(nomem, nostack, preserves_flags));
+        fpcr |= 1 << 24;
+        std::arch::asm!("msr fpcr, {0}", in(reg) fpcr, options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// The calling thread's own OS thread id — a plain `i32` (not
 /// `libc::pid_t`) specifically so this stays callable from
 /// unconditional, cross-platform code (`build_stream` below): `libc`
@@ -1614,6 +1650,7 @@ fn build_stream(
                 if !priority_tid_sent {
                     let _ = tid_tx.send(current_thread_id());
                     priority_tid_sent = true;
+                    enable_flush_denormals();
                 }
                 observed_buffer_frames.store((output.len() / out_channels.max(1)) as u32, Ordering::Relaxed);
                 // A plain counter, not a timestamp — the GUI thread (see
@@ -1832,6 +1869,14 @@ struct RoutingScratch {
     /// scans are done so their relative order can be fixed up first.
     note_offs: Vec<(u8, u32)>,
     note_ons: Vec<(u8, u8, u32)>,
+    /// This block's master-volume curve, one value per frame, ramped
+    /// from where the previous block ended (see `ramp_gain`) — applied
+    /// inside the direct-to-master sum so a master fader move doesn't
+    /// step once per block.
+    master_gain_curve: Vec<f32>,
+    last_master_gain: f32,
+    last_master_pan_l: f32,
+    last_master_pan_r: f32,
 }
 
 impl RoutingScratch {
@@ -1854,6 +1899,10 @@ impl RoutingScratch {
             compensation: Vec::new(),
             note_offs: Vec::new(),
             note_ons: Vec::new(),
+            master_gain_curve: Vec::new(),
+            last_master_gain: f32::NAN,
+            last_master_pan_l: f32::NAN,
+            last_master_pan_r: f32::NAN,
         }
     }
 
@@ -1896,6 +1945,33 @@ impl RoutingScratch {
         self.queue.clear();
         self.automation_writes.clear();
     }
+}
+
+/// Applies a gain to one interleaved channel of `buf`, ramping linearly
+/// from `from` (the value the previous block ended on) to `to` across
+/// the block, and returns the value the block ended on. `from == NaN`
+/// (no previous block) jumps straight to `to`. This is what keeps a
+/// fader/pan move or a steep automation curve from stepping once per
+/// block — zipper noise — on sustained material.
+fn ramp_gain(buf: &mut [f32], channel: usize, channel_count: usize, from: f32, to: f32) -> f32 {
+    let frame_count = buf.len() / channel_count.max(1);
+    if frame_count == 0 {
+        return to;
+    }
+    let from = if from.is_nan() { to } else { from };
+    if from == to {
+        for frame in 0..frame_count {
+            buf[frame * channel_count + channel] *= to;
+        }
+        return to;
+    }
+    let step = (to - from) / frame_count as f32;
+    let mut g = from;
+    for frame in 0..frame_count {
+        g += step;
+        buf[frame * channel_count + channel] *= g;
+    }
+    to
 }
 
 /// Beats to an absolute sample index, in `f64`: `f32` loses sample
@@ -2218,8 +2294,13 @@ fn mix_callback(
             compensation,
             note_offs,
             note_ons,
+            master_gain_curve,
+            last_master_gain,
             ..
         } = routing_scratch;
+        master_gain_curve.resize(frame_count, 1.0);
+        master_gain_curve.fill(1.0);
+        *last_master_gain = ramp_gain(master_gain_curve, 0, 1, *last_master_gain, master);
 
         // Every track can now route to every other (1-to-N fan-out, any
         // channel to any channel — including for sidechaining), so this
@@ -2536,15 +2617,13 @@ fn mix_callback(
             if out_channels >= 2 {
                 let gain_l = out_gain * (1.0 - pan).sqrt();
                 let gain_r = out_gain * pan.sqrt();
-                for frame in 0..frame_count {
-                    let base = frame * out_channels;
-                    track_scratch[base] *= gain_l;
-                    track_scratch[base + 1] *= gain_r;
-                }
+                let ended_l = ramp_gain(track_scratch, 0, out_channels, load_f32(&track.last_gain_l_bits), gain_l);
+                let ended_r = ramp_gain(track_scratch, 1, out_channels, load_f32(&track.last_gain_r_bits), gain_r);
+                store_f32(&track.last_gain_l_bits, ended_l);
+                store_f32(&track.last_gain_r_bits, ended_r);
             } else {
-                for s in track_scratch.iter_mut() {
-                    *s *= out_gain;
-                }
+                let ended = ramp_gain(track_scratch, 0, 1, load_f32(&track.last_gain_l_bits), out_gain);
+                store_f32(&track.last_gain_l_bits, ended);
             }
 
             // Plugin-delay-compensation: shift this track's own final
@@ -2580,9 +2659,13 @@ fn mix_callback(
             store_f32(&track.level_dbfs_bits, crate::metering::dbfs_peak(track_scratch));
 
             if direct_to_master[i] {
-                let g = master * direct_to_master_gain[i];
-                for (o, s) in output.iter_mut().zip(track_scratch.iter()) {
-                    *o += *s * g;
+                let edge_gain = direct_to_master_gain[i];
+                for (frame, &master_g) in master_gain_curve.iter().enumerate() {
+                    let g = master_g * edge_gain;
+                    let base = frame * out_channels;
+                    for o in 0..out_channels {
+                        output[base + o] += track_scratch[base + o] * g;
+                    }
                 }
             }
             for (k, &j) in out_edges[i].iter().enumerate() {
@@ -2618,11 +2701,8 @@ fn mix_callback(
         let master_pan = (load_f32(master_pan_bits) / 100.0).clamp(0.0, 1.0);
         let mpan_l = (1.0 - master_pan).sqrt();
         let mpan_r = master_pan.sqrt();
-        for frame in 0..frame_count {
-            let base = frame * out_channels;
-            output[base] *= mpan_l;
-            output[base + 1] *= mpan_r;
-        }
+        routing_scratch.last_master_pan_l = ramp_gain(output, 0, out_channels, routing_scratch.last_master_pan_l, mpan_l);
+        routing_scratch.last_master_pan_r = ramp_gain(output, 1, out_channels, routing_scratch.last_master_pan_r, mpan_r);
     }
 
     // Hard clip: the final safety net on the actual output device, after
@@ -3322,6 +3402,40 @@ mod bus_routing_tests {
         harness.render_block();
         harness.render_block();
         assert_eq!(*events.lock_ignore_poison(), vec![(60, true, 0), (60, false, 24), (60, true, 24)]);
+    }
+
+    /// A fader move must ramp across the next block, not step: after
+    /// one block at full volume, dropping the fader to zero yields a
+    /// block that starts near full level and ends near silence.
+    #[test]
+    fn a_fader_move_ramps_across_the_block_instead_of_stepping() {
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        track.set_input_gain(100.0);
+        track.set_output_gain(100.0);
+        let harness = MixHarness::new(vec![track.clone()]);
+        // Full level here is 0.5: the track's centered pan and the
+        // master's centered pan each contribute sqrt(0.5).
+        let first = harness.render_block();
+        assert!((first[0] - 0.5).abs() < 0.01, "first block should be at full level, got {}", first[0]);
+        track.set_output_gain(0.0);
+        let second = harness.render_block();
+        let start = second[0];
+        let mid = second[128 * 2];
+        let end = second[255 * 2];
+        assert!(start > 0.45, "the ramp should start near the old level, got {start}");
+        assert!(mid > 0.2 && mid < 0.3, "halfway through the block the gain should be about half, got {mid}");
+        assert!(end.abs() < 0.01, "the ramp should end at the new level, got {end}");
+        let third = harness.render_block();
+        assert!(third.iter().all(|&s| s == 0.0), "once settled the new level applies to the whole block");
+    }
+
+    #[test]
+    fn flush_denormals_makes_a_subnormal_product_exactly_zero() {
+        enable_flush_denormals();
+        let tiny = std::hint::black_box(f32::MIN_POSITIVE / 4.0);
+        let product = std::hint::black_box(tiny) * std::hint::black_box(0.5);
+        assert_eq!(product, 0.0, "with FTZ/DAZ on, a subnormal result must flush to exactly zero");
     }
 
     /// Panics inside `render` exactly once (its first call), then behaves
