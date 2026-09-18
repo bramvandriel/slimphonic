@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
 use crate::{
-    midi_file, piano_roll, snap_beat, DragPayload, MidiClipInstance, SlimphonyApp, Track,
+    midi_file, piano_roll, snap_beat, DragPayload, MidiClipInstance, SlimphonicApp, Track,
     VIEWPORT_FOCUS_RETRY_SECS,
 };
 #[cfg(test)]
@@ -149,7 +149,7 @@ pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String
         .collect()
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Creates an empty library clip, opens its piano roll and returns its
     /// id. `source_track` names it after that track (see
     /// `default_midi_clip_name`). The clip discards itself if its piano
@@ -468,7 +468,7 @@ mod midi_clip_naming_tests {
     #[test]
     pub(crate) fn live_rename_dedupes_against_the_library() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let id_a = app.create_midi_clip(None);
         let id_b = app.create_midi_clip(None);
         let name_a = app
@@ -501,7 +501,7 @@ mod midi_clip_naming_tests {
     #[test]
     pub(crate) fn live_rename_falls_back_to_the_previous_name_on_empty_input() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         let original = app
             .midi_library
@@ -527,7 +527,7 @@ mod midi_clip_naming_tests {
     #[test]
     pub(crate) fn live_rename_does_not_push_an_app_undo_entry() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         let stack_len_before = app.app_undo_stack.len();
 
@@ -548,7 +548,7 @@ mod midi_instance_placement_tests {
     #[test]
     pub(crate) fn removing_one_instance_leaves_the_library_clip_and_other_placements_alone() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 0.0);
@@ -574,7 +574,7 @@ mod midi_instance_placement_tests {
     #[test]
     pub(crate) fn removing_an_instance_on_one_track_does_not_touch_another_tracks_placement() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
         let idx_b = app.add_track(InstrumentKind::TriadicSynth);
         let midi_id = app.create_midi_clip(Some(idx_a));
@@ -596,7 +596,7 @@ mod midi_instance_placement_tests {
     pub(crate) fn duplicating_an_instance_copies_its_position_and_trim_without_removing_the_original(
     ) {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 2.0);
@@ -638,7 +638,7 @@ mod midi_instance_placement_tests {
     #[test]
     pub(crate) fn song_length_bars_grows_past_the_old_fixed_span_when_content_needs_it() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert_eq!(
             app.song_length_bars(),
@@ -668,7 +668,7 @@ mod midi_instance_placement_tests {
     #[test]
     pub(crate) fn loop_length_bars_tracks_real_content_not_the_timeline_bars_floor() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert_eq!(
             app.loop_length_bars(),
@@ -754,7 +754,7 @@ mod midi_default_naming_tests {
     #[test]
     pub(crate) fn default_clip_names_increment_from_the_source_tracks_word() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let base_word = first_alphanumeric_word(&app.tracks[idx].name).unwrap();
 
@@ -781,7 +781,7 @@ mod midi_default_naming_tests {
     #[test]
     pub(crate) fn new_midi_button_falls_back_to_plain_midi_naming_with_no_source_track() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         assert_eq!(
             app.midi_library.iter().find(|c| c.id == id).unwrap().name,
@@ -792,7 +792,7 @@ mod midi_default_naming_tests {
     #[test]
     pub(crate) fn closing_a_freshly_created_empty_clip_discards_it() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         assert!(app.midi_library.iter().any(|c| c.id == id));
@@ -807,7 +807,7 @@ mod midi_default_naming_tests {
     #[test]
     pub(crate) fn closing_a_freshly_created_clip_with_notes_keeps_it() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
@@ -830,7 +830,7 @@ mod midi_default_naming_tests {
     #[test]
     pub(crate) fn floor_to_bar_rounds_down_to_the_containing_bars_start() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         app.time_sig_num = 4;
         assert_eq!(app.floor_to_bar(0.0), 0.0);
         assert_eq!(app.floor_to_bar(3.9), 0.0);
@@ -868,7 +868,7 @@ mod midi_orphan_cleanup_tests {
         // `save_project` writes the real settings file unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let idx = app.add_track(InstrumentKind::Sampler);
             let midi_id = app.create_midi_clip(Some(idx));
 
@@ -897,7 +897,7 @@ mod midi_orphan_cleanup_tests {
     pub(crate) fn deleting_a_midi_clip_removes_its_mid_file_on_next_save() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let idx = app.add_track(InstrumentKind::Sampler);
             let midi_id = app.create_midi_clip(Some(idx));
 

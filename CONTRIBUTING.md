@@ -1,6 +1,6 @@
 # Contributing
 
-Slimphony is pre-1.0 and MIT licensed. Contributions are welcome; by
+Slimphonic is pre-1.0 and MIT licensed. Contributions are welcome; by
 submitting one you agree it is licensed under the same terms.
 
 ## Before you start

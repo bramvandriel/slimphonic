@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use crate::app_midi::make_unique_name;
 use crate::{
     audio, clap_host, effects, ladspa, parameters, project, vst3_host, AnyPluginInfo,
-    ClapInstrumentHandle, InstrumentKind, InstrumentSlot, RouteTarget, SlimphonyApp, Track,
+    ClapInstrumentHandle, InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track,
     TrackKind, Vst3InstrumentHandle, BUNDLED_COMPRESSOR_ID, BUNDLED_GATE_ID, BUNDLED_LIMITER_ID,
     BUNDLED_PARAMETRIC_EQ_ID, BUNDLED_SAMPLER_ID, BUNDLED_SATURATION_ID, BUNDLED_WUMMSGEBER_ID,
 };
@@ -18,7 +18,7 @@ use crate::{ui, ClipRef, RouteEdge};
 #[cfg(test)]
 use eframe::egui;
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Selects a real track, deselecting Master if it was selected.
     pub(crate) fn select_track(&mut self, idx: usize) {
         self.selected_track = Some(idx);
@@ -31,12 +31,12 @@ impl SlimphonyApp {
         self.unique_name_excluding(base, None)
     }
 
-    /// Trims a leading "Slimphony " off a bundled plugin's declared name
+    /// Trims a leading "Slim " off a bundled plugin's declared name
     /// before it becomes a track or slot label (it only ever truncated to
-    /// "Slimphony…"). Applied at those call sites only; the raw name is
+    /// "Slim…"). Applied at those call sites only; the raw name is
     /// kept everywhere else.
-    pub(crate) fn strip_slimphony_prefix(name: &str) -> &str {
-        name.strip_prefix("Slimphony ").unwrap_or(name)
+    pub(crate) fn strip_slim_prefix(name: &str) -> &str {
+        name.strip_prefix("Slim ").unwrap_or(name)
     }
 
     /// `unique_instrument_name`, but track `exclude_idx`'s current name
@@ -73,7 +73,7 @@ impl SlimphonyApp {
             path: plugin_path.to_path_buf(),
             plugin_id: plugin_id.to_string(),
             name: display_name.to_string(),
-            vendor: "Slimphony".to_string(),
+            vendor: "Slimphonic".to_string(),
             is_instrument: true,
         };
         match clap_host::instantiate_instrument(
@@ -282,7 +282,7 @@ impl SlimphonyApp {
                     None
                 };
                 slots.push(effects::EffectSlot::new(
-                    Self::strip_slimphony_prefix(plugin.name()).to_string(),
+                    Self::strip_slim_prefix(plugin.name()).to_string(),
                     source,
                     controls,
                     processor,
@@ -350,7 +350,7 @@ impl SlimphonyApp {
                 path: PathBuf::from(plugin_path),
                 plugin_id: plugin_id.clone(),
                 name: display_name.clone(),
-                vendor: "Slimphony".to_string(),
+                vendor: "Slimphonic".to_string(),
                 is_instrument: false,
             })),
             project::EffectSlotData::Vst3 {
@@ -526,7 +526,7 @@ impl SlimphonyApp {
         display_name: &str,
     ) -> usize {
         self.push_app_undo();
-        let display_name = Self::strip_slimphony_prefix(display_name);
+        let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
         self.load_clap_instrument_onto_track(
@@ -551,7 +551,7 @@ impl SlimphonyApp {
         display_name: &str,
     ) {
         self.push_app_undo();
-        let display_name = Self::strip_slimphony_prefix(display_name);
+        let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         self.load_clap_instrument_onto_track(
             idx,
@@ -576,7 +576,7 @@ impl SlimphonyApp {
         display_name: &str,
     ) -> usize {
         self.push_app_undo();
-        let display_name = Self::strip_slimphony_prefix(display_name);
+        let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
         self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
@@ -594,7 +594,7 @@ impl SlimphonyApp {
         display_name: &str,
     ) {
         self.push_app_undo();
-        let display_name = Self::strip_slimphony_prefix(display_name);
+        let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
         if let Some(track) = self.tracks.get_mut(idx) {
@@ -857,7 +857,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn triadic_synth_unison_width_spreads_voices_across_the_stereo_field() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
             panic!("expected Clap slot")
@@ -900,7 +900,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn add_track_loads_bundled_sampler_and_produces_audio() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(
             matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)),
@@ -968,7 +968,7 @@ mod app_instrument_flow_tests {
     pub(crate) fn loading_a_real_instrument_opens_its_editor() {
         // Not Sampler: see `sampler_never_auto_opens_its_editor`.
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         assert!(
             app.tracks[idx].show_editor,
@@ -981,7 +981,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn loading_a_second_instrument_closes_the_first_editor() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::TriadicSynth);
         assert!(app.tracks[idx_a].show_editor);
 
@@ -1001,7 +1001,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn sampler_never_auto_opens_its_editor() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(
             !app.tracks[idx].show_editor,
@@ -1013,7 +1013,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn creating_a_sample_track_does_not_open_its_hidden_samplers_editor() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(
             !app.tracks[idx].show_editor,
@@ -1025,7 +1025,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn opening_an_instrument_editor_unloads_the_clip_cursor() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].show_editor = false; // add_track itself already opened it — start clean
 
@@ -1039,7 +1039,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn opening_a_piano_roll_hides_an_open_instrument_editor() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         assert!(
             app.tracks[idx].show_editor,
@@ -1056,7 +1056,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn recompute_daw_mutes_silences_every_other_track_while_one_is_soloed() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let a = app.add_track(InstrumentKind::Sampler);
         let b = app.add_track(InstrumentKind::Sampler);
         let c = app.add_track(InstrumentKind::Sampler);
@@ -1083,7 +1083,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn recompute_daw_mutes_is_not_exclusive_two_soloed_tracks_both_stay_audible() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let a = app.add_track(InstrumentKind::Sampler);
         let b = app.add_track(InstrumentKind::Sampler);
         let c = app.add_track(InstrumentKind::Sampler);
@@ -1102,7 +1102,7 @@ mod app_instrument_flow_tests {
     #[test]
     pub(crate) fn a_users_own_mute_survives_soloing_a_different_track_and_unsoloing_it() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let a = app.add_track(InstrumentKind::Sampler);
         let b = app.add_track(InstrumentKind::Sampler);
 
@@ -1131,7 +1131,7 @@ mod instrument_naming_tests {
     #[test]
     pub(crate) fn loading_the_same_instrument_twice_postfixes_rather_than_prefixes() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
         let idx_b = app.add_track(InstrumentKind::Sampler);
         assert_ne!(app.tracks[idx_a].name, app.tracks[idx_b].name);
@@ -1153,7 +1153,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn adding_a_bus_track_sets_bus_kind_and_no_instrument() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Bus);
         assert!(app.tracks[idx].kind == TrackKind::Bus);
         assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
@@ -1164,7 +1164,7 @@ mod track_kind_tests {
         // Track selection used to jump the Browser to a "relevant" tab;
         // nothing in the Tracks pane may change the Browser tab.
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
         let sample_idx = app.add_track(InstrumentKind::Sample);
 
@@ -1188,7 +1188,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn loading_a_real_instrument_resets_kind_to_instrument() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Bus);
         assert!(app.tracks[idx].kind == TrackKind::Bus);
 
@@ -1203,7 +1203,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn changing_an_instrument_track_to_bus_clears_its_instrument() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(app.tracks[idx].kind == TrackKind::Instrument);
 
@@ -1216,7 +1216,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn undo_after_adding_a_bus_track_restores_its_kind_through_the_snapshot_roundtrip() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         app.add_track(InstrumentKind::Sampler);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         assert!(app.tracks[bus_idx].kind == TrackKind::Bus);
@@ -1237,7 +1237,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn clear_incoming_connections_never_reroutes_the_freed_tracks_to_master() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let synth_idx = app.add_track(InstrumentKind::Sampler);
         let bus_id = app.tracks[bus_idx].id;
@@ -1254,7 +1254,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn deleting_a_bus_leaves_tracks_that_only_routed_into_it_with_no_route() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let synth_idx = app.add_track(InstrumentKind::Sampler);
         let bus_id = app.tracks[bus_idx].id;
@@ -1276,7 +1276,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn adding_a_sample_track_sets_sample_kind_with_a_hidden_sampler() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
         // Sample playback uses a real hidden Sampler instance.
@@ -1290,7 +1290,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn loading_a_real_instrument_resets_a_sample_track_to_instrument_kind() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
 
@@ -1305,7 +1305,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn changing_an_instrument_track_to_sample_swaps_in_a_hidden_sampler() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(app.tracks[idx].kind == TrackKind::Instrument);
 
@@ -1318,7 +1318,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn bus_and_sample_tracks_get_distinct_names_from_each_other() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let sample_idx = app.add_track(InstrumentKind::Sample);
         assert_eq!(app.tracks[bus_idx].name, "Bus");
@@ -1326,21 +1326,21 @@ mod track_kind_tests {
     }
 
     #[test]
-    pub(crate) fn strip_slimphony_prefix_trims_only_a_leading_slimphony() {
+    pub(crate) fn strip_slim_prefix_trims_only_a_leading_slimphony() {
         assert_eq!(
-            SlimphonyApp::strip_slimphony_prefix("Slimphony Parametric EQ"),
+            SlimphonicApp::strip_slim_prefix("Slim Parametric EQ"),
             "Parametric EQ"
         );
         assert_eq!(
-            SlimphonyApp::strip_slimphony_prefix("Slimphony Delay"),
+            SlimphonicApp::strip_slim_prefix("Slim Delay"),
             "Delay"
         );
         // Third-party names are untouched.
-        assert_eq!(SlimphonyApp::strip_slimphony_prefix("Surge XT"), "Surge XT");
+        assert_eq!(SlimphonicApp::strip_slim_prefix("Surge XT"), "Surge XT");
         // Only with the separating space.
         assert_eq!(
-            SlimphonyApp::strip_slimphony_prefix("SlimphonySomething"),
-            "SlimphonySomething"
+            SlimphonicApp::strip_slim_prefix("SlimSomething"),
+            "SlimSomething"
         );
     }
 
@@ -1348,13 +1348,13 @@ mod track_kind_tests {
     pub(crate) fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphony_prefix() {
         let Some(eq_info) = clap_host::scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Parametric EQ")
+            .find(|p| p.name == "Slim Parametric EQ")
         else {
-            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
@@ -1364,7 +1364,7 @@ mod track_kind_tests {
             .expect("the EQ should have loaded into a slot");
         assert_eq!(
             slot.display_name, "Parametric EQ",
-            "the chain slot's own label should have the redundant 'Slimphony' prefix trimmed off"
+            "the chain slot's own label should have the redundant 'Slim' prefix trimmed off"
         );
     }
 
@@ -1373,15 +1373,15 @@ mod track_kind_tests {
     ) {
         let Some(info) = clap_host::scan_plugins()
             .into_iter()
-            .find(|p| p.is_instrument && p.name == "Slimphony Drum Kit")
+            .find(|p| p.is_instrument && p.name == "Slim Drum Kit")
         else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-        assert_eq!(app.tracks[idx].name, "Drum Kit", "a track named after a discovered bundled instrument should have the redundant 'Slimphony' prefix trimmed off");
+        assert_eq!(app.tracks[idx].name, "Drum Kit", "a track named after a discovered bundled instrument should have the redundant 'Slim' prefix trimmed off");
     }
 
     /// Renaming a track into another track's name used to leave two
@@ -1391,7 +1391,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplicated() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx_a = app.add_track(InstrumentKind::TriadicSynth);
         let idx_b = app.add_track(InstrumentKind::TriadicSynth);
         assert_eq!(app.tracks[idx_a].name, "Triadic Synth");
@@ -1442,7 +1442,7 @@ mod track_kind_tests {
     pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_browser_selection(
     ) {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx_a = app.add_track(InstrumentKind::TriadicSynth);
         assert_eq!(app.tracks.len(), 1);
 
@@ -1501,7 +1501,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplicated() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx_a = app.add_track(InstrumentKind::Bus);
         let idx_b = app.add_track(InstrumentKind::Bus);
         assert_eq!(app.tracks[idx_a].name, "Bus");
@@ -1552,7 +1552,7 @@ mod track_kind_tests {
     #[test]
     pub(crate) fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not_duplicated() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx.clone(), None, None);
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx_a = app.add_automation_track();
         let idx_b = app.add_automation_track();
         assert_eq!(app.tracks[idx_a].name, "Automation");
@@ -1607,7 +1607,7 @@ mod instrument_editor_lifecycle_tests {
     #[test]
     pub(crate) fn destroy_long_hidden_editors_waits_out_the_cooldown() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].gui_hidden_since = Some(100.0);
 
@@ -1635,7 +1635,7 @@ mod instrument_editor_lifecycle_tests {
         // Several timers expiring in one frame must not all tear down at
         // once.
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
         let idx_b = app.add_track(InstrumentKind::TriadicSynth);
         app.tracks[idx_a].gui_hidden_since = Some(100.0);
@@ -1652,7 +1652,7 @@ mod instrument_editor_lifecycle_tests {
     #[test]
     pub(crate) fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert!(app.tracks[idx].gui_hidden_since.is_none());
 
@@ -1668,7 +1668,7 @@ mod instrument_editor_lifecycle_tests {
         // The Sampler has no `clap.gui`: hiding must not panic or start the
         // timer.
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].hide_editor(42.0);
         assert!(app.tracks[idx].gui_hidden_since.is_none());

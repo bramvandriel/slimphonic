@@ -118,7 +118,7 @@ fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
 struct ClipPreview {
     clip_id: u64,
     track_id: u64,
-    /// `SlimphonyApp::ui_time` when the current loop iteration's beat 0
+    /// `SlimphonicApp::ui_time` when the current loop iteration's beat 0
     /// last occurred.
     loop_start_time: f64,
     /// Beats into the current loop iteration as of the last step; starts
@@ -318,7 +318,7 @@ enum DragPayload {
     },
 }
 
-/// Something the Recorder panel wants done that needs `&mut SlimphonyApp`;
+/// Something the Recorder panel wants done that needs `&mut SlimphonicApp`;
 /// collected per frame and applied afterward.
 enum RecorderPanelAction {
     /// Register a file (a take or a trimmed selection) in the sample
@@ -659,7 +659,7 @@ impl MasterChartMode {
     }
 }
 
-struct SlimphonyApp {
+struct SlimphonicApp {
     /// The app's `egui::Context`, handed to plugin loading so a plugin's
     /// `latency_changed`/`request_restart` can wake the next frame.
     egui_ctx: egui::Context,
@@ -873,7 +873,7 @@ struct SlimphonyApp {
     preferred_midi_port: Option<String>,
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     fn new(
         ctx: egui::Context,
         audio: Option<audio::AudioEngine>,
@@ -1082,7 +1082,7 @@ fn row_frame(
     response.response.rect
 }
 
-impl eframe::App for SlimphonyApp {
+impl eframe::App for SlimphonicApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
@@ -1157,11 +1157,11 @@ impl eframe::App for SlimphonyApp {
         }
         let title = match &self.project_dir {
             Some(_) => format!(
-                "Slimphony - {}{}",
+                "Slimphonic - {}{}",
                 self.project_name,
                 if self.dirty { " *" } else { "" }
             ),
-            None => "Slimphony".to_string(),
+            None => "Slimphonic".to_string(),
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
@@ -1800,7 +1800,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Slimphony",
+        "Slimphonic",
         native_options,
         Box::new(|cc| {
             let mut style = (*cc.egui_ctx.style()).clone();
@@ -1818,7 +1818,7 @@ fn main() -> eframe::Result<()> {
                 }
             };
 
-            Ok(Box::new(SlimphonyApp::new(
+            Ok(Box::new(SlimphonicApp::new(
                 cc.egui_ctx.clone(),
                 audio,
                 audio_error,

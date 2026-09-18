@@ -710,8 +710,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.wummsgeber";
-const PLUGIN_NAME: &CStr = c"Slimphony Wummsgeber";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Wummsgeber";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr = c"A sync-locked ducking/pumping envelope shaper";
 const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";

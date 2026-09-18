@@ -6,7 +6,7 @@ use crate::app_midi::make_unique_name;
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
 use crate::{
-    automation, piano_roll, snap_beat, AutomationClipInstance, DragPayload, SlimphonyApp, TrackKind,
+    automation, piano_roll, snap_beat, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind,
 };
 #[cfg(test)]
 use crate::{
@@ -18,7 +18,7 @@ use eframe::egui;
 #[cfg(test)]
 use std::sync::Arc;
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Creates a new library automation clip (a flat line) and opens its
     /// editor; the primitive `add_automation_clip_at` and project-load use.
     pub(crate) fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
@@ -397,7 +397,7 @@ mod automation_persistence_tests {
         // unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let synth_idx = app.add_track(InstrumentKind::Sampler);
             let synth_id = app.tracks[synth_idx].id;
 
@@ -412,7 +412,7 @@ mod automation_persistence_tests {
             app.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
-            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");
@@ -456,7 +456,7 @@ mod automation_persistence_tests {
     pub(crate) fn plugin_param_automation_target_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
             let synth_id = app.tracks[synth_idx].id;
             let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else {
@@ -478,7 +478,7 @@ mod automation_persistence_tests {
             app.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
-            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");
@@ -515,7 +515,7 @@ mod automation_persistence_tests {
     pub(crate) fn freshly_created_note_less_midi_clip_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let idx = app.add_track(InstrumentKind::Sampler);
             let midi_id = app.create_midi_clip(Some(idx));
             app.create_midi_instance(idx, midi_id, 0.0);
@@ -524,7 +524,7 @@ mod automation_persistence_tests {
             app.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
-            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");
@@ -574,7 +574,7 @@ mod automation_persistence_tests {
     pub(crate) fn full_demo_song_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
 
             // --- Instrument track 1: TriadicSynth, MIDI clip + clip-bound automation ---
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
@@ -658,7 +658,7 @@ mod automation_persistence_tests {
             // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
             let eq_info = clap_host::scan_plugins()
                 .into_iter()
-                .find(|p| p.name == "Slimphony Parametric EQ");
+                .find(|p| p.name == "Slim Parametric EQ");
             let synth_handle = app.tracks[synth_idx].track.clone();
             let eq_available = eq_info.is_some();
             if let Some(info) = eq_info {
@@ -709,7 +709,7 @@ mod automation_persistence_tests {
             app.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
-            let mut reloaded = SlimphonyApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");
@@ -892,7 +892,7 @@ mod clip_bound_automation_tests {
     #[test]
     pub(crate) fn placement_is_midi_instance_start_plus_automation_instance_start() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let track_idx = app.add_track(InstrumentKind::Sampler);
         let track_id = app.tracks[track_idx].id;
 

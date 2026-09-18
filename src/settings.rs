@@ -64,7 +64,7 @@ static TEST_SETTINGS_DIR_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<P
 
 fn settings_dir() -> Option<PathBuf> {
     // Tests override this via a private static rather than
-    // `std::env::set_var`: unrelated tests construct `SlimphonyApp`
+    // `std::env::set_var`: unrelated tests construct `SlimphonicApp`
     // concurrently and read the real env, and racing `set_var` is a data
     // race that lost writes here.
     #[cfg(test)]

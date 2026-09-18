@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::app_midi::make_unique_name;
 use crate::{
     audio, snap_beat, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction,
-    SampleClipInstance, SampleLibraryClip, SlimphonyApp, TrackKind,
+    SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
 };
 
 /// A track name from a sample's file name: strips the numeric-id-and-
@@ -34,7 +34,7 @@ pub(crate) fn sample_display_name(path: &Path) -> String {
     }
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Same idea as `dragged_midi_name`, for a `DragPayload::
     /// SampleInstance` — "sample clip" if it's somehow already gone.
     pub(crate) fn dragged_sample_name(&self, source_track_idx: usize, instance_id: u64) -> String {
@@ -532,7 +532,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn dropping_a_sample_on_a_sample_track_creates_a_clip_and_keeps_the_track_name() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let original_name = app.tracks[idx].name.clone();
         let path = temp_wav("sample_track_ok", 44100, 44100); // exactly 1 second
@@ -566,7 +566,7 @@ mod sample_clip_instance_tests {
         // `reload_sample_track_instrument` loaded audio but never set
         // `sample_path`, so the editor showed "No sample loaded".
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("sample_editor_path", 44100, 4410);
         app.create_sample_instance(idx, &path, 0.0);
@@ -590,7 +590,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn dropping_a_sample_on_a_bus_or_instrument_track_never_creates_a_sample_clip() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
         let path = temp_wav("non_sample_track", 44100, 4410);
@@ -609,7 +609,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn removing_a_sample_clip_leaves_others_and_the_track_untouched() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("remove_sample", 44100, 4410);
         app.create_sample_instance(idx, &path, 0.0);
@@ -630,7 +630,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn moving_a_sample_clip_within_its_own_track_repositions_it() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("move_same_track", 44100, 4410);
         app.create_sample_instance(idx, &path, 0.0);
@@ -651,7 +651,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn moving_a_sample_clip_to_another_track_transfers_it() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sample);
         let idx_b = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("move_cross_track", 44100, 4410);
@@ -675,7 +675,7 @@ mod sample_clip_instance_tests {
     pub(crate) fn replacing_a_sample_clips_content_keeps_its_position_and_length_but_swaps_the_sample(
     ) {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path_a = temp_wav("replace_a", 44100, 4410);
         let path_b = temp_wav("replace_b", 44100, 8820);
@@ -726,7 +726,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn duplicating_a_sample_clip_copies_its_position_without_removing_the_original() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("duplicate_sample", 44100, 4410);
         app.create_sample_instance(idx, &path, 2.0);
@@ -764,7 +764,7 @@ mod sample_clip_instance_tests {
     #[test]
     pub(crate) fn create_sample_instance_returns_the_placed_clips_library_id() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("returns_library_id", 44100, 4410);
 
@@ -807,7 +807,7 @@ mod sample_clip_instance_tests {
         // `save_project` writes the real settings file unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let idx = app.add_track(InstrumentKind::Sample);
             let path = temp_wav("cleanup_keeps_sample_track_wav", 44100, 4410);
             app.create_sample_instance(idx, &path, 0.0);
@@ -843,7 +843,7 @@ mod sample_clip_instance_tests {
     pub(crate) fn renaming_a_sample_file_updates_the_sample_library_path_too() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
-            let mut app = SlimphonyApp::new(ctx, None, None);
+            let mut app = SlimphonicApp::new(ctx, None, None);
             let idx = app.add_track(InstrumentKind::Sample);
             let path = temp_wav("rename_updates_library", 44100, 4410);
             app.create_sample_instance(idx, &path, 0.0);

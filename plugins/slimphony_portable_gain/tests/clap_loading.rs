@@ -1,7 +1,7 @@
 //! Standalone verification that the built .clap binary is a genuinely
 //! valid, loadable CLAP plugin — dlopens the release .so directly and
 //! drives it through the raw C ABI (`clap_abi`), completely
-//! independent of Slimphony's own host (`src/clap_host.rs`), which
+//! independent of Slimphonic's own host (`src/clap_host.rs`), which
 //! this experimental plugin deliberately never touches.
 //!
 //! Skips (doesn't panic) if the release binary hasn't been built yet

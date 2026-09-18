@@ -11,7 +11,7 @@
 //! Real-time safety: every parameter is a plain atomic read fresh each
 //! block; file loading (`state_load`) runs on the main thread only.
 //! `clap.note-ports`/`clap.voice-info` are implemented honestly even
-//! though Slimphony's host only partly exercises them.
+//! though Slimphonic's host only partly exercises them.
 
 use resampling::{
     anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool,
@@ -1433,8 +1433,8 @@ unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.sampler";
-const PLUGIN_NAME: &CStr = c"Slimphony Sampler";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Sampler";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr =
     c"Sample playback instrument with loop points and non-destructive edits";

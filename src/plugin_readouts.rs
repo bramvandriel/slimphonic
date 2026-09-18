@@ -1,7 +1,7 @@
 //! Lock-free "readouts" a hosted plugin publishes for the GUI.
 //!
 //! The Sampler's playhead, the dynamics plugins' gain-reduction meter and
-//! the Recorder's status are Slimphony's own CLAP extensions, and their
+//! the Recorder's status are Slimphonic's own CLAP extensions, and their
 //! panels used to query them every frame through the instrument/effect
 //! mutex — the same mutex the audio callback `try_lock`s to render, so a
 //! GUI read landing at the wrong instant dropped that track's block. The

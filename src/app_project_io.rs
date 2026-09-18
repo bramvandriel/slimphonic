@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::{
     audio, automation, effects, midi_file, parameters, piano_roll, project, AutomationClipInstance,
     InstrumentSlot, MidiClipInstance, RouteEdge, RouteTarget, SampleClipInstance,
-    SampleLibraryClip, SlimphonyApp, TrackKind, DEFAULT_VOLUME,
+    SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
 };
 
 /// A filesystem-safe stand-in for a name, for a `.mid` filename.
@@ -24,7 +24,7 @@ fn sanitize_filename(name: &str) -> String {
         .collect()
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     pub(crate) fn start_new_project(&mut self, dir: PathBuf) -> Result<(), String> {
         if dir.join("project.json").exists() {
             return Err("A project already exists in this folder — use Open instead.".to_string());

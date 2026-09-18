@@ -6,9 +6,9 @@ use eframe::egui;
 
 #[cfg(test)]
 use crate::InstrumentKind;
-use crate::{ClipPreview, SlimphonyApp};
+use crate::{ClipPreview, SlimphonicApp};
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Which track's instrument a piano roll's preview and note-entry ring
     /// use: the clip's dropdown override if still valid, else the first
     /// track placing it. `None` if unplaced.
@@ -205,7 +205,7 @@ mod clip_preview_transport_tests {
     #[test]
     pub(crate) fn starting_a_clip_preview_stops_the_main_transport_if_it_was_playing() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 0.0);
@@ -228,7 +228,7 @@ mod clip_preview_transport_tests {
     #[test]
     pub(crate) fn starting_a_clip_preview_leaves_a_stopped_transport_alone() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         let midi_id = app.create_midi_clip(Some(idx));
         app.create_midi_instance(idx, midi_id, 0.0);

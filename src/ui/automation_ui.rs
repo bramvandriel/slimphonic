@@ -15,7 +15,7 @@ use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, TimelineView,
     OVERSCROLL_BARS,
 };
-use crate::{theme, SlimphonyApp};
+use crate::{theme, SlimphonicApp};
 
 /// Pixel radius within which a press grabs an existing point.
 const POINT_HIT_RADIUS: f32 = 9.0;
@@ -25,7 +25,7 @@ const LINE_HIT_DISTANCE: f32 = 10.0;
 /// Samples per segment for drawing and hit-testing.
 const CURVE_SAMPLES_PER_SEGMENT: usize = 24;
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Draws every currently-open automation clip editor as its own
     /// native OS window — mirrors `draw_piano_roll_windows`.
     pub(crate) fn draw_automation_editor_windows(&mut self, ctx: &egui::Context) {

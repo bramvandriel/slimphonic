@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::{
     metering, name_color, parameters, row_frame, theme, DragPayload, MasterChartMode, RouteEdge,
-    RouteTarget, SlimphonyApp, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    RouteTarget, SlimphonicApp, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 
 use super::tracks::track_color;
@@ -244,7 +244,7 @@ fn draw_rope(
     )
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
         // Whether any VU meter still has something to animate; once dark
         // and stopped, stop requesting continuous repaints.

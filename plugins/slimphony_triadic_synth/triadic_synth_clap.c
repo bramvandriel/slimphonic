@@ -1,4 +1,4 @@
-/* Triadic Synth (formerly "TriWave") — Slimphony's built-in
+/* Triadic Synth (formerly "TriWave") — Slimphonic's built-in
  * 3-oscillator synth, reborn as a real CLAP instrument plugin.
  * Originally the same DSP that used to live hardcoded in src/synth.rs
  * (naive/non-band-limited Saw/Sine/Pyramid/Block oscillators, shared
@@ -1095,13 +1095,13 @@ static const clap_plugin_descriptor_t descriptor = {
      * display name did; changing it would make this plugin silently
      * "go missing" in any project that already placed one. */
     .id = "com.slimphony.triwave_synth",
-    .name = "Slimphony Triadic Synth",
-    .vendor = "Slimphony",
+    .name = "Slim Triadic Synth",
+    .vendor = "Slimphonic",
     .url = "",
     .manual_url = "",
     .support_url = "",
     .version = "1.0.0",
-    .description = "Slimphony's built-in 3-oscillator additive synth",
+    .description = "Slimphonic's built-in 3-oscillator additive synth",
     .features = (const char *[]){CLAP_PLUGIN_FEATURE_INSTRUMENT, NULL},
 };
 

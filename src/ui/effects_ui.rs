@@ -17,7 +17,7 @@ use super::widgets::{
 use crate::clap_host::ClapMenuItem;
 use crate::{
     blend_color, effects, instrument_viewport_id, parameters, theme, truncate_label, AnyPluginInfo,
-    ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonyApp,
+    ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
     Vst3InstrumentHandle,
 };
 
@@ -25,11 +25,11 @@ fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 
-/// Turns drained `clap.undo` host callbacks into `SlimphonyApp` undo
+/// Turns drained `clap.undo` host callbacks into `SlimphonicApp` undo
 /// actions; collected while `self.tracks`/`self.audio` are borrowed and
 /// applied here afterwards. `ChangeMade` without a `BeginChange` pushes
 /// a snapshot now, after the edit already landed (a named limitation).
-fn apply_undo_events(app: &mut SlimphonyApp, events: Vec<crate::clap_host::PendingUndoEvent>) {
+fn apply_undo_events(app: &mut SlimphonicApp, events: Vec<crate::clap_host::PendingUndoEvent>) {
     use crate::clap_host::PendingUndoEvent;
     for event in events {
         match event {
@@ -1405,7 +1405,7 @@ fn draw_effect_chain_ui(
     (result, gui_destroyed)
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// The Filters & Effects pane: the selected track's (or Master's)
     /// chain plus a read-only routing summary.
     pub(crate) fn draw_bottom_panel(&mut self, ctx: &egui::Context) {

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::{
     audio, automation, parameters, piano_roll, AutomationClipInstance, InstrumentSlot,
-    MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip, SlimphonyApp, Track,
+    MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip, SlimphonicApp, Track,
     TrackKind,
 };
 
@@ -104,7 +104,7 @@ enum SlotSnap {
     },
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Every track's structural state, restorable.
     pub(crate) fn snapshot_tracks(&self) -> AppSnapshot {
         AppSnapshot {

@@ -694,8 +694,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.compressor";
-const PLUGIN_NAME: &CStr = c"Slimphony Compressor";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Compressor";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr =
     c"A feedforward compressor with sidechain filtering, auto release/makeup, and parallel mix";

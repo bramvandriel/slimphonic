@@ -1019,8 +1019,8 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.drumkit";
-const PLUGIN_NAME: &CStr = c"Slimphony Drum Kit";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Drum Kit";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr =
     c"A 16-pad one-shot drum sampler with Glue compression and Warmth saturation";

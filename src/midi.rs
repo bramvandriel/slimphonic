@@ -140,7 +140,7 @@ impl MidiManager {
     /// Every available input port name. Not free: call when the list is
     /// shown, not every frame.
     pub fn available_ports(&self) -> Vec<String> {
-        match midir::MidiInput::new("slimphony-list") {
+        match midir::MidiInput::new("slimphonic-list") {
             Ok(input) => input
                 .ports()
                 .iter()
@@ -151,7 +151,7 @@ impl MidiManager {
     }
 
     pub fn connect(&mut self, port_name: &str) -> Result<(), String> {
-        let input = midir::MidiInput::new("slimphony").map_err(|e| e.to_string())?;
+        let input = midir::MidiInput::new("slimphonic").map_err(|e| e.to_string())?;
         let ports = input.ports();
         let port = ports
             .iter()

@@ -16,7 +16,7 @@ use crate::{
     automation, blend_color, instance_notes, instrument_viewport_id, name_color, parameters,
     piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
     truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, DragPayload, InstrumentKind,
-    InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip, SlimphonyApp, Track,
+    InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip, SlimphonicApp, Track,
     KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS,
     REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
@@ -656,7 +656,7 @@ fn draw_lane(
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// For every open piano roll, which other clips play in parallel
     /// with it (first instance of each, scanning tracks top to bottom,
     /// overlapping windows) and the beat shift into this clip's local
@@ -2571,7 +2571,7 @@ mod track_color_coding_tests {
     #[test]
     fn only_a_loaded_instrument_track_gets_its_own_color() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
 
         let loaded_idx = app.add_track(InstrumentKind::TriadicSynth);
         let empty_idx = app.add_empty_instrument_track();
@@ -2601,7 +2601,7 @@ mod track_color_coding_tests {
     #[test]
     fn two_loaded_instrument_tracks_with_the_same_name_share_a_color() {
         let ctx = egui::Context::default();
-        let mut app = SlimphonyApp::new(ctx, None, None);
+        let mut app = SlimphonicApp::new(ctx, None, None);
         let a = app.add_track(InstrumentKind::TriadicSynth);
         let b = app.add_track(InstrumentKind::TriadicSynth);
         app.tracks[a].name = "Vital".to_string();

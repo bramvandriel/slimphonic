@@ -762,8 +762,8 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.reverb";
-const PLUGIN_NAME: &CStr = c"Slimphony Reverb";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Reverb";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr = c"An 8-channel feedback delay network reverb with early reflections, frequency-dependent damping, and shimmer";
 const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";

@@ -47,7 +47,7 @@ struct PortableGainApp {
 
 impl egui_baseview::App for PortableGainApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut egui_baseview::Frame) {
-        ui.heading("Slimphony Portable Gain");
+        ui.heading("Slim Portable Gain");
         ui.label("Experimental — same plugin, same GUI, any CLAP host.");
         ui.add_space(8.0);
 
@@ -71,7 +71,7 @@ impl egui_baseview::App for PortableGainApp {
 
 fn window_settings() -> egui_baseview::EguiWindowSettings {
     egui_baseview::EguiWindowSettings::new()
-        .with_title("Slimphony Portable Gain")
+        .with_title("Slim Portable Gain")
         .with_size(baseview::dpi::Size::Logical(baseview::dpi::LogicalSize {
             width: GUI_WIDTH as f64,
             height: GUI_HEIGHT as f64,

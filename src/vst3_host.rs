@@ -97,7 +97,7 @@ pub struct Vst3PluginInfo {
 /// Every audio-module class under `default_search_paths`, cached for
 /// the process: the `is_instrument` probe instantiates every class, by
 /// far the most expensive scan of the three formats, and dozens of
-/// short-lived `SlimphonyApp`s in the test suite used to each pay it.
+/// short-lived `SlimphonicApp`s in the test suite used to each pay it.
 static SCAN_CACHE: std::sync::OnceLock<Vec<Vst3PluginInfo>> = std::sync::OnceLock::new();
 
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {

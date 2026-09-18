@@ -193,7 +193,7 @@ pub(crate) struct LastTouchedParameter {
 }
 
 // Last-touched-parameter tracking. A thread-local mailbox drained once
-// per frame by `SlimphonyApp::update`. Track volume/pan already know
+// per frame by `SlimphonicApp::update`. Track volume/pan already know
 // their `ParameterId` at the knob; a plugin's `EffectControl` is edited
 // deep inside one of ~15 panel files that never know which track/slot
 // it's mounted in, so they record only the control and

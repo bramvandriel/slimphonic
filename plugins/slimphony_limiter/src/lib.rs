@@ -664,8 +664,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.limiter";
-const PLUGIN_NAME: &CStr = c"Slimphony Limiter";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Limiter";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr =
     c"A true-peak brick-wall limiter with lookahead, delta monitoring, and dither";

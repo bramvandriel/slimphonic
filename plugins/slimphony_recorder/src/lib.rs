@@ -983,8 +983,8 @@ unsafe extern "C" fn plugin_get_extension(
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.recorder";
-const PLUGIN_NAME: &CStr = c"Slimphony Recorder";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Recorder";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr = c"Records whatever's flowing through this chain slot to a WAV file, armed and synced to the transport";
 // Not `"instrument"`: this plugin belongs on an effect chain only.

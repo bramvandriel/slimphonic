@@ -5,7 +5,7 @@
 //! chances for a memory-unsafe layout mismatch), field for field from
 //! the headers at github.com/free-audio/clap, version 1.2.10. A
 //! standalone workspace root referenced by path. The `com.slimphony.*`
-//! extensions are Slimphony-specific, not CLAP spec.
+//! extensions are Slimphonic-specific, not CLAP spec.
 
 use std::ffi::c_char;
 use std::ffi::c_void;

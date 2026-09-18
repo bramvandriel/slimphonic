@@ -7,7 +7,7 @@ use eframe::egui;
 
 use crate::{
     clap_host, ladspa, name_color, settings, truncate_label, AnyPluginInfo, DragPayload,
-    SlimphonyApp, LONG_PRESS_SECONDS,
+    SlimphonicApp, LONG_PRESS_SECONDS,
 };
 
 /// One row of a folder-plus-items browser's flattened keyboard-nav
@@ -537,7 +537,7 @@ fn draw_plugin_list_section(
         });
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Which configured library `path` lives under (longest-matching
     /// root); keyboard expand/collapse fires after the tree is drawn and
     /// needs to look it up.
@@ -1209,11 +1209,11 @@ impl SlimphonyApp {
                         let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
-                    // "Native": every bundled "Slimphony <Name>" plugin ahead of
+                    // "Native": every bundled "Slim <Name>" plugin ahead of
                     // the alphabetical "Discovered" list; the raw descriptor
                     // name is exactly the filter needed.
                         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
-                            self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slimphony "));
+                            self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slim "));
                         draw_plugin_list_section(
                             ui,
                             "insts_native_scroll",
@@ -1335,7 +1335,7 @@ impl SlimphonyApp {
 
                     // "Native"/"Discovered" split, as on the Instruments tab.
                         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
-                            self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slimphony "));
+                            self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slim "));
                         draw_plugin_list_section(
                             ui,
                             "effects_native_scroll",

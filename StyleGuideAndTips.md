@@ -1,4 +1,4 @@
-# Style guide & tips/tricks: egui panels + CLAP host work in Slimphony
+# Style guide & tips/tricks: egui panels + CLAP host work in Slimphonic
 
 Not a feature plan — a reference doc for *how* to build/fix things in
 this codebase, distilled from the TriWave/Sampler/Delay/Reverb panel

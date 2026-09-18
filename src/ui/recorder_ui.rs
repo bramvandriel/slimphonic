@@ -7,7 +7,7 @@
 //! `SampleEdits` (a take is a one-shot cleanup, never played live while
 //! edited); "Save Edited Take" writes back, and every export saves first
 //! if dirty. Library/track/slice actions return a `RecorderPanelAction`
-//! since this panel has no `&mut SlimphonyApp`.
+//! since this panel has no `&mut SlimphonicApp`.
 
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};

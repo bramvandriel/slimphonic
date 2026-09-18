@@ -115,7 +115,7 @@ unsafe fn gui_state_ptr(host: *const ClapHost) -> *mut ClapGuiHostState {
 }
 
 /// A `clap.undo` host callback, queued for the UI's per-frame poll
-/// (acting on it needs `SlimphonyApp`, which this module can't see).
+/// (acting on it needs `SlimphonicApp`, which this module can't see).
 pub(crate) enum PendingUndoEvent {
     /// The plugin started an edit: the host pushes an undo snapshot now.
     BeginChange,
@@ -494,7 +494,7 @@ unsafe fn descriptor_is_instrument(features: *const *const c_char) -> bool {
     }
 }
 
-/// Cached process-wide: many tests construct a `SlimphonyApp`, each of
+/// Cached process-wide: many tests construct a `SlimphonicApp`, each of
 /// which would otherwise rescan.
 static SCAN_CACHE: std::sync::OnceLock<Vec<ClapPluginInfo>> = std::sync::OnceLock::new();
 
@@ -622,8 +622,8 @@ struct ClapHostStrings {
 impl ClapHostStrings {
     fn new() -> Self {
         Self {
-            name: CString::new("Slimphony").unwrap(),
-            vendor: CString::new("Slimphony").unwrap(),
+            name: CString::new("Slimphonic").unwrap(),
+            vendor: CString::new("Slimphonic").unwrap(),
             url: CString::new("").unwrap(),
             version: CString::new("0.1.0").unwrap(),
         }
@@ -710,10 +710,10 @@ pub struct ClapEffect {
     /// forwarded as the CLAP transport event (the Recorder arms itself
     /// on play).
     transport: Option<(crate::instrument::TransportInfo, u64)>,
-    /// Slimphony's own Recorder extensions, `None` for other effects.
+    /// Slimphonic's own Recorder extensions, `None` for other effects.
     recorder_status_ext: Option<*const ClapPluginRecorderStatus>,
     recorder_control_ext: Option<*const ClapPluginRecorderControl>,
-    /// Slimphony's own dynamics-meter extension, `None` for other effects.
+    /// Slimphonic's own dynamics-meter extension, `None` for other effects.
     dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     /// Standard extensions, queried once at construction.
     latency_ext: Option<*const ClapPluginLatency>,
@@ -1285,7 +1285,7 @@ impl ClapEffect {
         }
     }
 
-    /// Slimphony's dynamics-meter extension, `None` elsewhere.
+    /// Slimphonic's dynamics-meter extension, `None` elsewhere.
     pub fn dynamics_meter(&self) -> Option<ClapDynamicsMeter> {
         let ext = self.dynamics_meter_ext?;
         let mut meter = ClapDynamicsMeter::default();
@@ -2023,7 +2023,7 @@ pub struct ClapInstrument {
     plugin_ptr: *const ClapPlugin,
     /// `clap.state`, for loading a sample (the Sampler).
     state_ext: Option<*const ClapPluginState>,
-    /// Slimphony's Sampler-playhead extension.
+    /// Slimphonic's Sampler-playhead extension.
     sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
     /// Standard extensions, queried once.
     latency_ext: Option<*const ClapPluginLatency>,
@@ -2037,7 +2037,7 @@ pub struct ClapInstrument {
     preset_load_ext: Option<*const ClapPluginPresetLoad>,
     /// `clap.note-name` (the Drum Kit names its pads).
     note_name_ext: Option<*const ClapPluginNoteName>,
-    /// Slimphony's drum-pad extension.
+    /// Slimphonic's drum-pad extension.
     drumkit_pad_ext: Option<*const ClapPluginDrumkitPad>,
     /// Note port id and dialect from `clap.note-ports`; `(0, CLAP)`
     /// without the extension.
@@ -2557,7 +2557,7 @@ impl ClapInstrument {
         }
     }
 
-    /// Loads the file at `path` onto pad `pad_index` via Slimphony's
+    /// Loads the file at `path` onto pad `pad_index` via Slimphonic's
     /// drum-pad extension (`false` for other plugins). Main thread: real
     /// file I/O.
     pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
@@ -2907,13 +2907,13 @@ mod parametric_eq_hosting_tests {
     fn find_parametric_eq() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Parametric EQ")
+            .find(|p| p.name == "Slim Parametric EQ")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
         let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
         assert!(!info.is_instrument, "a 7-band EQ is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
@@ -2966,7 +2966,7 @@ mod parametric_eq_hosting_tests {
     #[test]
     fn bands_default_to_the_users_own_starting_template() {
         let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
         let (_effect, controls) = instantiate(&info, 48_000, 512, None)
@@ -2995,7 +2995,7 @@ mod parametric_eq_hosting_tests {
     #[test]
     fn a_low_shelf_boost_audibly_raises_a_low_frequency_tone() {
         let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3057,7 +3057,7 @@ mod parametric_eq_hosting_tests {
     #[test]
     fn a_band_above_fs_over_4_still_filters_correctly_once_oversampling_engages() {
         let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
         let sample_rate = 48_000u32; // fs/4 = 12kHz
@@ -3124,7 +3124,7 @@ mod parametric_eq_hosting_tests {
     #[test]
     fn linear_phase_mode_audibly_boosts_a_peaking_band() {
         let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slimphony Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3201,13 +3201,13 @@ mod gate_hosting_tests {
     fn find_gate() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Gate")
+            .find(|p| p.name == "Slim Gate")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
         let Some(info) = find_gate() else {
-            eprintln!("skipping: Slimphony Gate not found by scan_plugins (build plugins/slimphony_gate first)");
+            eprintln!("skipping: Slim Gate not found by scan_plugins (build plugins/slimphony_gate first)");
             return;
         };
         assert!(!info.is_instrument, "a gate is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
@@ -3246,7 +3246,7 @@ mod gate_hosting_tests {
     #[test]
     fn gates_a_quiet_signal_and_lets_a_loud_one_through() {
         let Some(info) = find_gate() else {
-            eprintln!("skipping: Slimphony Gate not found by scan_plugins (build plugins/slimphony_gate first)");
+            eprintln!("skipping: Slim Gate not found by scan_plugins (build plugins/slimphony_gate first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3295,7 +3295,7 @@ mod gate_hosting_tests {
             .expect("a hosted CLAP effect must downcast back to ClapEffect");
         let meter = clap_effect
             .dynamics_meter()
-            .expect("Slimphony Gate must implement com.slimphony.dynamics.meter");
+            .expect("Slim Gate must implement com.slimphony.dynamics.meter");
         assert!(meter.gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {}", meter.gain_reduction_db);
     }
 
@@ -3305,7 +3305,7 @@ mod gate_hosting_tests {
     #[test]
     fn external_sidechain_drives_gating_off_the_second_port_not_the_main_one() {
         let Some(info) = find_gate() else {
-            eprintln!("skipping: Slimphony Gate not found by scan_plugins (build plugins/slimphony_gate first)");
+            eprintln!("skipping: Slim Gate not found by scan_plugins (build plugins/slimphony_gate first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3317,7 +3317,7 @@ mod gate_hosting_tests {
                 .downcast_mut::<ClapEffect>()
                 .unwrap()
                 .has_sidechain_port(),
-            "Slimphony Gate declares a second input port — the host must see it"
+            "Slim Gate declares a second input port — the host must see it"
         );
         let set = |name: &str, v: f32| {
             controls
@@ -3370,13 +3370,13 @@ mod compressor_hosting_tests {
     fn find_compressor() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Compressor")
+            .find(|p| p.name == "Slim Compressor")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
         let Some(info) = find_compressor() else {
-            eprintln!("skipping: Slimphony Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
+            eprintln!("skipping: Slim Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
             return;
         };
         assert!(!info.is_instrument);
@@ -3416,7 +3416,7 @@ mod compressor_hosting_tests {
     #[test]
     fn compresses_a_loud_signal_toward_the_threshold() {
         let Some(info) = find_compressor() else {
-            eprintln!("skipping: Slimphony Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
+            eprintln!("skipping: Slim Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3460,7 +3460,7 @@ mod compressor_hosting_tests {
     #[test]
     fn mix_zero_leaves_the_signal_completely_dry() {
         let Some(info) = find_compressor() else {
-            eprintln!("skipping: Slimphony Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
+            eprintln!("skipping: Slim Compressor not found by scan_plugins (build plugins/slimphony_compressor first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3497,13 +3497,13 @@ mod limiter_hosting_tests {
     fn find_limiter() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Limiter")
+            .find(|p| p.name == "Slim Limiter")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
         let Some(info) = find_limiter() else {
-            eprintln!("skipping: Slimphony Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
+            eprintln!("skipping: Slim Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
             return;
         };
         assert!(!info.is_instrument);
@@ -3540,7 +3540,7 @@ mod limiter_hosting_tests {
     #[test]
     fn never_lets_a_hot_signal_exceed_the_ceiling_once_settled() {
         let Some(info) = find_limiter() else {
-            eprintln!("skipping: Slimphony Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
+            eprintln!("skipping: Slim Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3578,7 +3578,7 @@ mod limiter_hosting_tests {
     #[test]
     fn delta_monitor_reports_only_the_removed_signal() {
         let Some(info) = find_limiter() else {
-            eprintln!("skipping: Slimphony Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
+            eprintln!("skipping: Slim Limiter not found by scan_plugins (build plugins/slimphony_limiter first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -3617,7 +3617,7 @@ mod drumkit_hosting_tests {
     fn find_drum_kit() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Drum Kit")
+            .find(|p| p.name == "Slim Drum Kit")
     }
 
     fn temp_wav(name: &str, sample_rate: u32, frames: usize) -> std::path::PathBuf {
@@ -3637,7 +3637,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn discovers_and_hosts_the_real_drum_kit() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         assert!(
@@ -3664,7 +3664,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn note_names_default_to_plain_pad_labels() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let (mut instrument, _controls) =
@@ -3686,7 +3686,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn loading_a_sample_updates_that_pads_own_note_name() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let (mut instrument, _controls) =
@@ -3711,7 +3711,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn a_choke_group_actually_stops_the_other_pad_not_just_a_graceful_fade() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let (mut instrument, controls) =
@@ -3767,7 +3767,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn note_off_stops_a_pad_only_when_its_own_setting_is_on() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let (mut instrument, controls) =
@@ -3828,7 +3828,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn velocity_actually_scales_pad_loudness() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let wav = temp_wav("velocity", 48_000, 48_000);
@@ -3873,7 +3873,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn a_note_on_with_a_sample_offset_starts_sounding_at_that_offset() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let wav = temp_wav("offset", 48_000, 48_000);
@@ -3910,7 +3910,7 @@ mod drumkit_hosting_tests {
     #[test]
     fn glue_and_warmth_never_produce_non_finite_output() {
         let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slimphony Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
             return;
         };
         let (mut instrument, controls) =
@@ -3965,13 +3965,13 @@ mod wummsgeber_hosting_tests {
     fn find_wummsgeber() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Wummsgeber")
+            .find(|p| p.name == "Slim Wummsgeber")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
         let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
+            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
         assert!(
@@ -4014,7 +4014,7 @@ mod wummsgeber_hosting_tests {
     #[test]
     fn envelope_follows_song_position_and_repeats_every_cycle() {
         let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
+            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -4078,7 +4078,7 @@ mod wummsgeber_hosting_tests {
     #[test]
     fn audio_trigger_mode_ducks_off_the_sidechain_input_not_song_position() {
         let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slimphony Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
+            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphony_wummsgeber first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -4090,7 +4090,7 @@ mod wummsgeber_hosting_tests {
                 .downcast_mut::<ClapEffect>()
                 .unwrap()
                 .has_sidechain_port(),
-            "Slimphony Wummsgeber declares a second input port — the host must see it"
+            "Slim Wummsgeber declares a second input port — the host must see it"
         );
         let set = |name: &str, v: f32| {
             controls
@@ -4162,13 +4162,13 @@ mod saturation_hosting_tests {
     fn find_saturation() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slimphony Saturation")
+            .find(|p| p.name == "Slim Saturation")
     }
 
     #[test]
     fn loads_and_exposes_every_declared_parameter() {
         let Some(info) = find_saturation() else {
-            eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
+            eprintln!("skipping: Slim Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
             return;
         };
         assert!(
@@ -4223,7 +4223,7 @@ mod saturation_hosting_tests {
     #[test]
     fn hosted_plugin_processes_audio_without_producing_non_finite_output() {
         let Some(info) = find_saturation() else {
-            eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
+            eprintln!("skipping: Slim Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
             return;
         };
         let sample_rate = 48_000u32;
@@ -4263,7 +4263,7 @@ mod saturation_hosting_tests {
     #[test]
     fn hosted_plugin_reports_latency_through_the_real_host_path() {
         let Some(info) = find_saturation() else {
-            eprintln!("skipping: Slimphony Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
+            eprintln!("skipping: Slim Saturation not found by scan_plugins (build plugins/slimphony_saturation first)");
             return;
         };
         let sample_rate = 48_000u32;

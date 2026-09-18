@@ -1,4 +1,4 @@
-# Project: Slimphony (Rust)
+# Project: Slimphonic (Rust)
 
 A lightweight, low-dependency digital audio workstation for Linux, built
 with Rust and a native egui GUI. Minimal system dependencies (no GTK/Qt
@@ -122,7 +122,7 @@ Three layers, cleanly separated:
      plain atomics with no way to tell whether anything is still alive
      to act on them, so a dead callback thread was otherwise invisible
      from the GUI). A separate heartbeat counter + GUI-side watchdog
-     (`SlimphonyApp::check_audio_watchdog`) additionally detects a
+     (`SlimphonicApp::check_audio_watchdog`) additionally detects a
      *stalled-but-not-panicked* callback (observed live: an ALSA
      underrun the driver didn't cleanly recover from) and rebuilds the
      stream.
@@ -142,10 +142,10 @@ Three layers, cleanly separated:
 2. **Session model** — tracks, clips, routing, undo/redo, all GUI-
    thread-owned. See "Core data-model patterns" below for the two
    shapes almost everything here is built from. `main.rs` itself now
-   holds only type *definitions* (`Track`/`TrackKind`, `SlimphonyApp`,
+   holds only type *definitions* (`Track`/`TrackKind`, `SlimphonicApp`,
    `InstrumentSlot`, `RouteEdge`/`RouteTarget`, `ClipRef`,
    `DragPayload`, the per-kind clip/instance structs, ...) plus
-   `SlimphonyApp`'s own top-level `eframe::App::update`/generic glue —
+   `SlimphonicApp`'s own top-level `eframe::App::update`/generic glue —
    the actual *behavior*, split by domain into `app_*.rs` (`plans/
    S.MainRsRefactor.md`, a pure file move with no behavior change):
    - `app_tracks.rs` — track/instrument/effect lifecycle: add/remove/
@@ -187,7 +187,7 @@ Three layers, cleanly separated:
    clip renaming," "the Sample track loader," "undo isn't restoring
    X"), go straight to the matching `app_*.rs` file rather than
    `main.rs` itself — `main.rs` is now the place to look only for a
-   type's own *shape*, or genuinely cross-cutting `SlimphonyApp`
+   type's own *shape*, or genuinely cross-cutting `SlimphonicApp`
    glue that doesn't belong to one domain.
 3. **GUI** (`ui/`, one file per panel — see "UI layout" below) — reads/
    writes the session model, drives playback commands, never touches
@@ -221,7 +221,7 @@ inventing a third way to shape new state.
   additionally has a *placed* shape (`automation::PlacedAutomationTrack`/
   `PlacedAutomationClip`) — the audio thread's own flattened, absolute-
   time view, rebuilt fresh from the library/instance model every frame
-  (`SlimphonyApp::resolve_automation_tracks`/`resolve_midi_automation`)
+  (`SlimphonicApp::resolve_automation_tracks`/`resolve_midi_automation`)
   rather than the audio thread ever touching GUI-side library/instance
   state directly.
 
@@ -386,7 +386,7 @@ plugin's own `Cargo.toml` doc comment for that convention:
 `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`, `_saturation`,
 `_wummsgeber` (all Rust, all effects except Sampler), `_triadic_synth`
 (C, instrument), and `_portable_gain` (an experimental effect that
-carries its own native `clap.gui` rather than using a Slimphony-side
+carries its own native `clap.gui` rather than using a Slimphonic-side
 panel — see "beyond the five regions" below for why it has no
 `_ui.rs` file unlike the others).
 
@@ -459,7 +459,7 @@ Letters are chronological. **Done** (`plans/done/`):
 - **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
   curves, bitcrusher, 2x/4x oversampling) plus a fixed-point custom
   curve mode on `crates/curve`.
-- **S. main.rs refactor** — the `SlimphonyApp` impl split by domain into
+- **S. main.rs refactor** — the `SlimphonicApp` impl split by domain into
   the `app_*.rs` files listed above; a pure file move.
 - **V. Mid-stream changes** — a plugin's latency change now re-runs
   compensation, and note scheduling remembers the tempo it was

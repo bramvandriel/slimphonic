@@ -1,4 +1,4 @@
-# Slimphony
+# Slimphonic
 
 A lightweight digital audio workstation for Linux, written in Rust with a
 native [egui](https://github.com/emilk/egui) GUI. No GTK or Qt: the

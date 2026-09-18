@@ -9,7 +9,7 @@ use eframe::egui;
 
 use super::widgets::{vu_light_ui, KnobSize};
 use crate::{
-    audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonyApp,
+    audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
 };
 
@@ -40,7 +40,7 @@ enum PickerAction {
     Cancel,
 }
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
         let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
             left: 10.0,

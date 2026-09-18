@@ -1,5 +1,5 @@
 //! Experimental: a minimal CLAP effect carrying its own native GUI, so
-//! it works the same in Slimphony or any other CLAP host. Every other
+//! it works the same in Slimphonic or any other CLAP host. Every other
 //! bundled plugin has no `clap.gui` (its panel is drawn by the host);
 //! this one is the experiment in the other direction, rendering itself
 //! via `clap.gui`'s `x11` API, the other side of `src/embedded_gui.rs`.
@@ -494,10 +494,10 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.portablegain";
-const PLUGIN_NAME: &CStr = c"Slimphony Portable Gain (experimental)";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Portable Gain (experimental)";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"Experimental: a minimal Drive/Output effect that carries its own native GUI (baseview + egui) so it looks the same in Slimphony and in other CLAP hosts";
+const PLUGIN_DESCRIPTION: &CStr = c"Experimental: a minimal Drive/Output effect that carries its own native GUI (baseview + egui) so it looks the same in Slimphonic and in other CLAP hosts";
 const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_DISTORTION: &CStr = c"distortion";
 

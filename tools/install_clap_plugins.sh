@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds every bundled Slimphony CLAP plugin in release mode and
+# Builds every bundled Slimphonic CLAP plugin in release mode and
 # symlinks the resulting .clap file into ~/.clap — the standard
 # per-user CLAP plugin directory (see src/clap_host.rs's own
 # default_search_paths doc comment: $CLAP_PATH if set, else ~/.clap
@@ -53,7 +53,7 @@ PLUGINS=(
   "slimphony_wummsgeber:libslimphony_wummsgeber.so:wummsgeber.clap"
 )
 
-echo "Installing bundled Slimphony CLAP plugins into $CLAP_DIR"
+echo "Installing bundled Slimphonic CLAP plugins into $CLAP_DIR"
 echo
 
 for entry in "${PLUGINS[@]}"; do

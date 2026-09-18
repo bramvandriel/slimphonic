@@ -852,8 +852,8 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphony.saturation";
-const PLUGIN_NAME: &CStr = c"Slimphony Saturation";
-const PLUGIN_VENDOR: &CStr = c"Slimphony";
+const PLUGIN_NAME: &CStr = c"Slim Saturation";
+const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr = c"A character-driven saturation/distortion effect: six voiced models (Tube, Tape, Transistor, Diode, Digital Clip, Crush), ADAA + oversampling anti-aliasing, and an editable custom curve mode";
 const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";

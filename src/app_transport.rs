@@ -2,9 +2,9 @@
 //! song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
-use crate::{audio, timestamp_str, SlimphonyApp};
+use crate::{audio, timestamp_str, SlimphonicApp};
 
-impl SlimphonyApp {
+impl SlimphonicApp {
     /// Rounds `beat` down to the start of its bar, regardless of the snap
     /// grid; used when placing a new MIDI clip.
     pub(crate) fn floor_to_bar(&self, beat: f32) -> f32 {
