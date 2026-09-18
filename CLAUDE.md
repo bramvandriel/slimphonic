@@ -480,6 +480,10 @@ Letters are chronological. **Done** (`plans/done/`):
 - **Z. Architecture review 2026-09-17** — best-practice research plus a
   code review; everything in its work order shipped in v0.5.0 except
   the TriadicSynth rebuild (needs an un-vendored `clap/clap.h`) and CI.
+- **20260918. Rename to Slimphonic** — done in three commits (strings
+  and docs; crate/directory names; `com.slimphonic.*` ids and the
+  settings dir), tagged v0.6.0. Bundled plugin display names are
+  "Slim X"; the host trims that prefix for track/slot labels.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -499,11 +503,6 @@ Letters are chronological. **Done** (`plans/done/`):
 - **W./X. Plugin parameter sync** — research on catching parameter
   changes made inside a plugin's own GUI (poll with a per-instance
   dirty flag). Not built.
-- **20260918. Rename to Slimphonic** — the folder and remote are already
-  `slimphonic`; the code, crate/plugin names, `com.slimphonic.*` ids and
-  the settings dir are not. Three staged commits: strings and docs,
-  then crate/directory names, then ids and settings dir (the only
-  persisted change) last.
 
 ## Established conventions
 
