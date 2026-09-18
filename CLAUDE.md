@@ -249,6 +249,24 @@ mechanism (see `plans/D.Automation.md` for the full design):
   slider widget's own drag-start/drag-release — uniformly for the DAW's
   own controls and a hosted plugin's own parameter alike now), resuming
   automation on release.
+- **Plugin-side changes are caught, not lost** (`plans/W`/`X`): a
+  parameter moved *inside* a hosted CLAP plugin — its native `clap.gui`
+  window, a context-menu action — is read back on the GUI thread by
+  `SlimphonicApp::poll_plugin_params` (`app_tracks.rs`, once per frame
+  from `update()`) through `clap.params.get_value`, adopted into the
+  shared `EffectControl.value` and reported as a last-touched-parameter
+  touch, so automation binding and the DAW's own panels follow it.
+  Cheap by construction: a small round-robin budget of reads per frame
+  (smaller while playing), every read a `try_lock` that just skips on a
+  miss, and the plugin's own `CLAP_EVENT_PARAM_VALUE` output events
+  (`clap_host::out_events_try_push`, which now carries the instance's
+  `PluginReadouts` as its context) only set a per-instance dirty bit
+  that makes that instance jump the queue next frame. The subtle rule
+  in `clap_host::adopt_plugin_param_value`: the live value is compared
+  against what the host *last delivered* (`last_values`), never against
+  `EffectControl.value`, so a knob drag or automation write the audio
+  thread hasn't processed yet is never overwritten. VST3 has no native
+  GUI path yet, so it isn't polled; LADSPA has no GUI at all.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
@@ -484,6 +502,11 @@ Letters are chronological. **Done** (`plans/done/`):
   and docs; crate/directory names; `com.slimphonic.*` ids and the
   settings dir), tagged v0.6.0. Bundled plugin display names are
   "Slim X"; the host trims that prefix for track/slot labels.
+- **W./X. Plugin parameter sync** — shipped in v0.7.0 as the budgeted
+  main-thread poll plus dirty-flag priority path described under
+  "Automation" above (X's Strategy 3 folded into W; Strategy 1 — acting
+  on the event payload itself on the audio thread — and 2 rejected).
+  Deferred with it: VST3 polling, which needs a VST3 GUI path first.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -500,10 +523,6 @@ Letters are chronological. **Done** (`plans/done/`):
   preset-load, undo and context-menu were built from it. Remaining:
   track-info, voice-info, log, param-indication, render, and the
   multi-I/O port configs.
-- **W./X. Plugin parameter sync** — research on catching parameter
-  changes made inside a plugin's own GUI (poll with a per-instance
-  dirty flag). Not built.
-
 ## Established conventions
 
 - **Pre-1.0, backward compatibility is not a goal.** No released version

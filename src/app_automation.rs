@@ -6,7 +6,8 @@ use crate::app_midi::make_unique_name;
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
 use crate::{
-    automation, piano_roll, snap_beat, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind,
+    automation, piano_roll, snap_beat, AutomationClipInstance, DragPayload, SlimphonicApp,
+    TrackKind,
 };
 #[cfg(test)]
 use crate::{

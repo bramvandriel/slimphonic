@@ -666,6 +666,8 @@ struct SlimphonicApp {
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
+    /// Round-robin position of `poll_plugin_params`.
+    param_poll_cursor: usize,
     project_name: String,
     tempo_bpm: f32,
     time_sig_num: u32,
@@ -891,6 +893,7 @@ impl SlimphonicApp {
         Self {
             egui_ctx,
             last_touched_parameter: None,
+            param_poll_cursor: 0,
             project_name: "Untitled Project".to_string(),
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -1118,6 +1121,7 @@ impl eframe::App for SlimphonicApp {
             });
         }
         self.refresh_latency_caches();
+        self.poll_plugin_params();
         if let Some(audio) = &self.audio {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);

@@ -611,6 +611,25 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
+    /// `with_clap_instrument_mut` with `try_lock`, for per-frame GUI paths
+    /// that must never contend with the audio thread; `None` when busy.
+    pub fn try_with_clap_instrument_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
+    ) -> Option<R> {
+        let mut guard = self.instrument.try_lock_ignore_poison().ok()?;
+        let instrument = guard.as_mut()?;
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapInstrument>()?;
+        Some(f(clap_instrument))
+    }
+
+    /// The current instrument's readouts handle (see `plugin_readouts`).
+    pub fn instrument_readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
+        self.readouts.lock_ignore_poison().clone()
+    }
+
     /// Runs `f` on the instrument's `clap.gui` state — a separate lock the
     /// audio thread never takes, so per-frame GUI upkeep never contends
     /// with `process()`.

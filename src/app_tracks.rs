@@ -18,6 +18,32 @@ use crate::{ui, ClipRef, RouteEdge};
 #[cfg(test)]
 use eframe::egui;
 
+/// Round-robin parameter polls per frame (`poll_plugin_params`): the
+/// idle budget keeps a 39-parameter EQ fully refreshed in well under a
+/// second, the playing one keeps the GUI thread off the instance locks.
+const PARAM_POLL_BUDGET_IDLE: usize = 8;
+const PARAM_POLL_BUDGET_PLAYING: usize = 2;
+
+/// One hosted CLAP instance as `poll_plugin_params` sees it.
+struct ParamPollTarget {
+    owner: ParamPollOwner,
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    control_count: usize,
+}
+
+enum ParamPollOwner {
+    Instrument {
+        track_index: usize,
+    },
+    TrackEffect {
+        track_index: usize,
+        slot: Arc<effects::EffectSlot>,
+    },
+    MasterEffect {
+        slot: Arc<effects::EffectSlot>,
+    },
+}
+
 impl SlimphonicApp {
     /// Selects a real track, deselecting Master if it was selected.
     pub(crate) fn select_track(&mut self, idx: usize) {
@@ -815,6 +841,183 @@ impl SlimphonicApp {
         }
     }
 
+    /// Reads back parameters a hosted CLAP plugin changed on its own (a
+    /// knob dragged in its native GUI) so the DAW's own controls,
+    /// automation and the last-touched-parameter readout follow. Instances
+    /// that pushed a param event since the last frame (`params_dirty`)
+    /// are polled in full first; the rest share a small round-robin budget
+    /// per frame, smaller while playing. `clap.params.get_value` is a
+    /// main-thread call that needs the instance lock, so every read is a
+    /// `try_lock` and a miss just waits for the next frame. Returns how
+    /// many parameters were read.
+    pub(crate) fn poll_plugin_params(&mut self) -> usize {
+        let targets = self.param_poll_targets();
+        let mut polled = 0;
+        for target in &targets {
+            if !target.readouts.take_params_dirty() {
+                continue;
+            }
+            for index in 0..target.control_count {
+                match self.poll_plugin_param(target, index) {
+                    Some(adopted) => {
+                        polled += 1;
+                        if adopted.is_some() {
+                            self.record_plugin_param_touch(target, index);
+                        }
+                    }
+                    None => {
+                        // Busy; ask again next frame.
+                        target.readouts.mark_params_dirty();
+                        break;
+                    }
+                }
+            }
+        }
+        let total: usize = targets.iter().map(|t| t.control_count).sum();
+        if total == 0 {
+            self.param_poll_cursor = 0;
+            return polled;
+        }
+        let budget = if self.playing {
+            PARAM_POLL_BUDGET_PLAYING
+        } else {
+            PARAM_POLL_BUDGET_IDLE
+        };
+        for _ in 0..budget.min(total) {
+            let cursor = self.param_poll_cursor % total;
+            let mut offset = cursor;
+            let (target, index) = targets
+                .iter()
+                .find_map(|t| {
+                    if offset < t.control_count {
+                        Some((t, offset))
+                    } else {
+                        offset -= t.control_count;
+                        None
+                    }
+                })
+                .expect("cursor is below the summed control count");
+            if let Some(adopted) = self.poll_plugin_param(target, index) {
+                polled += 1;
+                if adopted.is_some() {
+                    self.record_plugin_param_touch(target, index);
+                }
+            }
+            self.param_poll_cursor = (cursor + 1) % total;
+        }
+        polled
+    }
+
+    /// Every hosted CLAP instance, in a stable order.
+    fn param_poll_targets(&self) -> Vec<ParamPollTarget> {
+        let mut targets = Vec::new();
+        for (track_index, track) in self.tracks.iter().enumerate() {
+            if let InstrumentSlot::Clap(handle) = &track.slot {
+                targets.push(ParamPollTarget {
+                    owner: ParamPollOwner::Instrument { track_index },
+                    readouts: track.track.instrument_readouts(),
+                    control_count: handle.controls.len(),
+                });
+            }
+            if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
+                for slot in slots.iter() {
+                    if slot.source.plugin_id().is_some() {
+                        targets.push(ParamPollTarget {
+                            owner: ParamPollOwner::TrackEffect {
+                                track_index,
+                                slot: slot.clone(),
+                            },
+                            readouts: slot.readouts.clone(),
+                            control_count: slot.controls.len(),
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
+                for slot in slots.iter() {
+                    if slot.source.plugin_id().is_some() {
+                        targets.push(ParamPollTarget {
+                            owner: ParamPollOwner::MasterEffect { slot: slot.clone() },
+                            readouts: slot.readouts.clone(),
+                            control_count: slot.controls.len(),
+                        });
+                    }
+                }
+            }
+        }
+        targets
+    }
+
+    /// One `adopt_plugin_param_value` call; outer `None` means the
+    /// instance lock was busy, inner `Some` the value adopted.
+    fn poll_plugin_param(&self, target: &ParamPollTarget, index: usize) -> Option<Option<f32>> {
+        let epsilon = |controls: &[effects::EffectControl]| {
+            let ctl = &controls[index];
+            ((ctl.max - ctl.min).abs() * 1e-4).max(1e-6)
+        };
+        match &target.owner {
+            ParamPollOwner::Instrument { track_index } => {
+                let track = &self.tracks[*track_index];
+                let InstrumentSlot::Clap(handle) = &track.slot else {
+                    return Some(None);
+                };
+                let eps = epsilon(&handle.controls);
+                track
+                    .track
+                    .try_with_clap_instrument_mut(|i| i.adopt_plugin_param_value(index, eps))
+            }
+            ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
+                let eps = epsilon(&slot.controls);
+                slot.try_with_clap_effect_mut(|e| e.adopt_plugin_param_value(index, eps))
+            }
+        }
+    }
+
+    /// The plugin moved a control itself: surface it like a knob drag.
+    fn record_plugin_param_touch(&self, target: &ParamPollTarget, index: usize) {
+        let (id, name) = match &target.owner {
+            ParamPollOwner::Instrument { track_index } => {
+                let track = &self.tracks[*track_index];
+                let InstrumentSlot::Clap(handle) = &track.slot else {
+                    return;
+                };
+                (
+                    parameters::ParameterId::PluginParam(
+                        parameters::ParameterOwner::Instrument(track.id),
+                        index,
+                    ),
+                    format!("{} — {}", track.name, handle.controls[index].name),
+                )
+            }
+            ParamPollOwner::TrackEffect { track_index, slot } => {
+                let track = &self.tracks[*track_index];
+                (
+                    parameters::ParameterId::PluginParam(
+                        parameters::ParameterOwner::TrackEffect(track.id, slot.id),
+                        index,
+                    ),
+                    format!(
+                        "{} — {} — {}",
+                        track.name, slot.display_name, slot.controls[index].name
+                    ),
+                )
+            }
+            ParamPollOwner::MasterEffect { slot } => (
+                parameters::ParameterId::PluginParam(
+                    parameters::ParameterOwner::MasterEffect(slot.id),
+                    index,
+                ),
+                format!(
+                    "Master — {} — {}",
+                    slot.display_name, slot.controls[index].name
+                ),
+            ),
+        };
+        parameters::record_resolved_touch(id, name);
+    }
+
     /// Moves the track at `from` to `to`, remapping the selection/rename
     /// indices. No undo snapshot here: the drag takes one up front.
     pub(crate) fn move_track(&mut self, from: usize, to: usize) {
@@ -1331,10 +1534,7 @@ mod track_kind_tests {
             SlimphonicApp::strip_slim_prefix("Slim Parametric EQ"),
             "Parametric EQ"
         );
-        assert_eq!(
-            SlimphonicApp::strip_slim_prefix("Slim Delay"),
-            "Delay"
-        );
+        assert_eq!(SlimphonicApp::strip_slim_prefix("Slim Delay"), "Delay");
         // Third-party names are untouched.
         assert_eq!(SlimphonicApp::strip_slim_prefix("Surge XT"), "Surge XT");
         // Only with the separating space.
@@ -1366,6 +1566,157 @@ mod track_kind_tests {
             slot.display_name, "Parametric EQ",
             "the chain slot's own label should have the redundant 'Slim' prefix trimmed off"
         );
+    }
+
+    fn app_with_eq_on_a_synth_track() -> Option<(SlimphonicApp, usize, Arc<effects::EffectSlot>)> {
+        let Some(eq_info) = clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slim Parametric EQ")
+        else {
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
+            return None;
+        };
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let handle = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
+        let slot = handle.effects.slots.lock_ignore_poison()[0].clone();
+        // Drain the load's own touch so the poll's is the first one seen.
+        let _ = parameters::take_pending_touch();
+        Some((app, idx, slot))
+    }
+
+    #[test]
+    pub(crate) fn polling_adopts_a_parameter_the_plugin_changed_itself_and_records_a_touch() {
+        let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
+            return;
+        };
+        let before = slot.controls[1].value.get();
+        let target = if before > 1000.0 { 440.0 } else { 2000.0 };
+        slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(1, target));
+        // Our own EQ doesn't echo the change back as an output event, so
+        // this exercises the plain round-robin path.
+        slot.readouts.take_params_dirty();
+        for _ in 0..64 {
+            app.poll_plugin_params();
+            if (slot.controls[1].value.get() - target).abs() < 1.0 {
+                break;
+            }
+        }
+        assert!(
+            (slot.controls[1].value.get() - target).abs() < 1.0,
+            "the DAW-side control should follow the plugin's own value {target}, got {}",
+            slot.controls[1].value.get()
+        );
+        let track_id = app.tracks[idx].id;
+        match parameters::take_pending_touch() {
+            Some(parameters::PendingTouch::Resolved(id, name)) => {
+                assert_eq!(
+                    id,
+                    parameters::ParameterId::PluginParam(
+                        parameters::ParameterOwner::TrackEffect(track_id, slot.id),
+                        1
+                    )
+                );
+                assert!(
+                    name.ends_with("— Parametric EQ — Band 1 Freq"),
+                    "unexpected touch name {name:?}"
+                );
+            }
+            _ => panic!("expected a resolved touch"),
+        }
+    }
+
+    #[test]
+    pub(crate) fn polling_follows_an_instrument_parameter_too() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let _ = parameters::take_pending_touch();
+        let track = app.tracks[idx].track.clone();
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected Clap slot")
+        };
+        let handle = handle.clone();
+        let (index, ctl) = handle
+            .controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.name == "Osc 1 Unison Voices")
+            .expect("the synth exposes its unison voice count");
+        let target = if ctl.value.get() > 2.5 { 1.0 } else { 4.0 };
+        track.with_clap_instrument_mut(|i| i.inject_param_value_for_test(index, target));
+        track.instrument_readouts().mark_params_dirty();
+        app.poll_plugin_params();
+        assert!(
+            (ctl.value.get() - target).abs() < 1e-3,
+            "instrument control should follow the plugin's own value {target}, got {}",
+            ctl.value.get()
+        );
+        let track_id = app.tracks[idx].id;
+        match parameters::take_pending_touch() {
+            Some(parameters::PendingTouch::Resolved(id, name)) => {
+                assert_eq!(
+                    id,
+                    parameters::ParameterId::PluginParam(
+                        parameters::ParameterOwner::Instrument(track_id),
+                        index
+                    )
+                );
+                assert!(
+                    name.ends_with("— Osc 1 Unison Voices"),
+                    "unexpected touch name {name:?}"
+                );
+            }
+            _ => panic!("expected a resolved touch"),
+        }
+    }
+
+    #[test]
+    pub(crate) fn a_dirty_instance_is_polled_in_full_within_one_frame() {
+        let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
+            return;
+        };
+        let before = slot.controls[38].value.get();
+        let target = if before > 0.5 { 0.0 } else { 1.0 };
+        slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(38, target));
+        slot.readouts.mark_params_dirty();
+        let polled = app.poll_plugin_params();
+        assert!(
+            polled >= 39,
+            "a dirty instance should have every control read, polled {polled}"
+        );
+        assert!(
+            (slot.controls[38].value.get() - target).abs() < 1e-3,
+            "the last control should be adopted in the same frame, got {}",
+            slot.controls[38].value.get()
+        );
+    }
+
+    #[test]
+    pub(crate) fn an_idle_poll_stays_within_its_budget_and_wraps() {
+        let Some((mut app, _idx, _slot)) = app_with_eq_on_a_synth_track() else {
+            return;
+        };
+        app.playing = false;
+        for _ in 0..20 {
+            assert!(app.poll_plugin_params() <= PARAM_POLL_BUDGET_IDLE);
+        }
+        app.playing = true;
+        assert!(app.poll_plugin_params() <= PARAM_POLL_BUDGET_PLAYING);
+    }
+
+    #[test]
+    pub(crate) fn a_pending_host_write_is_not_clobbered_by_the_poll() {
+        let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
+            return;
+        };
+        // A knob drag the audio thread hasn't processed yet.
+        slot.controls[1].value.set(3000.0);
+        slot.readouts.mark_params_dirty();
+        app.poll_plugin_params();
+        assert_eq!(slot.controls[1].value.get(), 3000.0);
     }
 
     #[test]

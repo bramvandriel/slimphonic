@@ -26,6 +26,11 @@ pub struct PluginReadouts {
     recorder_peak_level: AtomicF32,
     recorder_overrun_count: AtomicU32,
     recorder_pre_roll_seconds: AtomicF32,
+    /// Set by the audio thread when the plugin pushed a parameter event
+    /// of its own (a knob dragged in its native GUI); the GUI's parameter
+    /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
+    /// first instead of waiting for its round-robin turn.
+    params_dirty: AtomicBool,
 }
 
 /// An `AtomicF32` whose NaN means "no value".
@@ -59,6 +64,15 @@ pub struct RecorderReadout {
 }
 
 impl PluginReadouts {
+    pub fn mark_params_dirty(&self) {
+        self.params_dirty.store(true, Ordering::Release);
+    }
+
+    /// Reads and clears the dirty flag.
+    pub fn take_params_dirty(&self) -> bool {
+        self.params_dirty.swap(false, Ordering::AcqRel)
+    }
+
     pub fn sampler_playhead(&self) -> Option<f32> {
         self.sampler_playhead.get()
     }
@@ -117,6 +131,15 @@ mod tests {
         assert_eq!(r.sampler_playhead(), Some(0.25));
         r.set_sampler_playhead(None);
         assert_eq!(r.sampler_playhead(), None);
+    }
+
+    #[test]
+    fn params_dirty_is_cleared_by_take() {
+        let r = PluginReadouts::default();
+        assert!(!r.take_params_dirty());
+        r.mark_params_dirty();
+        assert!(r.take_params_dirty());
+        assert!(!r.take_params_dirty());
     }
 
     #[test]

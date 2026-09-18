@@ -671,12 +671,27 @@ unsafe extern "C" fn events_get(
         None => std::ptr::null(),
     }
 }
+/// `ctx` is the instance's `PluginReadouts`. A plugin-originated
+/// parameter change (a knob dragged in its native GUI, a context-menu
+/// action) only sets the instance's dirty flag; the value itself is read
+/// back on the main thread by `SlimphonicApp::poll_plugin_params`, so
+/// nothing here parses a payload or crosses threads beyond one bit.
+/// Note-end and other events are still discarded.
 unsafe extern "C" fn out_events_try_push(
-    _list: *const ClapOutputEvents,
-    _event: *const ClapEventHeader,
+    list: *const ClapOutputEvents,
+    event: *const ClapEventHeader,
 ) -> bool {
-    // Plugin-originated events (a param moved in its own GUI, note-end)
-    // are discarded; the host doesn't act on them yet.
+    if list.is_null() || event.is_null() {
+        return true;
+    }
+    let ctx = (*list).ctx as *const crate::plugin_readouts::PluginReadouts;
+    if ctx.is_null() {
+        return true;
+    }
+    let header = &*event;
+    if header.space_id == CLAP_CORE_EVENT_SPACE_ID && header.event_type == CLAP_EVENT_PARAM_VALUE {
+        (*ctx).mark_params_dirty();
+    }
     true
 }
 
@@ -704,6 +719,8 @@ pub struct ClapEffect {
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
     last_values: Vec<f32>,
+    /// `clap.params`, null if the plugin has none; `live_param_value`.
+    params_ext: *const ClapPluginParams,
     steady_time: i64,
     max_block: usize,
     /// Transport state set by `Effect::set_transport` each block and
@@ -925,7 +942,7 @@ impl Effect for ClapEffect {
             get: events_get,
         };
         let out_events = ClapOutputEvents {
-            ctx: std::ptr::null_mut(),
+            ctx: Arc::as_ptr(&self.readouts) as *mut c_void,
             try_push: out_events_try_push,
         };
 
@@ -1226,6 +1243,38 @@ impl ClapEffect {
     /// positional).
     pub fn param_id_at_index(&self, index: usize) -> Option<u32> {
         self.param_ids.get(index).copied()
+    }
+
+    /// The plugin's own current value of param `index` via
+    /// `clap.params.get_value` (main thread only).
+    pub fn live_param_value(&self, index: usize) -> Option<f32> {
+        live_param_value(self.params_ext, self.plugin_ptr, &self.param_ids, index)
+    }
+
+    /// Adopts a value the plugin changed on its own; see the free
+    /// function of the same name.
+    pub fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
+        let live = self.live_param_value(index)?;
+        adopt_plugin_param_value(
+            live,
+            &self.param_atomics,
+            &mut self.last_values,
+            index,
+            epsilon,
+        )
+    }
+
+    /// Changes a parameter inside the plugin behind the host's back (as
+    /// its native GUI would), through `clap.params.flush`.
+    #[cfg(test)]
+    pub fn inject_param_value_for_test(&mut self, index: usize, value: f32) {
+        inject_param_value_for_test(
+            self.params_ext,
+            self.plugin_ptr,
+            self.param_ids[index],
+            value,
+            &self.readouts,
+        );
     }
 
     /// The GUI's lock-free view of this instance's meter/recorder values.
@@ -1534,9 +1583,100 @@ unsafe fn load_and_activate(
 /// Enumerates params once and mirrors each into a shared atomic the GUI
 /// writes; the owner turns changes into `CLAP_EVENT_PARAM_VALUE` events
 /// each block.
+/// `clap.params.get_value` for the param at `index` (main thread only);
+/// `None` without the extension or if the plugin refuses.
+fn live_param_value(
+    params_ext: *const ClapPluginParams,
+    plugin_ptr: *const ClapPlugin,
+    param_ids: &[u32],
+    index: usize,
+) -> Option<f32> {
+    let id = *param_ids.get(index)?;
+    if params_ext.is_null() {
+        return None;
+    }
+    let mut out = 0.0f64;
+    let ok = unsafe { ((*params_ext).get_value)(plugin_ptr, id, &mut out) };
+    ok.then_some(out as f32)
+}
+
+/// Adopts `live` (the plugin's own value) into the host's control if the
+/// plugin changed it on its own: `live` differs from the value the host
+/// last delivered (`last_values`) by more than `epsilon`, and the host has
+/// no write of its own still waiting for the next block (the atomic
+/// still equals `last_values`). Both the atomic and `last_values` take
+/// the live value, so the next block doesn't send the old one back.
+/// Returns the adopted value.
+fn adopt_plugin_param_value(
+    live: f32,
+    param_atomics: &[Arc<AtomicF32>],
+    last_values: &mut [f32],
+    index: usize,
+    epsilon: f32,
+) -> Option<f32> {
+    let sent = *last_values.get(index)?;
+    if (param_atomics[index].get() - sent).abs() > epsilon {
+        return None;
+    }
+    if (live - sent).abs() <= epsilon {
+        return None;
+    }
+    param_atomics[index].set(live);
+    last_values[index] = live;
+    Some(live)
+}
+
+/// Feeds one `CLAP_EVENT_PARAM_VALUE` through `clap.params.flush`, with
+/// the instance's readouts as the output-events context so the plugin's
+/// own echo (if any) marks it dirty exactly as a `process()` call would.
+#[cfg(test)]
+fn inject_param_value_for_test(
+    params_ext: *const ClapPluginParams,
+    plugin_ptr: *const ClapPlugin,
+    param_id: u32,
+    value: f32,
+    readouts: &Arc<crate::plugin_readouts::PluginReadouts>,
+) {
+    assert!(!params_ext.is_null(), "plugin has no clap.params");
+    let mut events = EventList::default();
+    events.push(ClapEventParamValue {
+        header: ClapEventHeader {
+            size: std::mem::size_of::<ClapEventParamValue>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type: CLAP_EVENT_PARAM_VALUE,
+            flags: 0,
+        },
+        param_id,
+        cookie: std::ptr::null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value: value as f64,
+    });
+    let in_events = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let out_events = ClapOutputEvents {
+        ctx: Arc::as_ptr(readouts) as *mut c_void,
+        try_push: out_events_try_push,
+    };
+    unsafe { ((*params_ext).flush)(plugin_ptr, &in_events, &out_events) };
+}
+
+#[allow(clippy::type_complexity)]
 unsafe fn enumerate_params(
     plugin_ptr: *const ClapPlugin,
-) -> (Vec<u32>, Vec<Arc<AtomicF32>>, Vec<f32>, Vec<EffectControl>) {
+) -> (
+    Vec<u32>,
+    Vec<Arc<AtomicF32>>,
+    Vec<f32>,
+    Vec<EffectControl>,
+    *const ClapPluginParams,
+) {
     let plugin = &*plugin_ptr;
     let mut controls = Vec::new();
     let mut param_ids = Vec::new();
@@ -1567,7 +1707,7 @@ unsafe fn enumerate_params(
             ));
         }
     }
-    (param_ids, param_atomics, last_values, controls)
+    (param_ids, param_atomics, last_values, controls, params_ext)
 }
 
 /// Loads `info` as an effect: ports, params, extensions.
@@ -1616,7 +1756,8 @@ pub fn instantiate(
             }
         }
 
-        let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
+        let (param_ids, param_atomics, last_values, controls, params_ext) =
+            enumerate_params(plugin_ptr);
 
         let recorder_status_ext = {
             let ptr = (plugin.get_extension)(
@@ -1675,6 +1816,7 @@ pub fn instantiate(
             param_ids,
             param_atomics,
             last_values,
+            params_ext,
             steady_time: 0,
             max_block,
             transport: None,
@@ -2063,6 +2205,8 @@ pub struct ClapInstrument {
     /// "Start Offset").
     param_names: Vec<String>,
     last_values: Vec<f32>,
+    /// `clap.params`, null if the plugin has none; `live_param_value`.
+    params_ext: *const ClapPluginParams,
     /// Note and raw-MIDI events queued since the last `render` call,
     /// each with the intra-block sample offset it should land on (see
     /// `Instrument::note_on_at`). Plain unsynchronized state: every
@@ -2344,7 +2488,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             get: events_get,
         };
         let out_events = ClapOutputEvents {
-            ctx: std::ptr::null_mut(),
+            ctx: Arc::as_ptr(&self.readouts) as *mut c_void,
             try_push: out_events_try_push,
         };
 
@@ -2640,6 +2784,34 @@ impl ClapInstrument {
     /// Sets a param by display name — an atomic store, real-time safe.
     /// Used by the sample-clip scheduler on the audio thread for "Start
     /// Offset"; `render` emits params before notes so it applies first.
+    /// See `ClapEffect::live_param_value`.
+    pub fn live_param_value(&self, index: usize) -> Option<f32> {
+        live_param_value(self.params_ext, self.plugin_ptr, &self.param_ids, index)
+    }
+
+    /// See `ClapEffect::adopt_plugin_param_value`.
+    pub fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
+        let live = self.live_param_value(index)?;
+        adopt_plugin_param_value(
+            live,
+            &self.param_atomics,
+            &mut self.last_values,
+            index,
+            epsilon,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn inject_param_value_for_test(&mut self, index: usize, value: f32) {
+        inject_param_value_for_test(
+            self.params_ext,
+            self.plugin_ptr,
+            self.param_ids[index],
+            value,
+            &self.readouts,
+        );
+    }
+
     pub fn set_param_by_name(&mut self, name: &str, value: f32) -> bool {
         if let Some(idx) = self.param_names.iter().position(|n| n == name) {
             self.param_atomics[idx].set(value);
@@ -2714,7 +2886,8 @@ pub fn instantiate_instrument(
             }
         }
 
-        let (param_ids, param_atomics, last_values, controls) = enumerate_params(plugin_ptr);
+        let (param_ids, param_atomics, last_values, controls, params_ext) =
+            enumerate_params(plugin_ptr);
         let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
         let param_cells: Vec<crate::effects::ParamCell> =
             controls.iter().map(|c| c.cell()).collect();
@@ -2811,6 +2984,7 @@ pub fn instantiate_instrument(
             param_cells,
             param_names,
             last_values,
+            params_ext,
             pending: Vec::new(),
             pending_choke: false,
             steady_time: 0,
@@ -3199,9 +3373,7 @@ mod gate_hosting_tests {
     use super::*;
 
     fn find_gate() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Gate")
+        scan_plugins().into_iter().find(|p| p.name == "Slim Gate")
     }
 
     #[test]
@@ -4296,5 +4468,119 @@ mod saturation_hosting_tests {
             latency_for(2.0) > 0,
             "Oversampling Heavy should report nonzero latency"
         );
+    }
+}
+
+#[cfg(test)]
+mod plugin_param_drift_tests {
+    use super::*;
+
+    fn eq_effect() -> Option<(Box<dyn Effect>, Vec<EffectControl>)> {
+        let info = scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slim Parametric EQ")?;
+        Some(instantiate(&info, 48_000, 512, None).expect("hosting the bundled EQ"))
+    }
+
+    fn as_clap(effect: &mut Box<dyn Effect>) -> &mut ClapEffect {
+        effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a CLAP effect")
+    }
+
+    #[test]
+    fn a_plugin_side_change_is_adopted_once_and_survives_the_next_block() {
+        let Some((mut effect, controls)) = eq_effect() else {
+            eprintln!("skipping: Slim Parametric EQ not found");
+            return;
+        };
+        let clap = as_clap(&mut effect);
+        let before = controls[1].value.get();
+        let target = if before > 1000.0 { 440.0 } else { 2000.0 };
+        assert_eq!(
+            clap.adopt_plugin_param_value(1, 0.1),
+            None,
+            "nothing changed yet"
+        );
+
+        clap.inject_param_value_for_test(1, target);
+        let live = clap.live_param_value(1).expect("get_value");
+        assert!(
+            (live - target).abs() < 1.0,
+            "plugin should hold {target}, reads {live}"
+        );
+        let adopted = clap
+            .adopt_plugin_param_value(1, 0.1)
+            .expect("the change should be adopted");
+        assert!((adopted - target).abs() < 1.0);
+        assert!(
+            (controls[1].value.get() - target).abs() < 1.0,
+            "the shared control follows"
+        );
+        assert_eq!(
+            clap.adopt_plugin_param_value(1, 0.1),
+            None,
+            "adopted only once"
+        );
+
+        let mut block = vec![0.0f32; 512 * 2];
+        effect.process(&mut block, 2, 48_000);
+        let clap = as_clap(&mut effect);
+        let after = clap.live_param_value(1).unwrap();
+        assert!(
+            (after - target).abs() < 1.0,
+            "the next block must not send the old value back, plugin now reads {after}"
+        );
+    }
+
+    #[test]
+    fn a_pending_host_write_blocks_adoption() {
+        let Some((mut effect, controls)) = eq_effect() else {
+            return;
+        };
+        let clap = as_clap(&mut effect);
+        clap.inject_param_value_for_test(1, 2000.0);
+        controls[1].value.set(3000.0);
+        assert_eq!(clap.adopt_plugin_param_value(1, 0.1), None);
+        assert_eq!(controls[1].value.get(), 3000.0);
+    }
+
+    #[test]
+    fn a_param_event_the_plugin_pushes_marks_the_instance_dirty() {
+        let readouts = Arc::new(crate::plugin_readouts::PluginReadouts::default());
+        let list = ClapOutputEvents {
+            ctx: Arc::as_ptr(&readouts) as *mut c_void,
+            try_push: out_events_try_push,
+        };
+        let mut event = ClapEventParamValue {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: 0,
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: 0.5,
+        };
+        assert!(unsafe { out_events_try_push(&list, &event.header) });
+        assert!(readouts.take_params_dirty());
+
+        event.header.event_type = CLAP_EVENT_NOTE_END;
+        assert!(unsafe { out_events_try_push(&list, &event.header) });
+        assert!(!readouts.take_params_dirty(), "only parameter events count");
+
+        let null_ctx = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push: out_events_try_push,
+        };
+        event.header.event_type = CLAP_EVENT_PARAM_VALUE;
+        assert!(unsafe { out_events_try_push(&null_ctx, &event.header) });
     }
 }

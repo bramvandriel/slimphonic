@@ -481,6 +481,18 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   on the audio thread would allocate. A request that exceeds the bound
   gets a stale-but-valid read (`DelayLine::read`'s own clamp) rather
   than a crash or a real-time-unsafe grow.
+- **Plugin-originated parameter events: set a bit on the audio thread,
+  read the value on the main thread.** `out_events_try_push` runs
+  inside `process()`; it doesn't parse the `CLAP_EVENT_PARAM_VALUE`
+  payload or touch `EffectControl.value`, it only marks the instance's
+  `PluginReadouts::params_dirty`. `SlimphonicApp::poll_plugin_params`
+  then calls `clap.params.get_value` (a `[main-thread]` function) under
+  a `try_lock`. When adopting the value, compare it with what the host
+  *last sent* (`last_values`), not with the shared atomic: the atomic
+  may hold a knob drag or automation write the callback hasn't
+  delivered yet, and clobbering it loses a user gesture. Set both the
+  atomic and `last_values` on adoption, or the next block sends the old
+  value straight back to the plugin.
 
 ## 12. Hand-rolling a COM/vtable ABI (VST3) — from `src/vst3_host.rs`
 
