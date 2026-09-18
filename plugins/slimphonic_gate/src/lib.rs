@@ -1,7 +1,7 @@
 //! The bundled Gate/Expander, a CLAP effect built on
 //! `crates/dynamics_core` plus one Gate-specific piece,
 //! [`HysteresisGate`]. Implements `clap.state` (params only) and
-//! `com.slimphony.dynamics.meter`, which drives `ui/gate_ui.rs`. The
+//! `com.slimphonic.dynamics.meter`, which drives `ui/gate_ui.rs`. The
 //! external-sidechain port is declared and handled honestly when
 //! unconnected (falls back to the main input).
 //!
@@ -561,7 +561,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
+// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -798,7 +798,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.gate";
+const PLUGIN_ID: &CStr = c"com.slimphonic.gate";
 const PLUGIN_NAME: &CStr = c"Slim Gate";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

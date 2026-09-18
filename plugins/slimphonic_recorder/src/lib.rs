@@ -877,7 +877,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// com.slimphony.recorder.status / .control
+// com.slimphonic.recorder.status / .control
 
 unsafe extern "C" fn recorder_status_get(
     plugin: *const ClapPlugin,
@@ -982,7 +982,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.recorder";
+const PLUGIN_ID: &CStr = c"com.slimphonic.recorder";
 const PLUGIN_NAME: &CStr = c"Slim Recorder";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

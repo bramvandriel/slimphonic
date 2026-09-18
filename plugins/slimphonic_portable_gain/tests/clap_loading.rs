@@ -50,7 +50,7 @@ fn dlopen_finds_a_real_stereo_effect_with_two_params_and_a_gui_extension() {
         assert!(!desc_ptr.is_null());
         let desc = &*desc_ptr;
         let id_str = CStr::from_ptr(desc.id).to_str().unwrap().to_string();
-        assert_eq!(id_str, "com.slimphony.portablegain");
+        assert_eq!(id_str, "com.slimphonic.portablegain");
 
         // A minimal, do-nothing host — just enough for `create_plugin`
         // to succeed; this plugin never calls back into it during

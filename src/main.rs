@@ -340,27 +340,27 @@ const BUNDLED_SAMPLER_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/slimphonic_sampler/sampler.clap"
 );
-const BUNDLED_SAMPLER_ID: &str = "com.slimphony.sampler";
+const BUNDLED_SAMPLER_ID: &str = "com.slimphonic.sampler";
 const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/slimphonic_triadic_synth/triadic_synth.clap"
 );
 // Unchanged from the old "TriWave" name: a display rename doesn't move a
 // stable id.
-const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphony.triwave_synth";
+const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triwave_synth";
 /// Bundled effect/instrument ids, used for the dedicated-panel dispatch in
 /// `ui/effects_ui.rs`. Each must match `PLUGIN_ID` in that plugin's
 /// `src/lib.rs`.
-const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphony.parametric-eq";
-const BUNDLED_RECORDER_ID: &str = "com.slimphony.recorder";
-const BUNDLED_DELAY_ID: &str = "com.slimphony.delay";
-const BUNDLED_REVERB_ID: &str = "com.slimphony.reverb";
-const BUNDLED_DRUMKIT_ID: &str = "com.slimphony.drumkit";
-const BUNDLED_GATE_ID: &str = "com.slimphony.gate";
-const BUNDLED_COMPRESSOR_ID: &str = "com.slimphony.compressor";
-const BUNDLED_LIMITER_ID: &str = "com.slimphony.limiter";
-const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphony.wummsgeber";
-const BUNDLED_SATURATION_ID: &str = "com.slimphony.saturation";
+const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphonic.parametric-eq";
+const BUNDLED_RECORDER_ID: &str = "com.slimphonic.recorder";
+const BUNDLED_DELAY_ID: &str = "com.slimphonic.delay";
+const BUNDLED_REVERB_ID: &str = "com.slimphonic.reverb";
+const BUNDLED_DRUMKIT_ID: &str = "com.slimphonic.drumkit";
+const BUNDLED_GATE_ID: &str = "com.slimphonic.gate";
+const BUNDLED_COMPRESSOR_ID: &str = "com.slimphonic.compressor";
+const BUNDLED_LIMITER_ID: &str = "com.slimphonic.limiter";
+const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphonic.wummsgeber";
+const BUNDLED_SATURATION_ID: &str = "com.slimphonic.saturation";
 
 /// The "Basic" entries quick-added from the Instruments tab. Sampler/
 /// TriadicSynth are real bundled CLAP plugins; `Bus`/`Sample` load no

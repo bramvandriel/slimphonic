@@ -1138,7 +1138,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.parametric-eq";
+const PLUGIN_ID: &CStr = c"com.slimphonic.parametric-eq";
 const PLUGIN_NAME: &CStr = c"Slim Parametric EQ";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

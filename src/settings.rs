@@ -1,6 +1,6 @@
 //! App-level settings persisted across restarts, independent of any
 //! project: sample-library roots, the last MIDI port, recent projects.
-//! Lives at `$XDG_CONFIG_HOME/slimphony/settings.json` (fallback
+//! Lives at `$XDG_CONFIG_HOME/slimphonic/settings.json` (fallback
 //! `~/.config`), hand-rolled to avoid a dirs crate.
 
 use std::path::{Path, PathBuf};
@@ -75,17 +75,17 @@ fn settings_dir() -> Option<PathBuf> {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
         {
-            return Some(dir.join("slimphony"));
+            return Some(dir.join("slimphonic"));
         }
     }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("slimphony"));
+            return Some(PathBuf::from(xdg).join("slimphonic"));
         }
     }
     std::env::var("HOME")
         .ok()
-        .map(|home| PathBuf::from(home).join(".config").join("slimphony"))
+        .map(|home| PathBuf::from(home).join(".config").join("slimphonic"))
 }
 
 fn settings_path() -> Option<PathBuf> {

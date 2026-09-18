@@ -674,7 +674,7 @@ static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName {
     get: note_name_get,
 };
 
-// com.slimphony.drumkit.pad: load a file onto one pad
+// com.slimphonic.drumkit.pad: load a file onto one pad
 
 unsafe extern "C" fn drumkit_pad_load(
     plugin: *const ClapPlugin,
@@ -1018,7 +1018,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.drumkit";
+const PLUGIN_ID: &CStr = c"com.slimphonic.drumkit";
 const PLUGIN_NAME: &CStr = c"Slim Drum Kit";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

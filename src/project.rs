@@ -477,7 +477,7 @@ mod tests {
                     automation_instances: Vec::new(),
                     instrument: InstrumentData::Clap {
                         plugin_path: "/opt/plugins/sampler.clap".to_string(),
-                        plugin_id: "com.slimphony.sampler".to_string(),
+                        plugin_id: "com.slimphonic.sampler".to_string(),
                         display_name: "Sampler".to_string(),
                         params: vec![("Decay Tension".to_string(), 0.2)],
                         sample_path: Some("samples/kick.wav".to_string()),
@@ -574,7 +574,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));
-                assert_eq!(plugin_id, "com.slimphony.sampler");
+                assert_eq!(plugin_id, "com.slimphonic.sampler");
                 assert!((params[0].1 - 0.2).abs() < 0.001);
             }
             _ => panic!("expected Clap instrument data"),

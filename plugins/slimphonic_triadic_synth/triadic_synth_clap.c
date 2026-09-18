@@ -1094,7 +1094,7 @@ static const clap_plugin_descriptor_t descriptor = {
      * reference, not something that should move just because the
      * display name did; changing it would make this plugin silently
      * "go missing" in any project that already placed one. */
-    .id = "com.slimphony.triwave_synth",
+    .id = "com.slimphonic.triwave_synth",
     .name = "Slim Triadic Synth",
     .vendor = "Slimphonic",
     .url = "",

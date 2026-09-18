@@ -1,7 +1,7 @@
 //! The Wummsgeber, a CLAP effect: a sync-locked (or audio-triggered),
 //! repeating gain-ducking envelope (the Kickstart/VolumeShaper category),
 //! built on `crates/wummsgeber_core` and `crates/curve`. Implements
-//! `clap.state` and `com.slimphony.dynamics.meter` so its panel can draw
+//! `clap.state` and `com.slimphonic.dynamics.meter` so its panel can draw
 //! a live meter and curve. v1: single band; multiband and MIDI trigger
 //! are later phases.
 //!
@@ -468,7 +468,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
+// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -709,7 +709,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.wummsgeber";
+const PLUGIN_ID: &CStr = c"com.slimphonic.wummsgeber";
 const PLUGIN_NAME: &CStr = c"Slim Wummsgeber";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

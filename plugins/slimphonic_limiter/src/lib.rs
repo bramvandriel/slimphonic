@@ -2,7 +2,7 @@
 //! attack and extreme ratio (no user-facing Attack or Ratio) with True
 //! Peak detection, lookahead, a delta-monitor mode and dither on top of
 //! `crates/dynamics_core`. Implements `clap.state` and
-//! `com.slimphony.dynamics.meter`; `ui/limiter_ui.rs` computes LUFS
+//! `com.slimphonic.dynamics.meter`; `ui/limiter_ui.rs` computes LUFS
 //! host-side from the tapped output. No sidechain port.
 //!
 //! Rebuild after editing:
@@ -458,7 +458,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
+// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -663,7 +663,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.limiter";
+const PLUGIN_ID: &CStr = c"com.slimphonic.limiter";
 const PLUGIN_NAME: &CStr = c"Slim Limiter";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

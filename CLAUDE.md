@@ -455,7 +455,7 @@ Letters are chronological. **Done** (`plans/done/`):
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (auto release) and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
-  gain-reduction meter widgets; `com.slimphony.dynamics.meter`.
+  gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
 - **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
   curves, bitcrusher, 2x/4x oversampling) plus a fixed-point custom
   curve mode on `crates/curve`.
@@ -500,7 +500,7 @@ Letters are chronological. **Done** (`plans/done/`):
   changes made inside a plugin's own GUI (poll with a per-instance
   dirty flag). Not built.
 - **20260918. Rename to Slimphonic** — the folder and remote are already
-  `slimphonic`; the code, crate/plugin names, `com.slimphony.*` ids and
+  `slimphonic`; the code, crate/plugin names, `com.slimphonic.*` ids and
   the settings dir are not. Three staged commits: strings and docs,
   then crate/directory names, then ids and settings dir (the only
   persisted change) last.

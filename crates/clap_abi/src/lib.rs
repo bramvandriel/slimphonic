@@ -4,7 +4,7 @@
 //! down exactly once (three hand-transcribed copies used to be three
 //! chances for a memory-unsafe layout mismatch), field for field from
 //! the headers at github.com/free-audio/clap, version 1.2.10. A
-//! standalone workspace root referenced by path. The `com.slimphony.*`
+//! standalone workspace root referenced by path. The `com.slimphonic.*`
 //! extensions are Slimphonic-specific, not CLAP spec.
 
 use std::ffi::c_char;
@@ -343,10 +343,10 @@ pub struct ClapPluginLatency {
     pub get: unsafe extern "C" fn(*const ClapPlugin) -> u32,
 }
 
-// com.slimphony.sampler.playhead: a custom extension only the bundled
+// com.slimphonic.sampler.playhead: a custom extension only the bundled
 // Sampler implements, so the waveform editor can draw a live playhead.
 
-pub const CLAP_EXT_SAMPLER_PLAYHEAD: &[u8] = b"com.slimphony.sampler.playhead\0";
+pub const CLAP_EXT_SAMPLER_PLAYHEAD: &[u8] = b"com.slimphonic.sampler.playhead\0";
 
 #[repr(C)]
 pub struct ClapPluginSamplerPlayhead {
@@ -356,12 +356,12 @@ pub struct ClapPluginSamplerPlayhead {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut f32) -> bool,
 }
 
-// com.slimphony.recorder.*: two custom extensions only the bundled
+// com.slimphonic.recorder.*: two custom extensions only the bundled
 // Recorder implements. `status` (plugin -> host) reports arm/record
 // state, a level meter and an overrun counter without polling the audio
 // thread; `control` (host -> plugin) tells the plugin where to write.
 
-pub const CLAP_EXT_RECORDER_STATUS: &[u8] = b"com.slimphony.recorder.status\0";
+pub const CLAP_EXT_RECORDER_STATUS: &[u8] = b"com.slimphonic.recorder.status\0";
 
 /// `state`: `0` Idle, `1` Armed (waiting for playback, or recording if
 /// playback was already running), `2` Recording. `peak_level` is a
@@ -388,7 +388,7 @@ pub struct ClapPluginRecorderStatus {
     pub get_last_take_path: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
 }
 
-pub const CLAP_EXT_RECORDER_CONTROL: &[u8] = b"com.slimphony.recorder.control\0";
+pub const CLAP_EXT_RECORDER_CONTROL: &[u8] = b"com.slimphonic.recorder.control\0";
 
 #[repr(C)]
 pub struct ClapPluginRecorderControl {
@@ -402,12 +402,12 @@ pub struct ClapPluginRecorderControl {
     pub capture_now: unsafe extern "C" fn(*const ClapPlugin) -> bool,
 }
 
-// com.slimphony.dynamics.meter: a custom extension the three Dynamics
+// com.slimphonic.dynamics.meter: a custom extension the three Dynamics
 // plugins implement. CLAP has no standard live-meter extension, and the
 // meter must be driven from the real per-block gain, not reconstructed
 // host-side from the tapped audio. One shared reading struct.
 
-pub const CLAP_EXT_DYNAMICS_METER: &[u8] = b"com.slimphony.dynamics.meter\0";
+pub const CLAP_EXT_DYNAMICS_METER: &[u8] = b"com.slimphonic.dynamics.meter\0";
 
 /// `gain_reduction_db`: the current smoothed reduction in dB, averaged
 /// across channels, always `<= 0.0`.
@@ -425,12 +425,12 @@ pub struct ClapPluginDynamicsMeter {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDynamicsMeter) -> bool,
 }
 
-// com.slimphony.drumkit.pad: a custom extension only the Drum Kit
+// com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
 // implements, to target one pad (a WAV dropped onto pad 7) without
 // resending the whole `clap.state`. What a pad holds is read back
 // through the standard `clap.note-name` (the loaded sample's stem).
 
-pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphony.drumkit.pad\0";
+pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphonic.drumkit.pad\0";
 
 #[repr(C)]
 pub struct ClapPluginDrumkitPad {

@@ -3295,7 +3295,7 @@ mod gate_hosting_tests {
             .expect("a hosted CLAP effect must downcast back to ClapEffect");
         let meter = clap_effect
             .dynamics_meter()
-            .expect("Slim Gate must implement com.slimphony.dynamics.meter");
+            .expect("Slim Gate must implement com.slimphonic.dynamics.meter");
         assert!(meter.gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {}", meter.gain_reduction_db);
     }
 

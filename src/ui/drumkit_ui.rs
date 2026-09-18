@@ -38,7 +38,7 @@ fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
     handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.get() >= 0.5
 }
 
-/// Loads `path` onto `pad`, via the plugin's own `com.slimphony.
+/// Loads `path` onto `pad`, via the plugin's own `com.slimphonic.
 /// drumkit.pad` extension (`clap_host::ClapInstrument::load_drum_pad`).
 fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
     let ok = track

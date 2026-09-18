@@ -493,7 +493,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.portablegain";
+const PLUGIN_ID: &CStr = c"com.slimphonic.portablegain";
 const PLUGIN_NAME: &CStr = c"Slim Portable Gain (experimental)";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";

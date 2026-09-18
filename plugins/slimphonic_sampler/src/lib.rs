@@ -967,7 +967,7 @@ static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
     get: voice_info_get,
 };
 
-// com.slimphony.sampler.playhead
+// com.slimphonic.sampler.playhead
 
 unsafe extern "C" fn sampler_playhead_get(
     plugin: *const ClapPlugin,
@@ -1432,7 +1432,7 @@ unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphony.sampler";
+const PLUGIN_ID: &CStr = c"com.slimphonic.sampler";
 const PLUGIN_NAME: &CStr = c"Slim Sampler";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
