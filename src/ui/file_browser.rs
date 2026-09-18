@@ -19,6 +19,23 @@ enum NavItem<T> {
     Item(T),
 }
 
+/// The Clips tab's color dot for a MIDI clip: it carries no color of its
+/// own, so it shows the color of the first track it's placed on
+/// (`tracks::track_color`, the same color that track's row wears), and
+/// the inactive-button grey of Mute/Solo while it isn't placed anywhere.
+/// Automation clips are different: they keep their own name-derived color.
+fn placed_clip_color(
+    ui: &egui::Ui,
+    tracks: &[crate::Track],
+    placed_on: impl Fn(&crate::Track) -> bool,
+) -> egui::Color32 {
+    tracks
+        .iter()
+        .find(|t| placed_on(t))
+        .map(super::tracks::track_color)
+        .unwrap_or(ui.visuals().widgets.inactive.bg_fill)
+}
+
 /// `NavItem` for the Clips tab, whose `order` spans MIDI clip ids,
 /// browse paths and Automation clip ids.
 #[derive(Clone, PartialEq)]
@@ -341,14 +358,25 @@ impl SampleLibrary {
     }
 }
 
-/// (subdirectories, sample files) directly inside `dir`, sorted.
-fn dir_audio_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// (subdirectories, sample files) directly inside `dir`, sorted. One
+/// real filesystem read; the Samples tab only ever goes through
+/// `SampleDirCache`, never calls this per frame.
+fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut dirs = Vec::new();
     let mut wavs = Vec::new();
     if let Ok(read_dir) = std::fs::read_dir(dir) {
         for entry in read_dir.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            // `file_type()` comes free with the directory entry on most
+            // filesystems; only a symlink (or a filesystem that doesn't
+            // report types) needs the extra `stat`.
+            let is_dir = match entry.file_type() {
+                Ok(t) if t.is_dir() => true,
+                Ok(t) if t.is_symlink() => path.is_dir(),
+                Ok(_) => false,
+                Err(_) => path.is_dir(),
+            };
+            if is_dir {
                 dirs.push(path);
             } else if is_supported_audio_file(&path) {
                 wavs.push(path);
@@ -358,6 +386,108 @@ fn dir_audio_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     dirs.sort();
     wavs.sort();
     (dirs, wavs)
+}
+
+/// One cached directory listing plus the directory's own mtime, which
+/// changes whenever an entry inside it is added, removed or renamed.
+struct CachedDirListing {
+    modified: Option<std::time::SystemTime>,
+    dirs: Vec<PathBuf>,
+    wavs: Vec<PathBuf>,
+    /// Drawn since the last `refresh` sweep; anything else is evicted
+    /// there, so the sweep only ever stats folders still on screen.
+    used: bool,
+}
+
+/// Every directory listing the Samples tab draws, so a frame never
+/// touches the filesystem: re-listing each expanded folder per frame
+/// (a `read_dir` plus one `stat` per entry) measured ~6 ms per folder on
+/// a FUSE-mounted sample pack, and every animated scroll or held arrow
+/// key paid that on every frame. Freshness comes from a once-a-second
+/// mtime sweep of the folders on screen, plus explicit `clear`s where
+/// the app itself renames or deletes samples.
+#[derive(Default)]
+pub(crate) struct SampleDirCache {
+    entries: std::collections::HashMap<PathBuf, CachedDirListing>,
+    /// `ui.input().time` of the last mtime sweep.
+    last_refresh: f64,
+}
+
+impl SampleDirCache {
+    /// How often `refresh` actually stats the on-screen folders.
+    const REFRESH_INTERVAL_SECS: f64 = 1.0;
+
+    /// (subdirectories, sample files) of `dir`, listing it on first use.
+    pub(crate) fn listing(&mut self, dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let entry = self
+            .entries
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| Self::list(dir));
+        entry.used = true;
+        (entry.dirs.clone(), entry.wavs.clone())
+    }
+
+    /// Every sample file anywhere under `root`, sorted, for search mode;
+    /// walked through the same per-folder cache so the sweep keeps it
+    /// fresh too.
+    pub(crate) fn files_under(&mut self, root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            let (dirs, wavs) = self.listing(&dir);
+            out.extend(wavs);
+            pending.extend(dirs);
+        }
+        out.sort();
+        out
+    }
+
+    /// Once per `REFRESH_INTERVAL_SECS`: re-list any drawn folder whose
+    /// mtime moved (or that vanished), and forget the ones not drawn
+    /// since the previous sweep. Call once per frame with the frame time.
+    pub(crate) fn refresh(&mut self, now: f64) {
+        if now - self.last_refresh < Self::REFRESH_INTERVAL_SECS {
+            return;
+        }
+        self.last_refresh = now;
+        self.entries.retain(|_, e| std::mem::take(&mut e.used));
+        for (dir, entry) in &mut self.entries {
+            if Self::modified(dir) != entry.modified {
+                *entry = Self::list(dir);
+                entry.used = true;
+            }
+        }
+    }
+
+    /// Forget everything; the next frame re-lists what it draws.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Whether `path` is a folder row the tree drew, answered from the
+    /// listings already cached (a root is a key, any other folder is in
+    /// its parent's `dirs`), so no `stat` per frame.
+    pub(crate) fn is_folder_row(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+            || path
+                .parent()
+                .and_then(|parent| self.entries.get(parent))
+                .is_some_and(|e| e.dirs.iter().any(|d| d == path))
+    }
+
+    fn list(dir: &Path) -> CachedDirListing {
+        let (dirs, wavs) = read_dir_listing(dir);
+        CachedDirListing {
+            modified: Self::modified(dir),
+            dirs,
+            wavs,
+            used: false,
+        }
+    }
+
+    fn modified(dir: &Path) -> Option<std::time::SystemTime> {
+        std::fs::metadata(dir).and_then(|m| m.modified()).ok()
+    }
 }
 
 /// The "Manage sample libraries" dialog: the configured list (rename in
@@ -378,29 +508,6 @@ impl SampleLibraryManager {
     pub(crate) fn new_adding(start: PathBuf) -> Self {
         Self {
             adding_from: Some(start),
-        }
-    }
-}
-
-/// Every supported audio file anywhere under `root`, sorted; for the
-/// Samples tab's search mode. Not cached here (the caller caches).
-fn all_audio_files_under(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    collect_audio_files_under(root, &mut out);
-    out.sort();
-    out
-}
-
-fn collect_audio_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(read_dir) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_audio_files_under(&path, out);
-        } else if is_supported_audio_file(&path) {
-            out.push(path);
         }
     }
 }
@@ -558,7 +665,7 @@ impl SlimphonicApp {
             return;
         };
         self.sample_libraries[i].expanded.insert(dir.to_path_buf());
-        let (dirs, wavs) = dir_audio_entries(dir);
+        let (dirs, wavs) = self.sample_dir_cache.listing(dir);
         if let Some(first) = dirs.into_iter().next().or_else(|| wavs.into_iter().next()) {
             self.browser_selected_sample = Some(first);
         }
@@ -584,7 +691,9 @@ impl SlimphonicApp {
     }
 
     /// A library's tree, or in search mode a flat ranked list of every
-    /// matching file (folders are never results).
+    /// matching file (folders are never results). Draws straight into the
+    /// Samples tab's one shared ScrollArea: a per-library ScrollArea here
+    /// gave each library its own scrollbar instead of one long list.
     fn draw_sample_library_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -593,51 +702,33 @@ impl SlimphonicApp {
         scroll_to_selection: bool,
     ) {
         let root = self.sample_libraries[library_index].root.clone();
-        let searching = search_active(&self.browser_filter);
-        egui::ScrollArea::vertical()
-            .id_salt(("sample_browser_body", library_index))
-            .show(ui, |ui| {
-                if searching {
-                    // Cached per root: re-walking the filesystem every frame made
-                    // typing in the filter feel sluggish.
-                    if self.sample_search_cache.0 != root {
-                        self.sample_search_cache = (root.clone(), all_audio_files_under(&root));
-                    }
-                    let wavs: Vec<PathBuf> =
-                        filter_and_rank(&self.sample_search_cache.1, &self.browser_filter, |p| {
-                            p.file_name().and_then(|s| s.to_str()).unwrap_or("")
-                        })
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    for wav in &wavs {
-                        // Show the subfolder path to tell same-named files apart.
-                        let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
-                        self.draw_sample_file_row(
-                            ui,
-                            wav,
-                            order,
-                            0.0,
-                            &display,
-                            &display,
-                            scroll_to_selection,
-                        );
-                    }
-                } else {
-                    // Taken out of `self` for the recursive `&mut self` walk.
-                    let mut expanded =
-                        std::mem::take(&mut self.sample_libraries[library_index].expanded);
-                    self.draw_sample_tree_node(
-                        ui,
-                        &root,
-                        0,
-                        &mut expanded,
-                        order,
-                        scroll_to_selection,
-                    );
-                    self.sample_libraries[library_index].expanded = expanded;
-                }
-            });
+        if search_active(&self.browser_filter) {
+            let all = self.sample_dir_cache.files_under(&root);
+            let wavs: Vec<PathBuf> = filter_and_rank(&all, &self.browser_filter, |p| {
+                p.file_name().and_then(|s| s.to_str()).unwrap_or("")
+            })
+            .into_iter()
+            .cloned()
+            .collect();
+            for wav in &wavs {
+                // Show the subfolder path to tell same-named files apart.
+                let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
+                self.draw_sample_file_row(
+                    ui,
+                    wav,
+                    order,
+                    0.0,
+                    &display,
+                    &display,
+                    scroll_to_selection,
+                );
+            }
+        } else {
+            // Taken out of `self` for the recursive `&mut self` walk.
+            let mut expanded = std::mem::take(&mut self.sample_libraries[library_index].expanded);
+            self.draw_sample_tree_node(ui, &root, 0, &mut expanded, order, scroll_to_selection);
+            self.sample_libraries[library_index].expanded = expanded;
+        }
     }
 
     /// One level of a library's tree: subfolders (with an arrow, children
@@ -654,7 +745,7 @@ impl SlimphonicApp {
     ) {
         const INDENT_PX: f32 = 14.0;
         let indent = depth as f32 * INDENT_PX;
-        let (dirs, wavs) = dir_audio_entries(dir);
+        let (dirs, wavs) = self.sample_dir_cache.listing(dir);
         let active = self.browser_active;
         for child in &dirs {
             order.push(child.clone());
@@ -691,9 +782,11 @@ impl SlimphonicApp {
                 }
                 response
             });
-            // Keyboard Up/Down pulls the new selection into view.
+            // Keyboard Up/Down pulls the new selection into view — only if
+            // it isn't already (`None`): recentering on every step moved the
+            // whole list under the cursor each keypress.
             if is_selected && scroll_to_selection {
-                row.inner.scroll_to_me(Some(egui::Align::Center));
+                row.inner.scroll_to_me(None);
             }
             if is_expanded {
                 self.draw_sample_tree_node(
@@ -749,7 +842,11 @@ impl SlimphonicApp {
                 if response.lost_focus() && enter {
                     let desired = self.sample_rename_buffer.clone();
                     match self.rename_sample_file(wav, &desired) {
-                        Ok(()) => self.renaming_sample = None,
+                        Ok(()) => {
+                            self.renaming_sample = None;
+                            self.sample_dir_cache.clear();
+                            self.preview_decoder.clear();
+                        }
                         Err(e) => self.status_message = Some(e),
                     }
                 } else if escape || (response.lost_focus() && !enter) {
@@ -782,9 +879,10 @@ impl SlimphonicApp {
                         selected_row_fill(ui, self.browser_active),
                     ),
                 );
-                // Keyboard Up/Down pulls the new selection into view.
+                // Keyboard Up/Down pulls the new selection into view, only
+                // if it isn't already; see `draw_sample_tree_node`.
                 if scroll_to_selection {
-                    response.scroll_to_me(Some(egui::Align::Center));
+                    response.scroll_to_me(None);
                 }
             }
             if response.drag_started() {
@@ -1122,6 +1220,7 @@ impl SlimphonicApp {
                     // Consumed one frame after `handle_list_navigation` set
                     // it; see `browser_scroll_to_selection`.
                         let scroll_to_selection = std::mem::take(&mut self.browser_scroll_to_selection);
+                        self.sample_dir_cache.refresh(ui.input(|i| i.time));
                     // Always visible: the one way besides the tab's right-click
                     // menu to open the add flow.
                         egui::TopBottomPanel::bottom("sample_libraries_add_button")
@@ -1150,13 +1249,17 @@ impl SlimphonicApp {
                                 ui.add(egui::Label::new(dir.display().to_string()).truncate()).on_hover_text(dir.display().to_string());
                                 if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no track references anymore").clicked() {
                                     let removed = self.cleanup_unused_samples();
+                                    self.sample_dir_cache.clear();
+                                    self.preview_decoder.clear();
                                     self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
                                 }
                                 ui.separator();
                             }
 
                             let mut order: Vec<PathBuf> = Vec::new();
-                            egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").show(ui, |ui| {
+                        // The one scrollbar for every library. Not animated: a
+                        // keyboard step should land instantly, not slide.
+                            egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").animated(false).show(ui, |ui| {
                                 for i in 0..self.sample_libraries.len() {
                                     let name = self.sample_libraries[i].name.clone();
                                     egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
@@ -1196,6 +1299,17 @@ impl SlimphonicApp {
                                 if left_pressed {
                                     self.collapse_sample_dir(&path);
                                 }
+                            }
+                        // Keep the rows around the cursor decoded, and stop a
+                        // streamed preview the cursor has left; cheap when
+                        // nothing moved (see `PreviewDecoder::set_window`).
+                            if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
+                                let window = crate::sample_preview::neighbour_window(
+                                    &order,
+                                    self.browser_selected_sample.as_deref(),
+                                    |p| !self.sample_dir_cache.is_folder_row(p),
+                                );
+                                self.preview_decoder.set_window(window, sample_rate);
                             }
                         });
                     }
@@ -1497,7 +1611,8 @@ impl SlimphonicApp {
 
                                 ui.horizontal(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                                    ui.painter().rect_filled(dot_rect, 2.0, name_color::color_for_name(&name));
+                                    let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
+                                    ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
                                     let is_selected = self.browser_selected_midi_clip == Some(midi_id);
                                     let bg_idx = ui.painter().add(egui::Shape::Noop);
@@ -1619,6 +1734,9 @@ impl SlimphonicApp {
 
                             ui.horizontal(|ui| {
                                 let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                                // An Automation clip keeps its own name-derived
+                                // color (its placed instances are drawn in it too),
+                                // unlike a MIDI clip, which takes its track's.
                                 ui.painter().rect_filled(dot_rect, 2.0, name_color::color_for_name(&name));
 
                                 let is_selected = self.browser_selected_automation_clip == Some(clip_id);

@@ -147,8 +147,8 @@ impl SlimphonicApp {
         self.tracks
             .iter()
             .filter(|track| track.kind == TrackKind::Automation)
-            .map(|track| {
-                let clips = track
+            .flat_map(|track| {
+                let clips: Vec<automation::PlacedAutomationClip> = track
                     .automation_instances
                     .iter()
                     .filter_map(|inst| {
@@ -173,10 +173,17 @@ impl SlimphonicApp {
                         })
                     })
                     .collect();
-                automation::PlacedAutomationTrack {
-                    target: track.automation_target,
-                    clips,
-                }
+                // One placed track per target: the audio thread's own
+                // shape is one target per entry, so a multi-target lane
+                // fans out here.
+                track
+                    .automation_targets
+                    .iter()
+                    .map(|&target| automation::PlacedAutomationTrack {
+                        target: Some(target),
+                        clips: clips.clone(),
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
@@ -282,6 +289,9 @@ impl SlimphonicApp {
         } else {
             desired.to_string()
         };
+        if !crate::is_reasonable_name(&desired) {
+            return Err(());
+        }
         let unique = make_unique_name(&desired, |n| {
             self.automation_library
                 .iter()
@@ -403,10 +413,10 @@ mod automation_persistence_tests {
             let synth_id = app.tracks[synth_idx].id;
 
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(
+            app.tracks[auto_idx].automation_targets = vec![parameters::ParameterId::PluginParam(
                 parameters::ParameterOwner::TrackStrip(synth_id),
                 0,
-            ));
+            )];
             app.add_automation_clip_at(auto_idx, 4.0);
 
             let dir = temp_project_dir("basic");
@@ -442,8 +452,8 @@ mod automation_persistence_tests {
                 .expect("instrument track should survive reload")
                 .id;
             assert_eq!(
-                reloaded_auto.automation_target,
-                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)),
+                reloaded_auto.automation_targets,
+                vec![parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)],
                 "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
             );
 
@@ -470,10 +480,10 @@ mod automation_persistence_tests {
             let param_name = handle.controls[0].name.clone();
 
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(
+            app.tracks[auto_idx].automation_targets = vec![parameters::ParameterId::PluginParam(
                 parameters::ParameterOwner::Instrument(synth_id),
                 0,
-            ));
+            )];
 
             let dir = temp_project_dir("plugin_param");
             app.project_dir = Some(dir.clone());
@@ -502,8 +512,8 @@ mod automation_persistence_tests {
                 "reloading should rebuild the exact same param list, same order"
             );
             assert_eq!(
-                reloaded_auto.automation_target,
-                Some(parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(reloaded_synth.id), 0)),
+                reloaded_auto.automation_targets,
+                vec![parameters::ParameterId::PluginParam(parameters::ParameterOwner::Instrument(reloaded_synth.id), 0)],
                 "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
             );
 
@@ -650,10 +660,10 @@ mod automation_persistence_tests {
 
             // --- Automation track targeting the Sampler's own Volume ---
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_target = Some(parameters::ParameterId::PluginParam(
+            app.tracks[auto_idx].automation_targets = vec![parameters::ParameterId::PluginParam(
                 parameters::ParameterOwner::TrackStrip(sampler_id),
                 0,
-            ));
+            )];
             app.add_automation_clip_at(auto_idx, 4.0);
 
             // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
@@ -671,8 +681,8 @@ mod automation_persistence_tests {
                 let slot = slots.first().expect("EQ should have loaded into a slot");
                 slot.controls
                     .iter()
-                    .find(|c| c.name == "Input Gain")
-                    .expect("Input Gain param")
+                    .find(|c| c.name == "Output Gain")
+                    .expect("Output Gain param")
                     .value
                     .set(3.0);
                 slot.bypassed
@@ -815,11 +825,11 @@ mod automation_persistence_tests {
 
             // Track-bound automation.
             assert_eq!(
-                r_auto.automation_target,
-                Some(parameters::ParameterId::PluginParam(
+                r_auto.automation_targets,
+                vec![parameters::ParameterId::PluginParam(
                     parameters::ParameterOwner::TrackStrip(r_sampler.id),
                     0
-                )),
+                )],
                 "the automation target should resolve to the reloaded Sampler track"
             );
             assert_eq!(r_auto.automation_instances.len(), 1);
@@ -836,11 +846,11 @@ mod automation_persistence_tests {
                 let gain = slot
                     .controls
                     .iter()
-                    .find(|c| c.name == "Input Gain")
-                    .expect("Input Gain param should exist after reload");
+                    .find(|c| c.name == "Output Gain")
+                    .expect("Output Gain param should exist after reload");
                 assert!(
                     (gain.value.get() - 3.0).abs() < 1e-4,
-                    "the custom Input Gain value should survive reload, got {}",
+                    "the custom Output Gain value should survive reload, got {}",
                     gain.value.get()
                 );
                 assert!(

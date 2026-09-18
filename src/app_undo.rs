@@ -83,7 +83,7 @@ struct TrackSnap {
     slot: SlotSnap,
     midi_instances: Vec<MidiClipInstance>,
     sample_instances: Vec<SampleClipInstance>,
-    automation_target: Option<parameters::ParameterId>,
+    automation_targets: Vec<parameters::ParameterId>,
     automation_instances: Vec<AutomationClipInstance>,
 }
 
@@ -147,7 +147,7 @@ impl SlimphonicApp {
                     },
                     midi_instances: c.midi_instances.clone(),
                     sample_instances: c.sample_instances.clone(),
-                    automation_target: c.automation_target,
+                    automation_targets: c.automation_targets.clone(),
                     automation_instances: c.automation_instances.clone(),
                 })
                 .collect(),
@@ -202,7 +202,7 @@ impl SlimphonicApp {
             track.route_targets = cs.route_targets;
             track.midi_instances = cs.midi_instances;
             track.sample_instances = cs.sample_instances;
-            track.automation_target = cs.automation_target;
+            track.automation_targets = cs.automation_targets;
             track.automation_instances = cs.automation_instances;
             self.tracks.push(track);
             let idx = self.tracks.len() - 1;

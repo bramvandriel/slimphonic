@@ -1,6 +1,6 @@
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -31,11 +31,122 @@ pub struct AudioBuffer {
     pub frames: usize,
 }
 
+/// A large file's preview, decoded and resampled to the device rate on a
+/// streamer thread (`sample_preview.rs`) while the audio thread plays it
+/// back: a single-producer single-consumer ring of interleaved stereo
+/// samples plus two flags. `finished` means the producer pushed its last
+/// sample (drain what's left, then stop); `cancelled` means stop *now*,
+/// whatever is still in the ring -- the Browser cursor moved on. The
+/// consumer side touches only atomics and its own `head`.
+pub struct PreviewStream {
+    slots: Box<[std::cell::UnsafeCell<f32>]>,
+    /// Next slot to read; written by the consumer (audio thread) only.
+    head: AtomicUsize,
+    /// Next slot to write; written by the producer (streamer) only.
+    tail: AtomicUsize,
+    finished: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+// The consumer reads slots strictly below `tail`, the producer writes
+// slots at or above `tail` and never catches up to `head`, so no slot is
+// ever touched from both threads at once.
+unsafe impl Sync for PreviewStream {}
+unsafe impl Send for PreviewStream {}
+
+impl PreviewStream {
+    /// `capacity` in samples (frames x 2); one slot stays empty to tell
+    /// full from empty.
+    pub fn new(capacity: usize) -> Self {
+        let slots: Vec<std::cell::UnsafeCell<f32>> = (0..capacity.max(2))
+            .map(|_| std::cell::UnsafeCell::new(0.0))
+            .collect();
+        Self {
+            slots: slots.into_boxed_slice(),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            finished: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    /// Producer: appends as much of `samples` as fits and returns how many
+    /// it took; the caller waits (checking `is_cancelled`) and retries
+    /// with the rest.
+    pub fn push(&self, samples: &[f32]) -> usize {
+        let cap = self.slots.len();
+        let head = self.head.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Relaxed);
+        let free = cap - 1 - (tail.wrapping_sub(head) % cap);
+        let n = samples.len().min(free);
+        for (i, &v) in samples[..n].iter().enumerate() {
+            // SAFETY: slot `(tail + i) % cap` is at or above `tail` and
+            // below `head + cap - 1`, which only this producer writes.
+            unsafe { *self.slots[(tail + i) % cap].get() = v };
+        }
+        self.tail.store(tail.wrapping_add(n), Ordering::Release);
+        n
+    }
+
+    /// Consumer: moves up to `out.len()` samples into `out`, returning how
+    /// many were available.
+    fn pop(&self, out: &mut [f32]) -> usize {
+        let cap = self.slots.len();
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        let available = tail.wrapping_sub(head) % cap;
+        let n = out.len().min(available);
+        for (i, slot) in out[..n].iter_mut().enumerate() {
+            // SAFETY: slot `(head + i) % cap` is strictly below `tail`,
+            // which the producer no longer touches.
+            *slot = unsafe { *self.slots[(head + i) % cap].get() };
+        }
+        self.head.store(head.wrapping_add(n), Ordering::Release);
+        n
+    }
+
+    /// Samples queued but not yet played.
+    pub fn queued(&self) -> usize {
+        let cap = self.slots.len();
+        self.tail
+            .load(Ordering::Acquire)
+            .wrapping_sub(self.head.load(Ordering::Acquire))
+            % cap
+    }
+
+    /// Producer: no more samples are coming.
+    pub fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+    }
+
+    /// Either side: stop this preview at once (the cursor moved on).
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+}
+
+/// What the preview voice is playing: a whole decoded file, or a
+/// `PreviewStream` being filled as it plays. Exactly one at a time --
+/// starting either kind replaces the other, which is the whole
+/// "never collide" rule between the cached and the streamed preview.
+enum PreviewSource {
+    Buffer(Arc<AudioBuffer>),
+    Stream(Arc<PreviewStream>),
+}
+
 /// The Browser's one-shot sample-audition voice, independent of the
-/// song's tracks and transport. The GUI replaces `buffer` and flips
+/// song's tracks and transport. The GUI replaces `source` and flips
 /// `playing`; the audio thread only `try_lock`s.
 pub struct PreviewPlayer {
-    buffer: Mutex<Option<Arc<AudioBuffer>>>,
+    source: Mutex<Option<PreviewSource>>,
     position_frames: AtomicU64,
     playing: AtomicBool,
 }
@@ -43,53 +154,105 @@ pub struct PreviewPlayer {
 impl PreviewPlayer {
     fn new() -> Self {
         Self {
-            buffer: Mutex::new(None),
+            source: Mutex::new(None),
             position_frames: AtomicU64::new(0),
             playing: AtomicBool::new(false),
         }
     }
 
-    /// Starts `buffer` from the top, replacing any current preview.
+    /// Starts `buffer` from the top, replacing any current preview
+    /// (a running stream is cancelled so its producer stops too).
     fn play(&self, buffer: Arc<AudioBuffer>) {
-        *self.buffer.lock_ignore_poison() = Some(buffer);
+        self.replace_source(Some(PreviewSource::Buffer(buffer)));
+    }
+
+    /// Plays `stream` as it fills, replacing any current preview.
+    fn play_stream(&self, stream: Arc<PreviewStream>) {
+        self.replace_source(Some(PreviewSource::Stream(stream)));
+    }
+
+    fn replace_source(&self, next: Option<PreviewSource>) {
+        // `playing` goes false first so the callback never plays the new
+        // source from a stale position.
+        self.playing.store(false, Ordering::Relaxed);
+        let mut guard = self.source.lock_ignore_poison();
+        if let Some(PreviewSource::Stream(old)) = guard.as_ref() {
+            old.cancel();
+        }
+        let playing = next.is_some();
+        *guard = next;
         self.position_frames.store(0, Ordering::Relaxed);
-        self.playing.store(true, Ordering::Relaxed);
+        self.playing.store(playing, Ordering::Relaxed);
     }
 
     /// Audio-thread side: adds the next block of the preview into `output`
-    /// and stops once the buffer is exhausted. Extra channels beyond
+    /// and stops once the source is exhausted. Extra channels beyond
     /// stereo get the L/R average.
     fn process_into(&self, output: &mut [f32], channels: usize) {
         if channels == 0 || !self.playing.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(guard) = self.buffer.try_lock_ignore_poison() else {
+        let Ok(guard) = self.source.try_lock_ignore_poison() else {
             return;
         };
-        let Some(buffer) = guard.as_ref() else { return };
         let frame_count = output.len() / channels;
-        let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
         let mut finished = false;
-        for frame in 0..frame_count {
-            if pos >= buffer.frames {
-                finished = true;
-                break;
+        match guard.as_ref() {
+            None => finished = true,
+            Some(PreviewSource::Buffer(buffer)) => {
+                let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
+                for frame in 0..frame_count {
+                    if pos >= buffer.frames {
+                        finished = true;
+                        break;
+                    }
+                    let (l, r) = (buffer.samples[pos * 2], buffer.samples[pos * 2 + 1]);
+                    mix_preview_frame(output, channels, frame, l, r);
+                    pos += 1;
+                }
+                self.position_frames.store(pos as u64, Ordering::Relaxed);
             }
-            let (l, r) = (buffer.samples[pos * 2], buffer.samples[pos * 2 + 1]);
-            let base = frame * channels;
-            output[base] += l;
-            if channels >= 2 {
-                output[base + 1] += r;
+            Some(PreviewSource::Stream(stream)) => {
+                if stream.is_cancelled() {
+                    finished = true;
+                } else {
+                    // Whatever the streamer has managed to push so far; a
+                    // short read before `finish` is a momentary underrun,
+                    // the rest of the block stays silent.
+                    let mut pair = [0.0f32; 2];
+                    let mut frames_read = 0;
+                    for frame in 0..frame_count {
+                        if stream.pop(&mut pair) < 2 {
+                            break;
+                        }
+                        mix_preview_frame(output, channels, frame, pair[0], pair[1]);
+                        frames_read += 1;
+                    }
+                    if frames_read < frame_count && stream.is_finished() && stream.queued() < 2 {
+                        finished = true;
+                    }
+                    self.position_frames
+                        .fetch_add(frames_read as u64, Ordering::Relaxed);
+                }
             }
-            for sample in output[base + 2.min(channels)..base + channels].iter_mut() {
-                *sample += (l + r) * 0.5;
-            }
-            pos += 1;
         }
-        self.position_frames.store(pos as u64, Ordering::Relaxed);
         if finished {
             self.playing.store(false, Ordering::Relaxed);
         }
+    }
+}
+
+/// Adds one preview frame into `output` at `frame`: L/R, and the L/R
+/// average on every channel past the second.
+#[inline]
+fn mix_preview_frame(output: &mut [f32], channels: usize, frame: usize, l: f32, r: f32) {
+    let base = frame * channels;
+    output[base] += l;
+    if channels >= 2 {
+        output[base + 1] += r;
+    }
+    for sample in output[base + 2.min(channels)..base + channels].iter_mut() {
+        *sample += (l + r) * 0.5;
     }
 }
 
@@ -906,6 +1069,11 @@ impl AudioEngine {
     /// See `PreviewPlayer::play`.
     pub fn preview_play(&self, buffer: Arc<AudioBuffer>) {
         self.preview.play(buffer);
+    }
+
+    /// See `PreviewPlayer::play_stream`.
+    pub fn preview_play_stream(&self, stream: Arc<PreviewStream>) {
+        self.preview.play_stream(stream);
     }
 
     /// Whether the playhead wrapped since last asked (cleared on read).
@@ -2446,6 +2614,7 @@ const IMPORT_SINC_HALF_WIDTH: usize = 32;
 /// is scaled to the *target* Nyquist so content above it is removed
 /// rather than folded back (plain linear interpolation, which this
 /// replaced, did no filtering at all).
+#[cfg(test)]
 pub(crate) fn resample_stereo_sinc(
     stereo_src: &[f32],
     src_rate: u32,
@@ -2478,85 +2647,249 @@ pub(crate) fn resample_stereo_sinc(
     out
 }
 
-/// Decodes any format `symphonia` supports (see the feature list in
-/// `Cargo.toml`) to interleaved stereo plus its native rate.
-pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-    use symphonia::core::errors::Error as SymphoniaError;
-    use symphonia::core::formats::FormatOptions;
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
+/// How many source frames `load_audio_file_resampled_cancellable` feeds
+/// the streaming resampler at a time (about a tenth of a second at
+/// 44.1 kHz): the cancel-check granularity.
+const RESAMPLE_CHUNK_FRAMES: usize = 4096;
 
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+/// `resample_stereo_sinc` for audio that arrives in chunks: keeps the
+/// last `IMPORT_SINC_HALF_WIDTH` source frames as history and holds back
+/// output positions whose kernel would reach past the frames received so
+/// far, so the result is sample-for-sample what the whole-buffer
+/// reference produces (`streaming_resampler_matches_the_whole_buffer_
+/// reference`). `finish` flushes the held-back frames once the total
+/// length is known.
+pub(crate) struct StreamingResampler {
+    /// Output frames per source frame.
+    ratio: f64,
+    cutoff_scale: f32,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    /// Source frames drained from the front of `left`/`right` so far;
+    /// output frame `n` sits at source position `n / ratio - dropped`.
+    dropped: usize,
+    /// Source frames received so far, drained or not.
+    received: usize,
+    emitted: usize,
+}
 
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
+impl StreamingResampler {
+    pub(crate) fn new(src_rate: u32, target_rate: u32) -> Self {
+        let ratio = target_rate as f64 / src_rate as f64;
+        Self {
+            ratio,
+            cutoff_scale: (ratio as f32).min(1.0),
+            left: Vec::new(),
+            right: Vec::new(),
+            dropped: 0,
+            received: 0,
+            emitted: 0,
+        }
     }
 
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|e| format!("unrecognized audio format: {e}"))?;
-    let mut format = probed.format;
+    /// Whether `src_rate == target_rate`, in which case a caller can skip
+    /// the resampler and pass samples straight through.
+    pub(crate) fn is_identity(&self) -> bool {
+        self.ratio == 1.0
+    }
 
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or("no supported audio track found in this file")?;
-    let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| e.to_string())?;
-
-    let mut stereo_src: Vec<f32> = Vec::new();
-    let mut src_rate: Option<u32> = None;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            // A truncated trailing packet and a clean end of stream both
-            // surface as an IO error; keep what was decoded.
-            Err(SymphoniaError::IoError(_)) => break,
-            Err(e) => return Err(e.to_string()),
-        };
-        if packet.track_id() != track_id {
-            continue;
+    /// Feeds `stereo` (interleaved) in and appends every output frame
+    /// that is now fully computable to `out`.
+    pub(crate) fn push(&mut self, stereo: &[f32], out: &mut Vec<f32>) {
+        for [l, r] in stereo.as_chunks::<2>().0 {
+            self.left.push(*l);
+            self.right.push(*r);
         }
-        let decoded = match decoder.decode(&packet) {
-            Ok(d) => d,
-            // A single bad packet mid-stream shouldn't sink an
-            // otherwise-decodable file.
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(e) => return Err(e.to_string()),
-        };
-        let spec = *decoded.spec();
-        src_rate.get_or_insert(spec.rate);
-        let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        sample_buf.copy_interleaved_ref(decoded);
-        let samples = sample_buf.samples();
-        let channels = spec.channels.count().max(1);
-        for frame in samples.chunks(channels) {
-            let (l, r) = if channels == 1 {
-                (frame[0], frame[0])
-            } else {
-                (frame[0], frame[1])
+        self.received += stereo.len() / 2;
+        // A kernel centered at `pos` reads up to `floor(pos) + half_width`.
+        let limit = self.left.len() as f64 - IMPORT_SINC_HALF_WIDTH as f64 - 1.0;
+        while self.next_pos() <= limit {
+            self.emit_one(out);
+        }
+        // Drop history no future kernel can reach.
+        let keep_from = (self.next_pos().floor() as usize).saturating_sub(IMPORT_SINC_HALF_WIDTH);
+        if keep_from > 0 {
+            self.left.drain(..keep_from);
+            self.right.drain(..keep_from);
+            self.dropped += keep_from;
+        }
+    }
+
+    /// Emits the frames `push` held back, up to the whole-buffer
+    /// reference's own count for the total input length.
+    pub(crate) fn finish(&mut self, out: &mut Vec<f32>) {
+        let total = (self.received as f64 * self.ratio).round() as usize;
+        while self.emitted < total {
+            self.emit_one(out);
+        }
+    }
+
+    /// The next output frame's source position, in `left`/`right`'s
+    /// current coordinates -- computed from the count, not accumulated,
+    /// so it never drifts from the reference's `i / ratio`.
+    fn next_pos(&self) -> f64 {
+        self.emitted as f64 / self.ratio - self.dropped as f64
+    }
+
+    fn emit_one(&mut self, out: &mut Vec<f32>) {
+        let pos = self.next_pos();
+        out.push(resampling::sinc_interpolate(
+            &self.left[..],
+            pos,
+            self.cutoff_scale,
+            IMPORT_SINC_HALF_WIDTH,
+            None,
+        ));
+        out.push(resampling::sinc_interpolate(
+            &self.right[..],
+            pos,
+            self.cutoff_scale,
+            IMPORT_SINC_HALF_WIDTH,
+            None,
+        ));
+        self.emitted += 1;
+    }
+}
+
+/// An open audio file being decoded a packet at a time (any format
+/// `symphonia` supports, see the feature list in `Cargo.toml`), yielding
+/// interleaved stereo at the file's own rate. `decode_audio_file` is this
+/// run to the end; the streaming preview (`sample_preview.rs`) pulls
+/// chunks as playback needs them.
+pub(crate) struct AudioFileDecoder {
+    format: Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    track_id: u32,
+    /// Known once the first packet has decoded (a container may not say
+    /// up front); `sample_rate()` falls back to the track's own header.
+    sample_rate: Option<u32>,
+    header_sample_rate: Option<u32>,
+}
+
+impl AudioFileDecoder {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+        use symphonia::core::formats::FormatOptions;
+        use symphonia::core::io::MediaSourceStream;
+        use symphonia::core::meta::MetadataOptions;
+        use symphonia::core::probe::Hint;
+
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| format!("unrecognized audio format: {e}"))?;
+        let format = probed.format;
+
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or("no supported audio track found in this file")?;
+        let track_id = track.id;
+        let header_sample_rate = track.codec_params.sample_rate;
+        let decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            format,
+            decoder,
+            track_id,
+            sample_rate: None,
+            header_sample_rate,
+        })
+    }
+
+    /// The file's own rate, once known (see the field's doc comment).
+    pub(crate) fn sample_rate(&self) -> Option<u32> {
+        self.sample_rate.or(self.header_sample_rate)
+    }
+
+    /// The next packet's worth of interleaved stereo frames; `Ok(None)`
+    /// at the end of the file.
+    pub(crate) fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
+        use symphonia::core::audio::SampleBuffer;
+        use symphonia::core::errors::Error as SymphoniaError;
+
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(p) => p,
+                // A truncated trailing packet and a clean end of stream
+                // both surface as an IO error; keep what was decoded.
+                Err(SymphoniaError::IoError(_)) => return Ok(None),
+                Err(e) => return Err(e.to_string()),
             };
-            stereo_src.push(l);
-            stereo_src.push(r);
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(d) => d,
+                // A single bad packet mid-stream shouldn't sink an
+                // otherwise-decodable file.
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let spec = *decoded.spec();
+            self.sample_rate.get_or_insert(spec.rate);
+            let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            sample_buf.copy_interleaved_ref(decoded);
+            let samples = sample_buf.samples();
+            let channels = spec.channels.count().max(1);
+            let mut stereo = Vec::with_capacity(samples.len() / channels * 2);
+            for frame in samples.chunks(channels) {
+                let (l, r) = if channels == 1 {
+                    (frame[0], frame[0])
+                } else {
+                    (frame[0], frame[1])
+                };
+                stereo.push(l);
+                stereo.push(r);
+            }
+            return Ok(Some(stereo));
         }
     }
+}
 
-    let src_rate = src_rate.ok_or("file contained no decodable audio")?;
+/// Decodes a whole file to interleaved stereo plus its native rate.
+pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    decode_audio_file_cancellable(path, None)
+}
+
+/// `decode_audio_file` that gives up (with an error) as soon as `cancel`
+/// reads true between packets, so a background decode the user no
+/// longer wants stops within one packet.
+pub(crate) fn decode_audio_file_cancellable(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<f32>, u32), String> {
+    let mut decoder = AudioFileDecoder::open(path)?;
+    let mut stereo_src: Vec<f32> = Vec::new();
+    while let Some(chunk) = decoder.next_chunk()? {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(DECODE_CANCELLED.to_string());
+        }
+        stereo_src.extend_from_slice(&chunk);
+    }
+    let src_rate = decoder
+        .sample_rate()
+        .ok_or("file contained no decodable audio")?;
     Ok((stereo_src, src_rate))
 }
+
+/// The error text a cancelled decode returns; callers that cancelled on
+/// purpose match on it to stay quiet.
+pub(crate) const DECODE_CANCELLED: &str = "decode cancelled";
 
 /// Loads any supported audio file as stereo at `target_sample_rate`
 /// (band-limited sinc conversion) so the callback never resamples.
@@ -2564,13 +2897,36 @@ pub fn load_audio_file_resampled(
     path: &Path,
     target_sample_rate: u32,
 ) -> Result<Arc<AudioBuffer>, String> {
-    let (stereo_src, src_rate) = decode_audio_file(path)?;
+    load_audio_file_resampled_cancellable(path, target_sample_rate, None)
+}
+
+/// `load_audio_file_resampled` that checks `cancel` between decode
+/// packets and between resampler chunks; see `decode_audio_file_cancellable`.
+pub fn load_audio_file_resampled_cancellable(
+    path: &Path,
+    target_sample_rate: u32,
+    cancel: Option<&AtomicBool>,
+) -> Result<Arc<AudioBuffer>, String> {
+    let (stereo_src, src_rate) = decode_audio_file_cancellable(path, cancel)?;
     let frame_count_src = stereo_src.len() / 2;
 
     let resampled = if src_rate == target_sample_rate || frame_count_src == 0 {
         stereo_src
     } else {
-        resample_stereo_sinc(&stereo_src, src_rate, target_sample_rate)
+        // Chunked through the streaming resampler so a cancel lands
+        // between chunks rather than after the whole file.
+        let mut resampler = StreamingResampler::new(src_rate, target_sample_rate);
+        let mut out = Vec::with_capacity(
+            (frame_count_src as f64 * target_sample_rate as f64 / src_rate as f64) as usize * 2 + 2,
+        );
+        for chunk in stereo_src.chunks(RESAMPLE_CHUNK_FRAMES * 2) {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(DECODE_CANCELLED.to_string());
+            }
+            resampler.push(chunk, &mut out);
+        }
+        resampler.finish(&mut out);
+        out
     };
 
     let frames = resampled.len() / 2;
@@ -2726,6 +3082,43 @@ mod multi_format_decode_tests {
             "1kHz tone should pass at unity, got rms {}",
             rms(interior)
         );
+    }
+
+    /// The chunked resampler behind `load_audio_file_resampled` and the
+    /// streamed preview must produce what the whole-buffer reference
+    /// does, whatever chunk size the input arrives in.
+    #[test]
+    fn streaming_resampler_matches_the_whole_buffer_reference() {
+        let src_rate = 44_100u32;
+        let frames = 8_000usize;
+        let tone: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let t = i as f32 / src_rate as f32;
+                let l = (2.0 * std::f32::consts::PI * 1000.0 * t).sin();
+                let r = (2.0 * std::f32::consts::PI * 330.0 * t).sin() * 0.5;
+                [l, r]
+            })
+            .collect();
+        let reference = resample_stereo_sinc(&tone, src_rate, 48_000);
+        for chunk_frames in [1usize, 7, 1000, 4096, frames] {
+            let mut streaming = StreamingResampler::new(src_rate, 48_000);
+            let mut out = Vec::new();
+            for chunk in tone.chunks(chunk_frames * 2) {
+                streaming.push(chunk, &mut out);
+            }
+            streaming.finish(&mut out);
+            assert_eq!(
+                out.len(),
+                reference.len(),
+                "chunk={chunk_frames}: length differs"
+            );
+            let max_diff = out
+                .iter()
+                .zip(&reference)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-4, "chunk={chunk_frames}: max diff {max_diff}");
+        }
     }
 
     #[test]

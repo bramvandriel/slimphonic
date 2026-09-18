@@ -1,0 +1,589 @@
+//! Off-thread decoding for the Samples tab's preview, so an arrow key
+//! never waits on `symphonia` or the sinc resampler (see `plans/
+//! 20260918.PreviewPrefetch.md`).
+//!
+//! Two mechanisms, chosen per file by `PREFETCH_SIZE_CAP_BYTES`:
+//!
+//! - **Cached** (small files): one normal-priority worker thread decodes
+//!   whole files into `AudioBuffer`s the GUI keeps in a three-entry
+//!   cache: the row above the cursor, the cursor, the row below. Moving
+//!   the cursor one row usually finds the sample already decoded, and
+//!   only the new neighbour in the direction of travel is decoded.
+//! - **Streamed** (large files): a short-lived streamer thread per
+//!   preview decodes and resamples into a `PreviewStream` ring while the
+//!   audio thread already plays it. Never prefetched, never cached.
+//!
+//! They never collide: starting either kind goes through
+//! `PreviewPlayer::replace_source`, which cancels a running stream, and
+//! `set_window` cancels a stream whose file is no longer under the
+//! cursor. A stale decode result is never played -- only the one
+//! `pending_play` asked for.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+
+use eframe::egui;
+
+use crate::audio::{self, AudioBuffer, PreviewStream};
+
+/// Files at or under this size on disk are decoded whole and cached;
+/// larger ones stream. About two minutes of 16-bit stereo WAV.
+pub(crate) const PREFETCH_SIZE_CAP_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Above, cursor, below.
+pub(crate) const WINDOW_SIZE: usize = 3;
+
+/// The streamed preview's ring, in frames: three seconds at 48 kHz.
+/// Decoding runs far faster than real time, so this is only how much a
+/// stall in the streamer could be absorbed.
+const STREAM_RING_FRAMES: usize = 3 * 48_000;
+/// How many decoded frames the streamer gathers before resampling and
+/// pushing them; also the cancel-check granularity.
+const STREAM_CHUNK_FRAMES: usize = 4096;
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct CacheKey {
+    path: PathBuf,
+    sample_rate: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RequestKind {
+    Play,
+    Prefetch,
+}
+
+struct Request {
+    key: CacheKey,
+    kind: RequestKind,
+    /// `window_cancel` (a prefetch) or `play_cancel` (a play) at the time
+    /// of the request, so a decode nobody wants any more stops early.
+    cancel: Arc<AtomicBool>,
+}
+
+struct Reply {
+    key: CacheKey,
+    result: Result<Arc<AudioBuffer>, String>,
+}
+
+/// What `play` decided; the app turns it into a `PreviewPlayer` call.
+pub(crate) enum PlayOutcome {
+    /// Already decoded: play this now.
+    Cached(Arc<AudioBuffer>),
+    /// Decoding on the worker; `poll` delivers it.
+    Pending,
+    /// Too large to cache: play this ring as the streamer fills it.
+    Stream(Arc<PreviewStream>),
+    Error(String),
+}
+
+pub(crate) struct PreviewDecoder {
+    /// Set once from `update()`; the worker needs it to wake the GUI.
+    ctx: Option<egui::Context>,
+    worker: Option<Worker>,
+    cache: HashMap<CacheKey, Arc<AudioBuffer>>,
+    in_flight: HashSet<CacheKey>,
+    pending_play: Option<CacheKey>,
+    /// The paths the cache is allowed to hold (`set_window`).
+    window: Vec<PathBuf>,
+    /// Cancels every prefetch requested for the previous window.
+    window_cancel: Arc<AtomicBool>,
+    /// Cancels the current `play` request's decode: flipped by the next
+    /// `play`, or by a window move that leaves its file behind. Separate
+    /// from `window_cancel` so the window catching up a frame after a
+    /// click or arrow key doesn't cancel the very decode it's for.
+    play_cancel: Arc<AtomicBool>,
+    /// The stream currently playing (or filling), and its file.
+    stream: Option<(PathBuf, Arc<PreviewStream>)>,
+}
+
+struct Worker {
+    tx: Sender<Request>,
+    rx: Receiver<Reply>,
+}
+
+impl Default for PreviewDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PreviewDecoder {
+    pub(crate) fn new() -> Self {
+        Self {
+            ctx: None,
+            worker: None,
+            cache: HashMap::new(),
+            in_flight: HashSet::new(),
+            pending_play: None,
+            window: Vec::new(),
+            window_cancel: Arc::new(AtomicBool::new(false)),
+            play_cancel: Arc::new(AtomicBool::new(false)),
+            stream: None,
+        }
+    }
+
+    /// Called once per frame; the first call spawns nothing, the first
+    /// request does.
+    pub(crate) fn set_context(&mut self, ctx: &egui::Context) {
+        if self.ctx.is_none() {
+            self.ctx = Some(ctx.clone());
+        }
+    }
+
+    /// The user wants to hear `path` now.
+    pub(crate) fn play(&mut self, path: &Path, sample_rate: u32) -> PlayOutcome {
+        // Whatever was streaming is over: the cursor is on something else
+        // (or on the same file again, which restarts from the top).
+        self.cancel_stream();
+        let key = CacheKey {
+            path: path.to_path_buf(),
+            sample_rate,
+        };
+        if let Some(buffer) = self.cache.get(&key) {
+            self.pending_play = None;
+            return PlayOutcome::Cached(buffer.clone());
+        }
+        if should_stream(path) {
+            self.pending_play = None;
+            return match self.start_stream(path, sample_rate) {
+                Ok(stream) => PlayOutcome::Stream(stream),
+                Err(e) => PlayOutcome::Error(e),
+            };
+        }
+        self.pending_play = Some(key.clone());
+        if !self.in_flight.contains(&key) {
+            self.play_cancel.store(true, Ordering::Relaxed);
+            self.play_cancel = Arc::new(AtomicBool::new(false));
+            let cancel = self.play_cancel.clone();
+            self.request(key, RequestKind::Play, cancel);
+        }
+        PlayOutcome::Pending
+    }
+
+    /// The Browser cursor's neighbourhood changed: `window` is the rows
+    /// to keep decoded (`neighbour_window`), `sample_rate` the device
+    /// rate. Evicts what fell out, prefetches what came in, and stops a
+    /// stream whose file is no longer the cursor's.
+    pub(crate) fn set_window(&mut self, window: [Option<PathBuf>; WINDOW_SIZE], sample_rate: u32) {
+        let paths: Vec<PathBuf> = window.iter().flatten().cloned().collect();
+        if paths == self.window {
+            return;
+        }
+        // Everything requested for the old window may stop; a result that
+        // still lands is kept only if its path survived the move.
+        self.window_cancel.store(true, Ordering::Relaxed);
+        self.window_cancel = Arc::new(AtomicBool::new(false));
+        self.window = paths;
+        let wanted: HashSet<&PathBuf> = self.window.iter().collect();
+        self.cache.retain(|k, _| wanted.contains(&k.path));
+        if self
+            .pending_play
+            .as_ref()
+            .is_some_and(|k| !wanted.contains(&k.path))
+        {
+            self.play_cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some((path, _)) = &self.stream {
+            if window[1].as_deref() != Some(path.as_path()) {
+                self.cancel_stream();
+            }
+        }
+        for path in self.window.clone() {
+            let key = CacheKey {
+                path: path.clone(),
+                sample_rate,
+            };
+            if self.cache.contains_key(&key)
+                || self.in_flight.contains(&key)
+                || should_stream(&path)
+            {
+                continue;
+            }
+            let cancel = self.window_cancel.clone();
+            self.request(key, RequestKind::Prefetch, cancel);
+        }
+    }
+
+    /// Drains the worker's replies into the cache; returns the outcome of
+    /// the pending `play`, if it landed this frame.
+    pub(crate) fn poll(&mut self) -> Option<Result<Arc<AudioBuffer>, String>> {
+        let mut landed = None;
+        let replies: Vec<Reply> = match &self.worker {
+            Some(w) => w.rx.try_iter().collect(),
+            None => Vec::new(),
+        };
+        for reply in replies {
+            self.in_flight.remove(&reply.key);
+            let is_pending = self.pending_play.as_ref() == Some(&reply.key);
+            match reply.result {
+                Ok(buffer) => {
+                    if self.window.contains(&reply.key.path) || is_pending {
+                        self.cache.insert(reply.key.clone(), buffer.clone());
+                    }
+                    if is_pending {
+                        self.pending_play = None;
+                        landed = Some(Ok(buffer));
+                    }
+                }
+                Err(e) => {
+                    if is_pending {
+                        self.pending_play = None;
+                        if e != audio::DECODE_CANCELLED {
+                            landed = Some(Err(e));
+                        }
+                    }
+                }
+            }
+        }
+        landed
+    }
+
+    /// Forget every decoded buffer (a rename or delete changed the files).
+    pub(crate) fn clear(&mut self) {
+        self.cache.clear();
+    }
+
+    fn cancel_stream(&mut self) {
+        if let Some((_, stream)) = self.stream.take() {
+            stream.cancel();
+        }
+    }
+
+    fn request(&mut self, key: CacheKey, kind: RequestKind, cancel: Arc<AtomicBool>) {
+        let worker = self
+            .worker
+            .get_or_insert_with(|| spawn_worker(self.ctx.clone()));
+        if worker
+            .tx
+            .send(Request {
+                key: key.clone(),
+                kind,
+                cancel,
+            })
+            .is_ok()
+        {
+            self.in_flight.insert(key);
+        }
+    }
+
+    fn start_stream(
+        &mut self,
+        path: &Path,
+        sample_rate: u32,
+    ) -> Result<Arc<PreviewStream>, String> {
+        let decoder = audio::AudioFileDecoder::open(path)?;
+        let stream = Arc::new(PreviewStream::new(STREAM_RING_FRAMES * 2));
+        let producer = stream.clone();
+        let display = path.display().to_string();
+        std::thread::Builder::new()
+            .name("sample-preview-stream".into())
+            .spawn(move || run_streamer(decoder, producer, sample_rate))
+            .map_err(|e| format!("Failed to start streaming {display}: {e}"))?;
+        self.stream = Some((path.to_path_buf(), stream.clone()));
+        Ok(stream)
+    }
+}
+
+/// Larger than the cap on disk, or unreadable (let the decode report it).
+fn should_stream(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > PREFETCH_SIZE_CAP_BYTES)
+}
+
+/// The cursor's file plus the nearest file above and below it in
+/// `order` (the Samples tab's flattened row order, folders included;
+/// `is_file` tells them apart). `None` slots at the ends of the list or
+/// when nothing is selected.
+pub(crate) fn neighbour_window(
+    order: &[PathBuf],
+    selected: Option<&Path>,
+    is_file: impl Fn(&Path) -> bool,
+) -> [Option<PathBuf>; WINDOW_SIZE] {
+    let Some(selected) = selected else {
+        return [None, None, None];
+    };
+    let Some(index) = order.iter().position(|p| p == selected) else {
+        return [None, None, None];
+    };
+    let above = order[..index].iter().rev().find(|p| is_file(p)).cloned();
+    let below = order[index + 1..].iter().find(|p| is_file(p)).cloned();
+    let current = is_file(selected).then(|| selected.to_path_buf());
+    [above, current, below]
+}
+
+/// One decode worker for the app's lifetime: takes `Play` requests
+/// before `Prefetch`, skips anything whose window has moved on, and
+/// wakes the GUI after each reply.
+fn spawn_worker(ctx: Option<egui::Context>) -> Worker {
+    let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Reply>();
+    let spawned = std::thread::Builder::new()
+        .name("sample-preview-decode".into())
+        .spawn(move || {
+            let mut queue: Vec<Request> = Vec::new();
+            loop {
+                if queue.is_empty() {
+                    match req_rx.recv() {
+                        Ok(r) => queue.push(r),
+                        Err(_) => return,
+                    }
+                }
+                queue.extend(req_rx.try_iter());
+                let next = queue
+                    .iter()
+                    .position(|r| r.kind == RequestKind::Play)
+                    .unwrap_or(0);
+                let request = queue.remove(next);
+                if request.cancel.load(Ordering::Relaxed) {
+                    // Still answered, so the GUI's `in_flight` clears.
+                    let _ = reply_tx.send(Reply {
+                        key: request.key,
+                        result: Err(audio::DECODE_CANCELLED.to_string()),
+                    });
+                    continue;
+                }
+                let result = audio::load_audio_file_resampled_cancellable(
+                    &request.key.path,
+                    request.key.sample_rate,
+                    Some(&request.cancel),
+                );
+                if reply_tx
+                    .send(Reply {
+                        key: request.key,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if let Some(ctx) = &ctx {
+                    ctx.request_repaint();
+                }
+            }
+        });
+    if spawned.is_err() {
+        // Every request will fail to send and simply never play; the
+        // status bar stays quiet rather than spamming.
+        eprintln!("sample preview: failed to spawn the decode thread");
+    }
+    Worker {
+        tx: req_tx,
+        rx: reply_rx,
+    }
+}
+
+/// Decodes `decoder` chunk by chunk into `stream` at `sample_rate`,
+/// waiting for ring space as the audio thread drains it; stops at the
+/// end of the file or the moment the stream is cancelled.
+fn run_streamer(
+    mut decoder: audio::AudioFileDecoder,
+    stream: Arc<PreviewStream>,
+    sample_rate: u32,
+) {
+    let mut resampler: Option<audio::StreamingResampler> = None;
+    let mut pending: Vec<f32> = Vec::new();
+    let mut out: Vec<f32> = Vec::new();
+    loop {
+        if stream.is_cancelled() {
+            return;
+        }
+        let chunk = match decoder.next_chunk() {
+            Ok(Some(c)) => Some(c),
+            Ok(None) => None,
+            Err(_) => None,
+        };
+        let at_end = chunk.is_none();
+        if let Some(c) = chunk {
+            pending.extend_from_slice(&c);
+        }
+        if pending.len() < STREAM_CHUNK_FRAMES * 2 && !at_end {
+            continue;
+        }
+        out.clear();
+        match decoder.sample_rate() {
+            Some(src_rate) => {
+                let r = resampler
+                    .get_or_insert_with(|| audio::StreamingResampler::new(src_rate, sample_rate));
+                if r.is_identity() {
+                    out.extend_from_slice(&pending);
+                } else {
+                    r.push(&pending, &mut out);
+                    if at_end {
+                        r.finish(&mut out);
+                    }
+                }
+            }
+            None => out.extend_from_slice(&pending),
+        }
+        pending.clear();
+        if !push_all(&stream, &out) {
+            return;
+        }
+        if at_end {
+            stream.finish();
+            return;
+        }
+    }
+}
+
+/// Pushes every sample, sleeping while the ring is full; `false` if the
+/// stream was cancelled meanwhile.
+fn push_all(stream: &PreviewStream, samples: &[f32]) -> bool {
+    let mut offset = 0;
+    while offset < samples.len() {
+        if stream.is_cancelled() {
+            return false;
+        }
+        offset += stream.push(&samples[offset..]);
+        if offset < samples.len() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn window_skips_folders_and_stops_at_the_ends() {
+        let order = vec![
+            p("/a"),
+            p("/a/x.wav"),
+            p("/b"),
+            p("/b/y.wav"),
+            p("/b/z.wav"),
+        ];
+        let is_file = |path: &Path| path.extension().is_some();
+        assert_eq!(
+            neighbour_window(&order, Some(Path::new("/b/y.wav")), is_file),
+            [
+                Some(p("/a/x.wav")),
+                Some(p("/b/y.wav")),
+                Some(p("/b/z.wav"))
+            ]
+        );
+        assert_eq!(
+            neighbour_window(&order, Some(Path::new("/a/x.wav")), is_file),
+            [None, Some(p("/a/x.wav")), Some(p("/b/y.wav"))]
+        );
+        assert_eq!(
+            neighbour_window(&order, Some(Path::new("/b/z.wav")), is_file),
+            [Some(p("/b/y.wav")), Some(p("/b/z.wav")), None]
+        );
+        // A folder under the cursor still prefetches its neighbours.
+        assert_eq!(
+            neighbour_window(&order, Some(Path::new("/b")), is_file),
+            [Some(p("/a/x.wav")), None, Some(p("/b/y.wav"))]
+        );
+        assert_eq!(neighbour_window(&order, None, is_file), [None, None, None]);
+    }
+
+    fn silent_wav(name: &str, frames: usize) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "slimphonic_preview_{name}_{}.wav",
+            std::process::id()
+        ));
+        audio::write_wav_stereo_f32(&path, 44_100, &vec![0.0; frames * 2]).unwrap();
+        path
+    }
+
+    fn wait_for(decoder: &mut PreviewDecoder) -> Option<Result<Arc<AudioBuffer>, String>> {
+        for _ in 0..400 {
+            if let Some(r) = decoder.poll() {
+                return Some(r);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn play_decodes_off_thread_and_then_hits_the_cache() {
+        let wav = silent_wav("play", 4410);
+        let mut decoder = PreviewDecoder::new();
+        assert!(matches!(decoder.play(&wav, 48_000), PlayOutcome::Pending));
+        let landed = wait_for(&mut decoder).expect("decode never landed");
+        let buffer = landed.expect("decode failed");
+        assert_eq!(buffer.frames, 4800, "resampled 44.1k -> 48k");
+        assert!(matches!(decoder.play(&wav, 48_000), PlayOutcome::Cached(_)));
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn window_prefetches_neighbours_and_evicts_the_rest() {
+        let a = silent_wav("wa", 441);
+        let b = silent_wav("wb", 441);
+        let c = silent_wav("wc", 441);
+        let mut decoder = PreviewDecoder::new();
+        decoder.set_window([Some(a.clone()), Some(b.clone()), Some(c.clone())], 48_000);
+        for _ in 0..400 {
+            decoder.poll();
+            if decoder.cache.len() == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(decoder.cache.len(), 3, "all three neighbours decoded");
+        // The cursor moved down past `c`: `a` falls out of the window.
+        decoder.set_window([Some(b.clone()), Some(c.clone()), None], 48_000);
+        assert_eq!(decoder.cache.len(), 2);
+        assert!(matches!(decoder.play(&c, 48_000), PlayOutcome::Cached(_)));
+        for f in [a, b, c] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    #[test]
+    fn a_stale_decode_is_never_reported_as_the_pending_play() {
+        let a = silent_wav("stale_a", 441);
+        let b = silent_wav("stale_b", 441);
+        let mut decoder = PreviewDecoder::new();
+        assert!(matches!(decoder.play(&a, 48_000), PlayOutcome::Pending));
+        // Cursor moves on before `a` lands.
+        assert!(matches!(decoder.play(&b, 48_000), PlayOutcome::Pending));
+        let landed = wait_for(&mut decoder).expect("decode never landed");
+        assert!(landed.is_ok());
+        assert!(decoder.pending_play.is_none());
+        assert!(decoder.cache.contains_key(&CacheKey {
+            path: b.clone(),
+            sample_rate: 48_000
+        }));
+        let _ = std::fs::remove_file(a);
+        let _ = std::fs::remove_file(b);
+    }
+
+    #[test]
+    fn streamer_fills_the_ring_and_stops_on_cancel() {
+        let wav = silent_wav("stream", 48_000 * 2);
+        let decoder = audio::AudioFileDecoder::open(&wav).unwrap();
+        let stream = Arc::new(PreviewStream::new(4096));
+        let producer = stream.clone();
+        let handle = std::thread::spawn(move || run_streamer(decoder, producer, 48_000));
+        for _ in 0..200 {
+            if stream.queued() >= 4000 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            stream.queued() >= 4000,
+            "ring filled to capacity while nobody drains it"
+        );
+        assert!(
+            !stream.is_finished(),
+            "two seconds can't fit in a 2048-frame ring"
+        );
+        stream.cancel();
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(wav);
+    }
+}

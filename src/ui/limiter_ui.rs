@@ -4,7 +4,6 @@
 //! BS.1770 K-weighting (`metering`) over the most recent tapped
 //! post-processing audio, drawn as a scrolling chart.
 
-use crate::lock::LockIgnorePoison;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -124,7 +123,7 @@ fn draw_graph_and_meter(
 /// reading; `None` with no tap or nothing captured yet.
 fn current_lufs(tap: &effects::SpectrumTap, sample_rate: u32) -> Option<f32> {
     let mut post = vec![0.0f32; 8192];
-    let n = tap.post.lock_ignore_poison().copy_latest(&mut post);
+    let n = tap.copy_latest_post(&mut post);
     if n == 0 {
         return None;
     }

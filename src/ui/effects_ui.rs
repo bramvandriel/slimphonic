@@ -11,8 +11,8 @@ use eframe::egui;
 
 use super::tracks::track_color;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_ui, percent_of_control, right_aligned_knob, AdsrLabels,
-    KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
+    AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
 };
 use crate::clap_host::ClapMenuItem;
 use crate::{
@@ -100,7 +100,7 @@ pub(crate) const TEST_NOTE: u8 = 72;
 /// Every effect-chain slot box is this size regardless of content: a
 /// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;
-const EFFECT_SLOT_HEIGHT: f32 = 160.0;
+const EFFECT_SLOT_HEIGHT: f32 = 130.0;
 /// Vertical budget of the name+Bypass row and separator, so the
 /// parameter `ScrollArea`'s `max_height` agrees with them.
 const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
@@ -798,7 +798,15 @@ fn draw_effect_editor_window(
     } else if gui_supported {
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
     } else if is_parametric_eq {
-        [760.0, 620.0 + WRAPPER_BAR_HEIGHT]
+        // Height from the panel's real measured layout (see `is_delay`
+        // below for the margin bookkeeping); the graph stretches to the
+        // fixed width.
+        [
+            super::parametric_eq_ui::PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN,
+            super::parametric_eq_ui::measure_panel_height()
+                + WRAPPER_BAR_HEIGHT
+                + 2.0 * CENTRAL_PANEL_MARGIN,
+        ]
     } else if is_recorder {
         // Fixed content height: the waveform section is always drawn
         // at the same size, and there's no `ScrollArea` fallback.
@@ -1081,6 +1089,15 @@ fn draw_sidechain_routing_panel(
     ui.weak("Any track can be a sidechain source. A track with its own\nVolume fader pulled to 0 is usually one dedicated to feeding\nthis — it still renders, it's just not heard on its own.");
 }
 
+/// Opens (or re-foregrounds) an effect slot's editor: the box's own click
+/// and the name label's click both land here.
+fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
+    slot.show_editor.store(true, Ordering::Relaxed);
+    // Bring it to the foreground even if open.
+    *slot.focus_until.lock_ignore_poison() =
+        Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
+}
+
 /// Draws one effect chain as a row of slot boxes plus a trailing
 /// add-effect zone (a drop target and a button opening a picker of
 /// `available_effects`). Bypass/remove/open act on the shared
@@ -1097,6 +1114,11 @@ fn draw_effect_chain_ui(
 ) -> (Option<AnyPluginInfo>, bool) {
     let mut result = None;
     let mut gui_destroyed = false;
+    // Read once from the clone below (never a second `try_lock`: the
+    // audio thread holds `chain.slots` while it processes the chain, so
+    // a per-frame `try_lock` missed now and then and the "+" square and
+    // its popup blinked out for that frame once effects were loaded).
+    let mut slot_count = 0usize;
     // The whole row accepts a dropped effect, not just the "+" square.
     let row_rect = ui.available_rect_before_wrap();
     // Drag-to-reorder state in `ui.memory()`, keyed per chain: a purely
@@ -1131,7 +1153,8 @@ fn draw_effect_chain_ui(
             "effect_chain_scroll",
             chain as *const effects::EffectChain as usize,
         ))
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        // Only once the row overflows; a few effects that fit show no bar.
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut remove_idx: Option<usize> = None;
@@ -1142,6 +1165,7 @@ fn draw_effect_chain_ui(
                     // audio blocks during effect GUI interaction.
                     let slots: Vec<Arc<effects::EffectSlot>> =
                         chain.slots.lock_ignore_poison().clone();
+                    slot_count = slots.len();
                     for (i, slot) in slots.iter().enumerate() {
                         let bypassed = slot.bypassed.load(Ordering::Relaxed);
                         let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
@@ -1156,10 +1180,15 @@ fn draw_effect_chain_ui(
                         ));
                         let drag_response =
                             ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
+                        // The cursor only changes once a drag is really under
+                        // way; a grab hand on mere hover read as "can't click".
                         if drag_response.dragged() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        } else if drag_response.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                        }
+                        // A plain click anywhere on the box opens the editor,
+                        // not just on the name.
+                        if drag_response.clicked() {
+                            open_slot_editor(ui, slot);
                         }
                         if drag_response.drag_started() {
                             ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
@@ -1197,12 +1226,7 @@ fn draw_effect_chain_ui(
                                                 slot.display_name
                                             ));
                                         if label.clicked() {
-                                            slot.show_editor.store(true, Ordering::Relaxed);
-                                            // Bring it to the foreground even if open.
-                                            *slot.focus_until.lock_ignore_poison() = Some(
-                                                ui.input(|i| i.time)
-                                                    + crate::VIEWPORT_FOCUS_RETRY_SECS,
-                                            );
+                                            open_slot_editor(ui, slot);
                                         }
                                         // Bypass top-right, level with the name.
                                         ui.with_layout(
@@ -1225,7 +1249,10 @@ fn draw_effect_chain_ui(
                                     });
                                     ui.separator();
                                     // The generic parameter list, scrolling rather than
-                                    // growing the box.
+                                    // growing the box. Plain `ScrollArea`, bar on the
+                                    // right: a left-gutter variant wrapped this in a
+                                    // `horizontal`, which unbounded the rows' width and
+                                    // spread every label and knob across the pane.
                                     egui::ScrollArea::vertical()
                                         .id_salt((
                                             "effect_slot_params",
@@ -1319,16 +1346,10 @@ fn draw_effect_chain_ui(
                         slot.close_editor();
                     }
                     slots.remove(idx);
+                    slot_count = slot_count.saturating_sub(1);
                 }
 
-                // `try_lock`, never contending with the audio thread; on contention
-                // default to "can't add" for one frame.
-                let can_add = chain
-                    .slots
-                    .try_lock_ignore_poison()
-                    .map(|s| s.len())
-                    .unwrap_or(effects::MAX_CHAIN_LEN)
-                    < effects::MAX_CHAIN_LEN;
+                let can_add = slot_count < effects::MAX_CHAIN_LEN;
                 if can_add {
                     // Same `Frame::group` as a real slot box so it lines up.
                     let weak_color = ui.visuals().weak_text_color();
@@ -1356,36 +1377,22 @@ fn draw_effect_chain_ui(
                     if response.clicked() {
                         ui.memory_mut(|m| m.toggle_popup(popup_id));
                     }
-                    egui::popup_below_widget(
-                        ui,
-                        popup_id,
-                        &response,
-                        egui::PopupCloseBehavior::CloseOnClick,
-                        |ui| {
-                            ui.set_min_width(160.0);
-                            if available_effects.is_empty() {
-                                ui.weak("No effects found.");
-                            } else {
-                                for plugin in available_effects {
-                                    if ui.button(plugin.name()).clicked() {
-                                        result = Some(plugin.clone());
-                                    }
+                    picker_popup(ui, popup_id, &response, 160.0, |ui| {
+                        if available_effects.is_empty() {
+                            ui.weak("No effects found.");
+                        } else {
+                            for plugin in available_effects {
+                                if ui.button(plugin.name()).clicked() {
+                                    result = Some(plugin.clone());
                                 }
                             }
-                        },
-                    );
+                        }
+                    });
                 }
             });
         });
 
-    // `try_lock`, not a blocking `.lock()` — same reasoning as `can_add`
-    // above.
-    let can_add_drop = chain
-        .slots
-        .try_lock_ignore_poison()
-        .map(|s| s.len())
-        .unwrap_or(effects::MAX_CHAIN_LEN)
-        < effects::MAX_CHAIN_LEN;
+    let can_add_drop = slot_count < effects::MAX_CHAIN_LEN;
     if can_add_drop {
         if let Some(dragged) = dragging_effect {
             if let Some(pos) = pointer_pos {
@@ -1409,8 +1416,64 @@ impl SlimphonicApp {
     /// The Filters & Effects pane: the selected track's (or Master's)
     /// chain plus a read-only routing summary.
     pub(crate) fn draw_bottom_panel(&mut self, ctx: &egui::Context) {
+        self.draw_bottom_panel_inner(ctx);
+    }
+}
+
+/// The Filters & Effects header's height, shared by its tint rect and
+/// `effects_pane_height`.
+const EFFECTS_PANE_HEADER_HEIGHT: f32 = 4.0 + 18.0 + 14.0;
+/// Room for the row's horizontal scrollbar, which floats over the row's
+/// bottom edge once it overflows.
+const HORIZONTAL_SCROLLBAR_ROOM: f32 = 12.0;
+/// The header's tint band is this fraction of the header's layout
+/// height (15% shorter) less `HEADER_TINT_TRIM_PX`, ending just under
+/// the title line with a sliver of plain background before the slots.
+const HEADER_TINT_HEIGHT_FACTOR: f32 = 0.85;
+const HEADER_TINT_TRIM_PX: f32 = 2.0;
+/// The gap between the header band and the slot row.
+const HEADER_TO_SLOTS_GAP: f32 = 6.0;
+
+/// The Filters & Effects pane's full height: its frame margins (omitting
+/// those clipped the boxes), header, one row of fixed-size slots and the
+/// scrollbar room. Also the Mixer's Master pane's height, so the two
+/// stay level whatever the slot height becomes.
+pub(crate) fn effects_pane_height(ctx: &egui::Context) -> f32 {
+    let margin = egui::Frame::side_top_panel(&ctx.style()).inner_margin;
+    margin.top
+        + EFFECTS_PANE_HEADER_HEIGHT
+        + EFFECT_SLOT_HEIGHT
+        + margin.bottom
+        + HORIZONTAL_SCROLLBAR_ROOM
+}
+
+impl SlimphonicApp {
+    fn draw_bottom_panel_inner(&mut self, ctx: &egui::Context) {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+
+        // An Automation track neither takes audio in nor makes any, so it
+        // has no chain to show: selecting one leaves the pane on whatever
+        // it showed last (Master or a track, remembered by id so a
+        // reorder or removal can't point it at the wrong track).
+        let selected_is_automation = self
+            .selected_track
+            .and_then(|i| self.tracks.get(i))
+            .is_some_and(|t| t.kind == crate::TrackKind::Automation);
+        if !selected_is_automation {
+            self.effects_pane_master = self.master_selected;
+            self.effects_pane_track_id = if self.master_selected {
+                None
+            } else {
+                self.selected_track
+                    .and_then(|i| self.tracks.get(i))
+                    .map(|t| t.id)
+            };
+        }
+        let shown_master = self.effects_pane_master;
+        let shown_track: Option<usize> = self
+            .effects_pane_track_id
+            .and_then(|id| self.tracks.iter().position(|t| t.id == id));
 
         // Which chain the panel shows, captured before the panel closure
         // so it doesn't re-borrow `self`.
@@ -1418,10 +1481,10 @@ impl SlimphonicApp {
             Master,
             Track(Arc<crate::audio::TrackHandle>),
         }
-        let chain_owner = if self.master_selected {
+        let chain_owner = if shown_master {
             Some(ChainOwner::Master)
         } else {
-            self.selected_track
+            shown_track
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| ChainOwner::Track(c.track.clone()))
         };
@@ -1440,10 +1503,10 @@ impl SlimphonicApp {
 
         // Matches the selected track row's highlight; Master gets no tint
         // (it has no name-derived color). Painted behind the header only.
-        let panel_bg = if self.master_selected {
+        let panel_bg = if shown_master {
             None
         } else {
-            self.selected_track
+            shown_track
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15))
         };
@@ -1452,14 +1515,8 @@ impl SlimphonicApp {
         // Reverse the frame's inner margin so the tint reaches the pane's
         // outer edges.
         let panel_margin = panel_frame.inner_margin;
-
-        // The header's height, shared by the tint rect and `panel_height`.
-        let header_height: f32 = 4.0 + 18.0 + 14.0;
-        // Header plus one row of fixed-size slots plus the frame margins
-        // (omitting those clipped the boxes), plus room for the row's
-        // horizontal scrollbar.
-        let panel_height: f32 =
-            panel_margin.top + header_height + EFFECT_SLOT_HEIGHT + panel_margin.bottom + 20.0;
+        let header_height = EFFECTS_PANE_HEADER_HEIGHT;
+        let panel_height = effects_pane_height(ctx);
 
         egui::TopBottomPanel::bottom("bottom_panel")
             .frame(panel_frame)
@@ -1468,17 +1525,20 @@ impl SlimphonicApp {
             .show(ctx, |ui| {
                 if let Some(bg) = panel_bg {
                     // A flat fill; `bg` is already near the plain background.
+                    // Deliberately shorter than the header's own layout
+                    // height: the tint stops just under the title line.
                     let header_rect = egui::Rect::from_min_size(
                         ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
                         egui::vec2(
                             ui.available_width() + panel_margin.left + panel_margin.right,
-                            header_height + panel_margin.top,
+                            (header_height + panel_margin.top) * HEADER_TINT_HEIGHT_FACTOR
+                                - HEADER_TINT_TRIM_PX,
                         ),
                     );
                     ui.painter().rect_filled(header_rect, 0.0, bg);
                 }
                 ui.add_space(4.0);
-                if self.master_selected {
+                if shown_master {
                     let inputs: Vec<String> = self
                         .tracks
                         .iter()
@@ -1504,7 +1564,7 @@ impl SlimphonicApp {
                         ui.label("Out: Speakers");
                     });
                 } else {
-                    match self.selected_track.and_then(|i| self.tracks.get(i)) {
+                    match shown_track.and_then(|i| self.tracks.get(i)) {
                         Some(track) => {
                             let inputs: Vec<String> = self
                                 .tracks
@@ -1559,7 +1619,9 @@ impl SlimphonicApp {
                         }
                     }
                 }
-                ui.separator();
+                // No separator under the title: the tinted header band
+                // already sets it apart from the slots.
+                ui.add_space(HEADER_TO_SLOTS_GAP);
                 let mut effect_gui_destroyed = false;
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {

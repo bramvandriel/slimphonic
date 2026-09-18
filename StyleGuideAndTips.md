@@ -63,6 +63,14 @@ surrounding pane balloons to fill the row.
   every `right_to_left`/`Align::Center` layout in that panel for a
   missing width bound before looking anywhere else.
 
+- **Latest instance (2026-09-19):** wrapping an effect slot's parameter
+  `ScrollArea` in a `ui.horizontal` (to put a hand-drawn scroll bar in a
+  gutter on its left) handed the list an unbounded width, and every
+  label-plus-knob row spread across the whole Filters & Effects pane.
+  Reverted to the plain `ScrollArea` with egui's own bar on the right; a
+  left-hand bar needs a bounded column (`allocate_ui_with_layout` with
+  an explicit width), not a bare `horizontal`.
+
 ## 2. Measure, don't guess
 
 Every width/height constant in this codebase that matters for legibility
@@ -154,27 +162,24 @@ value is not enough validation for a drag widget — actually drag it, or
 write a test that simulates two frames in the same `egui::Context` and
 checks the raw value didn't move.**
 
-**The fix pattern** (now used in `delay_ui::time_knob`, reuse
-elsewhere):
+**The fix pattern is now one shared widget: `widgets::knob_control_ui`**
+(the only way a knob should be bound to an `EffectControl` — it also
+carries the touch/user-controlled hooks automation needs). Hand it a
+stepped `KnobFormat` (`StepLabels`/`Steps`, `KnobFormat::is_stepped`)
+and it becomes a stepped knob: the raw, never-rounded position lives in
+`ui.memory` under `id.with("stepped_raw")` and runs over `[min, max + 1)`,
+the control receives the raw position **rounded down**, so every whole
+step owns an equal share of the arc (five values: `1.0..6.0`, each a
+fifth of the turn). Don't hand-roll this again (the Delay's Sync knob,
+the EQ's Type/Slope and the synth's Voices/Coarse all go through it),
+and never "snap" a control after drawing a plain knob for it — that
+re-seeds the drag from the snapped value every frame and the knob
+stops turning (the EQ's Type knob shipped that way for one round).
 
-```rust
-let raw_id = id.with("raw_<name>");
-let mut v = ui.memory(|m| m.data.get_temp(raw_id)).unwrap_or_else(|| model_value.get());
-knob_ui(ui, id, &mut v, min, max, size, default, format); // v never rounded
-ui.memory_mut(|m| m.data.insert_temp(raw_id, v));
-let snapped = v.round().clamp(min, max);
-model_value.set(snapped); // only the derived value is rounded
-```
-
-`ui.memory()` (`data.get_temp`/`insert_temp`) is this codebase's
-established mechanism for per-widget continuous UI-only state —
-`parametric_eq_ui.rs` already used it for display-mode/monitor-mode
-toggles before this pattern needed it for a drag value. Known,
-accepted limitation: once seeded, the raw memory value doesn't
-resync from an externally-changed model value (e.g. loading a project)
-— acceptable when the ask was specifically about drag smoothness, not
-external-write sync; call this out explicitly in a doc comment if you
-reuse the pattern so it isn't mistaken for an oversight later.
+The old "raw doesn't resync from an external write" limitation is gone:
+the widget re-seeds its raw position mid-step whenever the control's
+step differs from the raw position's, which can't be the case mid-drag
+because the control then holds the knob's own last write.
 
 ## 5. Sizing a panel/window from its own real layout
 
@@ -318,6 +323,14 @@ extract, don't reimplement":
   function — this is also stated directly in `CLAUDE.md`'s own
   "Established conventions" section; it isn't new guidance, just
   repeatedly the actual mistake to avoid.
+
+- **A popup that picks one item goes through `widgets::picker_popup`**,
+  never a bare `popup_below_widget`: the bare popup draws its items as
+  framed grey buttons ("many grey pills"), while an egui *menu* draws
+  flat full-width entries — the look the user liked on the "Change
+  Instrument" submenu. `picker_popup` applies egui's own (private) menu
+  style inside a `popup_below_widget`, so "+ Add track", the effect
+  chain's "+" and an Automation track's connect list all read the same.
 
 ## 8. Testing discipline for UI/layout code
 

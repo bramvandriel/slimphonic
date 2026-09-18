@@ -335,10 +335,17 @@ impl EffectSlot {
 /// analyzer's STFT window.
 pub const SPECTRUM_RING_CAPACITY: usize = 1 << 15;
 
-/// A fixed-capacity ring of mono samples: the audio thread pushes
-/// (`try_lock`), the GUI reads once per redraw.
+/// A fixed-capacity ring of (pre, post) mono sample pairs: the audio
+/// thread pushes a block's pairs together under one `try_lock`, the GUI
+/// reads both channels under one lock, so the two always cover the
+/// identical span of time. They used to be two rings with two locks:
+/// each dropped its own blocks whenever the GUI held it, and the GUI
+/// read them a moment apart, so Pre and Post drifted against each
+/// other and an unfiltered signal analyzed differently on the two --
+/// most visibly in the treble, where content changes fastest.
 pub struct SpectrumRing {
-    data: Vec<f32>,
+    pre: Vec<f32>,
+    post: Vec<f32>,
     write_pos: usize,
     filled: usize,
 }
@@ -346,54 +353,137 @@ pub struct SpectrumRing {
 impl SpectrumRing {
     fn new() -> Self {
         Self {
-            data: vec![0.0; SPECTRUM_RING_CAPACITY],
+            pre: vec![0.0; SPECTRUM_RING_CAPACITY],
+            post: vec![0.0; SPECTRUM_RING_CAPACITY],
             write_pos: 0,
             filled: 0,
         }
     }
 
-    fn push(&mut self, sample: f32) {
-        self.data[self.write_pos] = sample;
+    fn push_pair(&mut self, pre: f32, post: f32) {
+        self.pre[self.write_pos] = pre;
+        self.post[self.write_pos] = post;
         self.write_pos = (self.write_pos + 1) % SPECTRUM_RING_CAPACITY;
         self.filled = (self.filled + 1).min(SPECTRUM_RING_CAPACITY);
     }
 
-    /// Copies the latest `out.len()` samples, oldest first; returns how
-    /// many were available.
-    pub fn copy_latest(&self, out: &mut [f32]) -> usize {
-        let n = out.len().min(self.filled);
+    /// Copies the latest `n` pairs, oldest first, into whichever outputs
+    /// are given (`n` is the shorter output's length); returns how many
+    /// were available.
+    fn copy_latest(&self, pre_out: Option<&mut [f32]>, post_out: Option<&mut [f32]>) -> usize {
+        let want = pre_out
+            .as_ref()
+            .map(|o| o.len())
+            .into_iter()
+            .chain(post_out.as_ref().map(|o| o.len()))
+            .min()
+            .unwrap_or(0);
+        let n = want.min(self.filled);
         let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
-        for (i, out_i) in out.iter_mut().enumerate().take(n) {
-            *out_i = self.data[(start + i) % SPECTRUM_RING_CAPACITY];
+        let copy = |src: &[f32], out: &mut [f32]| {
+            for (i, out_i) in out.iter_mut().enumerate().take(n) {
+                *out_i = src[(start + i) % SPECTRUM_RING_CAPACITY];
+            }
+        };
+        if let Some(out) = pre_out {
+            copy(&self.pre, out);
+        }
+        if let Some(out) = post_out {
+            copy(&self.post, out);
         }
         n
     }
 }
 
-/// Pre/post mono audio history for one slot's spectrum analyzer; only
-/// the Parametric EQ opts in.
+/// Pre/post mono audio history for one slot's analyzer or meter (the
+/// Parametric EQ, Limiter and dynamics panels). The audio thread calls
+/// `capture_pre` before the slot processes a block and `push_post`
+/// after; a block's pairs land in the ring together or not at all.
 pub struct SpectrumTap {
-    pub pre: Mutex<SpectrumRing>,
-    pub post: Mutex<SpectrumRing>,
+    ring: Mutex<SpectrumRing>,
+    /// The block's pre-processing downmix, held between `capture_pre`
+    /// and `push_post`; only the audio thread ever locks it.
+    pre_scratch: Mutex<Vec<f32>>,
 }
 
 impl SpectrumTap {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            pre: Mutex::new(SpectrumRing::new()),
-            post: Mutex::new(SpectrumRing::new()),
+            ring: Mutex::new(SpectrumRing::new()),
+            pre_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES]),
         })
+    }
+
+    /// Audio thread, before the slot processes `buffer`.
+    pub fn capture_pre(&self, buffer: &[f32], channels: usize) {
+        if channels == 0 {
+            return;
+        }
+        if let Ok(mut scratch) = self.pre_scratch.try_lock_ignore_poison() {
+            for (frame, slot) in buffer.chunks_exact(channels).zip(scratch.iter_mut()) {
+                *slot = frame.iter().sum::<f32>() / channels as f32;
+            }
+        }
+    }
+
+    /// Audio thread, after the slot processed `buffer` in place: pairs
+    /// the captured pre downmix with the post one. A `try_lock` miss
+    /// (the GUI is reading) drops the whole block for both channels.
+    pub fn push_post(&self, buffer: &[f32], channels: usize) {
+        if channels == 0 {
+            return;
+        }
+        let Ok(scratch) = self.pre_scratch.try_lock_ignore_poison() else {
+            return;
+        };
+        if let Ok(mut ring) = self.ring.try_lock_ignore_poison() {
+            for (frame, &pre) in buffer.chunks_exact(channels).zip(scratch.iter()) {
+                ring.push_pair(pre, frame.iter().sum::<f32>() / channels as f32);
+            }
+        }
+    }
+
+    /// GUI: the latest pairs, oldest first, both channels over one and
+    /// the same span of time; returns how many were available.
+    pub fn copy_latest(&self, pre_out: &mut [f32], post_out: &mut [f32]) -> usize {
+        self.ring
+            .lock_ignore_poison()
+            .copy_latest(Some(pre_out), Some(post_out))
+    }
+
+    /// GUI: only the post channel.
+    pub fn copy_latest_post(&self, post_out: &mut [f32]) -> usize {
+        self.ring
+            .lock_ignore_poison()
+            .copy_latest(None, Some(post_out))
     }
 }
 
-fn push_mono_downmix(ring: &Mutex<SpectrumRing>, buffer: &[f32], channels: usize) {
-    if channels == 0 {
-        return;
-    }
-    if let Ok(mut ring) = ring.try_lock_ignore_poison() {
-        for frame in buffer.chunks_exact(channels) {
-            ring.push(frame.iter().sum::<f32>() / channels as f32);
+#[cfg(test)]
+mod spectrum_tap_tests {
+    use super::*;
+
+    /// A block's pre and post samples land as pairs and read back over
+    /// the same span, however many blocks came before.
+    #[test]
+    fn pre_and_post_read_back_aligned() {
+        let tap = SpectrumTap::new();
+        for block in 0..3u32 {
+            let pre: Vec<f32> = (0..8).map(|i| (block * 8 + i) as f32).collect();
+            let post: Vec<f32> = pre.iter().map(|v| v + 1000.0).collect();
+            tap.capture_pre(&pre, 1);
+            tap.push_post(&post, 1);
         }
+        let mut pre = [0.0f32; 12];
+        let mut post = [0.0f32; 12];
+        assert_eq!(tap.copy_latest(&mut pre, &mut post), 12);
+        for i in 0..12 {
+            assert_eq!(pre[i], (12 + i) as f32, "pre[{i}]");
+            assert_eq!(post[i], pre[i] + 1000.0, "post[{i}] pairs with pre[{i}]");
+        }
+        let mut post_only = [0.0f32; 4];
+        assert_eq!(tap.copy_latest_post(&mut post_only), 4);
+        assert_eq!(post_only, [1020.0, 1021.0, 1022.0, 1023.0]);
     }
 }
 
@@ -467,7 +557,7 @@ impl EffectChain {
                     continue;
                 }
                 if let Some(tap) = &slot.spectrum_tap {
-                    push_mono_downmix(&tap.pre, buffer, channels);
+                    tap.capture_pre(buffer, channels);
                 }
                 if let Ok(mut processor) = slot.processor.try_lock_ignore_poison() {
                     processor.set_transport(transport, playhead_samples);
@@ -483,7 +573,7 @@ impl EffectChain {
                     }
                 }
                 if let Some(tap) = &slot.spectrum_tap {
-                    push_mono_downmix(&tap.post, buffer, channels);
+                    tap.push_post(buffer, channels);
                 }
             }
         }

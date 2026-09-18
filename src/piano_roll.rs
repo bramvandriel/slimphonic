@@ -688,7 +688,12 @@ enum ResizeEdge {
 /// `MidiClip`) and hands back to its caller.
 #[derive(Default)]
 pub struct PanelResult {
+    /// The name field's text after a keystroke; the caller applies it
+    /// live but must not write anything back into the field.
     pub name_committed: Option<String>,
+    /// The name field's text as the field lost focus; the caller trims,
+    /// dedupes and resyncs the field to the result.
+    pub name_finalized: Option<String>,
     /// Clip-relative beat of a click on empty automation-lane space; the
     /// caller creates and places the library clip.
     pub place_new_automation_at: Option<f32>,
@@ -817,10 +822,14 @@ pub fn draw_panel(
             output.state.store(ui.ctx(), output.response.id);
             *name_needs_focus = false;
         }
-            // Live-commits on every edit; the caller dedupes and falls back
-            // to the last real name on empty.
+        // Live on every edit, final on focus loss. Only the final commit
+        // may resync the field: resyncing the trimmed, deduped name after
+        // every keystroke ate the space the user had just typed.
         if output.response.changed() {
             result.name_committed = Some(name_edit.clone());
+        }
+        if output.response.lost_focus() {
+            result.name_finalized = Some(name_edit.clone());
         }
         ui.separator();
         if ui.button("⌨").on_hover_text("Keyboard shortcuts (F1)").clicked() {

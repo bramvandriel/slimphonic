@@ -1,6 +1,6 @@
 //! The Parametric EQ's dedicated editor panel: a frequency-response
 //! graph with a draggable token per band, a readout for the selected
-//! band, and the two global gain knobs. An ordinary egui panel over the
+//! band, and the Output Gain knob. An ordinary egui panel over the
 //! same `EffectControl` atomics as the generic panel. Each band's (type,
 //! freq, gain, Q, slope) lives at `band * 5 + <0..5>`, mirroring the
 //! plugin's layout by convention (a cdylib can't be imported); never
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::effects::{EffectControl, SpectrumRing, SpectrumTap};
+use crate::effects::{EffectControl, SpectrumTap};
 use crate::{name_color, theme};
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
@@ -28,33 +28,103 @@ const SLOT_Q: usize = 3;
 const SLOT_SLOPE: usize = 4;
 const SLOTS_PER_BAND: usize = 5;
 
-/// Column width for the selected band's Freq/Gain/Q row ("Freq"/"Gain"
-/// at `KnobSize::L`, measured).
+/// Column width for the selected band's Freq/Gain/Q/Out knobs ("Freq"/
+/// "Gain" at `KnobSize::L`, measured).
 const BAND_KNOB_WIDTH_FACTOR: f32 = 1.3;
-/// For Input/Output Gain ("Output Gain" measured), shared so both line
-/// up.
-const GLOBAL_KNOB_WIDTH_FACTOR: f32 = 3.0;
+/// Column width for the Type and Slope knobs, whose titles are the
+/// current setting ("High Shelf", "-48 dB/oct").
+const NAMED_KNOB_WIDTH_FACTOR: f32 = 2.6;
+/// `KnobFormat::StepLabels` tables for the Type knob (indexed by the
+/// param value: 0 = Off, then `FILTER_KIND_ORDER`) and the Slope knob
+/// (indexed by stage count, so index 0 is never shown).
+const TYPE_LABELS: [&str; 8] = [
+    "Off",
+    "Low Pass",
+    "High Pass",
+    "Band Pass",
+    "Notch",
+    "Peaking",
+    "Low Shelf",
+    "High Shelf",
+];
+const SLOPE_LABELS: [&str; 5] = ["", "-12 dB/oct", "-24 dB/oct", "-36 dB/oct", "-48 dB/oct"];
 
 const FREQ_MIN_HZ: f32 = 20.0;
 const FREQ_MAX_HZ: f32 = 20_000.0;
-const GAIN_MIN_DB: f32 = -24.0;
-const GAIN_MAX_DB: f32 = 24.0;
+/// The graph's gain axis; the plugin clamps every gain param to it.
+const GAIN_MIN_DB: f32 = -16.0;
+const GAIN_MAX_DB: f32 = 16.0;
+/// Labeled, brighter frequency gridlines.
+const MAJOR_GRID_HZ: [f32; 10] = [
+    20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
+];
+/// Unlabeled, fainter gridlines at the in-between decade steps.
+const MINOR_GRID_HZ: [f32; 18] = [
+    30.0, 40.0, 60.0, 70.0, 80.0, 90.0, 300.0, 400.0, 600.0, 700.0, 800.0, 900.0, 3_000.0, 4_000.0,
+    6_000.0, 7_000.0, 8_000.0, 9_000.0,
+];
+/// The named frequency zones written along the graph's top edge (name,
+/// lower bound in Hz); each runs to the next one's bound, the last to
+/// `FREQ_MAX_HZ`. Cosmetic: nothing snaps to them.
+const FREQ_ZONES: [(&str, f32); 6] = [
+    ("Sub", FREQ_MIN_HZ),
+    ("Bass", 60.0),
+    ("Low mid", 250.0),
+    ("Mid", 500.0),
+    ("High mid", 2_000.0),
+    ("Treble", 6_000.0),
+];
+/// The control row's height: a title line over an `L` knob, measured.
+const READOUT_ROW_HEIGHT: f32 = 50.0;
+/// The zone pills' height, and the gap each keeps to its range's ends
+/// (see `FREQ_ZONES`).
+const ZONE_PILL_HEIGHT: f32 = 14.0;
+const ZONE_PILL_GAP: f32 = 3.0;
+/// A band's token diameter, and the selected band's.
+const TOKEN_SIZE: f32 = 16.0;
+const SELECTED_TOKEN_SIZE: f32 = 20.0;
 const Q_MIN: f32 = 0.1;
 const Q_MAX: f32 = 18.0;
 
-/// Analyzer FFT size; the top of the 2048–4096 range for finer
-/// resolution, still cheap once per redraw.
-const SPECTRUM_FFT_SIZE: usize = 4096;
-/// A display-only gain for the analyzer: broadband material's per-bin
-/// level reads tens of dB below a full-scale sine's, so this re-centers
-/// it within the EQ curve's ±24dB axis.
-const SPECTRUM_DISPLAY_GAIN_DB: f32 = 36.0;
+/// The analyzer runs two FFTs per frame over the same ring of recent
+/// samples, the way multi-resolution analyzers do: a short one whose
+/// bins are fine enough from `SPECTRUM_LOW_SPLIT_HZ` up (and quick to
+/// react), and a long one for the bass below it, where the short FFT's
+/// bins are octaves apart on a log axis and the curve read as coarse
+/// steps. Both feed `DISPLAY_COLUMNS` log-spaced columns through a
+/// 1/24-octave smoother (`smoothed_db`), which is what every display
+/// mode draws.
+const SPECTRUM_FFT_SIZE: usize = 8192;
+const SPECTRUM_LOW_FFT_SIZE: usize = 32_768;
+const SPECTRUM_LOW_SPLIT_HZ: f32 = 250.0;
+const _: () = assert!(SPECTRUM_LOW_FFT_SIZE <= crate::effects::SPECTRUM_RING_CAPACITY);
+/// Log-spaced display columns across the graph, the analyzer's own
+/// resolution: one every ~1.5 px at the panel width.
+const DISPLAY_COLUMNS: usize = 512;
+/// Each column averages the bin power within this band around its
+/// frequency (a Pro-Q-style 1/24-octave smoothing); where the band holds
+/// fewer than two bins the dB curve is interpolated between bins instead.
+const DISPLAY_SMOOTHING_OCTAVES: f32 = 1.0 / 24.0;
+/// The Histogram's bars sit on semitones tuned to this A4. The DAW has no
+/// tuning setting yet; this is the one place to plug it in.
+const A4_HZ: f32 = 440.0;
+/// The analyzer's own vertical scale, independent of the EQ's gain axis:
+/// a full-scale sine's bin (0 dBFS, see `fft::magnitude_spectrum_db`)
+/// sits at the top of the graph, `ANALYZER_BOTTOM_DB` at the bottom. It
+/// used to be a flat +36 dB offset onto the ±dB gain axis, tuned so
+/// broadband material read mid-graph -- but a kick's fundamental is
+/// nearly a sine, so it read at 0 dBFS + 36 and shot off the top.
+const ANALYZER_TOP_DB: f32 = 0.0;
+const ANALYZER_BOTTOM_DB: f32 = -84.0;
+/// Per-bin magnitude falls with frequency for any natural signal (pink-
+/// ish spectra: -3 dB/oct); tilting the display up by this much around
+/// 1 kHz makes music read roughly level across the graph instead of
+/// bass-heavy. 4.5 dB/oct is the usual analyzer default.
+const ANALYZER_TILT_DB_PER_OCT: f32 = 4.5;
+const ANALYZER_TILT_PIVOT_HZ: f32 = 1_000.0;
 /// Instant attack, timed release for the displayed spectrum.
 const SPECTRUM_DECAY_DB_PER_SECOND: f32 = 20.0;
 
-const BAND_ZONE_NAMES: [&str; BAND_COUNT] = [
-    "Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air",
-];
 /// Must match `FILTER_KIND_ORDER` in `plugins/slimphonic_parametric_eq/
 /// src/lib.rs` exactly — see this module's own doc comment.
 const FILTER_KIND_ORDER: [FilterKind; 7] = [
@@ -154,10 +224,6 @@ fn read_band(controls: &[EffectControl], band: usize) -> BandValues {
     }
 }
 
-fn band_color(band: usize) -> egui::Color32 {
-    name_color::color_for_name(&format!("EQ Band {}", band + 1))
-}
-
 // --- graph coordinate mapping ---
 
 fn freq_to_x(freq_hz: f32, rect: egui::Rect) -> f32 {
@@ -176,6 +242,23 @@ fn db_to_y(db: f32, rect: egui::Rect) -> f32 {
 fn y_to_db(y: f32, rect: egui::Rect) -> f32 {
     let t = ((rect.bottom() - y) / rect.height()).clamp(0.0, 1.0);
     GAIN_MIN_DB + t * (GAIN_MAX_DB - GAIN_MIN_DB)
+}
+
+/// A raw per-bin level at `freq_hz` as the analyzer shows it: tilted
+/// (`ANALYZER_TILT_DB_PER_OCT`) so the display reads level for natural
+/// material.
+fn analyzer_display_db(raw_db: f32, freq_hz: f32) -> f32 {
+    raw_db + ANALYZER_TILT_DB_PER_OCT * (freq_hz.max(1.0) / ANALYZER_TILT_PIVOT_HZ).log2()
+}
+
+/// Where a display level lands on the analyzer's own scale, `0..=1`
+/// bottom to top.
+fn analyzer_norm(display_db: f32) -> f32 {
+    ((display_db - ANALYZER_BOTTOM_DB) / (ANALYZER_TOP_DB - ANALYZER_BOTTOM_DB)).clamp(0.0, 1.0)
+}
+
+fn analyzer_db_to_y(display_db: f32, rect: egui::Rect) -> f32 {
+    rect.bottom() - analyzer_norm(display_db) * rect.height()
 }
 
 /// The summed response of every active band at `freq_hz`, in dB (series
@@ -248,28 +331,136 @@ fn display_mode_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_display_mode", slot_id))
 }
 
-/// The Hann window, computed once.
-fn spectrum_window() -> &'static [f32] {
-    static WINDOW: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
-    WINDOW
-        .get_or_init(|| fft::hann_window(SPECTRUM_FFT_SIZE))
-        .as_slice()
+/// A window and twiddles for one FFT length, computed once.
+struct FftPlan {
+    window: Vec<f32>,
+    twiddles: Vec<(f32, f32)>,
 }
 
-/// Pulls the latest `SPECTRUM_FFT_SIZE` samples from `ring`, runs the
-/// FFT and folds it into `smoothed` with the ballistics; untouched until
-/// the ring has filled.
+impl FftPlan {
+    fn new(n: usize) -> Self {
+        Self {
+            window: fft::hann_window(n),
+            twiddles: fft::precompute_twiddles(n),
+        }
+    }
+
+    fn magnitude_db(&self, samples: &[f32]) -> Vec<f32> {
+        fft::magnitude_spectrum_db_with_twiddles(samples, &self.window, &self.twiddles)
+    }
+}
+
+fn fft_plan() -> &'static FftPlan {
+    static PLAN: std::sync::OnceLock<FftPlan> = std::sync::OnceLock::new();
+    PLAN.get_or_init(|| FftPlan::new(SPECTRUM_FFT_SIZE))
+}
+
+fn low_fft_plan() -> &'static FftPlan {
+    static PLAN: std::sync::OnceLock<FftPlan> = std::sync::OnceLock::new();
+    PLAN.get_or_init(|| FftPlan::new(SPECTRUM_LOW_FFT_SIZE))
+}
+
+/// Display column `i`'s frequency, log-spaced over the graph's range.
+fn column_freq(i: usize) -> f32 {
+    let t = (i as f32 + 0.5) / DISPLAY_COLUMNS as f32;
+    10f32.powf(FREQ_MIN_HZ.log10() + t * (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10()))
+}
+
+/// The fractional column at `freq_hz`; the inverse of `column_freq`.
+fn column_index_for(freq_hz: f32) -> f32 {
+    let t = (freq_hz.max(FREQ_MIN_HZ).log10() - FREQ_MIN_HZ.log10())
+        / (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10());
+    t * DISPLAY_COLUMNS as f32 - 0.5
+}
+
+fn column_x(i: usize, rect: egui::Rect) -> f32 {
+    rect.left() + (i as f32 + 0.5) / DISPLAY_COLUMNS as f32 * rect.width()
+}
+
+/// `columns` at an arbitrary frequency, linearly between neighbours.
+fn column_value_at(columns: &[f32], freq_hz: f32) -> f32 {
+    let pos = column_index_for(freq_hz).clamp(0.0, (columns.len() - 1) as f32);
+    let lo = pos.floor() as usize;
+    let hi = (lo + 1).min(columns.len() - 1);
+    let frac = pos - lo as f32;
+    columns[lo] * (1.0 - frac) + columns[hi] * frac
+}
+
+/// The level at `freq_hz` from one FFT's bins: the mean power over a
+/// `DISPLAY_SMOOTHING_OCTAVES` band when at least two bins fall in it,
+/// else a Catmull-Rom interpolation of the dB curve through the four
+/// bins around it, so the sparse bass end reads as a curve, not steps.
+fn smoothed_db(spectrum_db: &[f32], fft_size: usize, sample_rate: f32, freq_hz: f32) -> f32 {
+    let bin_hz = sample_rate / fft_size as f32;
+    let half = DISPLAY_SMOOTHING_OCTAVES / 2.0;
+    let first = (freq_hz * 2f32.powf(-half) / bin_hz).ceil() as usize;
+    let last = ((freq_hz * 2f32.powf(half) / bin_hz).floor() as usize).min(spectrum_db.len() - 1);
+    if last > first {
+        let mean_power = (first..=last)
+            .map(|b| 10f32.powf(spectrum_db[b] / 10.0))
+            .sum::<f32>()
+            / (last - first + 1) as f32;
+        return 10.0 * mean_power.max(1e-12).log10();
+    }
+    let pos = (freq_hz / bin_hz).clamp(0.0, (spectrum_db.len() - 1) as f32);
+    let i1 = pos.floor() as usize;
+    let t = pos - i1 as f32;
+    let at = |i: isize| spectrum_db[i.clamp(0, spectrum_db.len() as isize - 1) as usize];
+    let (p0, p1, p2, p3) = (
+        at(i1 as isize - 1),
+        at(i1 as isize),
+        at(i1 as isize + 1),
+        at(i1 as isize + 2),
+    );
+    0.5 * (2.0 * p1
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t)
+}
+
+/// One frame's display spectrum from the latest `n` of `samples` (a
+/// `SPECTRUM_LOW_FFT_SIZE` buffer filled oldest-first from the end by
+/// `SpectrumTap::copy_latest`): both FFTs, then every column smoothed
+/// and tilted (`analyzer_display_db`). `None` until a short FFT's worth
+/// has arrived; the long FFT joins in once the buffer is full, the short
+/// one covering the bass until then.
+fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Option<Vec<f32>> {
+    if n < SPECTRUM_FFT_SIZE {
+        return None;
+    }
+    // `copy_latest` fills oldest-first from the end, so the newest
+    // `SPECTRUM_FFT_SIZE` samples are the tail.
+    let high = fft_plan().magnitude_db(&samples[SPECTRUM_LOW_FFT_SIZE - SPECTRUM_FFT_SIZE..]);
+    let low = (n >= SPECTRUM_LOW_FFT_SIZE).then(|| low_fft_plan().magnitude_db(samples));
+    Some(
+        (0..DISPLAY_COLUMNS)
+            .map(|i| {
+                let f = column_freq(i);
+                let raw = match &low {
+                    Some(low) if f < SPECTRUM_LOW_SPLIT_HZ => {
+                        smoothed_db(low, SPECTRUM_LOW_FFT_SIZE, sample_rate, f)
+                    }
+                    _ => smoothed_db(&high, SPECTRUM_FFT_SIZE, sample_rate, f),
+                };
+                analyzer_display_db(raw, f)
+            })
+            .collect(),
+    )
+}
+
+/// Folds this frame's display spectrum into `smoothed` with the
+/// ballistics (instant attack, `SPECTRUM_DECAY_DB_PER_SECOND` release);
+/// untouched until the tap has filled.
 fn update_smoothed_spectrum(
-    ring: &std::sync::Mutex<SpectrumRing>,
+    samples: &[f32],
+    n: usize,
     smoothed: &mut Vec<f32>,
     dt: f32,
+    sample_rate: f32,
 ) {
-    let mut samples = vec![0.0_f32; SPECTRUM_FFT_SIZE];
-    let n = ring.lock_ignore_poison().copy_latest(&mut samples);
-    if n < SPECTRUM_FFT_SIZE {
+    let Some(raw) = compute_display_spectrum(samples, n, sample_rate) else {
         return;
-    }
-    let raw = fft::magnitude_spectrum_db(&samples, spectrum_window());
+    };
     if smoothed.len() != raw.len() {
         *smoothed = raw;
         return;
@@ -285,27 +476,18 @@ fn update_smoothed_spectrum(
 fn draw_curve_spectrum(
     painter: &egui::Painter,
     rect: egui::Rect,
-    spectrum_db: &[f32],
-    sample_rate: f32,
+    columns: &[f32],
     base_color: egui::Color32,
 ) {
-    if spectrum_db.len() < 2 {
+    if columns.len() < 2 {
         return;
     }
-    let bin_hz = sample_rate / SPECTRUM_FFT_SIZE as f32;
     let fill = base_color.gamma_multiply(0.35);
     let stroke_color = base_color.gamma_multiply(0.8);
-
-    // Bin 0 (DC) is skipped — it has no meaningful frequency to plot on
-    // a log axis.
-    let points: Vec<egui::Pos2> = (1..spectrum_db.len())
-        .map(|bin| {
-            let freq = bin as f32 * bin_hz;
-            egui::pos2(
-                freq_to_x(freq, rect),
-                db_to_y(spectrum_db[bin] + SPECTRUM_DISPLAY_GAIN_DB, rect),
-            )
-        })
+    let points: Vec<egui::Pos2> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, &db)| egui::pos2(column_x(i, rect), analyzer_db_to_y(db, rect)))
         .collect();
 
     let mut mesh = egui::epaint::Mesh::default();
@@ -325,55 +507,30 @@ fn draw_curve_spectrum(
     ));
 }
 
-/// `spectrum_db` at an arbitrary `freq_hz` by linear interpolation
-/// between bins, so log-spaced resampling stays smooth in the bass.
-fn spectrum_db_at(spectrum_db: &[f32], sample_rate: f32, freq_hz: f32) -> f32 {
-    if spectrum_db.len() < 2 {
-        return spectrum_db.first().copied().unwrap_or(f32::NEG_INFINITY);
-    }
-    let bin_hz = sample_rate / SPECTRUM_FFT_SIZE as f32;
-    let pos = (freq_hz / bin_hz).clamp(0.0, (spectrum_db.len() - 1) as f32);
-    let lo = pos.floor() as usize;
-    let hi = (lo + 1).min(spectrum_db.len() - 1);
-    let frac = pos - lo as f32;
-    spectrum_db[lo] * (1.0 - frac) + spectrum_db[hi] * frac
-}
-
-/// Log-spaced buckets for the Histogram and Heatmap modes.
-const DISPLAY_BUCKET_COUNT: usize = 144;
-
-/// Resamples `spectrum_db` onto `DISPLAY_BUCKET_COUNT` buckets evenly
-/// spaced in x.
-fn bucket_spectrum_for_display(
-    spectrum_db: &[f32],
-    sample_rate: f32,
-    rect: egui::Rect,
-    out: &mut [f32; DISPLAY_BUCKET_COUNT],
-) {
-    for (i, o) in out.iter_mut().enumerate() {
-        let x = rect.left() + (i as f32 + 0.5) / DISPLAY_BUCKET_COUNT as f32 * rect.width();
-        let freq = x_to_freq(x, rect);
-        *o = spectrum_db_at(spectrum_db, sample_rate, freq);
-    }
-}
-
-/// The Histogram mode: log-spaced bars.
+/// The Histogram mode: one bar per semitone, centred on the note's own
+/// frequency (`A4_HZ` tuning) and a quarter tone wide either side, so a
+/// bar sits where the note is rather than on an arbitrary pixel grid.
 fn draw_histogram(
     painter: &egui::Painter,
     rect: egui::Rect,
-    buckets: &[f32; DISPLAY_BUCKET_COUNT],
+    columns: &[f32],
     base_color: egui::Color32,
 ) {
     let fill = base_color.gamma_multiply(0.55);
-    let bar_width = rect.width() / DISPLAY_BUCKET_COUNT as f32;
-    for (i, &db) in buckets.iter().enumerate() {
-        let x0 = rect.left() + i as f32 * bar_width;
+    let quarter_tone = 2f32.powf(1.0 / 24.0);
+    for note in 0..=140 {
+        let f = A4_HZ * 2f32.powf((note as f32 - 69.0) / 12.0);
+        if !(FREQ_MIN_HZ..=FREQ_MAX_HZ).contains(&f) {
+            continue;
+        }
+        let x0 = freq_to_x(f / quarter_tone, rect);
+        let x1 = freq_to_x(f * quarter_tone, rect);
         // A small gap between bars (80% fill) so they read as discrete
         // bars rather than a solid block.
-        let x1 = x0 + bar_width * 0.8;
-        let y = db_to_y(db + SPECTRUM_DISPLAY_GAIN_DB, rect);
+        let gap = (x1 - x0) * 0.1;
+        let y = analyzer_db_to_y(column_value_at(columns, f), rect);
         painter.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, rect.bottom())),
+            egui::Rect::from_min_max(egui::pos2(x0 + gap, y), egui::pos2(x1 - gap, rect.bottom())),
             0.0,
             fill,
         );
@@ -384,6 +541,13 @@ fn draw_histogram(
 /// scrolling history.
 const HEATMAP_HISTORY_ROWS: usize = 64;
 const HEATMAP_ROW_INTERVAL_SECONDS: f32 = 0.05;
+/// Rows dim toward the background as they age upward, `(1 - age)` to
+/// this power: the newest row burns at the bottom and the oldest have
+/// all but faded at the top, so the waterfall reads as a flame.
+const HEATMAP_FADE_EXPONENT: f32 = 1.7;
+/// Scales the level before the colormap so a hot mix doesn't wash the
+/// whole map out at the brightest stop.
+const HEATMAP_INTENSITY: f32 = 0.85;
 
 /// The Heatmap mode's scrolling history, newest last; `Arc<Mutex>` so
 /// `ui.memory`'s clone-on-read only bumps a refcount.
@@ -391,7 +555,8 @@ const HEATMAP_ROW_INTERVAL_SECONDS: f32 = 0.05;
 struct HeatmapHistory(Arc<Mutex<HeatmapHistoryInner>>);
 
 struct HeatmapHistoryInner {
-    rows: VecDeque<[f32; DISPLAY_BUCKET_COUNT]>,
+    /// One `DISPLAY_COLUMNS`-long row per entry.
+    rows: VecDeque<Vec<f32>>,
     seconds_since_last_row: f32,
 }
 
@@ -404,7 +569,7 @@ impl HeatmapHistory {
     }
 
     /// Pushes a row if enough time has passed, dropping the oldest.
-    fn maybe_push_row(&self, buckets: [f32; DISPLAY_BUCKET_COUNT], dt: f32) {
+    fn maybe_push_row(&self, columns: &[f32], dt: f32) {
         let mut inner = self.0.lock_ignore_poison();
         inner.seconds_since_last_row += dt;
         if inner.seconds_since_last_row < HEATMAP_ROW_INTERVAL_SECONDS {
@@ -414,7 +579,7 @@ impl HeatmapHistory {
         if inner.rows.len() >= HEATMAP_HISTORY_ROWS {
             inner.rows.pop_front();
         }
-        inner.rows.push_back(buckets);
+        inner.rows.push_back(columns.to_vec());
     }
 }
 
@@ -422,29 +587,34 @@ fn heatmap_history_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_heatmap_history", slot_id))
 }
 
-/// The Heatmap mode: a waterfall, oldest at the top, one quad per cell.
-fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHistoryInner) {
+/// The Heatmap mode: a waterfall, newest row at the bottom, each row
+/// fading toward `background` as it climbs (`HEATMAP_FADE_EXPONENT`).
+fn draw_heatmap(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    history: &HeatmapHistoryInner,
+    background: egui::Color32,
+) {
     if history.rows.is_empty() {
         return;
     }
     let row_h = rect.height() / HEATMAP_HISTORY_ROWS as f32;
-    let col_w = rect.width() / DISPLAY_BUCKET_COUNT as f32;
+    let col_w = rect.width() / DISPLAY_COLUMNS as f32;
+    let background = egui::Rgba::from(background);
     let mut mesh = egui::epaint::Mesh::default();
-    // Newest row at the bottom, a fixed per-row height so rows don't
-    // stretch as the history fills.
+    // A fixed per-row height so rows don't stretch as the history fills.
     for (age, row) in history.rows.iter().rev().enumerate() {
-        let row_from_bottom = age as f32;
-        if row_from_bottom >= HEATMAP_HISTORY_ROWS as f32 {
+        if age >= HEATMAP_HISTORY_ROWS {
             break;
         }
-        let y1 = rect.bottom() - row_from_bottom * row_h;
+        let y1 = rect.bottom() - age as f32 * row_h;
         let y0 = y1 - row_h;
+        let keep = (1.0 - age as f32 / HEATMAP_HISTORY_ROWS as f32).powf(HEATMAP_FADE_EXPONENT);
         for (col, &db) in row.iter().enumerate() {
             let x0 = rect.left() + col as f32 * col_w;
             let x1 = x0 + col_w;
-            let norm =
-                ((db + SPECTRUM_DISPLAY_GAIN_DB) - GAIN_MIN_DB) / (GAIN_MAX_DB - GAIN_MIN_DB);
-            let color = heat_color(norm);
+            let hot = egui::Rgba::from(heat_color(analyzer_norm(db) * HEATMAP_INTENSITY));
+            let color = egui::Color32::from(hot * keep + background * (1.0 - keep));
             let base = mesh.vertices.len() as u32;
             mesh.colored_vertex(egui::pos2(x0, y0), color);
             mesh.colored_vertex(egui::pos2(x1, y0), color);
@@ -457,26 +627,26 @@ fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHist
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// `controls` indices past the bands: Input Gain, Output Gain, Mode,
-/// Precision, in the plugin's `GLOBAL_PARAM_IDS` order.
-const PARAM_INPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND;
-const PARAM_OUTPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 1;
-const PARAM_MODE_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 2;
-const PARAM_PRECISION_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 3;
-const PRECISION_LABELS: [&str; 3] = ["Low", "Med", "High"];
+/// `controls` index past the bands: Output Gain, the plugin's one
+/// global param.
+const PARAM_OUTPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND;
 
+/// Returns the content height actually laid out (how far the cursor
+/// advanced: a panel's `min_rect` is the whole panel), which
+/// `measure_panel_height` sizes the editor window from.
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     slot_id: u64,
     controls: &[EffectControl],
     sample_rate: u32,
     spectrum_tap: Option<&Arc<SpectrumTap>>,
-) {
-    if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 4 {
+) -> f32 {
+    let top = ui.cursor().top();
+    if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 1 {
         // Only if the plugin's param list drifts from this panel; the host
         // tests guard the shipped plugin.
         ui.weak("This plugin's parameter list doesn't match what this panel expects.");
-        return;
+        return ui.cursor().top() - top;
     }
     let sample_rate = sample_rate.max(1) as f32;
     let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(controls, i));
@@ -528,11 +698,16 @@ pub(crate) fn draw_panel(
         ui.memory_mut(|m| m.data.insert_temp(analyzer_toggles_id(slot_id), toggles));
 
         if toggles.any() {
+            // One read of both channels over the same span of time, so
+            // Pre and Post can only differ by what the EQ did.
+            let mut pre_samples = vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE];
+            let mut post_samples = vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE];
+            let n = tap.copy_latest(&mut pre_samples, &mut post_samples);
             if toggles.pre {
                 let mut smoothed: Vec<f32> = ui
                     .memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, true)))
                     .unwrap_or_default();
-                update_smoothed_spectrum(&tap.pre, &mut smoothed, dt);
+                update_smoothed_spectrum(&pre_samples, n, &mut smoothed, dt, sample_rate);
                 ui.memory_mut(|m| {
                     m.data
                         .insert_temp(smoothed_spectrum_id(slot_id, true), smoothed.clone())
@@ -543,7 +718,7 @@ pub(crate) fn draw_panel(
                 let mut smoothed: Vec<f32> = ui
                     .memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, false)))
                     .unwrap_or_default();
-                update_smoothed_spectrum(&tap.post, &mut smoothed, dt);
+                update_smoothed_spectrum(&post_samples, n, &mut smoothed, dt, sample_rate);
                 ui.memory_mut(|m| {
                     m.data
                         .insert_temp(smoothed_spectrum_id(slot_id, false), smoothed.clone())
@@ -588,52 +763,64 @@ pub(crate) fn draw_panel(
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
 
     ui.add_space(8.0);
-    ui.separator();
-    draw_band_readout(ui, controls, selected, bands[selected]);
+    draw_band_readout(ui, slot_id, controls, selected, bands[selected]);
+    ui.add_space(6.0);
+    ui.cursor().top() - top
+}
 
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        labeled_knob_control_sized(ui, "Input Gain", ("eq_input_gain", slot_id), &controls[PARAM_INPUT_GAIN_INDEX], KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, GLOBAL_KNOB_WIDTH_FACTOR);
-        ui.add_space(16.0);
-        labeled_knob_control_sized(ui, "Output Gain", ("eq_output_gain", slot_id), &controls[PARAM_OUTPUT_GAIN_INDEX], KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, GLOBAL_KNOB_WIDTH_FACTOR);
-        ui.add_space(24.0);
-        ui.separator();
-        ui.add_space(8.0);
+/// The editor window's content width; the graph stretches to it.
+pub(crate) const PANEL_WIDTH: f32 = 760.0;
+/// A small pad on the measured height: egui's float slack could otherwise
+/// leave the window a fraction short and trigger scrollbars.
+const MEASURED_HEIGHT_SAFETY_MARGIN: f32 = 4.0;
 
-        // Standard/Linear Phase.
-        let mode_control = &controls[PARAM_MODE_INDEX];
-        let is_linear_phase = mode_control.value.get() >= 0.5;
-        ui.vertical(|ui| {
-            ui.label("Mode");
-            ui.horizontal(|ui| {
-                if ui.selectable_label(!is_linear_phase, "Standard").clicked() {
-                    mode_control.value.set(0.0);
-                }
-                if ui.selectable_label(is_linear_phase, "Linear Phase").on_hover_text("FFT block convolution — zero phase distortion, at the cost of added latency and a tendency toward pre-ringing on steep settings.").clicked() {
-                    mode_control.value.set(1.0);
-                }
+/// This panel's real content height, laid out once headlessly against
+/// `probe_controls` (with an analyzer tap, so the Analyzer row counts)
+/// and cached; the effect editor's default height.
+pub(crate) fn measure_panel_height() -> f32 {
+    static MEASURED: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MEASURED.get_or_init(|| {
+        let controls = probe_controls();
+        let tap = SpectrumTap::new();
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(PANEL_WIDTH);
+                height = draw_panel(ui, 0, &controls, 48_000, Some(&tap));
             });
         });
+        height + MEASURED_HEIGHT_SAFETY_MARGIN
+    })
+}
 
-        // Precision only means anything in Linear Phase mode.
-        if is_linear_phase {
-            ui.add_space(16.0);
-            let precision_control = &controls[PARAM_PRECISION_INDEX];
-            let current_precision = precision_control.value.get().round() as i32;
-            ui.vertical(|ui| {
-                ui.label("Precision").on_hover_text("Longer = lower latency's opposite: better low-frequency accuracy, at the cost of more added latency.");
-                ui.horizontal(|ui| {
-                    for (i, &label) in PRECISION_LABELS.iter().enumerate() {
-                        if ui.selectable_label(current_precision == i as i32, label).clicked() {
-                            precision_control.value.set(i as f32);
-                        }
-                    }
-                });
-            });
-        }
-    });
-    ui.add_space(6.0);
+/// A synthetic control list in the plugin's own layout (7 bands x Type/
+/// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
+fn probe_controls() -> Vec<EffectControl> {
+    let mut controls: Vec<EffectControl> = Vec::new();
+    let mut push = |name: String, min: f32, max: f32, default: f32| {
+        controls.push(EffectControl::new(
+            name,
+            Arc::new(crate::atomic_value::AtomicF32::new(default)),
+            min,
+            max,
+            default,
+        ));
+    };
+    for band in 1..=BAND_COUNT {
+        push(format!("Band {band} Type"), 0.0, 7.0, 5.0);
+        push(
+            format!("Band {band} Freq"),
+            FREQ_MIN_HZ,
+            FREQ_MAX_HZ,
+            1_000.0,
+        );
+        push(format!("Band {band} Gain"), GAIN_MIN_DB, GAIN_MAX_DB, 0.0);
+        push(format!("Band {band} Q"), Q_MIN, Q_MAX, 1.0);
+        push(format!("Band {band} Slope"), 1.0, 4.0, 1.0);
+    }
+    push("Output Gain".to_string(), GAIN_MIN_DB, GAIN_MAX_DB, 0.0);
+    controls
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -658,15 +845,22 @@ fn draw_graph(
     let post_color = theme::palette().waveform_selected;
     let pre_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
 
-    // Log-frequency gridlines and zone labels, cosmetic only; bands drag
-    // freely across zones.
-    for &f in &[
-        20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
-    ] {
+    // Log-frequency gridlines: the labeled decade steps, plus fainter
+    // unlabeled ones between them so the log scale reads at a glance.
+    let major_stroke = egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.5));
+    let minor_stroke = egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.22));
+    for &f in &MINOR_GRID_HZ {
         let x = freq_to_x(f, rect);
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.5)),
+            minor_stroke,
+        );
+    }
+    for &f in &MAJOR_GRID_HZ {
+        let x = freq_to_x(f, rect);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            major_stroke,
         );
         let label = if f >= 1000.0 {
             format!("{:.0}k", f / 1000.0)
@@ -681,9 +875,42 @@ fn draw_graph(
             visuals.weak_text_color(),
         );
     }
+    // Zone names as floating pills along the top edge, each spanning its
+    // own range less a gap so neighbours never touch: indicative only, so
+    // no boundary lines; the bottom axis keeps the frequency labels.
+    for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
+        let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
+        let galley = painter.layout_no_wrap(
+            name.to_string(),
+            egui::FontId::proportional(9.0),
+            egui::Color32::BLACK,
+        );
+        let pill = egui::Rect::from_min_max(
+            egui::pos2(freq_to_x(low, rect) + ZONE_PILL_GAP, rect.top() + 4.0),
+            egui::pos2(
+                freq_to_x(high, rect) - ZONE_PILL_GAP,
+                rect.top() + 4.0 + ZONE_PILL_HEIGHT,
+            ),
+        );
+        painter.rect_filled(
+            pill,
+            ZONE_PILL_HEIGHT / 2.0,
+            visuals.widgets.noninteractive.bg_fill,
+        );
+        painter.rect_stroke(
+            pill,
+            ZONE_PILL_HEIGHT / 2.0,
+            egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+        );
+        painter.galley(
+            pill.center() - galley.size() / 2.0,
+            galley,
+            egui::Color32::BLACK,
+        );
+    }
     // The 0dB line reads as the graph's own horizon — every other gain
     // gridline is a lighter, unlabeled reference.
-    for db in [-24.0, -12.0, 0.0, 12.0, 24.0] {
+    for db in [-16.0, -8.0, 0.0, 8.0, 16.0] {
         let y = db_to_y(db, rect);
         let stroke = if db == 0.0 {
             egui::Stroke::new(1.2_f32, visuals.weak_text_color())
@@ -694,47 +921,45 @@ fn draw_graph(
             [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
             stroke,
         );
-        painter.text(
-            egui::pos2(rect.left() + 2.0, y),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{db:+.0}"),
-            egui::FontId::proportional(9.0),
-            visuals.weak_text_color(),
-        );
+        // The top label would sit under the zone names; the axis extent is
+        // clear from the ±8 lines.
+        if db != GAIN_MAX_DB {
+            painter.text(
+                egui::pos2(rect.left() + 2.0, y),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{db:+.0}"),
+                egui::FontId::proportional(9.0),
+                visuals.weak_text_color(),
+            );
+        }
     }
 
     match display_mode {
         // Pre first (background), Post on top.
         DisplayMode::Curve => {
-            if let Some(spectrum_db) = spectrum_pre {
-                draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate, pre_color);
+            if let Some(columns) = spectrum_pre {
+                draw_curve_spectrum(&painter, rect, columns, pre_color);
             }
-            if let Some(spectrum_db) = spectrum_post {
-                draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate, post_color);
+            if let Some(columns) = spectrum_post {
+                draw_curve_spectrum(&painter, rect, columns, post_color);
             }
         }
         DisplayMode::Histogram => {
-            if let Some(spectrum_db) = spectrum_pre {
-                let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
-                bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
-                draw_histogram(&painter, rect, &buckets, pre_color);
+            if let Some(columns) = spectrum_pre {
+                draw_histogram(&painter, rect, columns, pre_color);
             }
-            if let Some(spectrum_db) = spectrum_post {
-                let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
-                bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
-                draw_histogram(&painter, rect, &buckets, post_color);
+            if let Some(columns) = spectrum_post {
+                draw_histogram(&painter, rect, columns, post_color);
             }
         }
         DisplayMode::Heatmap => {
             // Two overlaid heatmaps would be noise: Post wins when both are
             // on.
-            if let (Some(spectrum_db), Some(history)) = (spectrum_post.or(spectrum_pre), heatmap) {
-                let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
-                bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
-                history.maybe_push_row(buckets, dt);
+            if let (Some(columns), Some(history)) = (spectrum_post.or(spectrum_pre), heatmap) {
+                history.maybe_push_row(columns, dt);
                 {
                     let inner = history.0.lock_ignore_poison();
-                    draw_heatmap(&painter, rect, &inner);
+                    draw_heatmap(&painter, rect, &inner, visuals.extreme_bg_color);
                 }
             }
         }
@@ -774,8 +999,11 @@ fn draw_graph(
             db_to_y(0.0, rect)
         };
         let is_off = b.kind == BandType::Off;
-        let color = band_color(band);
-        let token_size = if *selected == band { 16.0 } else { 12.0 };
+        let token_size = if *selected == band {
+            SELECTED_TOKEN_SIZE
+        } else {
+            TOKEN_SIZE
+        };
         let token_rect =
             egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::splat(token_size + 10.0));
         let id = ui.id().with(("eq_band_token", band));
@@ -804,52 +1032,86 @@ fn draw_graph(
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
-        if response.clicked() {
+        // Grabbing a token selects its band, so the readout row below
+        // follows the drag live.
+        if response.clicked() || response.drag_started() {
             *selected = band;
         }
         draw_type_menu(&response, band, b.kind, controls);
 
+        // Palette colors, as every other plugin panel: the plugin accent
+        // for a live band, the selected-note yellow for the selected one,
+        // the inactive widget fill for an Off band.
+        let palette = theme::palette();
         let fill = if is_off {
             visuals.widgets.inactive.bg_fill
+        } else if *selected == band {
+            palette.selected_note
         } else {
-            color
+            palette.plugin_accent
         };
         painter.circle_filled(egui::pos2(x, y), token_size / 2.0, fill);
         painter.circle_stroke(
             egui::pos2(x, y),
             token_size / 2.0,
             egui::Stroke::new(
-                if *selected == band { 2.5_f32 } else { 1.0_f32 },
-                visuals.text_color(),
+                if *selected == band { 2.0_f32 } else { 1.0_f32 },
+                visuals.extreme_bg_color,
             ),
         );
         painter.text(
             egui::pos2(x, y),
             egui::Align2::CENTER_CENTER,
             format!("{}", band + 1),
-            egui::FontId::proportional(9.0),
-            visuals.text_color(),
+            egui::FontId::proportional(10.0),
+            if is_off {
+                visuals.text_color()
+            } else {
+                visuals.extreme_bg_color
+            },
         );
 
         if let Some(pos) = pointer_pos {
-            if response.hovered() && !response.dragged() {
-                let text = format!(
-                    "Band {}: {} — {:.0} Hz, {:+.1} dB, Q {:.2}",
-                    band + 1,
-                    b.kind.label(),
-                    b.freq_hz,
-                    b.gain_db,
-                    b.q
-                );
-                painter.text(
-                    pos + egui::vec2(12.0, 12.0),
-                    egui::Align2::LEFT_TOP,
-                    text,
-                    egui::FontId::proportional(11.0),
-                    visuals.strong_text_color(),
-                );
+            if response.hovered() || response.dragged() {
+                draw_token_readout(ui, pos, b);
             }
         }
+    }
+}
+
+/// The hovered/dragged token's frequency (and gain, when its type has
+/// one) in a small box just below the cursor; drawn with the panel's
+/// unclipped painter so it stays whole at the graph's bottom edge.
+fn draw_token_readout(ui: &egui::Ui, pointer: egui::Pos2, b: BandValues) {
+    let visuals = ui.visuals();
+    let font = egui::FontId::proportional(11.0);
+    let mut lines = vec![format!("{:.0} Hz", b.freq_hz)];
+    if b.kind.uses_gain() {
+        lines.push(format!("{:+.1} dB", b.gain_db));
+    }
+    let painter = ui.painter();
+    let galleys: Vec<_> = lines
+        .into_iter()
+        .map(|t| painter.layout_no_wrap(t, font.clone(), visuals.strong_text_color()))
+        .collect();
+    let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 12.0;
+    let height = galleys.iter().map(|g| g.size().y).sum::<f32>() + 8.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(pointer.x - width / 2.0, pointer.y + 18.0),
+        egui::vec2(width, height),
+    );
+    painter.rect_filled(rect, 3.0, visuals.extreme_bg_color.gamma_multiply(0.95));
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+    );
+    let mut y = rect.top() + 4.0;
+    for galley in galleys {
+        let x = rect.center().x - galley.size().x / 2.0;
+        let h = galley.size().y;
+        painter.galley(egui::pos2(x, y), galley, visuals.strong_text_color());
+        y += h;
     }
 }
 
@@ -903,58 +1165,132 @@ fn draw_type_menu(
     });
 }
 
-/// The selected band's numeric readout, editable independent of
-/// dragging.
+/// The selected band's control row: "Band N", a Type knob whose title
+/// is the current type, a Slope knob (Low/High Pass only, its column
+/// kept so the row doesn't reflow) titled with the current slope, then
+/// Freq/Gain/Q, then the plugin's Output Gain as "Out" on the far right.
+/// Every knob reads its control each frame, so a token drag on the graph
+/// moves them live; Type and Slope are stepped knobs (`knob_control_ui`).
 fn draw_band_readout(
     ui: &mut egui::Ui,
+    slot_id: u64,
     controls: &[EffectControl],
     band: usize,
     values: BandValues,
 ) {
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.strong(format!("Band {} — {}", band + 1, BAND_ZONE_NAMES[band]));
-        ui.add_space(12.0);
-        labeled_knob_control_sized(
-            ui,
-            "Freq",
-            ("eq_band_freq", band),
-            band_control(controls, band, SLOT_FREQ),
-            KnobSize::L,
-            KnobFormat::Raw {
-                decimals: 0,
-                suffix: " Hz",
-            },
-            BAND_KNOB_WIDTH_FACTOR,
-        );
-        ui.add_enabled_ui(values.kind.uses_gain(), |ui| {
+    // A bounded row: `ui.separator()` in a horizontal layout takes the
+    // whole available height, which inside the editor window ran to its
+    // bottom edge (and to ~10,000 px in the headless measure).
+    let row_size = egui::vec2(ui.available_width(), READOUT_ROW_HEIGHT);
+    ui.allocate_ui_with_layout(
+        row_size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(8.0);
+            ui.strong(format!("Band {}", band + 1));
+            ui.separator();
+
+            let type_control = band_control(controls, band, SLOT_TYPE);
             labeled_knob_control_sized(
                 ui,
-                "Gain",
-                ("eq_band_gain", band),
-                band_control(controls, band, SLOT_GAIN),
+                values.kind.label(),
+                ("eq_band_type", band),
+                type_control,
+                KnobSize::L,
+                KnobFormat::StepLabels(&TYPE_LABELS),
+                NAMED_KNOB_WIDTH_FACTOR,
+            );
+
+            let slope_control = band_control(controls, band, SLOT_SLOPE);
+            let slope_label = SLOPE_LABELS[values.slope_stages.min(SLOPE_LABELS.len() - 1)];
+            let slope_builder = if values.kind.uses_slope() {
+                egui::UiBuilder::new()
+            } else {
+                // Laid out but neither painted nor interactive, so the row
+                // keeps its shape when the band has no slope.
+                egui::UiBuilder::new().invisible()
+            };
+            ui.scope_builder(slope_builder, |ui| {
+                labeled_knob_control_sized(
+                    ui,
+                    slope_label,
+                    ("eq_band_slope", band),
+                    slope_control,
+                    KnobSize::L,
+                    KnobFormat::StepLabels(&SLOPE_LABELS),
+                    NAMED_KNOB_WIDTH_FACTOR,
+                );
+            });
+
+            ui.separator();
+            labeled_knob_control_sized(
+                ui,
+                "Freq",
+                ("eq_band_freq", band),
+                band_control(controls, band, SLOT_FREQ),
                 KnobSize::L,
                 KnobFormat::Raw {
-                    decimals: 1,
-                    suffix: " dB",
+                    decimals: 0,
+                    suffix: " Hz",
                 },
                 BAND_KNOB_WIDTH_FACTOR,
             );
-        });
-        labeled_knob_control_sized(
-            ui,
-            "Q",
-            ("eq_band_q", band),
-            band_control(controls, band, SLOT_Q),
-            KnobSize::L,
-            KnobFormat::Raw {
-                decimals: 2,
-                suffix: "",
-            },
-            BAND_KNOB_WIDTH_FACTOR,
-        );
-        ui.add_space(8.0);
-        ui.label(format!("Type: {}", values.kind.label()))
-            .on_hover_text("Right-click a band's token on the graph to change its type or slope.");
-    });
+            ui.add_enabled_ui(values.kind.uses_gain(), |ui| {
+                labeled_knob_control_sized(
+                    ui,
+                    "Gain",
+                    ("eq_band_gain", band),
+                    band_control(controls, band, SLOT_GAIN),
+                    KnobSize::L,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    BAND_KNOB_WIDTH_FACTOR,
+                );
+            });
+            labeled_knob_control_sized(
+                ui,
+                "Q",
+                ("eq_band_q", band),
+                band_control(controls, band, SLOT_Q),
+                KnobSize::L,
+                KnobFormat::Raw {
+                    decimals: 2,
+                    suffix: "",
+                },
+                BAND_KNOB_WIDTH_FACTOR,
+            );
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                labeled_knob_control_sized(
+                    ui,
+                    "Out",
+                    ("eq_output_gain", slot_id),
+                    &controls[PARAM_OUTPUT_GAIN_INDEX],
+                    KnobSize::L,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    BAND_KNOB_WIDTH_FACTOR,
+                );
+            });
+        },
+    );
+}
+
+#[cfg(test)]
+mod panel_height_probe {
+    use super::*;
+
+    /// The window used to be a fixed 620px of content; the measured
+    /// height must come in well under that and still fit the graph plus
+    /// the two control rows.
+    #[test]
+    fn measured_height_is_tight_but_fits_the_graph_and_rows() {
+        let h = measure_panel_height();
+        assert!(h > 400.0 && h < 520.0, "measured content height {h}px");
+    }
 }

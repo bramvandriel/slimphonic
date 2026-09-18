@@ -2,7 +2,6 @@
 //! into `knob_at_rect`), `KnobSize`/`KnobFormat`, the AHDSR knob cluster,
 //! panes and pill buttons, waveform plots, and the dynamics graph.
 
-use crate::lock::LockIgnorePoison;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -52,10 +51,16 @@ pub(crate) enum KnobFormat {
         decimals: usize,
         suffix: &'static str,
     },
-    /// A stepped knob whose positions name note divisions ("1/8",
-    /// "1/16T", ...) from the table; typing a division back isn't
-    /// supported, only a step number.
-    NoteDivision(&'static [&'static str]),
+    /// A stepped knob whose positions are named by the table, indexed by
+    /// the value rounded down (note divisions "1/8", "1/16T"; filter
+    /// types; ...); typing a name back isn't supported, only a step
+    /// number. Makes the knob stepped: see `knob_control_ui`.
+    StepLabels(&'static [&'static str]),
+    /// A stepped knob showing the whole number itself (unison voices,
+    /// semitones). Makes the knob stepped: see `knob_control_ui`.
+    Steps {
+        suffix: &'static str,
+    },
 }
 
 /// Every host-native volume/pan-style knob, stored in percent-like units.
@@ -72,8 +77,14 @@ impl KnobFormat {
             }
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
             KnobFormat::Raw { decimals, suffix } => format!("{value:.decimals$}{suffix}"),
-            KnobFormat::NoteDivision(labels) => note_division_label(labels, value).to_string(),
+            KnobFormat::StepLabels(labels) => step_label(labels, value).to_string(),
+            KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
         }
+    }
+
+    /// Whether the knob quantizes to whole steps (`knob_control_ui`).
+    pub(crate) fn is_stepped(self) -> bool {
+        matches!(self, KnobFormat::StepLabels(_) | KnobFormat::Steps { .. })
     }
 
     /// The manual-entry box's initial text — same number as `display`,
@@ -85,9 +96,9 @@ impl KnobFormat {
             }
             KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
             KnobFormat::Raw { decimals, .. } => format!("{value:.decimals$}"),
-            // Typing an exact division name back in isn't supported —
-            // manual entry falls back to the plain step number.
-            KnobFormat::NoteDivision(_) => format!("{value:.0}"),
+            // Typing a name back in isn't supported — manual entry falls
+            // back to the plain step number.
+            KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => format!("{:.0}", value.floor()),
         }
     }
 
@@ -98,17 +109,186 @@ impl KnobFormat {
         let raw = match self {
             KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
             KnobFormat::SecondsFromMs => typed * 1000.0,
-            KnobFormat::Raw { .. } | KnobFormat::NoteDivision(_) => typed,
+            KnobFormat::Raw { .. } | KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => typed,
         };
         Some(raw.clamp(min, max))
     }
 }
 
-/// Rounds `value` to the nearest step and looks it up in `labels`,
-/// clamped (a drag can briefly overshoot mid-frame).
-fn note_division_label(labels: &[&'static str], value: f32) -> &'static str {
-    let idx = (value.round() as isize).clamp(0, labels.len() as isize - 1) as usize;
+/// `labels` at `value` rounded down (the step a stepped knob's raw
+/// position is on), clamped.
+fn step_label(labels: &[&'static str], value: f32) -> &'static str {
+    let idx = (value.floor() as isize).clamp(0, labels.len() as isize - 1) as usize;
     labels[idx]
+}
+
+/// A stepped knob's raw position runs over `[min, max + 1)`, so that
+/// rounding down gives every whole step the same share of the arc; this
+/// keeps the top strictly below `max + 1`.
+const STEPPED_TOP_MARGIN: f32 = 0.001;
+
+/// The top of a stepped knob's raw range for a control spanning
+/// `min..=max` in whole steps.
+fn stepped_raw_top(max: f32) -> f32 {
+    max + 1.0 - STEPPED_TOP_MARGIN
+}
+
+/// The whole step a raw stepped-knob position is on.
+fn stepped_value(raw: f32, min: f32, max: f32) -> f32 {
+    raw.floor().clamp(min, max)
+}
+
+/// Mid-step raw position for a whole `value`, where a re-seeded knob
+/// lands.
+fn stepped_raw_for(value: f32) -> f32 {
+    value + 0.5
+}
+
+/// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
+/// plus the touch and user-controlled hooks the automation pass relies
+/// on. A stepped `format` (`KnobFormat::is_stepped`) makes it a stepped
+/// knob: the knob itself turns continuously over `[min, max + 1)` (its
+/// raw position kept per widget in `ui.memory`, never rounded, so a drag
+/// glides instead of restarting from a snapped value every frame -- see
+/// `StyleGuideAndTips.md` section 4) and the control receives the raw
+/// position rounded down, so every step is equally easy to reach. The
+/// raw position is re-seeded mid-step from the control whenever the two
+/// disagree (a project load, automation, the plugin's own GUI), which
+/// can't happen mid-drag since the control then holds this knob's own
+/// last write.
+pub(crate) fn knob_control_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+) -> egui::Response {
+    let resp = if format.is_stepped() {
+        let raw_id = id.with("stepped_raw");
+        let value = stepped_value(control.value.get(), control.min, control.max);
+        let mut raw: f32 = ui
+            .memory(|m| m.data.get_temp(raw_id))
+            .unwrap_or_else(|| stepped_raw_for(value));
+        if stepped_value(raw, control.min, control.max) != value {
+            raw = stepped_raw_for(value);
+        }
+        let top = stepped_raw_top(control.max);
+        let resp = knob_ui(
+            ui,
+            id,
+            &mut raw,
+            control.min,
+            top,
+            size,
+            stepped_raw_for(control.default),
+            format,
+        );
+        raw = raw.clamp(control.min, top);
+        ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
+        control
+            .value
+            .set(stepped_value(raw, control.min, control.max));
+        resp
+    } else {
+        let mut v = control.value.get();
+        let resp = knob_ui(
+            ui,
+            id,
+            &mut v,
+            control.min,
+            control.max,
+            size,
+            control.default,
+            format,
+        );
+        control.value.set(v);
+        resp
+    };
+    if resp.changed() {
+        parameters::record_control_touch(control);
+    }
+    // A manual drag wins over automation for its duration; only the
+    // start/stop frames matter.
+    if resp.drag_started() {
+        control.set_user_controlled(true);
+    } else if resp.drag_stopped() {
+        control.set_user_controlled(false);
+    }
+    resp
+}
+
+#[cfg(test)]
+mod stepped_knob_tests {
+    use super::*;
+
+    #[test]
+    fn every_step_gets_an_equal_share_of_the_raw_range() {
+        // Five values, 1..=5: raw runs 1.0 up to (not including) 6.0.
+        let (min, max) = (1.0, 5.0);
+        let top = stepped_raw_top(max);
+        assert!(top < 6.0 && top > 5.99);
+        for step in 1..=5 {
+            let lo = step as f32;
+            assert_eq!(stepped_value(lo, min, max), step as f32);
+            assert_eq!(stepped_value(lo + 0.999, min, max), step as f32);
+        }
+        assert_eq!(
+            stepped_value(top, min, max),
+            5.0,
+            "the very top is still the last step"
+        );
+        assert_eq!(
+            stepped_value(0.2, min, max),
+            1.0,
+            "below the range clamps up"
+        );
+    }
+
+    /// Two frames in one context: the raw position seeds mid-step from the
+    /// control, and re-seeds when the control changes underneath it.
+    #[test]
+    fn raw_position_reseeds_from_an_external_change() {
+        let control = effects::EffectControl::new(
+            "Voices".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(3.0)),
+            1.0,
+            5.0,
+            1.0,
+        );
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("stepped_probe");
+        let raw_after = |ctx: &egui::Context| -> f32 {
+            let mut raw = f32::NAN;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    knob_control_ui(
+                        ui,
+                        id,
+                        &control,
+                        KnobSize::L,
+                        KnobFormat::Steps { suffix: "" },
+                    );
+                    raw = ui
+                        .memory(|m| m.data.get_temp(id.with("stepped_raw")))
+                        .unwrap_or(f32::NAN);
+                });
+            });
+            raw
+        };
+        assert_eq!(raw_after(&ctx), 3.5);
+        assert_eq!(
+            control.value.get(),
+            3.0,
+            "an untouched knob writes the value back unchanged"
+        );
+        control.value.set(5.0);
+        assert_eq!(
+            raw_after(&ctx),
+            5.5,
+            "re-seeded mid-step from the external write"
+        );
+        assert_eq!(control.value.get(), 5.0);
+    }
 }
 
 #[cfg(test)]
@@ -141,12 +321,14 @@ mod knob_format_tests {
             "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.",
             "1/16", "1/16T",
         ];
-        let format = KnobFormat::NoteDivision(&LABELS);
+        let format = KnobFormat::StepLabels(&LABELS);
         assert_eq!(format.display(0.0), "1/1");
         assert_eq!(format.display(8.0), "1/8");
         assert_eq!(format.display(12.0), "1/16T");
-        // A fractional in-between value rounds rather than panicking.
-        assert_eq!(format.display(7.6), "1/8");
+        // A fractional raw position reads as the step it's on (rounded
+        // down, like the value a stepped knob writes) rather than panicking.
+        assert_eq!(format.display(7.6), "1/8.");
+        assert_eq!(format.display(7.99), "1/8.");
         assert_eq!(
             format.display(-3.0),
             "1/1",
@@ -910,29 +1092,56 @@ pub(crate) fn labeled_knob_control_sized(
     let desired = egui::vec2(size.px() * width_factor, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
-        let mut v = control.value.get();
-        let resp = knob_ui(
-            ui,
-            egui::Id::new(salt),
-            &mut v,
-            control.min,
-            control.max,
-            size,
-            control.default,
-            format,
-        );
-        if resp.changed() {
-            parameters::record_control_touch(control);
-        }
-        control.value.set(v);
-        // A manual drag wins over automation for its duration; only the
-        // start/stop frames matter.
-        if resp.drag_started() {
-            control.set_user_controlled(true);
-        } else if resp.drag_stopped() {
-            control.set_user_controlled(false);
-        }
+        knob_control_ui(ui, egui::Id::new(salt), control, size, format);
     });
+}
+
+/// A pick-one-item popup below `anchor`, in the look of an egui menu:
+/// flat, full-width items with a hover highlight and no button frames,
+/// exactly as a track's "Change Instrument" submenu. `popup_below_widget`
+/// alone draws its items as ordinary framed grey buttons, which every
+/// Add menu ("+ Add track", the effect chain's "+", an Automation
+/// track's connect list) used to look like. `add_contents` draws plain
+/// `ui.button`s; the popup closes on any click. `None` while closed.
+pub(crate) fn picker_popup<R>(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    min_width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    picker_popup_with(
+        ui,
+        popup_id,
+        anchor,
+        min_width,
+        egui::PopupCloseBehavior::CloseOnClick,
+        add_contents,
+    )
+}
+
+/// `picker_popup` with its own close rule: `CloseOnClickOutside` for a
+/// dialog the user browses inside of (the Automation targets dialog).
+pub(crate) fn picker_popup_with<R>(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    min_width: f32,
+    close_behavior: egui::PopupCloseBehavior,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    egui::popup_below_widget(ui, popup_id, anchor, close_behavior, |ui| {
+        // egui's own (private) menu style, so the items read as menu
+        // entries rather than buttons.
+        let style = ui.style_mut();
+        style.spacing.button_padding = egui::vec2(2.0, 0.0);
+        style.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        ui.set_min_width(min_width);
+        add_contents(ui)
+    })
 }
 
 // Pane + pill button: the look shared by every dedicated plugin panel.
@@ -1082,28 +1291,7 @@ pub(crate) fn right_aligned_knob(
             ui.label(label);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut v = control.value.get();
-            let resp = knob_ui(
-                ui,
-                egui::Id::new(salt),
-                &mut v,
-                control.min,
-                control.max,
-                size,
-                control.default,
-                format,
-            );
-            if resp.changed() {
-                parameters::record_control_touch(control);
-            }
-            control.value.set(v);
-            // See `labeled_knob_control_sized`'s own identical hook for
-            // why this exists.
-            if resp.drag_started() {
-                control.set_user_controlled(true);
-            } else if resp.drag_stopped() {
-                control.set_user_controlled(false);
-            }
+            let resp = knob_control_ui(ui, egui::Id::new(salt), control, size, format);
             if label.is_empty() {
                 resp.on_hover_text("Amount");
             }
@@ -1764,14 +1952,7 @@ pub(crate) fn dynamics_waveform_overlay_ui(
 ) {
     let mut pre = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
     let mut post = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
-    {
-        let ring = tap.pre.lock_ignore_poison();
-        ring.copy_latest(&mut pre);
-    }
-    {
-        let ring = tap.post.lock_ignore_poison();
-        ring.copy_latest(&mut post);
-    }
+    tap.copy_latest(&mut pre, &mut post);
 
     let response = waveform_frame_ui(ui, height);
     let rect = response.rect;

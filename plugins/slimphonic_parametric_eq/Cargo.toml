@@ -12,7 +12,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 biquad = { path = "../../crates/biquad" }
-fft = { path = "../../crates/fft" }
 clap_abi = { path = "../../crates/clap_abi" }
 
 [profile.release]

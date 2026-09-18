@@ -380,13 +380,32 @@ impl SlimphonicApp {
     /// message (this used to silently swap a synth for a Sampler). Only an
     /// Instrument track: a Bus or Sample track's empty slot is deliberate,
     /// and dropping content must never change a track's kind.
+    /// Auditions `path` through the Browser's preview voice: from the
+    /// decode cache when it's there, otherwise once the worker delivers
+    /// it (`poll_preview_decodes`), or streamed if the file is too large
+    /// to cache -- see `sample_preview.rs`.
     pub(crate) fn preview_sample(&mut self, path: &std::path::Path) {
         let Some(audio) = &self.audio else { return };
-        match audio::load_audio_file_resampled(path, audio.sample_rate) {
-            Ok(buffer) => audio.preview_play(buffer),
-            Err(e) => {
+        match self.preview_decoder.play(path, audio.sample_rate) {
+            crate::sample_preview::PlayOutcome::Cached(buffer) => audio.preview_play(buffer),
+            crate::sample_preview::PlayOutcome::Pending => {}
+            crate::sample_preview::PlayOutcome::Stream(stream) => audio.preview_play_stream(stream),
+            crate::sample_preview::PlayOutcome::Error(e) => {
                 self.status_message = Some(format!("Failed to preview {}: {e}", path.display()))
             }
+        }
+    }
+
+    /// Once per frame: a preview whose decode just finished starts now.
+    pub(crate) fn poll_preview_decodes(&mut self) {
+        match self.preview_decoder.poll() {
+            Some(Ok(buffer)) => {
+                if let Some(audio) = &self.audio {
+                    audio.preview_play(buffer);
+                }
+            }
+            Some(Err(e)) => self.status_message = Some(format!("Failed to preview: {e}")),
+            None => {}
         }
     }
 

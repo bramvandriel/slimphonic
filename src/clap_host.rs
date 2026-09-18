@@ -3094,12 +3094,11 @@ mod parametric_eq_hosting_tests {
 
         let (_effect, controls) = instantiate(&info, 48_000, 512, None)
             .expect("hosting our own plugin through our own host must succeed");
-        // 7 bands x (Type, Freq, Gain, Q, Slope) + Input Gain + Output Gain
-        // + Mode + Precision.
+        // 7 bands x (Type, Freq, Gain, Q, Slope) + Output Gain.
         assert_eq!(
             controls.len(),
-            39,
-            "expected 39 total parameters, got {}: {:?}",
+            36,
+            "expected 36 total parameters, got {}: {:?}",
             controls.len(),
             controls.iter().map(|c| &c.name).collect::<Vec<_>>()
         );
@@ -3108,7 +3107,6 @@ mod parametric_eq_hosting_tests {
             "expected a \"Band 1 Freq\" parameter among {:?}",
             controls.iter().map(|c| &c.name).collect::<Vec<_>>()
         );
-        assert!(controls.iter().any(|c| c.name == "Input Gain"));
         assert!(controls.iter().any(|c| c.name == "Output Gain"));
 
         // `ui/parametric_eq_ui.rs` indexes `controls[band*5+slot]` directly,
@@ -3129,10 +3127,7 @@ mod parametric_eq_hosting_tests {
             expect(3, "Q");
             expect(4, "Slope");
         }
-        assert_eq!(controls[35].name, "Input Gain");
-        assert_eq!(controls[36].name, "Output Gain");
-        assert_eq!(controls[37].name, "Mode");
-        assert_eq!(controls[38].name, "Precision");
+        assert_eq!(controls[35].name, "Output Gain");
     }
 
     /// A fresh instance's template: High Pass / Peaking x4 / High Shelf /
@@ -3290,79 +3285,6 @@ mod parametric_eq_hosting_tests {
         assert!(
             boosted_peak > flat_peak * 1.5,
             "expected a +12dB high-shelf boost above its own corner to audibly raise a 16kHz tone's peak level, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
-        );
-    }
-
-    /// Linear Phase mode: after settling (latency + crossfade), a Peaking
-    /// boost must be measurable.
-    #[test]
-    fn linear_phase_mode_audibly_boosts_a_peaking_band() {
-        let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-            return;
-        };
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
-            .expect("hosting our own plugin through our own host must succeed");
-
-        controls
-            .iter()
-            .find(|c| c.name == "Mode")
-            .expect("Mode must exist")
-            .value
-            .set(1.0); // Linear Phase
-        if let Some(c) = controls.iter().find(|c| c.name == "Band 1 Type") {
-            c.value.set(5.0); // Peaking — see FILTER_KIND_ORDER in the tests above
-        }
-        if let Some(c) = controls.iter().find(|c| c.name == "Band 1 Freq") {
-            c.value.set(1000.0);
-        }
-        let gain_control = controls
-            .iter()
-            .find(|c| c.name == "Band 1 Gain")
-            .expect("Band 1 Gain must exist");
-
-        let frames = 512;
-        let tone = |gain_db: f32| -> Vec<f32> {
-            gain_control.value.set(gain_db);
-            let mut buffer = vec![0.0f32; frames * 2];
-            for i in 0..frames {
-                let t = i as f32 / sample_rate as f32;
-                let s = (2.0 * std::f32::consts::PI * 1000.0 * t).sin();
-                buffer[i * 2] = s;
-                buffer[i * 2 + 1] = s;
-            }
-            buffer
-        };
-
-        // Let the mode switch and its latency settle.
-        for _ in 0..8 {
-            let mut b = tone(0.0);
-            effect.process(&mut b, 2, sample_rate);
-            assert!(
-                b.iter().all(|s| s.is_finite()),
-                "expected finite output while Linear Phase mode settles in"
-            );
-        }
-        let mut flat = tone(0.0);
-        effect.process(&mut flat, 2, sample_rate);
-        let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-
-        // One block for the crossfade, then measure.
-        let mut settling = tone(12.0);
-        effect.process(&mut settling, 2, sample_rate);
-        assert!(
-            settling.iter().all(|s| s.is_finite()),
-            "expected finite output through the +12dB IR crossfade"
-        );
-        let mut boosted = tone(12.0);
-        effect.process(&mut boosted, 2, sample_rate);
-        assert!(boosted.iter().all(|s| s.is_finite()));
-        let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-
-        assert!(
-            boosted_peak > flat_peak * 1.5,
-            "expected a +12dB peaking boost at 1kHz to audibly raise a 1kHz tone's peak level in Linear Phase mode, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
         );
     }
 }

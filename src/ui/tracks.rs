@@ -9,7 +9,7 @@ use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
 };
-use super::widgets::knob_ui;
+use super::widgets::{knob_ui, picker_popup};
 use crate::app_midi::{first_instance_of, tracks_placing};
 use crate::ui::KnobSize;
 use crate::{
@@ -222,12 +222,6 @@ fn resize_right_result(
     (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
 }
 
-/// A manual track name must be alphanumeric and at least 2 characters;
-/// auto-generated defaults bypass this.
-fn is_valid_track_name(s: &str) -> bool {
-    s.chars().count() >= 2 && s.chars().all(|c| c.is_alphanumeric())
-}
-
 /// What `instrument_picker_ui` handed back.
 enum PickedInstrument {
     Bus,
@@ -398,9 +392,10 @@ fn draw_lane(
     // The track's hue, dimmed, as a placed sample clip's background so
     // the border can carry the sample-name color.
     track_bg_color: egui::Color32,
-    // An Instrument track with an instrument loaded leaves the lane
-    // background transparent so the selected row's tint shows through
-    // the grid; every other track keeps the solid background.
+    // The selected row leaves its lane background transparent so the
+    // row's own selection tint (painted behind the row) shows through
+    // the grid; every other row's lane is solid. By selection only,
+    // never by track kind.
     lane_background_transparent: bool,
     // `Some(prefix)` (the track name's first two characters) on an
     // Instrument track: a placed MIDI clip's color is then derived from
@@ -742,6 +737,7 @@ impl SlimphonicApp {
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
         let mut renames: Vec<(u64, String)> = Vec::new();
+        let mut finalized_renames: Vec<(u64, String)> = Vec::new();
         // Clip-bound automation's deferred actions: `piano_roll::draw_panel`
         // borrows one `MidiClip`, so anything needing id counters or other
         // fields is collected and applied after the loop.
@@ -867,6 +863,9 @@ impl SlimphonicApp {
                     if let Some(name) = panel_result.name_committed {
                         renames.push((midi_id, name));
                     }
+                    if let Some(name) = panel_result.name_finalized {
+                        finalized_renames.push((midi_id, name));
+                    }
                     if let Some(beat) = panel_result.place_new_automation_at {
                         if let Some(target) = clip.active_automation_target {
                             place_new_midi_clip_automation.push((midi_id, target, beat));
@@ -909,6 +908,9 @@ impl SlimphonicApp {
         // Applied after the loop, via the no-undo-entry path.
         for (id, name) in renames {
             self.live_rename_midi_clip(id, &name);
+        }
+        for (id, name) in finalized_renames {
+            self.finalize_midi_clip_rename(id, &name);
         }
         for (midi_id, target, beat) in place_new_midi_clip_automation {
             self.add_midi_clip_automation_at(
@@ -1064,6 +1066,13 @@ impl SlimphonicApp {
             // `master_effects` is `None` only without an audio engine.
             let automation_target_params: Vec<parameters::Parameter> =
                 parameters::list_parameters(&self.tracks, self.audio.as_ref().map(|a| a.master_effects.as_ref()));
+            // The last knob the user moved anywhere, for the dialog's "Add
+            // last tweaked" shortcut; cloned out before the row loop borrows
+            // `self.tracks`.
+            let last_touched_target: Option<(parameters::ParameterId, String)> = self
+                .last_touched_parameter
+                .as_ref()
+                .and_then(|t| t.id.map(|id| (id, t.display_name.clone())));
 
             // A draggable indicator of where the view sits in the song.
             // Reserved as a bottom panel before the scroll area so it's pinned
@@ -1177,7 +1186,7 @@ impl SlimphonicApp {
                                 let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
                                 if response.lost_focus() && enter {
                                     let candidate = self.rename_buffer.trim().to_string();
-                                    if is_valid_track_name(&candidate) {
+                                    if crate::is_reasonable_name(&candidate) {
                                         rename_commit = Some((i, candidate));
                                     }
                                     self.renaming_track = None;
@@ -1188,39 +1197,52 @@ impl SlimphonicApp {
                                 // An Automation track's name is its button
                                 // (via `draw_track_name_button`); clicking it
                                 // opens the "connect" picker directly.
-                                let target_label = match track.automation_target.and_then(|id| automation_target_params.iter().find(|p| p.id == id)) {
-                                    Some(p) => p.display_name.clone(),
-                                    None if track.automation_target.is_some() => "(missing)".to_string(),
-                                    None => "Not connected".to_string(),
-                                };
-                                let popup_id = egui::Id::new(("automation_connect_popup", track.id));
+                                // The name reads as the targets: one shown by
+                                // name, several as a count.
+                                let target_names: Vec<String> = track
+                                    .automation_targets
+                                    .iter()
+                                    .map(|id| {
+                                        automation_target_params
+                                            .iter()
+                                            .find(|p| p.id == *id)
+                                            .map(|p| p.display_name.clone())
+                                            .unwrap_or_else(|| "(missing)".to_string())
+                                    })
+                                    .collect();
+                                let popup_id = egui::Id::new(("automation_targets_popup", track.id));
                                 let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
+                                // As an Instrument track's name: the first click
+                                // selects the track, a click on the already-selected
+                                // track opens its editor -- here the targets dialog.
                                 if name_response.clicked() {
-                                    ui.memory_mut(|m| m.toggle_popup(popup_id));
-                                    select_track_idx = Some(i);
+                                    if selected == Some(i) {
+                                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                    } else {
+                                        select_track_idx = Some(i);
+                                    }
                                 }
-                                egui::popup::popup_below_widget(ui, popup_id, &name_response, egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
-                                    ui.set_min_width(180.0);
-                                    ui.weak(&target_label);
-                                    ui.separator();
-                                            // Bounded: a hosted plugin's dozens of
-                                            // parameters would otherwise run off the
-                                            // screen.
-                                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                                        for param in &automation_target_params {
-                                            if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
-                                                track.automation_target = Some(param.id);
-                                            }
-                                        }
-                                    });
-                                    if track.automation_target.is_some() {
-                                        ui.separator();
-                                        if ui.button("Disconnect").clicked() {
-                                            track.automation_target = None;
+                                let action = super::automation_targets_ui::draw_automation_targets_popup(
+                                    ui,
+                                    popup_id,
+                                    &name_response,
+                                    track.id,
+                                    &automation_target_params,
+                                    &track.automation_targets,
+                                    last_touched_target.as_ref(),
+                                );
+                                match action {
+                                    Some(super::automation_targets_ui::AutomationTargetsAction::Add(id)) => {
+                                        if !track.automation_targets.contains(&id) {
+                                            track.automation_targets.push(id);
                                         }
                                     }
-                                });
+                                    Some(super::automation_targets_ui::AutomationTargetsAction::Remove(id)) => {
+                                        track.automation_targets.retain(|t| *t != id);
+                                    }
+                                    None => {}
+                                }
                                 draw_track_context_menu(
                                     &name_response,
                                     || {
@@ -1232,7 +1254,10 @@ impl SlimphonicApp {
                                     // No extra options for Automation yet.
                                     |_ui| {},
                                 );
-                                name_response.on_hover_text(format!("Connected to: {target_label}"));
+                                name_response.on_hover_text(match target_names.as_slice() {
+                                    [] => "Not connected — click to add automation targets".to_string(),
+                                    names => format!("Automating:\n{}", names.join("\n")),
+                                });
                             } else {
                                 // Instrument, Bus and Sample share the name
                                 // button; only an empty Instrument slot's
@@ -1276,7 +1301,7 @@ impl SlimphonicApp {
                                     }
                                 }
                                 if is_empty_instrument {
-                                    egui::popup::popup_below_widget(ui, instrument_popup_id, &name_response, egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
+                                    picker_popup(ui, instrument_popup_id, &name_response, 160.0, |ui| {
                                         instrument_picker_ui(ui, &self.available_plugins, false, |slot| change_instrument_action = Some((i, slot)));
                                     });
                                 }
@@ -1782,7 +1807,7 @@ impl SlimphonicApp {
                                 &lane_automation_instances,
                                 &self.automation_library,
                                 track_color(track),
-                                track_has_own_color(track),
+                                selected == Some(i),
                                 midi_color_prefix.as_deref(),
                                 &visuals,
                             );
@@ -1856,8 +1881,7 @@ impl SlimphonicApp {
                         if response.clicked() {
                             ui.memory_mut(|m| m.toggle_popup(popup_id));
                         }
-                        egui::popup_below_widget(ui, popup_id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                            ui.set_min_width(160.0);
+                        picker_popup(ui, popup_id, &response, 160.0, |ui| {
                             // A bare "+ Instrument track"; picking a plugin is the
                             // empty track's name button's job.
                             if ui.button("+ Instrument track").clicked() {

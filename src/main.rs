@@ -29,6 +29,7 @@ mod parameters;
 mod piano_roll;
 mod plugin_readouts;
 mod project;
+mod sample_preview;
 mod settings;
 mod theme;
 mod thread_pool;
@@ -545,8 +546,9 @@ struct Track {
     /// Which library sample the hidden Sampler currently has loaded, so
     /// reloads happen only on change.
     loaded_sample_id: Option<u64>,
-    /// The parameter this lane drives (Automation tracks only).
-    automation_target: Option<parameters::ParameterId>,
+    /// The parameters this lane drives, every one of them getting the
+    /// same curve (Automation tracks only).
+    automation_targets: Vec<parameters::ParameterId>,
     /// Placements of library automation clips (Automation tracks only).
     automation_instances: Vec<AutomationClipInstance>,
 }
@@ -582,7 +584,7 @@ impl Track {
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             loaded_sample_id: None,
-            automation_target: None,
+            automation_targets: Vec::new(),
             automation_instances: Vec::new(),
         }
     }
@@ -727,6 +729,11 @@ struct SlimphonicApp {
     selected_track: Option<usize>,
     /// Master is selected (exclusive with `selected_track`).
     master_selected: bool,
+    /// What the Filters & Effects pane shows: follows the selection except
+    /// onto an Automation track, which has no chain (see
+    /// `draw_bottom_panel`).
+    effects_pane_master: bool,
+    effects_pane_track_id: Option<u64>,
     /// Pluck displacement of the last-touched routing rope and its spring
     /// velocity; `rope_pluck_key` says which rope.
     rope_pluck_key: Option<(u64, RouteTarget)>,
@@ -867,8 +874,10 @@ struct SlimphonicApp {
     /// Plugins in `plugin_browser.current_dir`, recomputed only on a
     /// directory change (dlopen is expensive).
     plugin_browser_cache: (PathBuf, Vec<AnyPluginInfo>),
-    /// Cached recursive audio-file search for the Samples tab.
-    sample_search_cache: (PathBuf, Vec<PathBuf>),
+    /// Every folder listing the Samples tab draws; see its own doc comment.
+    sample_dir_cache: ui::SampleDirCache,
+    /// The Samples tab's off-thread preview decoder; see `sample_preview.rs`.
+    preview_decoder: sample_preview::PreviewDecoder,
     /// A directory browser for importing `.mid` files.
     midi_browser: ui::FileBrowser,
     /// The MIDI port from settings, read once at startup.
@@ -934,6 +943,8 @@ impl SlimphonicApp {
             next_sample_instance_id: 0,
             selected_track: None,
             master_selected: false,
+            effects_pane_master: false,
+            effects_pane_track_id: None,
             rope_pluck_key: None,
             rope_pluck_offset: 0.0,
             rope_pluck_velocity: 0.0,
@@ -1020,7 +1031,8 @@ impl SlimphonicApp {
                 .collect(),
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
-            sample_search_cache: (PathBuf::new(), Vec::new()),
+            sample_dir_cache: ui::SampleDirCache::default(),
+            preview_decoder: sample_preview::PreviewDecoder::new(),
             midi_browser: ui::FileBrowser::new(),
             preferred_midi_port,
         }
@@ -1034,6 +1046,51 @@ fn timestamp_str() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     format!("{}.{:03}", now.as_secs(), now.subsec_millis())
+}
+
+/// The longest name a user can give a track, clip or library entry.
+pub(crate) const MAX_NAME_CHARS: usize = 64;
+
+/// Whether `name` is something a user may call a track, a MIDI or
+/// automation clip, or a sample file: anything printable goes (spaces,
+/// digits, punctuation, any script), as long as it isn't blank, holds no
+/// control characters and fits `MAX_NAME_CHARS`. The one rule every
+/// rename goes through; callers `trim()` first. (Track names used to
+/// demand letters and digits only, which silently threw away any name
+/// with a space in it.)
+pub(crate) fn is_reasonable_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod reasonable_name_tests {
+    use super::*;
+
+    #[test]
+    fn spaces_digits_punctuation_and_other_scripts_are_fine() {
+        for name in [
+            "Lead Synth 2",
+            "2",
+            "Bass (DI)",
+            "Kick & Snare",
+            "Gitarre – Übung",
+            "ドラム",
+        ] {
+            assert!(is_reasonable_name(name), "{name:?} should be accepted");
+        }
+    }
+
+    #[test]
+    fn blank_control_characters_and_overlong_names_are_not() {
+        assert!(!is_reasonable_name(""));
+        assert!(!is_reasonable_name("   "));
+        assert!(!is_reasonable_name("Lead\tSynth"));
+        assert!(!is_reasonable_name("Lead\nSynth"));
+        assert!(!is_reasonable_name(&"x".repeat(MAX_NAME_CHARS + 1)));
+        assert!(is_reasonable_name(&"x".repeat(MAX_NAME_CHARS)));
+    }
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -1097,6 +1154,8 @@ impl eframe::App for SlimphonicApp {
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
         self.step_clip_preview(ctx);
+        self.preview_decoder.set_context(ctx);
+        self.poll_preview_decodes();
         self.midi.poll_hotplug(self.ui_time);
         self.destroy_long_hidden_editors(self.ui_time);
         // Resolve a pending last-touched-parameter signal (see

@@ -9,6 +9,7 @@
 //! across several panels (and, for the timeline cluster, `piano_roll.rs`
 //! too) rather than belonging to any one of them.
 
+mod automation_targets_ui;
 mod automation_ui;
 mod compressor_ui;
 mod delay_ui;
@@ -30,7 +31,9 @@ mod triadic_synth_ui;
 mod widgets;
 mod wummsgeber_ui;
 
-pub(crate) use file_browser::{FileBrowser, LeftTab, SampleLibrary, SampleLibraryManager};
+pub(crate) use file_browser::{
+    FileBrowser, LeftTab, SampleDirCache, SampleLibrary, SampleLibraryManager,
+};
 pub(crate) use timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead,
     grid_division_combo, TimelineView, OVERSCROLL_BARS,

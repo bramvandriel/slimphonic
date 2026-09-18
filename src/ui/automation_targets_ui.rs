@@ -1,0 +1,372 @@
+//! The Automation track's targets dialog: what clicking its name button
+//! opens. Two columns in the flat menu look of `widgets::picker_popup`.
+//! Left: an "Add last tweaked" shortcut, an Element > Plugin >
+//! Parameter tree of every automatable parameter in the session
+//! (`parameters::list_parameters`), and Add. Right: the track's current
+//! targets and Remove. Double-clicking a parameter in the tree adds it.
+//! The dialog only reports what the user asked for
+//! (`AutomationTargetsAction`); `ui/tracks.rs` applies it to the track.
+
+use std::collections::HashSet;
+
+use eframe::egui;
+
+use super::widgets::picker_popup_with;
+use crate::parameters::{Parameter, ParameterId, ParameterOwner};
+use crate::truncate_label;
+
+/// Width of each column; the tree's parameter names are truncated to
+/// fit it rather than widening the dialog.
+const COLUMN_WIDTH: f32 = 230.0;
+/// Both columns are sized so the tree shows this many rows before it
+/// scrolls (a hosted plugin can have hundreds of parameters); the right
+/// column fills the same height, so Add and Remove sit on one floor.
+const LIST_ROWS: usize = 16;
+/// The "Add last tweaked" button is two lines tall.
+const LAST_TWEAKED_BUTTON_HEIGHT: f32 = 36.0;
+const TREE_INDENT: f32 = 14.0;
+/// Longest text on any row before it's ellipsized.
+const ROW_MAX_CHARS: usize = 28;
+
+/// What the user asked the dialog to do to the track's targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutomationTargetsAction {
+    Add(ParameterId),
+    Remove(ParameterId),
+}
+
+/// The tree's own expand/collapse and selection state, kept in
+/// `ui.memory` per Automation track so it survives the dialog closing.
+#[derive(Clone, Default)]
+struct DialogState {
+    expanded: HashSet<TreeNode>,
+    /// A parameter picked in the tree, not yet added.
+    selected_new: Option<ParameterId>,
+    /// One of the track's own targets, picked in the right column.
+    selected_existing: Option<ParameterId>,
+}
+
+/// A collapsible level of the tree. `Element` is a track (by id) or
+/// Master (`None`); `Plugin` is the owner that groups its parameters
+/// (a track's Mixer strip, its instrument, one effect slot).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum TreeNode {
+    Element(Option<u64>),
+    Plugin(ParameterOwner),
+}
+
+fn state_id(track_id: u64) -> egui::Id {
+    egui::Id::new(("automation_targets_dialog", track_id))
+}
+
+/// The "last tweaked" button's second line: the first and last part of
+/// a "Track — Plugin — Param" name, so the important ends fit the column.
+fn first_and_last_part(display_name: &str) -> String {
+    let parts: Vec<&str> = display_name.split(" — ").collect();
+    match parts.as_slice() {
+        [] => String::new(),
+        [only] => truncate_label(only, ROW_MAX_CHARS),
+        [first, .., last] => {
+            let first = truncate_label(first, ROW_MAX_CHARS / 2 - 1);
+            let last = truncate_label(last, ROW_MAX_CHARS / 2 - 1);
+            format!("{first} … {last}")
+        }
+    }
+}
+
+/// Draws the dialog below `anchor` while its popup is open and returns
+/// what the user asked for this frame (at most one action). `params` is
+/// the session's full parameter list, `targets` the track's current
+/// ones, `last_touched` the last knob the user moved anywhere.
+pub(crate) fn draw_automation_targets_popup(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    track_id: u64,
+    params: &[Parameter],
+    targets: &[ParameterId],
+    last_touched: Option<&(ParameterId, String)>,
+) -> Option<AutomationTargetsAction> {
+    let mut state: DialogState = ui
+        .memory(|m| m.data.get_temp(state_id(track_id)))
+        .unwrap_or_default();
+    // A target removed elsewhere can't stay selected.
+    if state
+        .selected_existing
+        .is_some_and(|id| !targets.contains(&id))
+    {
+        state.selected_existing = None;
+    }
+    let mut action = None;
+    // Stays open while the user browses; only a click outside closes it.
+    picker_popup_with(
+        ui,
+        popup_id,
+        anchor,
+        COLUMN_WIDTH * 2.0 + 24.0,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            // One fixed column height for both sides: the left one's tree
+            // gets `LIST_ROWS` rows, and each column's bottom button is
+            // pushed to that same floor.
+            let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            let separator_h = 2.0 * ui.spacing().item_spacing.y + 2.0;
+            let button_h = ui.spacing().interact_size.y;
+            let column_h = LAST_TWEAKED_BUTTON_HEIGHT
+                + separator_h
+                + LIST_ROWS as f32 * row_h
+                + separator_h
+                + button_h
+                + ui.spacing().item_spacing.y;
+            let column_size = egui::vec2(COLUMN_WIDTH, column_h);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    column_size,
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_height(column_h);
+                        action = draw_add_column(ui, &mut state, params, targets, last_touched);
+                    },
+                );
+                ui.separator();
+                ui.allocate_ui_with_layout(
+                    column_size,
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_height(column_h);
+                        if let Some(a) = draw_targets_column(ui, &mut state, params, targets) {
+                            action = Some(a);
+                        }
+                    },
+                );
+            });
+        },
+    );
+    ui.memory_mut(|m| m.data.insert_temp(state_id(track_id), state));
+    action
+}
+
+fn draw_add_column(
+    ui: &mut egui::Ui,
+    state: &mut DialogState,
+    params: &[Parameter],
+    targets: &[ParameterId],
+    last_touched: Option<&(ParameterId, String)>,
+) -> Option<AutomationTargetsAction> {
+    let mut action = None;
+    let last = last_touched.filter(|(id, _)| !targets.contains(id));
+    let label = match last {
+        Some((_, name)) => format!("Add last tweaked:\n{}", first_and_last_part(name)),
+        None => "Add last tweaked:\n(nothing tweaked yet)".to_string(),
+    };
+    if ui
+        .add_enabled(
+            last.is_some(),
+            egui::Button::new(label).min_size(egui::vec2(0.0, LAST_TWEAKED_BUTTON_HEIGHT)),
+        )
+        .clicked()
+    {
+        if let Some((id, _)) = last {
+            action = Some(AutomationTargetsAction::Add(*id));
+        }
+    }
+    ui.separator();
+    list_then_floor_button(ui, "automation_target_tree", |ui| {
+        if let Some(a) = draw_tree(ui, state, params, targets) {
+            action = Some(a);
+        }
+    });
+    let can_add = state.selected_new.is_some_and(|id| !targets.contains(&id));
+    if ui
+        .add_enabled(can_add, egui::Button::new("Add target"))
+        .clicked()
+    {
+        if let Some(id) = state.selected_new {
+            action = Some(AutomationTargetsAction::Add(id));
+        }
+    }
+    action
+}
+
+/// The scrolling list part of a column, sized to leave exactly one
+/// separator and one button's worth of room at the column's floor, so
+/// the button drawn right after it sits at the same height in both
+/// columns whatever the list holds.
+fn list_then_floor_button(ui: &mut egui::Ui, id_salt: &str, add_list: impl FnOnce(&mut egui::Ui)) {
+    let separator_h = 2.0 * ui.spacing().item_spacing.y + 2.0;
+    let button_room = separator_h + ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let list_h = (ui.available_height() - button_room).max(0.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(list_h)
+        .show(ui, |ui| {
+            // Fill the list's height even when it holds little, so the
+            // button below never rides up.
+            ui.set_min_height(list_h);
+            add_list(ui);
+        });
+    ui.separator();
+}
+
+/// Element > Plugin > Parameter, elements and plugins alphabetical,
+/// parameters in the plugin's own order. A parameter already targeted
+/// is shown but can't be picked again.
+fn draw_tree(
+    ui: &mut egui::Ui,
+    state: &mut DialogState,
+    params: &[Parameter],
+    targets: &[ParameterId],
+) -> Option<AutomationTargetsAction> {
+    let mut action = None;
+    // Elements, alphabetical by name; each keeps first-seen order of its
+    // plugins for the tie-break, then plugins alphabetical too.
+    let mut elements: Vec<(Option<u64>, &str)> = Vec::new();
+    for p in params {
+        let key = owner_of(p.id).track_id();
+        if !elements.iter().any(|(k, _)| *k == key) {
+            elements.push((key, &p.element));
+        }
+    }
+    elements.sort_by_key(|(_, name)| name.to_lowercase());
+
+    for (element_key, element_name) in elements {
+        let node = TreeNode::Element(element_key);
+        let open = state.expanded.contains(&node);
+        if tree_row(ui, 0.0, Some(open), element_name, false).clicked() {
+            toggle(&mut state.expanded, node);
+        }
+        if !open {
+            continue;
+        }
+        let mut plugins: Vec<(ParameterOwner, &str)> = Vec::new();
+        for p in params
+            .iter()
+            .filter(|p| owner_of(p.id).track_id() == element_key)
+        {
+            let owner = owner_of(p.id);
+            if !plugins.iter().any(|(o, _)| *o == owner) {
+                plugins.push((owner, &p.plugin));
+            }
+        }
+        plugins.sort_by_key(|(_, name)| name.to_lowercase());
+        for (owner, plugin_name) in plugins {
+            let node = TreeNode::Plugin(owner);
+            let open = state.expanded.contains(&node);
+            if tree_row(ui, TREE_INDENT, Some(open), plugin_name, false).clicked() {
+                toggle(&mut state.expanded, node);
+            }
+            if !open {
+                continue;
+            }
+            for p in params.iter().filter(|p| owner_of(p.id) == owner) {
+                let already = targets.contains(&p.id);
+                let selected = state.selected_new == Some(p.id);
+                let response = tree_row(ui, TREE_INDENT * 2.0, None, &p.name, selected);
+                if already {
+                    response.clone().on_hover_text("Already a target");
+                } else if response.double_clicked() {
+                    state.selected_new = Some(p.id);
+                    action = Some(AutomationTargetsAction::Add(p.id));
+                } else if response.clicked() {
+                    state.selected_new = Some(p.id);
+                }
+            }
+        }
+    }
+    action
+}
+
+fn draw_targets_column(
+    ui: &mut egui::Ui,
+    state: &mut DialogState,
+    params: &[Parameter],
+    targets: &[ParameterId],
+) -> Option<AutomationTargetsAction> {
+    ui.strong("Automation targets:");
+    ui.separator();
+    list_then_floor_button(ui, "automation_targets_list", |ui| {
+        if targets.is_empty() {
+            ui.weak("None yet");
+        }
+        for &target in targets {
+            let name = params
+                .iter()
+                .find(|p| p.id == target)
+                .map(|p| p.display_name.clone())
+                .unwrap_or_else(|| "(missing)".to_string());
+            let selected = state.selected_existing == Some(target);
+            if ui
+                .selectable_label(selected, truncate_label(&name, ROW_MAX_CHARS + 6))
+                .on_hover_text(&name)
+                .clicked()
+            {
+                state.selected_existing = Some(target);
+            }
+        }
+    });
+    let mut action = None;
+    if ui
+        .add_enabled(
+            state.selected_existing.is_some(),
+            egui::Button::new("Remove"),
+        )
+        .clicked()
+    {
+        if let Some(id) = state.selected_existing.take() {
+            action = Some(AutomationTargetsAction::Remove(id));
+        }
+    }
+    action
+}
+
+/// One tree row: an expand arrow for a folder (`open` is `Some`), an
+/// indented, optionally selected label for a parameter.
+fn tree_row(
+    ui: &mut egui::Ui,
+    indent: f32,
+    open: Option<bool>,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let label = match open {
+        Some(true) => format!("▼ {}", truncate_label(text, ROW_MAX_CHARS)),
+        Some(false) => format!("▶ {}", truncate_label(text, ROW_MAX_CHARS)),
+        None => truncate_label(text, ROW_MAX_CHARS),
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.selectable_label(selected, label)
+    })
+    .inner
+}
+
+fn toggle(set: &mut HashSet<TreeNode>, node: TreeNode) {
+    if !set.remove(&node) {
+        set.insert(node);
+    }
+}
+
+fn owner_of(id: ParameterId) -> ParameterOwner {
+    let ParameterId::PluginParam(owner, _) = id;
+    owner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_tweaked_label_keeps_the_first_and_last_part() {
+        assert_eq!(
+            first_and_last_part("Lead — Slim Parametric EQ — Band 7 Freq"),
+            "Lead … Band 7 Freq"
+        );
+        // Long ends are ellipsized to half a row each.
+        assert_eq!(
+            first_and_last_part("Instrument track 1 — Slim Parametric EQ — Band 7 Freq"),
+            "Instrument t… … Band 7 Freq"
+        );
+        assert_eq!(first_and_last_part("Lead — Volume"), "Lead … Volume");
+        assert_eq!(first_and_last_part("Volume"), "Volume");
+    }
+}

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    knob_ui, labeled_knob_control_sized, pill_button_sized, pill_row, styled_pane, KnobFormat,
-    KnobSize,
+    knob_control_ui, knob_ui, labeled_knob_control_sized, pill_button_sized, pill_row, styled_pane,
+    KnobFormat, KnobSize,
 };
 use crate::effects;
 
@@ -205,24 +205,16 @@ fn time_knob(
         ui.label(label);
         let id = egui::Id::new(salt);
         let value_text = if is_synced {
-            let raw_id = id.with("raw_division");
-            let mut v = ui
-                .memory(|m| m.data.get_temp(raw_id))
-                .unwrap_or_else(|| division_control.value.get());
-            knob_ui(
+            // Stepped through the shared core (`knob_control_ui`): the knob
+            // glides, the param gets whole divisions.
+            knob_control_ui(
                 ui,
                 id,
-                &mut v,
-                division_control.min,
-                division_control.max,
+                division_control,
                 KnobSize::L,
-                division_control.default,
-                KnobFormat::NoteDivision(&DIVISION_LABELS),
+                KnobFormat::StepLabels(&DIVISION_LABELS),
             );
-            ui.memory_mut(|m| m.data.insert_temp(raw_id, v));
-            let snapped = v.round().clamp(division_control.min, division_control.max);
-            division_control.value.set(snapped);
-            let idx = (snapped as usize).min(DIVISION_LABELS.len() - 1);
+            let idx = (division_control.value.get() as usize).min(DIVISION_LABELS.len() - 1);
             DIVISION_LABELS[idx].to_string()
         } else {
             let mut v = time_control.value.get();
@@ -614,15 +606,16 @@ mod width_ballooning_regression_probe {
     }
 
     /// The knob's raw position survives unrounded mid-drag while the
-    /// plugin-facing `Div L` still snaps.
+    /// plugin-facing `Div L` still snaps (rounded down, see
+    /// `widgets::knob_control_ui`).
     #[test]
     fn time_knob_keeps_a_continuous_raw_position_while_snapping_the_plugin_value() {
         let controls = probe_controls();
         let div_l = find(&controls, "Div L").unwrap();
-        div_l.value.set(8.0);
+        div_l.value.set(3.0);
         let ctx = egui::Context::default();
         let id = egui::Id::new(1);
-        let raw_id = id.with("raw_division");
+        let raw_id = id.with("stepped_raw");
         ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -640,7 +633,11 @@ mod width_ballooning_regression_probe {
             .memory(|m| m.data.get_temp(raw_id))
             .expect("time_knob should keep its own raw position in memory");
         assert_eq!(raw_after, 3.5, "the knob's own continuous position must not be rounded away just because Sync mode snaps the plugin-facing value");
-        assert_eq!(div_l.value.get(), 4.0, "the plugin-facing Div L value should still be the rounded snap of the raw position (3.5 rounds to 4)");
+        assert_eq!(
+            div_l.value.get(),
+            3.0,
+            "the plugin-facing Div L value should be the raw position rounded down (3.5 -> 3)"
+        );
     }
 
     /// Every value written to `Div L`/`Div R` must be a whole step.

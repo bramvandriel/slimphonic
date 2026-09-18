@@ -51,9 +51,9 @@ pub struct TrackData {
     /// Samples placed on this track's lane — only ever non-empty for a
     /// `"sample"`-kind track. See `SampleInstanceData`.
     pub sample_instances: Vec<SampleInstanceData>,
-    /// This track's own automation "connect" target — only ever
-    /// meaningful for an `"automation"`-kind track.
-    pub automation_target: Option<AutomationTargetData>,
+    /// The parameters this track's lane drives — only ever non-empty for
+    /// an `"automation"`-kind track.
+    pub automation_targets: Vec<AutomationTargetData>,
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
@@ -473,7 +473,7 @@ mod tests {
                         trim_start: 0.0,
                         length_beats: 2.0,
                     }],
-                    automation_target: None,
+                    automation_targets: Vec::new(),
                     automation_instances: Vec::new(),
                     instrument: InstrumentData::Clap {
                         plugin_path: "/opt/plugins/sampler.clap".to_string(),
@@ -500,10 +500,10 @@ mod tests {
                     sample_instances: Vec::new(),
                     // Targets track 0 (the Sampler above) by position —
                     // see `AutomationTargetData`'s own doc comment.
-                    automation_target: Some(AutomationTargetData {
+                    automation_targets: vec![AutomationTargetData {
                         owner: ParameterOwnerData::TrackStrip { track_index: 0 },
                         param_index: 0,
-                    }),
+                    }],
                     automation_instances: vec![AutomationInstanceData {
                         clip_id: 1,
                         start_beat: 0.0,
@@ -559,12 +559,14 @@ mod tests {
         assert_eq!(read_back.tracks[1].kind, "automation");
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
-        match &read_back.tracks[1].automation_target {
-            Some(AutomationTargetData {
+        match read_back.tracks[1].automation_targets.as_slice() {
+            [AutomationTargetData {
                 owner: ParameterOwnerData::TrackStrip { track_index },
                 param_index: 0,
-            }) => assert_eq!(*track_index, 0),
-            other => panic!("expected TrackStrip{{track_index: 0}}, param_index 0, got {other:?}"),
+            }] => assert_eq!(*track_index, 0),
+            other => {
+                panic!("expected one TrackStrip{{track_index: 0}}, param_index 0, got {other:?}")
+            }
         }
         match &read_back.tracks[0].instrument {
             InstrumentData::Clap {

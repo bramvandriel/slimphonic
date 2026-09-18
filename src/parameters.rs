@@ -13,7 +13,7 @@ use std::sync::{Arc, Weak};
 use crate::{atomic_value, effects, ui, InstrumentSlot, Track};
 
 /// Which plugin instance a parameter lives on; format-agnostic.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ParameterOwner {
     /// A track's built-in Volume (index 0) / Pan (index 1).
     TrackStrip(u64 /* track id */),
@@ -38,7 +38,7 @@ impl ParameterOwner {
 }
 
 /// One automatable parameter anywhere in the session.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ParameterId {
     PluginParam(ParameterOwner, usize),
 }
@@ -63,7 +63,15 @@ impl ParameterAccessor {
 /// Metadata plus live value for one automatable parameter.
 pub(crate) struct Parameter {
     pub id: ParameterId,
+    /// "Element — Plugin — Name" (the Mixer strip's Volume/Pan skip the
+    /// middle part), for anywhere one line names the parameter.
     pub display_name: String,
+    /// The three levels the Automation targets dialog's tree groups by:
+    /// the track (or "Master"), the plugin on it ("Mixer" for the
+    /// track's own Volume/Pan), the parameter itself.
+    pub element: String,
+    pub plugin: String,
+    pub name: String,
     pub min: f32,
     pub max: f32,
     pub default: f32,
@@ -88,6 +96,9 @@ pub(crate) fn track_volume(track: &Track) -> Parameter {
     Parameter {
         id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), 0),
         display_name: format!("{} — Volume", track.name),
+        element: track.name.clone(),
+        plugin: MIXER_STRIP_LABEL.to_string(),
+        name: "Volume".to_string(),
         min: ctl.min,
         max: ctl.max,
         default: ctl.default,
@@ -102,6 +113,9 @@ pub(crate) fn track_pan(track: &Track) -> Parameter {
     Parameter {
         id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), 1),
         display_name: format!("{} — Pan", track.name),
+        element: track.name.clone(),
+        plugin: MIXER_STRIP_LABEL.to_string(),
+        name: "Pan".to_string(),
         min: ctl.min,
         max: ctl.max,
         default: ctl.default,
@@ -110,17 +124,25 @@ pub(crate) fn track_pan(track: &Track) -> Parameter {
     }
 }
 
-/// Pushes every control of one owner onto `params`.
+/// How the dialog's tree labels a track's own Volume/Pan "plugin".
+pub(crate) const MIXER_STRIP_LABEL: &str = "Mixer";
+
+/// Pushes every control of one owner onto `params`; `element` is the
+/// track's name (or "Master"), `plugin` the instrument's or effect's.
 fn push_plugin_params(
     params: &mut Vec<Parameter>,
     owner: ParameterOwner,
-    label_prefix: &str,
+    element: &str,
+    plugin: &str,
     controls: &[effects::EffectControl],
 ) {
     for (index, ctl) in controls.iter().enumerate() {
         params.push(Parameter {
             id: ParameterId::PluginParam(owner, index),
-            display_name: format!("{label_prefix} — {}", ctl.name),
+            display_name: format!("{element} — {plugin} — {}", ctl.name),
+            element: element.to_string(),
+            plugin: plugin.to_string(),
+            name: ctl.name.clone(),
             min: ctl.min,
             max: ctl.max,
             default: ctl.default,
@@ -140,16 +162,17 @@ pub(crate) fn list_parameters(
     for track in tracks {
         params.push(track_volume(track));
         params.push(track_pan(track));
-        let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
-            InstrumentSlot::Clap(handle) => Some(&handle.controls),
-            InstrumentSlot::Vst3(handle) => Some(&handle.controls),
+        let instrument: Option<(&str, &[effects::EffectControl])> = match &track.slot {
+            InstrumentSlot::Clap(handle) => Some((&handle.display_name, &handle.controls)),
+            InstrumentSlot::Vst3(handle) => Some((&handle.display_name, &handle.controls)),
             InstrumentSlot::Empty => None,
         };
-        if let Some(controls) = instrument_controls {
+        if let Some((plugin, controls)) = instrument {
             push_plugin_params(
                 &mut params,
                 ParameterOwner::Instrument(track.id),
                 &track.name,
+                plugin,
                 controls,
             );
         }
@@ -159,7 +182,8 @@ pub(crate) fn list_parameters(
                 push_plugin_params(
                     &mut params,
                     ParameterOwner::TrackEffect(track.id, slot.id),
-                    &format!("{} — {}", track.name, slot.display_name),
+                    &track.name,
+                    &slot.display_name,
                     &slot.controls,
                 );
             }
@@ -172,7 +196,8 @@ pub(crate) fn list_parameters(
                 push_plugin_params(
                     &mut params,
                     ParameterOwner::MasterEffect(slot.id),
-                    &format!("Master — {}", slot.display_name),
+                    "Master",
+                    &slot.display_name,
                     &slot.controls,
                 );
             }

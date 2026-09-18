@@ -111,6 +111,17 @@ pub fn hann_window(n: usize) -> Vec<f32> {
 /// lands at ~0 dB regardless of window (its coherent gain otherwise
 /// attenuates every bin).
 pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
+    magnitude_spectrum_db_with_twiddles(samples, window, &precompute_twiddles(samples.len()))
+}
+
+/// [`magnitude_spectrum_db`] reading twiddles precomputed by
+/// [`precompute_twiddles`] for `samples.len()`, for a caller running the
+/// same length every frame (an analyzer).
+pub fn magnitude_spectrum_db_with_twiddles(
+    samples: &[f32],
+    window: &[f32],
+    twiddles: &[(f32, f32)],
+) -> Vec<f32> {
     assert_eq!(
         samples.len(),
         window.len(),
@@ -119,7 +130,7 @@ pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
     let n = samples.len();
     let mut re: Vec<f32> = samples.iter().zip(window).map(|(s, w)| s * w).collect();
     let mut im = vec![0.0; n];
-    fft_in_place(&mut re, &mut im);
+    fft_in_place_with_twiddles(&mut re, &mut im, twiddles);
 
     let coherent_gain = window.iter().sum::<f32>() / n as f32;
     // A single-bin sinusoid peaks at `amplitude * n * coherent_gain / 2`.

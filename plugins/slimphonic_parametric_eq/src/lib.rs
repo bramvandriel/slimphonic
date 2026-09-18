@@ -9,15 +9,16 @@
 //! Whenever an active band's frequency crosses roughly a quarter of the
 //! session rate the whole cascade runs at 2x (`oversample.rs`); the
 //! added latency is reported via `clap.latency` and `request_restart`
-//! asks the host to re-query. Linear Phase mode (`linear_phase.rs`) is
-//! a separate FIR path. Every parameter is a plain atomic read fresh
-//! each block; nothing allocates on the audio thread.
+//! asks the host to re-query. Minimum-phase IIR only: the Linear Phase
+//! FFT path that used to sit beside it (git history, `linear_phase.rs`)
+//! was dropped -- at the 512-2048-tap impulse lengths it could afford it
+//! resolved low bands worse than the biquads, for 5-40 ms of latency
+//! and pre-ringing. Every parameter is a plain atomic read fresh each
+//! block; nothing allocates on the audio thread.
 
-mod linear_phase;
 mod oversample;
 
 use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
-use linear_phase::{BandDesignParams, LinearPhaseChannel};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
 use std::ffi::{c_char, c_void, CStr};
 // Raw FFI layout lives in `crates/clap_abi`.
@@ -55,8 +56,9 @@ const OVERSAMPLE_THRESHOLD_FRACTION: f32 = 0.25;
 
 const FREQ_MIN_HZ: f64 = 20.0;
 const FREQ_MAX_HZ: f64 = 20_000.0;
-const GAIN_MIN_DB: f64 = -24.0;
-const GAIN_MAX_DB: f64 = 24.0;
+/// Band and Output Gain range; the host's graph axis spans exactly this.
+const GAIN_MIN_DB: f64 = -16.0;
+const GAIN_MAX_DB: f64 = 16.0;
 const Q_MIN: f64 = 0.1;
 const Q_MAX: f64 = 18.0;
 // A band switched to Low/High Pass keeps whatever Q it had; no
@@ -146,20 +148,9 @@ fn band_param_id(band: usize, slot: u32) -> u32 {
     band as u32 * 10 + slot
 }
 
-/// Global parameters, with ids well past any band's range.
-const PARAM_INPUT_GAIN: u32 = 1000;
-const PARAM_OUTPUT_GAIN: u32 = 1001;
-/// Standard (IIR, `0.0`) vs Linear Phase (FFT convolution, `1.0`).
-const PARAM_MODE: u32 = 1002;
-/// Linear Phase impulse-response length, an index into
-/// `linear_phase::PRECISION_IR_LENS`; no effect in Standard mode.
-const PARAM_PRECISION: u32 = 1003;
-const GLOBAL_PARAM_IDS: [u32; 4] = [
-    PARAM_INPUT_GAIN,
-    PARAM_OUTPUT_GAIN,
-    PARAM_MODE,
-    PARAM_PRECISION,
-];
+/// The one global parameter, with an id well past any band's range.
+const PARAM_OUTPUT_GAIN: u32 = 1000;
+const GLOBAL_PARAM_IDS: [u32; 1] = [PARAM_OUTPUT_GAIN];
 
 const TOTAL_PARAM_COUNT: u32 =
     (BAND_COUNT as u32) * BAND_SLOT_COUNT + GLOBAL_PARAM_IDS.len() as u32;
@@ -209,7 +200,6 @@ struct PluginInstance {
     host: *const ClapHost,
     sample_rate: f64,
     band_params: [BandParams; BAND_COUNT],
-    input_gain_db: AtomicF32,
     output_gain_db: AtomicF32,
     /// One `EqBand` per band per channel (independent state, shared
     /// targets); `None` until `activate()` provides a rate. Built at the
@@ -230,28 +220,6 @@ struct PluginInstance {
     /// Scratch for the 2x-rate signal, sized once.
     os_scratch_l: Vec<f32>,
     os_scratch_r: Vec<f32>,
-    /// Standard vs Linear Phase, and the impulse-response precision.
-    mode: AtomicF32,
-    precision: AtomicF32,
-    /// Whether the Linear Phase path is live; checked ahead of
-    /// `oversampling_active` in `clap.latency` (mutually exclusive).
-    linear_phase_active: bool,
-    /// The precision index the channels are built for; a change needs a
-    /// full rebuild, since every buffer length changes.
-    linear_phase_precision_index: usize,
-    /// Built lazily on first entering Linear Phase mode, never freed.
-    linear_phase_l: Option<LinearPhaseChannel>,
-    linear_phase_r: Option<LinearPhaseChannel>,
-    /// The Blackman-Harris window, rebuilt on a precision change.
-    lp_window: Vec<f32>,
-    /// Reusable max-sized scratch for `design_impulse_response`, allocated
-    /// once when Linear Phase mode is first entered.
-    lp_ir_scratch: Vec<f32>,
-    lp_design_scratch: Vec<f32>,
-    /// An input copy for `LinearPhaseChannel::process`, which can't run in
-    /// place; sized once.
-    lp_in_scratch_l: Vec<f32>,
-    lp_in_scratch_r: Vec<f32>,
 }
 
 const SMOOTHING_TIME_CONSTANT_MS: f32 = 10.0;
@@ -264,7 +232,6 @@ impl PluginInstance {
             band_params: std::array::from_fn(|i| {
                 BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
             }),
-            input_gain_db: AtomicF32::new(0.0),
             output_gain_db: AtomicF32::new(0.0),
             bands_l: None,
             bands_r: None,
@@ -275,18 +242,6 @@ impl PluginInstance {
             oversampling_active: false,
             os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
             os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
-            mode: AtomicF32::new(0.0),
-            // Index 1 (1024 samples): a middle-ground default.
-            precision: AtomicF32::new(1.0),
-            linear_phase_active: false,
-            linear_phase_precision_index: 1,
-            linear_phase_l: None,
-            linear_phase_r: None,
-            lp_window: Vec::new(),
-            lp_ir_scratch: Vec::new(),
-            lp_design_scratch: Vec::new(),
-            lp_in_scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
-            lp_in_scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
         }
     }
 
@@ -356,90 +311,9 @@ impl PluginInstance {
         }
     }
 
-    fn selected_precision_index(&self) -> usize {
-        self.precision
-            .get()
-            .round()
-            .clamp(0.0, (linear_phase::PRECISION_IR_LENS.len() - 1) as f32) as usize
-    }
-
-    /// (Re)builds the Linear Phase channels for the current precision and
-    /// applies a fresh impulse response with no crossfade (a discrete
-    /// transition). Allocates; only for this rare transition.
-    fn rebuild_linear_phase_channels(&mut self) {
-        let ir_len = linear_phase::PRECISION_IR_LENS[self.linear_phase_precision_index];
-        self.linear_phase_l = Some(LinearPhaseChannel::new(
-            ir_len,
-            linear_phase::CHUNK,
-            MAX_BLOCK_FRAMES,
-        ));
-        self.linear_phase_r = Some(LinearPhaseChannel::new(
-            ir_len,
-            linear_phase::CHUNK,
-            MAX_BLOCK_FRAMES,
-        ));
-        self.lp_window = linear_phase::blackman_harris_window(ir_len);
-        self.lp_ir_scratch = vec![0.0; ir_len];
-        self.lp_design_scratch = vec![0.0; ir_len];
-        self.design_and_apply_linear_phase_ir(true);
-    }
-
-    /// Designs an impulse response from the band params and applies it
-    /// directly (`initial`) or queues it for a one-chunk crossfade (a
-    /// parameter change while Linear Phase is running).
-    fn design_and_apply_linear_phase_ir(&mut self, initial: bool) {
-        let ir_len = linear_phase::PRECISION_IR_LENS[self.linear_phase_precision_index];
-        let bands: [BandDesignParams; BAND_COUNT] = std::array::from_fn(|i| {
-            let p = &self.band_params[i];
-            let band_type = BandType::from_param_value(p.band_type.get() as f64);
-            BandDesignParams {
-                kind: match band_type {
-                    BandType::Off => None,
-                    BandType::Filter(k) => Some(k),
-                },
-                freq_hz: p.freq_hz.get(),
-                gain_db: p.gain_db.get(),
-                q: p.q.get().max(0.01),
-                stage_count: p
-                    .slope_stages
-                    .get()
-                    .round()
-                    .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
-                    as usize,
-            }
-        });
-        linear_phase::design_impulse_response(
-            &bands,
-            self.sample_rate as f32,
-            &self.lp_window[..ir_len],
-            &mut self.lp_ir_scratch[..ir_len],
-            &mut self.lp_design_scratch[..ir_len],
-        );
-        if initial {
-            if let Some(ch) = &mut self.linear_phase_l {
-                ch.set_initial_impulse_response(&self.lp_ir_scratch[..ir_len]);
-            }
-            if let Some(ch) = &mut self.linear_phase_r {
-                ch.set_initial_impulse_response(&self.lp_ir_scratch[..ir_len]);
-            }
-        } else {
-            if let Some(ch) = &mut self.linear_phase_l {
-                ch.queue_pending_ir(&self.lp_ir_scratch[..ir_len]);
-            }
-            if let Some(ch) = &mut self.linear_phase_r {
-                ch.queue_pending_ir(&self.lp_ir_scratch[..ir_len]);
-            }
-        }
-    }
-
-    /// The reported `clap.latency`: Linear Phase's when active, else the
-    /// oversampling latency.
+    /// The reported `clap.latency`: the oversampling latency when active.
     fn current_latency_samples(&self) -> u32 {
-        if self.linear_phase_active {
-            linear_phase::total_latency_samples(
-                linear_phase::PRECISION_IR_LENS[self.linear_phase_precision_index],
-            )
-        } else if self.oversampling_active {
+        if self.oversampling_active {
             OVERSAMPLE_LATENCY_SAMPLES
         } else {
             0
@@ -449,20 +323,8 @@ impl PluginInstance {
     /// Applies one `clap.params` value change, shared by the in-block
     /// event stream and `params.flush`.
     fn apply_param_value(&self, param_id: u32, value: f64) {
-        if param_id == PARAM_INPUT_GAIN {
-            self.input_gain_db.set(value as f32);
-            return;
-        }
         if param_id == PARAM_OUTPUT_GAIN {
             self.output_gain_db.set(value as f32);
-            return;
-        }
-        if param_id == PARAM_MODE {
-            self.mode.set(value as f32);
-            return;
-        }
-        if param_id == PARAM_PRECISION {
-            self.precision.set(value as f32);
             return;
         }
         let band = (param_id / 10) as usize;
@@ -480,17 +342,8 @@ impl PluginInstance {
     }
 
     fn param_value(&self, param_id: u32) -> Option<f64> {
-        if param_id == PARAM_INPUT_GAIN {
-            return Some(self.input_gain_db.get() as f64);
-        }
         if param_id == PARAM_OUTPUT_GAIN {
             return Some(self.output_gain_db.get() as f64);
-        }
-        if param_id == PARAM_MODE {
-            return Some(self.mode.get() as f64);
-        }
-        if param_id == PARAM_PRECISION {
-            return Some(self.precision.get() as f64);
         }
         let band = (param_id / 10) as usize;
         let p = self.band_params.get(band)?;
@@ -645,28 +498,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
     let latency_before = inst.current_latency_samples();
 
-    let mode_is_linear = inst.mode.get() >= 0.5;
-    let any_band_param_changed = type_or_slope_changed.iter().any(|&c| c)
-        || band_events.iter().any(|events| !events.is_empty());
-    if mode_is_linear {
-        let selected_precision = inst.selected_precision_index();
-        if !inst.linear_phase_active
-            || inst.linear_phase_precision_index != selected_precision
-            || inst.linear_phase_l.is_none()
-        {
-            inst.linear_phase_precision_index = selected_precision;
-            inst.rebuild_linear_phase_channels();
-        } else if any_band_param_changed {
-            inst.design_and_apply_linear_phase_ir(false);
-        }
-        inst.linear_phase_active = true;
-    } else if inst.linear_phase_active {
-        // Back to Standard: the smoothers weren't ticking, so snap-rebuild.
-        inst.linear_phase_active = false;
-        inst.rebuild_bands_for_current_oversampling_state();
-    } else if inst.any_band_needs_oversampling() != inst.oversampling_active {
+    if inst.any_band_needs_oversampling() != inst.oversampling_active {
         // Switch the whole plugin in or out of 2x as band frequencies cross
-        // ~fs/4 (Standard mode only); rebuilds only on a transition.
+        // ~fs/4; rebuilds only on a transition.
         inst.rebuild_bands_for_current_oversampling_state();
     }
 
@@ -693,24 +527,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    let in_gain = db_to_linear(inst.input_gain_db.get());
     let out_gain = db_to_linear(inst.output_gain_db.get());
-    for i in 0..frame_count {
-        out_l[i] = in_l[i] * in_gain;
-        out_r[i] = in_r[i] * in_gain;
-    }
+    out_l.copy_from_slice(in_l);
+    out_r.copy_from_slice(in_r);
 
-    if inst.linear_phase_active {
-        // `LinearPhaseChannel::process` can't run in place.
-        inst.lp_in_scratch_l[..frame_count].copy_from_slice(out_l);
-        inst.lp_in_scratch_r[..frame_count].copy_from_slice(out_r);
-        if let Some(ch) = &mut inst.linear_phase_l {
-            ch.process(&inst.lp_in_scratch_l[..frame_count], out_l);
-        }
-        if let Some(ch) = &mut inst.linear_phase_r {
-            ch.process(&inst.lp_in_scratch_r[..frame_count], out_r);
-        }
-    } else if inst.oversampling_active {
+    if inst.oversampling_active {
         // Event offsets are at the session rate; doubled in place for the
         // upsampled block.
         for events in band_events.iter_mut() {
@@ -859,38 +680,13 @@ unsafe extern "C" fn params_get_info(
     info.id = id;
     info.cookie = std::ptr::null_mut();
 
-    if id == PARAM_INPUT_GAIN || id == PARAM_OUTPUT_GAIN {
-        write_c_string(
-            &mut info.name,
-            if id == PARAM_INPUT_GAIN {
-                "Input Gain"
-            } else {
-                "Output Gain"
-            },
-        );
+    if id == PARAM_OUTPUT_GAIN {
+        write_c_string(&mut info.name, "Output Gain");
         write_c_string(&mut info.module, "");
         info.flags = CLAP_PARAM_IS_AUTOMATABLE;
         info.min_value = GAIN_MIN_DB;
         info.max_value = GAIN_MAX_DB;
         info.default_value = 0.0;
-        return true;
-    }
-    if id == PARAM_MODE {
-        write_c_string(&mut info.name, "Mode");
-        write_c_string(&mut info.module, "");
-        info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-        info.min_value = 0.0;
-        info.max_value = 1.0;
-        info.default_value = 0.0;
-        return true;
-    }
-    if id == PARAM_PRECISION {
-        write_c_string(&mut info.name, "Precision");
-        write_c_string(&mut info.module, "");
-        info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-        info.min_value = 0.0;
-        info.max_value = (linear_phase::PRECISION_IR_LENS.len() - 1) as f64;
-        info.default_value = 1.0;
         return true;
     }
 
@@ -962,19 +758,8 @@ unsafe extern "C" fn params_value_to_text(
     out_buf: *mut c_char,
     out_size: u32,
 ) -> bool {
-    let text = if param_id == PARAM_INPUT_GAIN || param_id == PARAM_OUTPUT_GAIN {
+    let text = if param_id == PARAM_OUTPUT_GAIN {
         format!("{value:+.1} dB")
-    } else if param_id == PARAM_MODE {
-        if value >= 0.5 {
-            "Linear Phase".to_string()
-        } else {
-            "Standard".to_string()
-        }
-    } else if param_id == PARAM_PRECISION {
-        let index = (value.round() as usize).min(linear_phase::PRECISION_IR_LENS.len() - 1);
-        let ir_len = linear_phase::PRECISION_IR_LENS[index];
-        let label = ["Low", "Medium", "High"].get(index).copied().unwrap_or("");
-        format!("{label} ({ir_len})")
     } else if param_id % 10 == SLOT_TYPE {
         BandType::from_param_value(value).label().to_string()
     } else if param_id % 10 == SLOT_FREQ {
@@ -1055,7 +840,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 // `param_id_at_index` order.
 
 const STATE_MAGIC: u32 = 0x5350_4551; // "SPEQ"
-const STATE_VERSION: u32 = 1;
+/// 2: Input Gain, Mode and Precision left the param list (and its order).
+const STATE_VERSION: u32 = 2;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
     let ostream = &*stream;

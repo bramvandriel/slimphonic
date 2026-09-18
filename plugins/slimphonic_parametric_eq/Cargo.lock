@@ -11,14 +11,9 @@ name = "clap_abi"
 version = "0.1.0"
 
 [[package]]
-name = "fft"
-version = "0.1.0"
-
-[[package]]
 name = "slimphonic_parametric_eq"
 version = "0.1.0"
 dependencies = [
  "biquad",
  "clap_abi",
- "fft",
 ]

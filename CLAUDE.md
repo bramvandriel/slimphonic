@@ -231,9 +231,11 @@ Two independent binding mechanisms, deliberately never merged into one
 mechanism (see `plans/D.Automation.md` for the full design):
 
 - **Track-bound** (`parameters.rs` + `automation.rs`): a
-  `TrackKind::Automation` track's clip drives any `parameters::
-  Parameter`, addressed uniformly through `ParameterId::PluginParam
-  (ParameterOwner, index)` — `ParameterOwner` names *what* it's on: this
+  `TrackKind::Automation` track's clip drives one or more `parameters::
+  Parameter`s (`Track::automation_targets`, every target getting the
+  same curve — picked in the two-column dialog its name button opens,
+  `ui/automation_targets_ui.rs`), each addressed uniformly through
+  `ParameterId::PluginParam(ParameterOwner, index)` — `ParameterOwner` names *what* it's on: this
   DAW's own built-in Volume/Pan (`ParameterOwner::TrackStrip`, index `0`/
   `1` — folded onto this same `effects::EffectControl`-shaped addressing
   in `plans/Y.DawNativeControlsAsClapPlugins.md`, rather than a pair of
@@ -373,7 +375,7 @@ independently `cargo test`-able:
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
 - `dither` — TPDF dither, used by the Limiter's optional Dither toggle.
-- `fft` — hand-rolled radix-2 FFT (Parametric EQ's Linear Phase mode,
+- `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
   the Recorder's spectrogram view).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
   formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
@@ -447,13 +449,18 @@ Letters are chronological. **Done** (`plans/done/`):
 
 - **A. Additive/Triadic Synth overhaul** — the bundled C synth became a
   real 3-oscillator instrument: per-osc unison, FM/AM/RM cross-mod, a
-  filter with its own envelope, one LFO. Still C, prebuilt, and its
-  rebuild needs an un-vendored `clap/clap.h` (the one open item).
+  filter, one LFO. The filter's own envelope was later dropped for a
+  per-voice cutoff fade-in/fade-out (a time and a bipolar amount each,
+  swept geometrically in Hz). Still C, prebuilt, and its rebuild needs
+  an un-vendored `clap/clap.h` (the one open item).
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
   smoothing, sample-accurate param events, 2x oversampling near
-  Nyquist, a Linear Phase FFT mode, and a spectrum analyzer.
+  Nyquist, and a spectrum analyzer. Its Linear Phase FFT mode, an
+  Input Gain and the ±24 dB range were dropped on 2026-09-18 (Standard
+  IIR + auto 2x only, ±16 dB): at 512-2048 taps the FIR resolved low
+  bands worse than the biquads, for latency and pre-ringing.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR ported from `plugins/common/adsr.h`) and
   `crates/sample_asset` (non-destructive edits, loop points, crossfade),

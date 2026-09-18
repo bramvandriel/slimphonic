@@ -709,15 +709,10 @@ impl SlimphonicApp {
             .iter_mut()
             .filter(|t| t.kind == TrackKind::Automation)
         {
-            let bound_to_this_track = match auto_track.automation_target {
-                Some(parameters::ParameterId::PluginParam(owner, _)) => {
-                    owner.track_id() == Some(track.id)
-                }
-                None => false,
-            };
-            if bound_to_this_track {
-                auto_track.automation_target = None;
-            }
+            auto_track.automation_targets.retain(|target| {
+                let parameters::ParameterId::PluginParam(owner, _) = target;
+                owner.track_id() != Some(track.id)
+            });
         }
         match self.selected_track {
             Some(sel) if sel == idx => self.selected_track = None,
@@ -1678,19 +1673,20 @@ mod track_kind_tests {
         let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
             return;
         };
-        let before = slot.controls[38].value.get();
+        let last = slot.controls.len() - 1;
+        let before = slot.controls[last].value.get();
         let target = if before > 0.5 { 0.0 } else { 1.0 };
-        slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(38, target));
+        slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(last, target));
         slot.readouts.mark_params_dirty();
         let polled = app.poll_plugin_params();
         assert!(
-            polled >= 39,
+            polled >= slot.controls.len(),
             "a dirty instance should have every control read, polled {polled}"
         );
         assert!(
-            (slot.controls[38].value.get() - target).abs() < 1e-3,
+            (slot.controls[last].value.get() - target).abs() < 1e-3,
             "the last control should be adopted in the same frame, got {}",
-            slot.controls[38].value.get()
+            slot.controls[last].value.get()
         );
     }
 
@@ -1784,6 +1780,38 @@ mod track_kind_tests {
             app.renaming_track.is_none(),
             "committing the rename should exit rename mode"
         );
+    }
+
+    /// A track name with spaces and digits used to fail the (letters and
+    /// digits only) validator and the rename was silently dropped.
+    #[test]
+    pub(crate) fn renaming_a_track_accepts_spaces_and_digits() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+
+        app.renaming_track = Some(idx);
+        app.rename_buffer = "Triadic Synth".to_string();
+        app.rename_needs_focus = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        app.rename_buffer = "  Lead Synth 2 (DI)  ".to_string();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = ctx.run(raw, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+
+        assert_eq!(app.tracks[idx].name, "Lead Synth 2 (DI)");
+        assert!(app.renaming_track.is_none());
     }
 
     /// Confirming a rename with Enter also activated the Browser's stale

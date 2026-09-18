@@ -239,11 +239,14 @@ typedef struct {
     float velocity;
     double phases[NUM_OSC][MAX_UNISON];
     Envelope env;
-    /* Second, independent envelope driving the filter's Env Amount —
-     * same shared `Envelope`/`AdsrValues`/`env_advance` as `env` (the
-     * amp envelope), just a second instance so the two run and release
-     * on entirely separate schedules. */
-    Envelope filter_env;
+    /* Cutoff fade — see `voice_fade_cutoff`. `fade_from_hz` is where the
+     * running sweep started (the Fade In start frequency at note-on, the
+     * cutoff as it stood at note-off), `fade_elapsed` how many seconds
+     * into it the voice is, `fade_releasing` which of the two sweeps
+     * (in/out) is running. */
+    double fade_from_hz;
+    float fade_elapsed;
+    int fade_releasing;
     /* State-variable (TPT/"Cytomic") filter integrator state — see
      * `svf_process`. Two state variables are all a 2-pole SVF needs to
      * produce LP/HP/BP simultaneously from one core. */
@@ -274,17 +277,22 @@ typedef struct {
     double osc_mod_type[NUM_OSC - 1];
     double osc_mod_amount[NUM_OSC - 1]; /* 0..1 */
     double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
-    /* Filter — one 2-pole SVF (LP/HP/BP), shared coefficients recomputed
-     * once per `process()` block (not per-sample) from `filter_cutoff`
-     * modulated by `filter_env_amount`/`filter_keytrack`/the LFO's own
-     * Filter Depth. `filter_type` holds a `FilterType`, stepped. */
+    /* Filter — one 2-pole SVF (LP/HP/BP) per voice, coefficients
+     * recomputed per sample from `filter_cutoff` swept by the per-voice
+     * cutoff fade (`voice_fade_cutoff`) and modulated by
+     * `filter_keytrack`/the LFO's own Filter Depth. `filter_type` holds
+     * a `FilterType`, stepped. */
     double filter_type;
     double filter_cutoff;   /* Hz */
     double filter_resonance; /* 0..100 */
-    double filter_env_amount; /* -100..100 */
     double filter_keytrack;   /* 0..100 */
-    double filter_attack_ms, filter_attack_tension, filter_hold_ms, filter_decay_ms, filter_decay_tension, filter_sustain_v, filter_release_ms,
-        filter_release_tension;
+    /* Cutoff fade: on note-on the cutoff sweeps from `fade_target_hz(
+     * cutoff, filter_fade_in_amount)` to the set cutoff over
+     * `filter_fade_in_ms`; on note-off from wherever it is to
+     * `fade_target_hz(cutoff, filter_fade_out_amount)` over
+     * `filter_fade_out_ms`. Amounts are -1..+1: negative reaches down
+     * towards 0 Hz, positive up towards 22 kHz, 0 is no fade. */
+    double filter_fade_in_ms, filter_fade_in_amount, filter_fade_out_ms, filter_fade_out_amount;
     /* LFO */
     double lfo_rate;        /* Hz */
     double lfo_pitch_depth; /* 0..100 -> +-50 cents */
@@ -339,16 +347,11 @@ enum {
     PARAM_FILTER_TYPE,
     PARAM_FILTER_CUTOFF,
     PARAM_FILTER_RESONANCE,
-    PARAM_FILTER_ENV_AMOUNT,
     PARAM_FILTER_KEYTRACK,
-    PARAM_FILTER_ATTACK,
-    PARAM_FILTER_ATTACK_TENSION,
-    PARAM_FILTER_HOLD,
-    PARAM_FILTER_DECAY,
-    PARAM_FILTER_DECAY_TENSION,
-    PARAM_FILTER_SUSTAIN,
-    PARAM_FILTER_RELEASE,
-    PARAM_FILTER_RELEASE_TENSION,
+    PARAM_FILTER_FADE_IN_TIME,
+    PARAM_FILTER_FADE_IN_AMOUNT,
+    PARAM_FILTER_FADE_OUT_TIME,
+    PARAM_FILTER_FADE_OUT_AMOUNT,
     PARAM_LFO_RATE,
     PARAM_LFO_PITCH_DEPTH,
     PARAM_LFO_FILTER_DEPTH,
@@ -378,7 +381,8 @@ static void plugin_reset(const clap_plugin_t *plugin) {
     SynthPlugin *s = (SynthPlugin *)plugin->plugin_data;
     for (int i = 0; i < MAX_VOICES; i++) {
         memset(&s->voices[i].env, 0, sizeof(Envelope));
-        memset(&s->voices[i].filter_env, 0, sizeof(Envelope));
+        s->voices[i].fade_elapsed = 0.0f;
+        s->voices[i].fade_releasing = 0;
         memset(s->voices[i].filter_ic1eq, 0, sizeof(s->voices[i].filter_ic1eq));
         memset(s->voices[i].filter_ic2eq, 0, sizeof(s->voices[i].filter_ic2eq));
     }
@@ -561,13 +565,6 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             info->max_value = 100.0;
             info->default_value = 0.0;
             return true;
-        case PARAM_FILTER_ENV_AMOUNT:
-            strncpy(info->name, "Filter Env Amount", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = -100.0;
-            info->max_value = 100.0;
-            info->default_value = 0.0;
-            return true;
         case PARAM_FILTER_KEYTRACK:
             strncpy(info->name, "Filter Keytrack", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
@@ -575,59 +572,19 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
             info->max_value = 100.0;
             info->default_value = 0.0;
             return true;
-        case PARAM_FILTER_ATTACK:
-            strncpy(info->name, "Filter Attack", CLAP_NAME_SIZE);
+        case PARAM_FILTER_FADE_IN_TIME:
+        case PARAM_FILTER_FADE_OUT_TIME:
+            strncpy(info->name, index == PARAM_FILTER_FADE_IN_TIME ? "Filter Fade In Time" : "Filter Fade Out Time", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = 0.0;
-            // Same 32s/4s ceilings as the amp envelope above -- see that
-            // case's own comment.
-            info->max_value = 32000.0;
-            info->default_value = 5.0;
-            return true;
-        case PARAM_FILTER_ATTACK_TENSION:
-            strncpy(info->name, "Filter Attack Tension", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = -1.0;
-            info->max_value = 1.0;
-            info->default_value = 0.0;
-            return true;
-        case PARAM_FILTER_HOLD:
-            strncpy(info->name, "Filter Hold", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = 0.0;
-            info->max_value = 4000.0;
-            info->default_value = 0.0;
-            return true;
-        case PARAM_FILTER_DECAY:
-            strncpy(info->name, "Filter Decay", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = 0.0;
-            info->max_value = 32000.0;
-            info->default_value = 150.0;
-            return true;
-        case PARAM_FILTER_DECAY_TENSION:
-            strncpy(info->name, "Filter Decay Tension", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = -1.0;
-            info->max_value = 1.0;
-            info->default_value = 0.0;
-            return true;
-        case PARAM_FILTER_SUSTAIN:
-            strncpy(info->name, "Filter Sustain", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = 0.0;
-            info->max_value = 1.0;
-            info->default_value = 0.7;
-            return true;
-        case PARAM_FILTER_RELEASE:
-            strncpy(info->name, "Filter Release", CLAP_NAME_SIZE);
-            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info->min_value = 0.0;
+            // Same 32s ceiling as Attack above: the host draws these with
+            // the attack knob's own drag curve.
             info->max_value = 32000.0;
             info->default_value = 200.0;
             return true;
-        case PARAM_FILTER_RELEASE_TENSION:
-            strncpy(info->name, "Filter Release Tension", CLAP_NAME_SIZE);
+        case PARAM_FILTER_FADE_IN_AMOUNT:
+        case PARAM_FILTER_FADE_OUT_AMOUNT:
+            strncpy(info->name, index == PARAM_FILTER_FADE_IN_AMOUNT ? "Filter Fade In Amount" : "Filter Fade Out Amount", CLAP_NAME_SIZE);
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             info->min_value = -1.0;
             info->max_value = 1.0;
@@ -761,16 +718,11 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
         case PARAM_FILTER_TYPE: *out = s->filter_type; return true;
         case PARAM_FILTER_CUTOFF: *out = s->filter_cutoff; return true;
         case PARAM_FILTER_RESONANCE: *out = s->filter_resonance; return true;
-        case PARAM_FILTER_ENV_AMOUNT: *out = s->filter_env_amount; return true;
         case PARAM_FILTER_KEYTRACK: *out = s->filter_keytrack; return true;
-        case PARAM_FILTER_ATTACK: *out = s->filter_attack_ms; return true;
-        case PARAM_FILTER_ATTACK_TENSION: *out = s->filter_attack_tension; return true;
-        case PARAM_FILTER_HOLD: *out = s->filter_hold_ms; return true;
-        case PARAM_FILTER_DECAY: *out = s->filter_decay_ms; return true;
-        case PARAM_FILTER_DECAY_TENSION: *out = s->filter_decay_tension; return true;
-        case PARAM_FILTER_SUSTAIN: *out = s->filter_sustain_v; return true;
-        case PARAM_FILTER_RELEASE: *out = s->filter_release_ms; return true;
-        case PARAM_FILTER_RELEASE_TENSION: *out = s->filter_release_tension; return true;
+        case PARAM_FILTER_FADE_IN_TIME: *out = s->filter_fade_in_ms; return true;
+        case PARAM_FILTER_FADE_IN_AMOUNT: *out = s->filter_fade_in_amount; return true;
+        case PARAM_FILTER_FADE_OUT_TIME: *out = s->filter_fade_out_ms; return true;
+        case PARAM_FILTER_FADE_OUT_AMOUNT: *out = s->filter_fade_out_amount; return true;
         case PARAM_LFO_RATE: *out = s->lfo_rate; return true;
         case PARAM_LFO_PITCH_DEPTH: *out = s->lfo_pitch_depth; return true;
         case PARAM_LFO_FILTER_DEPTH: *out = s->lfo_filter_depth; return true;
@@ -828,16 +780,11 @@ static void apply_param(SynthPlugin *s, clap_id id, double value) {
         case PARAM_FILTER_TYPE: s->filter_type = value; break;
         case PARAM_FILTER_CUTOFF: s->filter_cutoff = value; break;
         case PARAM_FILTER_RESONANCE: s->filter_resonance = value; break;
-        case PARAM_FILTER_ENV_AMOUNT: s->filter_env_amount = value; break;
         case PARAM_FILTER_KEYTRACK: s->filter_keytrack = value; break;
-        case PARAM_FILTER_ATTACK: s->filter_attack_ms = value; break;
-        case PARAM_FILTER_ATTACK_TENSION: s->filter_attack_tension = value; break;
-        case PARAM_FILTER_HOLD: s->filter_hold_ms = value; break;
-        case PARAM_FILTER_DECAY: s->filter_decay_ms = value; break;
-        case PARAM_FILTER_DECAY_TENSION: s->filter_decay_tension = value; break;
-        case PARAM_FILTER_SUSTAIN: s->filter_sustain_v = value; break;
-        case PARAM_FILTER_RELEASE: s->filter_release_ms = value; break;
-        case PARAM_FILTER_RELEASE_TENSION: s->filter_release_tension = value; break;
+        case PARAM_FILTER_FADE_IN_TIME: s->filter_fade_in_ms = value; break;
+        case PARAM_FILTER_FADE_IN_AMOUNT: s->filter_fade_in_amount = value; break;
+        case PARAM_FILTER_FADE_OUT_TIME: s->filter_fade_out_ms = value; break;
+        case PARAM_FILTER_FADE_OUT_AMOUNT: s->filter_fade_out_amount = value; break;
         case PARAM_LFO_RATE: s->lfo_rate = value; break;
         case PARAM_LFO_PITCH_DEPTH: s->lfo_pitch_depth = value; break;
         case PARAM_LFO_FILTER_DEPTH: s->lfo_filter_depth = value; break;
@@ -874,6 +821,48 @@ static const void *plugin_get_extension(const clap_plugin_t *plugin, const char 
 }
 static void plugin_on_main_thread(const clap_plugin_t *plugin) { (void)plugin; }
 
+/* The far ends a Fade In/Out Amount can reach: "0 Hz" is really the
+ * filter's own 20 Hz floor (a geometric sweep can't start at 0), 22 kHz
+ * is the top of hearing. */
+#define FADE_RANGE_BOTTOM_HZ 20.0
+#define FADE_RANGE_TOP_HZ 22000.0
+
+/* Where a fade `amount` (-1..+1) points relative to `cutoff`: negative
+ * amounts reach down towards 0 Hz, positive ones up towards 22 kHz, as
+ * that fraction of the room left in that direction, so -100%/+100% is
+ * always the range's own end and 0% is the set cutoff itself. */
+static double fade_target_hz(double cutoff, double amount) {
+    double hz = amount < 0.0 ? cutoff + amount * cutoff : cutoff + amount * (FADE_RANGE_TOP_HZ - cutoff);
+    if (hz < FADE_RANGE_BOTTOM_HZ) hz = FADE_RANGE_BOTTOM_HZ;
+    if (hz > FADE_RANGE_TOP_HZ) hz = FADE_RANGE_TOP_HZ;
+    return hz;
+}
+
+/* The cutoff the voice's running fade is at right now. A note-on sweep
+ * goes from `fade_from_hz` (the Fade In start, fixed at note-on) to the
+ * *live* set cutoff over Fade In Time; a note-off sweep from
+ * `fade_from_hz` (wherever the cutoff was at release) to the live Fade
+ * Out target over Fade Out Time -- live, so a Cutoff knob moved during
+ * a held note is still followed once the fade has landed. Progress is
+ * linear in time (the amp Attack knob without its tension) and the
+ * sweep is geometric in Hz, i.e. equal octaves per second, which is how
+ * a filter sweep is heard; a linear-Hz sweep down from 22 kHz would
+ * spend most of its time inaudibly up top. */
+static double fade_current_hz(const Voice *voice, const SynthPlugin *s) {
+    double to = voice->fade_releasing ? fade_target_hz(s->filter_cutoff, s->filter_fade_out_amount) : s->filter_cutoff;
+    double ms = voice->fade_releasing ? s->filter_fade_out_ms : s->filter_fade_in_ms;
+    double progress = ms > 0.0 ? (double)voice->fade_elapsed * 1000.0 / ms : 1.0;
+    if (progress > 1.0) progress = 1.0;
+    return voice->fade_from_hz * pow(to / voice->fade_from_hz, progress);
+}
+
+/* `fade_current_hz`, then advances the fade by one sample. */
+static double voice_fade_cutoff(Voice *voice, const SynthPlugin *s, float dt) {
+    double hz = fade_current_hz(voice, s);
+    voice->fade_elapsed += dt;
+    return hz;
+}
+
 static clap_process_status plugin_process(const clap_plugin_t *plugin, const clap_process_t *process) {
     SynthPlugin *s = (SynthPlugin *)plugin->plugin_data;
     if (process->audio_outputs_count == 0) return CLAP_PROCESS_CONTINUE;
@@ -906,21 +895,28 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
             memset(voice->filter_ic1eq, 0, sizeof(voice->filter_ic1eq));
             memset(voice->filter_ic2eq, 0, sizeof(voice->filter_ic2eq));
             env_trigger(&voice->env);
-            env_trigger(&voice->filter_env);
+            voice->fade_from_hz = fade_target_hz(s->filter_cutoff, s->filter_fade_in_amount);
+            voice->fade_elapsed = 0.0f;
+            voice->fade_releasing = 0;
         } else if (h->type == CLAP_EVENT_NOTE_OFF) {
             const clap_event_note_t *ev = (const clap_event_note_t *)h;
             for (int v = 0; v < MAX_VOICES; v++) {
                 if (s->voices[v].note == (uint8_t)ev->key && s->voices[v].env.stage != STAGE_IDLE) {
-                    env_release(&s->voices[v].env);
-                    env_release(&s->voices[v].filter_env);
+                    Voice *voice = &s->voices[v];
+                    env_release(&voice->env);
+                    /* The fade-out starts from wherever the cutoff is
+                     * right now, mid-fade-in or not. */
+                    if (!voice->fade_releasing) {
+                        voice->fade_from_hz = fade_current_hz(voice, s);
+                        voice->fade_elapsed = 0.0f;
+                        voice->fade_releasing = 1;
+                    }
                 }
             }
         }
     }
 
     AdsrValues adsr = {s->attack_ms, s->attack_tension, s->hold_ms, s->decay_ms, s->decay_tension, s->sustain_v, s->release_ms, s->release_tension};
-    AdsrValues filter_adsr = {s->filter_attack_ms,  s->filter_attack_tension,  s->filter_hold_ms,    s->filter_decay_ms,
-                               s->filter_decay_tension, s->filter_sustain_v,   s->filter_release_ms, s->filter_release_tension};
     double sr = s->sample_rate > 0.0 ? s->sample_rate : 44100.0;
     float dt = 1.0f / (float)sr;
 
@@ -981,7 +977,6 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
 
     int filter_type = (int)s->filter_type;
     double filter_q = 0.5 + (s->filter_resonance / 100.0) * (8.0 - 0.5);
-    double filter_env_octaves = (s->filter_env_amount / 100.0) * 4.0;  /* +-100% -> +-4 octaves */
     double filter_keytrack_amt = s->filter_keytrack / 100.0;
     double lfo_filter_octaves_at_full = (s->lfo_filter_depth / 100.0) * 2.0; /* 100% -> +-2 octaves */
     double lfo_pitch_semitones_at_full = (s->lfo_pitch_depth / 100.0) * (50.0 / 100.0); /* 100% -> +-50 cents */
@@ -1004,7 +999,6 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
         for (uint32_t f = 0; f < frame_count; f++) {
             if (voice->env.stage == STAGE_IDLE) break;
             float level = env_advance(&voice->env, dt, &adsr);
-            float filter_env_level = env_advance(&voice->filter_env, dt, &filter_adsr);
             double lfo_value = f < lfo_frames ? lfo_buf[f] : 0.0;
 
             /* Vibrato: a single shared ratio applied to every oscillator
@@ -1051,7 +1045,7 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
             }
 
             if (filter_type != FILTER_OFF) {
-                double cutoff_hz = s->filter_cutoff * keytrack_ratio * pow(2.0, filter_env_level * filter_env_octaves + lfo_value * lfo_filter_octaves_at_full);
+                double cutoff_hz = voice_fade_cutoff(voice, s, dt) * keytrack_ratio * pow(2.0, lfo_value * lfo_filter_octaves_at_full);
                 if (cutoff_hz < 20.0) cutoff_hz = 20.0;
                 if (cutoff_hz > sr * 0.49) cutoff_hz = sr * 0.49;
                 sample_l = svf_process(filter_type, sample_l, cutoff_hz, filter_q, sr, &voice->filter_ic1eq[0], &voice->filter_ic2eq[0]);
@@ -1172,16 +1166,13 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
     s->filter_type = (double)FILTER_OFF;
     s->filter_cutoff = 20000.0;
     s->filter_resonance = 0.0;
-    s->filter_env_amount = 0.0;
     s->filter_keytrack = 0.0;
-    s->filter_attack_ms = 5.0;
-    s->filter_attack_tension = 0.0;
-    s->filter_hold_ms = 0.0;
-    s->filter_decay_ms = 150.0;
-    s->filter_decay_tension = 0.0;
-    s->filter_sustain_v = 0.7;
-    s->filter_release_ms = 200.0;
-    s->filter_release_tension = 0.0;
+    /* Fade amounts at 0 = no sweep; the times are nonzero so turning an
+     * amount knob is immediately audible without also dialing a time. */
+    s->filter_fade_in_ms = 200.0;
+    s->filter_fade_in_amount = 0.0;
+    s->filter_fade_out_ms = 200.0;
+    s->filter_fade_out_amount = 0.0;
     s->lfo_phase = 0.0;
     s->lfo_rate = 2.0;
     s->lfo_pitch_depth = 0.0;

@@ -281,7 +281,7 @@ impl SlimphonicApp {
                     start_beat: ad.start_beat,
                 });
             }
-            if let Some(target) = td.automation_target {
+            for target in td.automation_targets {
                 pending_automation_targets.push((idx, target));
             }
             pending_route_targets.push((idx, td.route_targets));
@@ -371,8 +371,8 @@ impl SlimphonicApp {
                 };
             let resolved = resolve_owner(target.owner)
                 .map(|owner| parameters::ParameterId::PluginParam(owner, target.param_index));
-            if let Some(track) = self.tracks.get_mut(owner_idx) {
-                track.automation_target = resolved;
+            if let (Some(track), Some(id)) = (self.tracks.get_mut(owner_idx), resolved) {
+                track.automation_targets.push(id);
             }
         }
 
@@ -509,8 +509,8 @@ impl SlimphonicApp {
         // Runtime ids aren't persisted: resolve to positions. A target
         // whose track/slot is gone is dropped.
         let automation_target_data =
-            |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
-                let parameters::ParameterId::PluginParam(owner, param_index) = target?;
+            |target: parameters::ParameterId| -> Option<project::AutomationTargetData> {
+                let parameters::ParameterId::PluginParam(owner, param_index) = target;
                 let owner_data = match owner {
                     parameters::ParameterOwner::TrackStrip(id) => self
                         .tracks
@@ -696,7 +696,11 @@ impl SlimphonicApp {
                 kind: track.kind.as_project_str().to_string(),
                 midi_instances,
                 sample_instances,
-                automation_target: automation_target_data(track.automation_target),
+                automation_targets: track
+                    .automation_targets
+                    .iter()
+                    .filter_map(|&t| automation_target_data(t))
+                    .collect(),
                 automation_instances,
                 instrument,
                 effects: effect_chain_data(&track.track.effects),
@@ -765,6 +769,9 @@ impl SlimphonicApp {
         let desired = desired.trim();
         if desired.is_empty() {
             return Err("Name can't be empty.".to_string());
+        }
+        if !crate::is_reasonable_name(desired) || desired.contains(['/', '\\']) {
+            return Err("That isn't a usable file name.".to_string());
         }
         let Some(parent) = old_path.parent() else {
             return Err("Can't rename this file.".to_string());

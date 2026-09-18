@@ -1,11 +1,12 @@
-//! TriadicSynth's dedicated editor panel: its ~50 params outgrew the
+//! TriadicSynth's dedicated editor panel: its ~45 params outgrew the
 //! generic panel. Three rows, one per oscillator, each an osc card plus
-//! two row-specific boxes height-matched to the card: Osc 1 with
-//! "Mod -> Osc 2" and Amp Envelope; Osc 2 with "Mod -> Osc 3" and Filter
-//! (LFO tucked into its bottom row); Osc 3 with Unison (Osc 3 only, by
-//! design) and Filter Envelope. Each osc card: a 2x3 waveform grid on
-//! the left, Lvl/Pan/Step/Fine knobs bottom-aligned on the right. Every
-//! box uses `widgets::styled_pane`.
+//! a row-specific box height-matched to the card: Osc 1 with "Mod ->
+//! Osc 2", Osc 2 with "Mod -> Osc 3", Osc 3 with Unison (Osc 3 only, by
+//! design). On the right, the Amp Envelope beside row 1 and one Filter
+//! pane spanning rows 2 and 3 (type pills, Cut/Res/Key, the LFO row,
+//! and the cutoff Fade in/out rows). Each osc card: a 2x3 waveform grid
+//! on the left, Lvl/Pan/Step/Fine knobs bottom-aligned on the right.
+//! Every box uses `widgets::styled_pane`.
 
 use std::sync::Arc;
 
@@ -13,14 +14,13 @@ use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_ui, percent_of_control, pill_row, push_to_floor,
+    draw_adsr_knob_cluster, knob_control_ui, percent_of_control, pill_row, push_to_floor,
     right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_MARGIN,
     PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, ClapInstrumentHandle};
 
-/// `ADSR_PARAM_NAMES` with a "Filter " prefix; `draw_adsr_knob_cluster`
-/// only cares about order.
+/// `ADSR_PARAM_NAMES`; `draw_adsr_knob_cluster` only cares about order.
 const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
     "Attack",
     "Attack Tension",
@@ -30,16 +30,6 @@ const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
     "Sustain",
     "Release",
     "Release Tension",
-];
-const FILTER_ADSR_PARAM_NAMES: [&str; 8] = [
-    "Filter Attack",
-    "Filter Attack Tension",
-    "Filter Hold",
-    "Filter Decay",
-    "Filter Decay Tension",
-    "Filter Sustain",
-    "Filter Release",
-    "Filter Release Tension",
 ];
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
@@ -133,17 +123,21 @@ pub(crate) fn draw_triadic_synth_panel(
                 ui.separator();
                 draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
             });
+            // Rows 2 and 3 share one Filter pane on the right, as tall as
+            // both rows together so its floor lines up with Unison's.
             ui.horizontal(|ui| {
-                draw_osc_card(ui, c, 2, salt, pane_height);
-                draw_mod_box(ui, c, 2, 3, salt, pane_height);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        draw_osc_card(ui, c, 2, salt, pane_height);
+                        draw_mod_box(ui, c, 2, 3, salt, pane_height);
+                    });
+                    ui.horizontal(|ui| {
+                        draw_osc_card(ui, c, 3, salt, pane_height);
+                        draw_unison_box(ui, c, 3, salt, pane_height);
+                    });
+                });
                 ui.separator();
-                draw_filter_box(ui, c, salt, pane_height, envelope_width);
-            });
-            ui.horizontal(|ui| {
-                draw_osc_card(ui, c, 3, salt, pane_height);
-                draw_unison_box(ui, c, 3, salt, pane_height);
-                ui.separator();
-                draw_filter_envelope_box(ui, handle, salt, pane_height, envelope_width);
+                draw_filter_box(ui, c, salt, pane_height * 2.0 + ROW_GAP, envelope_width);
             });
         })
         .content_size
@@ -223,10 +217,7 @@ fn draw_osc_card(
                                 "Step",
                                 (salt, "crs", osc_num),
                                 ctrl,
-                                KnobFormat::Raw {
-                                    decimals: 0,
-                                    suffix: " st",
-                                },
+                                KnobFormat::Steps { suffix: " st" },
                             );
                         }
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
@@ -287,18 +278,7 @@ fn labeled_knob(
         desired,
         egui::Layout::bottom_up(egui::Align::Center),
         |ui| {
-            let mut v = control.value.get();
-            knob_ui(
-                ui,
-                egui::Id::new(salt),
-                &mut v,
-                control.min,
-                control.max,
-                KnobSize::M,
-                control.default,
-                format,
-            );
-            control.value.set(v);
+            knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
             ui.label(label);
         },
     );
@@ -365,10 +345,7 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
                 (salt, "univ", osc_num),
                 ctrl,
                 KnobSize::M,
-                KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: "",
-                },
+                KnobFormat::Steps { suffix: "" },
             );
         }
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Detune")) {
@@ -409,26 +386,6 @@ fn draw_amp_envelope_box(
     });
 }
 
-fn draw_filter_envelope_box(
-    ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
-    salt: usize,
-    min_height: f32,
-    fixed_width: f32,
-) {
-    styled_pane(ui, min_height, Some(fixed_width), |ui| {
-        // A distinct salt from the amp envelope's: both clusters use the
-        // same internal tags, and dragging one moved both.
-        envelope_contents(
-            ui,
-            handle,
-            "Filter Envelope",
-            &FILTER_ADSR_PARAM_NAMES,
-            salt.wrapping_add(1),
-        );
-    });
-}
-
 /// One AHDSR cluster's contents, shared by the real boxes and the width
 /// probe.
 fn envelope_contents(
@@ -450,8 +407,9 @@ fn envelope_contents(
     });
 }
 
-/// Filter controls (title and Off/LP/HP/BP pills on one line) with the
-/// LFO's Rate and 3 depth knobs tucked into the bottom.
+/// Filter controls: the title, the Off/LP/HP/BP pills under it, the
+/// Cut/Res/Key knobs, then the LFO row set off by separators, then the
+/// cutoff Fade in / Fade out rows -- the last three all `knob_row`s.
 fn draw_filter_box(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -461,12 +419,10 @@ fn draw_filter_box(
 ) {
     styled_pane(ui, min_height, Some(fixed_width), |ui| {
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.strong("Filter:");
-                if let Some(ty) = find(c, "Filter Type") {
-                    pill_row(ui, ty, &FILTER_TYPE_LABELS);
-                }
-            });
+            ui.strong("Filter");
+            if let Some(ty) = find(c, "Filter Type") {
+                pill_row(ui, ty, &FILTER_TYPE_LABELS);
+            }
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Filter Cutoff") {
                     labeled_knob_m(
@@ -483,38 +439,107 @@ fn draw_filter_box(
                 if let Some(ctrl) = find(c, "Filter Resonance") {
                     labeled_knob_m(ui, "Res", (salt, "res"), ctrl, percent_of_control(ctrl));
                 }
-                if let Some(ctrl) = find(c, "Filter Env Amount") {
-                    labeled_knob_m(ui, "Env", (salt, "fenv"), ctrl, percent_of_control(ctrl));
-                }
                 if let Some(ctrl) = find(c, "Filter Keytrack") {
                     labeled_knob_m(ui, "Key", (salt, "fkey"), ctrl, percent_of_control(ctrl));
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("LFO:");
-                if let Some(ctrl) = find(c, "LFO Rate") {
-                    bare_knob(
-                        ui,
-                        (salt, "lrate"),
-                        ctrl,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " Hz",
-                        },
-                    );
-                }
-                if let Some(ctrl) = find(c, "LFO Pitch Depth") {
-                    bare_knob(ui, (salt, "lpit"), ctrl, percent_of_control(ctrl));
-                }
-                if let Some(ctrl) = find(c, "LFO Filter Depth") {
-                    bare_knob(ui, (salt, "lflt"), ctrl, percent_of_control(ctrl));
-                }
-                if let Some(ctrl) = find(c, "LFO Amp Depth") {
-                    bare_knob(ui, (salt, "lamp"), ctrl, percent_of_control(ctrl));
-                }
-            });
+            ui.separator();
+            let lfo: Vec<RowKnob> = [
+                ("LFO Rate", "lrate", "Rate"),
+                ("LFO Pitch Depth", "lpit", "Pitch depth"),
+                ("LFO Filter Depth", "lflt", "Filter depth"),
+                ("LFO Amp Depth", "lamp", "Amp depth"),
+            ]
+            .into_iter()
+            .filter_map(|(name, tag, hover)| {
+                let control = find(c, name)?;
+                let format = if name == "LFO Rate" {
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " Hz",
+                    }
+                } else {
+                    percent_of_control(control)
+                };
+                Some(RowKnob {
+                    tag,
+                    control,
+                    format,
+                    hover: hover.to_string(),
+                })
+            })
+            .collect();
+            knob_row(ui, "LFO", salt, &lfo);
+            ui.separator();
+            fade_row(ui, c, salt, "Fade in", "In");
+            fade_row(ui, c, salt, "Fade out", "Out");
         });
     });
+}
+
+/// One unlabeled mid-sized knob in a `knob_row`.
+struct RowKnob<'a> {
+    tag: &'static str,
+    control: &'a effects::EffectControl,
+    format: KnobFormat,
+    hover: String,
+}
+
+/// A row with its one word on the left and `knobs` right-aligned, in
+/// the order given (added right-to-left, so reversed on the way in).
+fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for knob in knobs.iter().rev() {
+                bare_knob(ui, (salt, knob.tag), knob.control, KnobSize::M, knob.format)
+                    .on_hover_text(&knob.hover);
+            }
+        });
+    });
+}
+
+/// One cutoff-fade row: the time knob (the amp Attack knob's own 0-32 s
+/// curve via `KnobFormat::SecondsFromMs`, with no tension knob on it)
+/// and the bipolar amount knob, which rests at the top (0%): left of it
+/// the cutoff starts below the set value (-100% = 0 Hz) and rises to
+/// it, right of it starts above (+100% = 22 kHz) and drops. Fade out is
+/// the same, for where the cutoff heads after release. `which` is
+/// "In"/"Out", the param names' own middle word.
+fn fade_row(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    label: &str,
+    which: &str,
+) {
+    let time = find(c, &format!("Filter Fade {which} Time"));
+    let amount = find(c, &format!("Filter Fade {which} Amount"));
+    let (Some(time), Some(amount)) = (time, amount) else {
+        return;
+    };
+    let (time_tag, amount_tag) = if which == "In" {
+        ("fadet_in", "fadea_in")
+    } else {
+        ("fadet_out", "fadea_out")
+    };
+    let knobs = [
+        RowKnob {
+            tag: time_tag,
+            control: time,
+            format: KnobFormat::SecondsFromMs,
+            hover: format!("{label} time"),
+        },
+        RowKnob {
+            tag: amount_tag,
+            control: amount,
+            format: percent_of_control(amount),
+            hover: format!(
+                "{label}: how far below (left) or above (right) the set cutoff it starts"
+            ),
+        },
+    ];
+    knob_row(ui, label, salt, &knobs);
 }
 
 fn labeled_knob_m(
@@ -526,40 +551,20 @@ fn labeled_knob_m(
 ) {
     ui.vertical(|ui| {
         ui.label(label);
-        let mut v = control.value.get();
-        knob_ui(
-            ui,
-            egui::Id::new(salt),
-            &mut v,
-            control.min,
-            control.max,
-            KnobSize::M,
-            control.default,
-            format,
-        );
-        control.value.set(v);
+        knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
     });
 }
 
-/// A knob with no label; the LFO row shares one "LFO:" word.
+/// A knob with no label (the LFO and Fade rows share one word per row);
+/// the caller adds hover text to its response.
 fn bare_knob(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash,
     control: &effects::EffectControl,
+    size: KnobSize,
     format: KnobFormat,
-) {
-    let mut v = control.value.get();
-    knob_ui(
-        ui,
-        egui::Id::new(salt),
-        &mut v,
-        control.min,
-        control.max,
-        KnobSize::S,
-        control.default,
-        format,
-    );
-    control.value.set(v);
+) -> egui::Response {
+    knob_control_ui(ui, egui::Id::new(salt), control, size, format)
 }
 
 #[cfg(test)]
@@ -741,5 +746,67 @@ mod envelope_height_regression_probe {
             });
         });
         assert!(height <= target_min_height, "Amp Envelope box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
+    }
+}
+
+#[cfg(test)]
+mod filter_pane_regression_probe {
+    use super::*;
+
+    /// Every control `draw_filter_box` looks up, at the plugin's own ranges.
+    fn filter_controls() -> Vec<effects::EffectControl> {
+        [
+            ("Filter Type", 0.0, 3.0, 0.0),
+            ("Filter Cutoff", 20.0, 20000.0, 20000.0),
+            ("Filter Resonance", 0.0, 100.0, 0.0),
+            ("Filter Keytrack", 0.0, 100.0, 0.0),
+            ("LFO Rate", 0.05, 20.0, 2.0),
+            ("LFO Pitch Depth", 0.0, 100.0, 0.0),
+            ("LFO Filter Depth", 0.0, 100.0, 0.0),
+            ("LFO Amp Depth", 0.0, 100.0, 0.0),
+            ("Filter Fade In Time", 0.0, 32000.0, 200.0),
+            ("Filter Fade In Amount", -1.0, 1.0, 0.0),
+            ("Filter Fade Out Time", 0.0, 32000.0, 200.0),
+            ("Filter Fade Out Amount", -1.0, 1.0, 0.0),
+        ]
+        .into_iter()
+        .map(|(name, min, max, default)| {
+            effects::EffectControl::new(
+                name.to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                min,
+                max,
+                default,
+            )
+        })
+        .collect()
+    }
+
+    /// The Filter pane spans rows 2 and 3, so its floor lines up with the
+    /// Unison pane's: its contents (pills, knobs, two separators, the LFO
+    /// row and both Fade rows) must fit inside that two-row height at the
+    /// envelope column's width, or `styled_pane` grows past it and the
+    /// alignment is lost.
+    #[test]
+    fn filter_box_fits_the_two_row_height_it_is_given() {
+        let controls = filter_controls();
+        let ctx = egui::Context::default();
+        let mut height = 0.0_f32;
+        let two_rows = 97.0_f32 * 2.0 + ROW_GAP;
+        let envelope_width = 160.0_f32;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_height(400.0);
+                height = ui
+                    .horizontal(|ui| draw_filter_box(ui, &controls, 1, two_rows, envelope_width))
+                    .response
+                    .rect
+                    .height();
+            });
+        });
+        assert!(
+            height <= two_rows,
+            "Filter box grew to {height}px, taller than the {two_rows}px two-row height it must align to"
+        );
     }
 }

@@ -269,6 +269,9 @@ impl SlimphonicApp {
         } else {
             desired.to_string()
         };
+        if !crate::is_reasonable_name(&desired) {
+            return Err(());
+        }
         let unique = make_unique_name(&desired, |n| {
             self.midi_library
                 .iter()
@@ -294,13 +297,21 @@ impl SlimphonicApp {
         result
     }
 
-    /// Live-commits the piano roll's name field without an undo entry,
-    /// resyncing `name_edit` to what was actually committed.
+    /// Live-commits the piano roll's name field on a keystroke, without
+    /// an undo entry and without touching `name_edit`: the user is still
+    /// typing, and writing the trimmed/deduped name back mid-word
+    /// dropped the space they had just typed.
     pub(crate) fn live_rename_midi_clip(&mut self, midi_id: u64, desired: &str) {
-        if self.set_midi_clip_name(midi_id, desired).is_ok() {
-            if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-                clip.name_edit = clip.name.clone();
-            }
+        let _ = self.set_midi_clip_name(midi_id, desired);
+    }
+
+    /// The name field lost focus: commit for good and show the user what
+    /// the clip is actually called now (trimmed, deduped, or the old
+    /// name if what they typed was blank).
+    pub(crate) fn finalize_midi_clip_rename(&mut self, midi_id: u64, desired: &str) {
+        let _ = self.set_midi_clip_name(midi_id, desired);
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.name_edit = clip.name.clone();
         }
     }
 
@@ -495,6 +506,46 @@ mod midi_clip_naming_tests {
         assert!(
             name_b.starts_with(&name_a),
             "expected the suffixed name to extend clip A's own name"
+        );
+    }
+
+    /// Typing "My Clip" one keystroke at a time: the live commits trim
+    /// the trailing space off the clip's *name* but must leave the field
+    /// alone, or the space the user just typed vanishes under them; the
+    /// final commit is what resyncs the field.
+    #[test]
+    pub(crate) fn live_rename_never_writes_back_into_the_field_until_finalized() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let id = app.create_midi_clip(None);
+        let set_field = |app: &mut SlimphonicApp, text: &str| {
+            app.midi_library
+                .iter_mut()
+                .find(|c| c.id == id)
+                .unwrap()
+                .name_edit = text.to_string();
+        };
+        for typed in ["M", "My", "My ", "My C", "My Cl", "My Cli", "My Clip"] {
+            set_field(&mut app, typed);
+            app.live_rename_midi_clip(id, typed);
+            let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
+            assert_eq!(
+                clip.name_edit, typed,
+                "the field must keep exactly what was typed"
+            );
+            assert_eq!(
+                clip.name,
+                typed.trim(),
+                "the clip follows the typing, trimmed"
+            );
+        }
+        set_field(&mut app, "  My Clip 2  ");
+        app.finalize_midi_clip_rename(id, "  My Clip 2  ");
+        let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(clip.name, "My Clip 2");
+        assert_eq!(
+            clip.name_edit, "My Clip 2",
+            "the final commit resyncs the field"
         );
     }
 
