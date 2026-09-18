@@ -10,10 +10,10 @@
  * `../common/adsr.h`, shared with `slimphonic_sampler` — see that
  * header's own comment.
  *
- * Rebuild after editing:
- *   gcc -shared -fPIC -O2 -lm -I/path/to/clap/include -o triadic_synth.clap triadic_synth_clap.c
+ * Rebuild after editing (or run tools/install_clap_plugins.sh):
+ *   gcc -shared -fPIC -O2 -I../../third_party/clap/include -o triadic_synth.clap triadic_synth_clap.c -lm
  * (`../common/adsr.h` is picked up automatically via its relative
- * `#include`, no extra `-I` needed).
+ * `#include`; the CLAP headers are vendored in third_party/clap).
  */
 #include <clap/clap.h>
 #include <math.h>

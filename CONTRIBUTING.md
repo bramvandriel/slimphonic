@@ -39,7 +39,9 @@ Each plugin under `plugins/` is its own Cargo project and its built
 `.clap` binary is committed. After editing one, rebuild it as its
 `src/lib.rs` header says (`cargo build --release` then copy the `.so` to
 the `.clap` name), or run `tools/install_clap_plugins.sh` to rebuild
-them all. The host-side tests in `src/clap_host.rs` load the committed
+them all. The one C plugin, `slimphonic_triadic_synth`, is built by
+that script with `gcc` against `third_party/clap` (the vendored CLAP
+headers); its source file's header comment has the one-line command. The host-side tests in `src/clap_host.rs` load the committed
 binaries, so commit the rebuilt binary together with its source.
 
 ## Conventions

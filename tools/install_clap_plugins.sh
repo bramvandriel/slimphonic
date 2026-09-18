@@ -31,13 +31,10 @@ mkdir -p "$CLAP_DIR"
 
 # dir:so_name:clap_name — the crate name doesn't always match the
 # shipped .clap name (see each plugin's own top-of-file "Rebuild after
-# editing" doc comment for the authoritative mapping). so_name empty
-# means "no self-contained rebuild here, just (re)link the already-
-# committed .clap as-is" — currently only slimphonic_triadic_synth, the one
-# C-authored (not Cargo) bundled plugin, whose own rebuild needs a
-# system-installed CLAP SDK header (`clap/clap.h`) this repo doesn't
-# vendor, so guessing an -I path here could silently build against the
-# wrong SDK version rather than fail loudly.
+# editing" doc comment for the authoritative mapping). so_name "gcc"
+# marks the one C-authored (not Cargo) plugin, slimphonic_triadic_synth,
+# built with the CLAP headers vendored in third_party/clap.
+CLAP_INCLUDE="$REPO_ROOT/third_party/clap/include"
 PLUGINS=(
   "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
   "slimphonic_delay:libslimphonic_delay.so:delay.clap"
@@ -45,11 +42,12 @@ PLUGINS=(
   "slimphonic_gate:libslimphonic_gate.so:gate.clap"
   "slimphonic_limiter:libslimphonic_limiter.so:limiter.clap"
   "slimphonic_parametric_eq:libslimphonic_parametric_eq.so:parametric_eq.clap"
+  "slimphonic_portable_gain:libslimphonic_portable_gain.so:portable_gain.clap"
   "slimphonic_recorder:libslimphonic_recorder.so:recorder.clap"
   "slimphonic_reverb:libslimphonic_reverb.so:reverb.clap"
   "slimphonic_sampler:libslimphonic_sampler.so:sampler.clap"
   "slimphonic_saturation:libslimphonic_saturation.so:saturation.clap"
-  "slimphonic_triadic_synth::triadic_synth.clap"
+  "slimphonic_triadic_synth:gcc:triadic_synth.clap"
   "slimphonic_wummsgeber:libslimphonic_wummsgeber.so:wummsgeber.clap"
 )
 
@@ -63,14 +61,12 @@ for entry in "${PLUGINS[@]}"; do
     echo "!! $plugin_dir not found, skipping" >&2
     continue
   fi
-  if [[ -z "$so_name" ]]; then
-    echo "==> Linking already-built $dir (no self-contained rebuild — see this script's own PLUGINS comment)"
-    if [[ ! -f "$plugin_dir/$clap_name" ]]; then
-      echo "!! $plugin_dir/$clap_name not found, skipping $dir" >&2
-      continue
-    fi
+  if [[ "$so_name" == "gcc" ]]; then
+    echo "==> Building $dir (C, against $CLAP_INCLUDE)"
+    (cd "$plugin_dir" && gcc -shared -fPIC -O2 -I"$CLAP_INCLUDE" \
+      -o "$clap_name" "${clap_name%.clap}_clap.c" -lm)
     ln -sf "$plugin_dir/$clap_name" "$CLAP_DIR/$clap_name"
-    echo "   -> $CLAP_DIR/$clap_name (committed binary, possibly stale if edited locally)"
+    echo "   -> $CLAP_DIR/$clap_name"
     continue
   fi
   echo "==> Building $dir"

@@ -411,7 +411,10 @@ independently `cargo test`-able:
 **`plugins/`** — one Cargo project per bundled CLAP plugin (except
 `slimphonic_triadic_synth`, a raw C source file + prebuilt `.clap`, no
 Cargo project at all — `plugins/common/adsr.h` is a small shared C
-header for it), each building a `.clap` binary that's *committed to
+header for it, and it compiles against the header-only CLAP SDK
+vendored unmodified in `third_party/clap` — the *only* thing in the
+tree that uses those headers; the Rust host and plugins use
+`crates/clap_abi`), each building a `.clap` binary that's *committed to
 the repo*, not built as part of the main `cargo build` — see any one
 plugin's own `Cargo.toml` doc comment for that convention:
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
@@ -466,8 +469,9 @@ Letters are chronological. **Done** (`plans/done/`):
   real 3-oscillator instrument: per-osc unison, FM/AM/RM cross-mod, a
   filter, one LFO. The filter's own envelope was later dropped for a
   per-voice cutoff fade-in/fade-out (a time and a bipolar amount each,
-  swept geometrically in Hz). Still C, prebuilt, and its rebuild needs
-  an un-vendored `clap/clap.h` (the one open item).
+  swept geometrically in Hz). Still C and prebuilt, rebuilt against the
+  CLAP headers vendored in `third_party/clap` (by
+  `tools/install_clap_plugins.sh`, since 2026-09-19).
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
@@ -519,7 +523,8 @@ Letters are chronological. **Done** (`plans/done/`):
   shipped (`ParameterOwner::TrackStrip`).
 - **Z. Architecture review 2026-09-17** — best-practice research plus a
   code review; everything in its work order shipped in v0.5.0 except
-  the TriadicSynth rebuild (needs an un-vendored `clap/clap.h`) and CI.
+  CI (the TriadicSynth rebuild followed on 2026-09-19 once `clap.h`
+  was vendored).
 - **20260918. Rename to Slimphonic** — done in three commits (strings
   and docs; crate/directory names; `com.slimphonic.*` ids and the
   settings dir), tagged v0.6.0. Bundled plugin display names are
