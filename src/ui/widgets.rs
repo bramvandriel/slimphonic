@@ -1096,6 +1096,41 @@ pub(crate) fn labeled_knob_control_sized(
     });
 }
 
+/// An editor window's ↶/↷ toolbar buttons plus Ctrl+Z / Ctrl+Y (and
+/// Ctrl+Shift+Z) over its own `EditHistory`. Returns the state to
+/// restore when a step was taken; `current` is only called then, to
+/// snapshot what the step leaves behind. Shared by the piano roll and
+/// the automation clip editor so both undo the same way.
+pub(crate) fn undo_redo_controls<T: Clone>(
+    ui: &mut egui::Ui,
+    history: &mut crate::edit_history::EditHistory<T>,
+    current: impl FnOnce() -> T,
+) -> Option<T> {
+    let (undo_key, redo_key) = ui.input(|i| {
+        let ctrl = i.modifiers.command;
+        (
+            ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                || (ctrl && i.key_pressed(egui::Key::Y)),
+        )
+    });
+    let undo_clicked = ui
+        .add_enabled(history.can_undo(), egui::Button::new("↶"))
+        .on_hover_text("Undo (Ctrl+Z)")
+        .clicked();
+    let redo_clicked = ui
+        .add_enabled(history.can_redo(), egui::Button::new("↷"))
+        .on_hover_text("Redo (Ctrl+Y)")
+        .clicked();
+    if (undo_key || undo_clicked) && history.can_undo() {
+        history.undo(current())
+    } else if (redo_key || redo_clicked) && history.can_redo() {
+        history.redo(current())
+    } else {
+        None
+    }
+}
+
 /// A pick-one-item popup below `anchor`, in the look of an egui menu:
 /// flat, full-width items with a hover highlight and no button frames,
 /// exactly as a track's "Change Instrument" submenu. `popup_below_widget`

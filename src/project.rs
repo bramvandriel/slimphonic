@@ -149,14 +149,22 @@ pub struct SampleLibraryData {
     pub natural_length_beats: f32,
 }
 
+/// Where a placed clip of any kind sits: mirrors
+/// `clip_placement::Placement`. `length` is `None` while the placement
+/// follows its library clip's own length, `Some` once pinned.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct PlacementData {
+    pub start_beat: f32,
+    pub trim_start: f32,
+    pub length: Option<f32>,
+}
+
 /// One placement of a library sample (`sample_id`) on a track's lane —
 /// see `SampleClipInstance` on the Rust-side model this mirrors.
 #[derive(Serialize, Deserialize)]
 pub struct SampleInstanceData {
     pub sample_id: u64,
-    pub start_beat: f32,
-    pub trim_start: f32,
-    pub length_beats: f32,
+    pub placement: PlacementData,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -193,10 +201,7 @@ pub struct MidiAutomationLaneData {
 #[derive(Serialize, Deserialize)]
 pub struct MidiInstanceData {
     pub midi_id: u64,
-    pub start_beat: f32,
-    pub trim_start: f32,
-    /// `None`: never pinned, tracks the clip's current length.
-    pub length: Option<f32>,
+    pub placement: PlacementData,
 }
 
 /// A track-bound automation clip in the shared library.
@@ -217,11 +222,12 @@ pub struct AutomationPointData {
     pub tension: f32,
 }
 
-/// One placement of a library automation clip on an Automation track.
+/// One placement of a library automation clip on an Automation track
+/// (or inside a MIDI clip's own automation lane).
 #[derive(Serialize, Deserialize)]
 pub struct AutomationInstanceData {
     pub clip_id: u64,
-    pub start_beat: f32,
+    pub placement: PlacementData,
 }
 
 /// An Automation track's target, mirroring `ParameterId::PluginParam`.
@@ -422,7 +428,11 @@ mod tests {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {
                         clip_id: 1,
-                        start_beat: 1.0,
+                        placement: PlacementData {
+                            start_beat: 0.0,
+                            trim_start: 0.0,
+                            length: None,
+                        },
                     }],
                 }],
             }],
@@ -463,15 +473,19 @@ mod tests {
                     kind: "instrument".to_string(),
                     midi_instances: vec![MidiInstanceData {
                         midi_id: 1,
-                        start_beat: 0.0,
-                        trim_start: 0.0,
-                        length: Some(4.0),
+                        placement: PlacementData {
+                            start_beat: 0.0,
+                            trim_start: 0.0,
+                            length: Some(4.0),
+                        },
                     }],
                     sample_instances: vec![SampleInstanceData {
                         sample_id: 1,
-                        start_beat: 8.0,
-                        trim_start: 0.0,
-                        length_beats: 2.0,
+                        placement: PlacementData {
+                            start_beat: 8.0,
+                            trim_start: 0.0,
+                            length: Some(2.0),
+                        },
                     }],
                     automation_targets: Vec::new(),
                     automation_instances: Vec::new(),
@@ -506,7 +520,11 @@ mod tests {
                     }],
                     automation_instances: vec![AutomationInstanceData {
                         clip_id: 1,
-                        start_beat: 0.0,
+                        placement: PlacementData {
+                            start_beat: 0.0,
+                            trim_start: 0.0,
+                            length: None,
+                        },
                     }],
                     instrument: InstrumentData::Empty,
                     effects: Vec::new(),
@@ -545,11 +563,22 @@ mod tests {
         assert_eq!(read_back.tracks[0].kind, "instrument");
         assert_eq!(read_back.tracks[0].sample_instances.len(), 1);
         assert_eq!(read_back.tracks[0].sample_instances[0].sample_id, 1);
-        assert_eq!(read_back.tracks[0].sample_instances[0].start_beat, 8.0);
+        assert_eq!(
+            read_back.tracks[0].sample_instances[0].placement.start_beat,
+            8.0
+        );
         assert!(read_back.tracks[0].muted);
         assert_eq!(read_back.tracks[0].midi_instances.len(), 1);
         assert_eq!(read_back.tracks[0].midi_instances[0].midi_id, 1);
-        assert!((read_back.tracks[0].midi_instances[0].length.unwrap() - 4.0).abs() < 0.001);
+        assert!(
+            (read_back.tracks[0].midi_instances[0]
+                .placement
+                .length
+                .unwrap()
+                - 4.0)
+                .abs()
+                < 0.001
+        );
 
         assert_eq!(read_back.automation_library.len(), 1);
         assert_eq!(read_back.automation_library[0].name, "Fade");

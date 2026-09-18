@@ -6,8 +6,7 @@ use crate::app_midi::make_unique_name;
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
 use crate::{
-    automation, piano_roll, snap_beat, AutomationClipInstance, DragPayload, SlimphonicApp,
-    TrackKind,
+    automation, piano_roll, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind,
 };
 #[cfg(test)]
 use crate::{
@@ -31,7 +30,7 @@ impl SlimphonicApp {
             format!("Automation {}", id + 1),
             length_beats,
         );
-        clip.show_editor = true;
+        clip.open_editor(self.ui_time);
         self.automation_library.push(clip);
         id
     }
@@ -50,7 +49,7 @@ impl SlimphonicApp {
             track.automation_instances.push(AutomationClipInstance {
                 id,
                 clip_id,
-                start_beat,
+                placement: crate::clip_placement::Placement::at(start_beat),
             });
         }
     }
@@ -60,7 +59,32 @@ impl SlimphonicApp {
     pub(crate) fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
         let length_beats = self.time_sig_num.max(1) as f32;
         let clip_id = self.create_automation_clip(length_beats);
+        // A flat line at the track's first target's current value, so
+        // placing the clip changes nothing until the curve is edited.
+        if let Some(percent) = self.first_target_percent(track_idx) {
+            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+                for p in &mut clip.points {
+                    p.value = percent;
+                }
+            }
+        }
         self.create_automation_instance(track_idx, clip_id, start_beat);
+    }
+
+    /// The current value of `track_idx`'s first automation target, as the
+    /// 0..100 % an automation curve speaks in; `None` without a target.
+    fn first_target_percent(&self, track_idx: usize) -> Option<f32> {
+        let target = *self.tracks.get(track_idx)?.automation_targets.first()?;
+        let params = crate::parameters::list_parameters(
+            &self.tracks,
+            self.audio.as_ref().map(|a| a.master_effects.as_ref()),
+        );
+        let p = params.iter().find(|p| p.id == target)?;
+        let span = (p.max - p.min).abs();
+        if span <= f32::EPSILON {
+            return None;
+        }
+        Some(((p.get() - p.min) / (p.max - p.min) * 100.0).clamp(0.0, 100.0))
     }
 
     /// `add_automation_clip_at` for a clip-bound lane: creates a library
@@ -95,7 +119,7 @@ impl SlimphonicApp {
             lane.instances.push(AutomationClipInstance {
                 id: instance_id,
                 clip_id,
-                start_beat,
+                placement: crate::clip_placement::Placement::at(start_beat),
             });
         }
     }
@@ -156,19 +180,23 @@ impl SlimphonicApp {
                             .automation_library
                             .iter()
                             .find(|c| c.id == inst.clip_id)?;
+                        // The placement's window: points shift by the trim
+                        // (a trimmed-away start lands before `start_beats`,
+                        // which the curve evaluation handles) and the clip
+                        // ends at the effective length.
                         let points = lib
                             .points
                             .iter()
                             .map(|p| automation::AutomationPoint {
                                 id: p.id,
-                                time_beats: p.time_beats + inst.start_beat,
+                                time_beats: p.time_beats - inst.trim_start + inst.start_beat,
                                 value: p.value,
                                 tension: p.tension,
                             })
                             .collect();
                         Some(automation::PlacedAutomationClip {
                             start_beats: inst.start_beat,
-                            length_beats: lib.length_beats,
+                            length_beats: inst.placement.effective_length(lib.length_beats),
                             points,
                         })
                     })
@@ -213,14 +241,14 @@ impl SlimphonicApp {
                                 .iter()
                                 .map(|p| automation::AutomationPoint {
                                     id: p.id,
-                                    time_beats: p.time_beats + start_beats,
+                                    time_beats: p.time_beats - inst.trim_start + start_beats,
                                     value: p.value,
                                     tension: p.tension,
                                 })
                                 .collect();
                             Some(automation::PlacedAutomationClip {
                                 start_beats,
-                                length_beats: lib.length_beats,
+                                length_beats: inst.placement.effective_length(lib.length_beats),
                                 points,
                             })
                         })
@@ -252,7 +280,8 @@ impl SlimphonicApp {
     /// `AutomationClipInstance`.
     pub(crate) fn dragged_automation_name(&self, payload: &DragPayload) -> String {
         let clip_id = match payload {
-            DragPayload::AutomationInstance {
+            DragPayload::Instance {
+                kind: crate::ClipKind::Automation,
                 source_track_idx,
                 instance_id,
                 ..
@@ -317,6 +346,7 @@ impl SlimphonicApp {
 
     /// Same shape as `move_sample_instance`, for a placed
     /// `AutomationClipInstance`.
+    /// `move_placed_clip` for an automation instance.
     pub(crate) fn move_automation_instance(
         &mut self,
         source_idx: usize,
@@ -325,39 +355,14 @@ impl SlimphonicApp {
         new_start_beat: f32,
         snap: bool,
     ) {
-        self.push_app_undo();
-        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
-        if source_idx == target_idx {
-            if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = track
-                    .automation_instances
-                    .iter_mut()
-                    .find(|c| c.id == instance_id)
-                {
-                    inst.start_beat = new_start_beat;
-                }
-            }
-            return;
-        }
-        let Some(source) = self.tracks.get_mut(source_idx) else {
-            return;
-        };
-        let Some(pos) = source
-            .automation_instances
-            .iter()
-            .position(|c| c.id == instance_id)
-        else {
-            return;
-        };
-        let mut inst = source.automation_instances.remove(pos);
-        inst.start_beat = new_start_beat;
-        if let Some(target) = self.tracks.get_mut(target_idx) {
-            target.automation_instances.push(inst);
-        } else if let Some(source) = self.tracks.get_mut(source_idx) {
-            // Target vanished somehow (shouldn't happen) — put it back
-            // rather than silently discarding it.
-            source.automation_instances.push(inst);
-        }
+        self.move_placed_clip(
+            |t| &mut t.automation_instances,
+            source_idx,
+            instance_id,
+            target_idx,
+            new_start_beat,
+            snap,
+        );
     }
 
     /// Finishes a Ctrl+drag duplicate of an automation instance.
@@ -365,24 +370,20 @@ impl SlimphonicApp {
         &mut self,
         track_idx: usize,
         new_id: u64,
-        mut dup: AutomationClipInstance,
+        dup: AutomationClipInstance,
     ) {
-        self.push_app_undo();
-        dup.id = new_id;
-        self.next_automation_instance_id = self.next_automation_instance_id.max(new_id + 1);
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.automation_instances.push(dup);
-        }
+        self.finish_duplicate_placed_clip(
+            |t| &mut t.automation_instances,
+            |app| &mut app.next_automation_instance_id,
+            track_idx,
+            new_id,
+            dup,
+        );
     }
 
     /// Removes one placement; the library clip is untouched.
     pub(crate) fn remove_automation_instance(&mut self, track_idx: usize, instance_id: u64) {
-        self.push_app_undo();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track
-                .automation_instances
-                .retain(|inst| inst.id != instance_id);
-        }
+        self.remove_placed_clip(|t| &mut t.automation_instances, track_idx, instance_id);
     }
 }
 
@@ -920,7 +921,7 @@ mod clip_bound_automation_tests {
                 instances: vec![AutomationClipInstance {
                     id: 1,
                     clip_id: lib_id,
-                    start_beat: 2.0,
+                    placement: crate::clip_placement::Placement::at(2.0),
                 }],
             });
         }

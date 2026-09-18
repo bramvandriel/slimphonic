@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
 use crate::{
-    midi_file, piano_roll, snap_beat, DragPayload, MidiClipInstance, SlimphonicApp, Track,
+    midi_file, piano_roll, DragPayload, MidiClipInstance, SlimphonicApp, Track,
     VIEWPORT_FOCUS_RETRY_SECS,
 };
 #[cfg(test)]
@@ -361,7 +361,8 @@ impl SlimphonicApp {
     /// any other payload variant (callers are guarded).
     pub(crate) fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
-            DragPayload::MidiInstance {
+            DragPayload::Instance {
+                kind: crate::ClipKind::Midi,
                 source_track_idx,
                 instance_id,
                 ..
@@ -394,15 +395,14 @@ impl SlimphonicApp {
             track.midi_instances.push(MidiClipInstance {
                 id,
                 midi_id,
-                start_beat,
-                trim_start: 0.0,
-                length: None,
+                placement: crate::clip_placement::Placement::at(start_beat),
             });
         }
     }
 
     /// Repositions an instance (snapped unless `snap` is false), moving it
     /// to another track's list if dropped there.
+    /// `move_placed_clip` for a MIDI instance.
     pub(crate) fn move_midi_instance(
         &mut self,
         source_idx: usize,
@@ -411,47 +411,19 @@ impl SlimphonicApp {
         new_start_beat: f32,
         snap: bool,
     ) {
-        self.push_app_undo();
-        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
-        if source_idx == target_idx {
-            if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = track
-                    .midi_instances
-                    .iter_mut()
-                    .find(|c| c.id == instance_id)
-                {
-                    inst.start_beat = new_start_beat;
-                }
-            }
-            return;
-        }
-        let Some(source) = self.tracks.get_mut(source_idx) else {
-            return;
-        };
-        let Some(pos) = source
-            .midi_instances
-            .iter()
-            .position(|c| c.id == instance_id)
-        else {
-            return;
-        };
-        let mut inst = source.midi_instances.remove(pos);
-        inst.start_beat = new_start_beat;
-        if let Some(target) = self.tracks.get_mut(target_idx) {
-            target.midi_instances.push(inst);
-        } else if let Some(source) = self.tracks.get_mut(source_idx) {
-            // Target vanished somehow (shouldn't happen) — put it back
-            // rather than silently discarding it.
-            source.midi_instances.push(inst);
-        }
+        self.move_placed_clip(
+            |t| &mut t.midi_instances,
+            source_idx,
+            instance_id,
+            target_idx,
+            new_start_beat,
+            snap,
+        );
     }
 
     /// Removes one placement; the clip and other placements are untouched.
     pub(crate) fn remove_midi_instance(&mut self, track_idx: usize, instance_id: u64) {
-        self.push_app_undo();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.midi_instances.retain(|inst| inst.id != instance_id);
-        }
+        self.remove_placed_clip(|t| &mut t.midi_instances, track_idx, instance_id);
     }
 
     /// Finishes a Ctrl+drag duplicate: `dup` is a clone with `new_id`
@@ -461,14 +433,15 @@ impl SlimphonicApp {
         &mut self,
         track_idx: usize,
         new_id: u64,
-        mut dup: MidiClipInstance,
+        dup: MidiClipInstance,
     ) {
-        self.push_app_undo();
-        dup.id = new_id;
-        self.next_midi_instance_id = self.next_midi_instance_id.max(new_id + 1);
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.midi_instances.push(dup);
-        }
+        self.finish_duplicate_placed_clip(
+            |t| &mut t.midi_instances,
+            |app| &mut app.next_midi_instance_id,
+            track_idx,
+            new_id,
+            dup,
+        );
     }
 }
 

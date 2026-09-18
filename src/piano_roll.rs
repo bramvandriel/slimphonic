@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
+use crate::ui::undo_redo_controls;
 use crate::ui::{
-    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead,
-    grid_division_combo, TimelineView, OVERSCROLL_BARS,
+    apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
+    draw_playhead, grid_snap_controls, TimelineView, OVERSCROLL_BARS,
 };
 
 /// One note within a `MidiClip`, in beats relative to the clip's start.
@@ -43,11 +44,14 @@ pub struct MidiClip {
     /// Velocity for a freshly placed note, carried over from the last one.
     pub default_velocity: u8,
     pub grid_division: u32,
+    /// Whether `grid_division` was seeded from the main window's grid on
+    /// the first open (`seed_grid_on_first_open`); after that the clip's
+    /// own setting stands.
+    pub grid_seeded: bool,
     pub needs_scroll_reset: bool,
     pub visible_bars: f32,
     pub scroll_beats: f32,
-    pub undo_stack: Vec<UndoSnapshot>,
-    pub redo_stack: Vec<UndoSnapshot>,
+    pub history: crate::edit_history::EditHistory<UndoSnapshot>,
     /// Next note id, never reused.
     pub next_note_id: u64,
     /// Selected note ids; transient, stale ids are harmless.
@@ -119,6 +123,15 @@ pub(crate) struct MidiAutomationLane {
 }
 
 impl MidiClip {
+    /// On the editor's first open, take the main window's grid so the two
+    /// agree; a later change in either stays local to it.
+    pub fn seed_grid_on_first_open(&mut self, daw_grid_division: u32) {
+        if !self.grid_seeded {
+            self.grid_division = daw_grid_division;
+            self.grid_seeded = true;
+        }
+    }
+
     pub fn new(id: u64, name: String) -> Self {
         Self {
             id,
@@ -128,14 +141,14 @@ impl MidiClip {
             show_piano_roll: true,
             default_length: 1.0,
             default_velocity: 100,
-            grid_division: 2, // "1/2" — same default as the track view's own grid
+            grid_division: 2, // until the first open seeds it from the main grid
+            grid_seeded: false,
             needs_scroll_reset: true,
             // 3x more zoomed in than the full song: the full span read as
             // too many bars for one clip.
             visible_bars: crate::audio::TIMELINE_BARS as f32 / 3.0,
             scroll_beats: 0.0,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            history: crate::edit_history::EditHistory::new(),
             next_note_id: 1,
             selected_notes: HashSet::new(),
             show_ghost_notes: true,
@@ -412,8 +425,6 @@ fn resize_selection_result(
     }
 }
 
-const MAX_UNDO_DEPTH: usize = 50;
-
 /// One undo entry: the notes and the selection. Restoring only the notes
 /// left a stale selection after undoing a Paste.
 #[derive(Clone)]
@@ -422,21 +433,16 @@ pub(crate) struct UndoSnapshot {
     selected: HashSet<u64>,
 }
 
-/// Snapshots onto `undo_stack` (capped) and clears `redo_stack`.
+/// Snapshots the state before an edit onto the clip's own history.
 fn push_undo(
     notes: &[MidiNote],
     selected_notes: &HashSet<u64>,
-    undo_stack: &mut Vec<UndoSnapshot>,
-    redo_stack: &mut Vec<UndoSnapshot>,
+    history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
 ) {
-    undo_stack.push(UndoSnapshot {
+    history.push(UndoSnapshot {
         notes: notes.to_vec(),
         selected: selected_notes.clone(),
     });
-    if undo_stack.len() > MAX_UNDO_DEPTH {
-        undo_stack.remove(0);
-    }
-    redo_stack.clear();
 }
 
 /// Scrolls vertically by the minimum needed to reveal `note`'s row;
@@ -749,8 +755,7 @@ pub fn draw_panel(
         needs_scroll_reset,
         visible_bars,
         scroll_beats,
-        undo_stack,
-        redo_stack,
+        history,
         next_note_id,
         selected_notes,
         show_ghost_notes,
@@ -763,35 +768,6 @@ pub fn draw_panel(
         ..
     } = clip;
     let mut result = PanelResult::default();
-
-    // Ctrl+Z / Ctrl+Y undo/redo, scoped to this clip's own history.
-    let (undo_pressed, redo_pressed) = ui.input(|i| {
-        let ctrl = i.modifiers.command;
-        (
-            ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
-                || (ctrl && i.key_pressed(egui::Key::Y)),
-        )
-    });
-    if undo_pressed {
-        if let Some(prev) = undo_stack.pop() {
-            redo_stack.push(UndoSnapshot {
-                notes: notes.clone(),
-                selected: selected_notes.clone(),
-            });
-            *notes = prev.notes;
-            *selected_notes = prev.selected;
-        }
-    } else if redo_pressed {
-        if let Some(next) = redo_stack.pop() {
-            undo_stack.push(UndoSnapshot {
-                notes: notes.clone(),
-                selected: selected_notes.clone(),
-            });
-            *notes = next.notes;
-            *selected_notes = next.selected;
-        }
-    }
 
     // A timed audition of the pitches an edit touched, retriggered only
     // when the set changes; cleared after `PREVIEW_HOLD_SECS`.
@@ -814,11 +790,19 @@ pub fn draw_panel(
     }
     ui.horizontal(|ui| {
         ui.label("Name");
-        let mut output = egui::TextEdit::singleline(name_edit).desired_width(160.0).show(ui);
+        let mut output = egui::TextEdit::singleline(name_edit)
+            .desired_width(160.0)
+            .show(ui);
         if *name_needs_focus {
             output.response.request_focus();
             let end = name_edit.chars().count();
-            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
+            output
+                .state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(end),
+                )));
             output.state.store(ui.ctx(), output.response.id);
             *name_needs_focus = false;
         }
@@ -832,34 +816,30 @@ pub fn draw_panel(
             result.name_finalized = Some(name_edit.clone());
         }
         ui.separator();
-        if ui.button("⌨").on_hover_text("Keyboard shortcuts (F1)").clicked() {
+        if ui
+            .button("⌨")
+            .on_hover_text("Keyboard shortcuts (F1)")
+            .clicked()
+        {
             *show_shortcuts_help = !*show_shortcuts_help;
         }
         ui.separator();
-        ui.label("Grid");
-        grid_division_combo(ui, "piano_roll_grid", None, grid_division);
-        ui.toggle_value(snap_enabled, "Snap").on_hover_text("Snap note edits to the grid (same toggle as the main timeline's own Snap button) — Alt bypasses it for the duration of a single drag either way");
-        ui.add_enabled_ui(!undo_stack.is_empty(), |ui| {
-            if ui.button("↶").on_hover_text("Undo (Ctrl+Z)").clicked() {
-                if let Some(prev) = undo_stack.pop() {
-                    redo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
-                    *notes = prev.notes;
-                    *selected_notes = prev.selected;
-                }
-            }
-        });
-        ui.add_enabled_ui(!redo_stack.is_empty(), |ui| {
-            if ui.button("↷").on_hover_text("Redo (Ctrl+Y)").clicked() {
-                if let Some(next) = redo_stack.pop() {
-                    undo_stack.push(UndoSnapshot { notes: notes.clone(), selected: selected_notes.clone() });
-                    *notes = next.notes;
-                    *selected_notes = next.selected;
-                }
-            }
-        });
+        // The same Grid/Snap and undo/redo controls as the automation
+        // editor (`grid_snap_controls`, `undo_redo_controls`); the latter
+        // also handles Ctrl+Z / Ctrl+Y for this window.
+        grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled);
+        if let Some(prev) = undo_redo_controls(ui, history, || UndoSnapshot {
+            notes: notes.clone(),
+            selected: selected_notes.clone(),
+        }) {
+            *notes = prev.notes;
+            *selected_notes = prev.selected;
+        }
         ui.separator();
         ui.toggle_value(show_ghost_notes, "👻 Ghost notes")
-            .on_hover_text("Show other tracks' MIDI clips that play at the same time, for reference");
+            .on_hover_text(
+                "Show other tracks' MIDI clips that play at the same time, for reference",
+            );
     });
     ui.separator();
 
@@ -921,7 +901,7 @@ pub fn draw_panel(
         selected_notes.extend(notes.iter().map(|n| n.id));
     }
     if delete_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, history);
         let doomed = selected_notes.clone();
         notes.retain(|n| !doomed.contains(&n.id));
         selected_notes.clear();
@@ -939,7 +919,7 @@ pub fn draw_panel(
             });
         }
         if cut_pressed && !selected_notes.is_empty() {
-            push_undo(notes, selected_notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, history);
             let doomed = selected_notes.clone();
             notes.retain(|n| !doomed.contains(&n.id));
             selected_notes.clear();
@@ -951,7 +931,7 @@ pub fn draw_panel(
             .memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard")))
             .unwrap_or_default();
         if !clipboard.is_empty() {
-            push_undo(notes, selected_notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, history);
             paste_notes(
                 notes,
                 selected_notes,
@@ -962,23 +942,23 @@ pub fn draw_panel(
         }
     }
     if duplicate_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, history);
         duplicate_notes(notes, selected_notes, next_note_id, beats_per_bar_f);
     }
     if quantize_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, history);
         quantize_notes(notes, selected_notes, *grid_division);
     }
     if glue_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, history);
         glue_notes(notes, selected_notes);
     }
     if legato_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, history);
         legato_notes(notes, selected_notes);
     }
     if chop_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, undo_stack, redo_stack);
+        push_undo(notes, selected_notes, history);
         chop_notes(notes, selected_notes, *grid_division, next_note_id);
     }
 
@@ -996,7 +976,7 @@ pub fn draw_panel(
                 moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
             });
         if fits {
-            push_undo(notes, selected_notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, history);
             let mut pitches = Vec::new();
             for n in notes.iter_mut() {
                 if selected_notes.contains(&n.id) {
@@ -1034,7 +1014,7 @@ pub fn draw_panel(
                 moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
             });
         if fits {
-            push_undo(notes, selected_notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, history);
             let mut pitches = Vec::new();
             for n in notes.iter_mut() {
                 if selected_notes.contains(&n.id) {
@@ -1074,7 +1054,7 @@ pub fn draw_panel(
             true
         };
         if fits {
-            push_undo(notes, selected_notes, undo_stack, redo_stack);
+            push_undo(notes, selected_notes, history);
             for n in notes.iter_mut() {
                 if selected_notes.contains(&n.id) {
                     n.start_beat = (n.start_beat + delta_beats).max(0.0);
@@ -1372,46 +1352,17 @@ pub fn draw_panel(
         // Everything from here is confined to the note area.
         let grid_painter = painter.with_clip_rect(grid_rect);
 
-        // Snap-grid subdivisions first and fainter, beat/bar lines on top.
-        if *grid_division > 1 {
-            let sub_color = visuals
-                .widgets
-                .noninteractive
-                .bg_stroke
-                .color
-                .gamma_multiply(0.5);
-            for beat in 0..total_lines {
-                for sub in 1..*grid_division {
-                    let beat_frac = beat as f32 + sub as f32 / *grid_division as f32;
-                    let x = view.beat_to_x(grid_rect, beat_frac);
-                    grid_painter.line_segment(
-                        [
-                            egui::pos2(x, grid_rect.top()),
-                            egui::pos2(x, grid_rect.bottom()),
-                        ],
-                        egui::Stroke::new(0.5_f32, sub_color),
-                    );
-                }
-            }
-        }
-
-        for beat in 0..=total_lines {
-            let x = view.beat_to_x(grid_rect, beat as f32);
-            let is_bar = beat % beats_per_bar == 0;
-            let color = if is_bar {
-                visuals.weak_text_color()
-            } else {
-                visuals.widgets.noninteractive.bg_stroke.color
-            };
-            let width = if is_bar { 1.0_f32 } else { 0.5_f32 };
-            grid_painter.line_segment(
-                [
-                    egui::pos2(x, grid_rect.top()),
-                    egui::pos2(x, grid_rect.bottom()),
-                ],
-                egui::Stroke::new(width, color),
-            );
-        }
+        // Snap-grid subdivisions first and fainter, beat/bar lines on top
+        // (shared with the automation editor).
+        draw_beat_grid(
+            &grid_painter,
+            grid_rect,
+            &view,
+            total_lines,
+            beats_per_bar,
+            *grid_division,
+            &visuals,
+        );
 
         let note_to_y =
             |note: u8| full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
@@ -1542,7 +1493,7 @@ pub fn draw_panel(
                         let n = notes[idx];
                         let left_edge_x = view.beat_to_x(grid_rect, n.start_beat);
                         let right_edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
-                        push_undo(notes, selected_notes, undo_stack, redo_stack);
+                        push_undo(notes, selected_notes, history);
                         // Right edge first, as the tie-breaker for a short note.
                         let resize_ids: Vec<u64> =
                             if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
@@ -1823,7 +1774,7 @@ pub fn draw_panel(
                     } else {
                         let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
                         let note = y_to_note(pos.y);
-                        push_undo(notes, selected_notes, undo_stack, redo_stack);
+                        push_undo(notes, selected_notes, history);
                         let id = *next_note_id;
                         *next_note_id += 1;
                         // A new note isn't selected, and placing it clears the
@@ -1861,7 +1812,7 @@ pub fn draw_panel(
                     if secondary_pressed_now {
                         // Only burn an undo slot if something will change.
                         if !selected_notes.is_empty() || hit_idx.is_some() {
-                            push_undo(notes, selected_notes, undo_stack, redo_stack);
+                            push_undo(notes, selected_notes, history);
                         }
                         selected_notes.clear();
                     }
@@ -2019,7 +1970,7 @@ pub fn draw_panel(
                 || lane_response.dragged()
                 || lane_response.is_pointer_button_down_on();
             if lane_response.drag_started() || lane_response.clicked() {
-                push_undo(notes, selected_notes, undo_stack, redo_stack);
+                push_undo(notes, selected_notes, history);
             }
             if lane_interacting {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
@@ -2099,10 +2050,12 @@ pub fn draw_panel(
             if lane_response.drag_started() && primary_drag {
                 if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
                     let press_beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(
+                    if let Some(id) = crate::ui::tracks::hit_test_body(
                         instances,
                         press_beat,
-                        automation_library,
+                        |inst: &crate::AutomationClipInstance| {
+                            inst.effective_length(automation_library)
+                        },
                     ) {
                         if let Some(inst) = instances.iter().find(|c| c.id == id) {
                             ui.memory_mut(|m| {
@@ -2119,10 +2072,12 @@ pub fn draw_panel(
             if lane_response.double_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(
+                    if let Some(id) = crate::ui::tracks::hit_test_body(
                         instances,
                         beat,
-                        automation_library,
+                        |inst: &crate::AutomationClipInstance| {
+                            inst.effective_length(automation_library)
+                        },
                     ) {
                         result.open_automation_editor_for = Some(id);
                     }
@@ -2130,10 +2085,12 @@ pub fn draw_panel(
             } else if lane_response.clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x).max(0.0);
-                    if crate::ui::tracks::hit_test_automation_instance(
+                    if crate::ui::tracks::hit_test_body(
                         instances,
                         beat,
-                        automation_library,
+                        |inst: &crate::AutomationClipInstance| {
+                            inst.effective_length(automation_library)
+                        },
                     )
                     .is_none()
                     {
@@ -2144,10 +2101,12 @@ pub fn draw_panel(
             if lane_response.secondary_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_automation_instance(
+                    if let Some(id) = crate::ui::tracks::hit_test_body(
                         instances,
                         beat,
-                        automation_library,
+                        |inst: &crate::AutomationClipInstance| {
+                            inst.effective_length(automation_library)
+                        },
                     ) {
                         result.remove_automation_instance = Some(id);
                     }
@@ -2638,11 +2597,10 @@ mod tests {
         // ids that no longer exist.
         let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)];
         let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
-        let mut undo_stack: Vec<UndoSnapshot> = Vec::new();
-        let mut redo_stack: Vec<UndoSnapshot> = Vec::new();
+        let mut history = crate::edit_history::EditHistory::new();
         let mut next_id = 3;
 
-        push_undo(&notes, &selected, &mut undo_stack, &mut redo_stack);
+        push_undo(&notes, &selected, &mut history);
         let clipboard = notes.clone();
         paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2);
         assert_eq!(
@@ -2653,11 +2611,12 @@ mod tests {
 
         // What the undo button/shortcut actually does (see `draw_panel`):
         // push the current state onto redo, pop the snapshot, restore both fields from it.
-        let prev = undo_stack.pop().expect("paste pushed one undo entry");
-        redo_stack.push(UndoSnapshot {
-            notes: notes.clone(),
-            selected: selected.clone(),
-        });
+        let prev = history
+            .undo(UndoSnapshot {
+                notes: notes.clone(),
+                selected: selected.clone(),
+            })
+            .expect("paste pushed one undo entry");
         notes = prev.notes;
         selected = prev.selected;
 

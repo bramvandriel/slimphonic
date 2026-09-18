@@ -6,6 +6,7 @@ mod automation;
 mod alloc_tracking;
 mod app_automation;
 mod app_clip_preview;
+mod app_clips;
 mod app_midi;
 mod app_project_io;
 mod app_samples;
@@ -14,6 +15,8 @@ mod app_transport;
 mod app_undo;
 mod atomic_value;
 mod clap_host;
+mod clip_placement;
+mod edit_history;
 mod effects;
 mod embedded_gui;
 mod instrument;
@@ -36,6 +39,7 @@ mod thread_pool;
 mod ui;
 mod vst3_host;
 
+use crate::clip_placement::{PlacedClip, Placement};
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
@@ -105,7 +109,7 @@ pub(crate) fn grid_option_label(division: u32) -> String {
 
 /// Rounds `beat` to the grid when snapping is on. A free function so
 /// closures holding `self.tracks` can call it.
-fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
+pub(crate) fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
     if !snap_enabled {
         return beat;
     }
@@ -129,34 +133,61 @@ struct ClipPreview {
     sounding: Vec<(u8, f32)>,
 }
 
-/// One placement of a library MIDI clip on a track's lane, with its own
-/// position and trimmed window into the clip's notes.
+/// One placement of a library MIDI clip on a track's lane. Its position
+/// and trimmed window are the shared `Placement` (`clip_placement.rs`),
+/// reachable as `inst.start_beat` etc. through `Deref`.
 #[derive(Clone)]
 struct MidiClipInstance {
     /// Stable identity of this placement.
     id: u64,
     midi_id: u64,
-    /// Where this instance starts in the song's absolute beats.
-    start_beat: f32,
-    /// Offset into the referenced clip's own beat-0-relative notes where
-    /// this instance's playback window begins.
-    trim_start: f32,
-    /// Pinned length once the user drags an edge; `None` tracks the clip's
-    /// own length (see `effective_length`).
-    length: Option<f32>,
+    placement: Placement,
 }
+
+/// `Deref`/`DerefMut` to the embedded `Placement` for every instance
+/// kind, so `inst.start_beat` reads and writes the shared field.
+macro_rules! placed_clip {
+    ($ty:ident) => {
+        impl std::ops::Deref for $ty {
+            type Target = Placement;
+            fn deref(&self) -> &Placement {
+                &self.placement
+            }
+        }
+        impl std::ops::DerefMut for $ty {
+            fn deref_mut(&mut self) -> &mut Placement {
+                &mut self.placement
+            }
+        }
+        impl PlacedClip for $ty {
+            fn id(&self) -> u64 {
+                self.id
+            }
+            fn set_id(&mut self, id: u64) {
+                self.id = id;
+            }
+            fn placement(&self) -> &Placement {
+                &self.placement
+            }
+            fn placement_mut(&mut self) -> &mut Placement {
+                &mut self.placement
+            }
+        }
+    };
+}
+placed_clip!(MidiClipInstance);
+placed_clip!(SampleClipInstance);
+placed_clip!(AutomationClipInstance);
 
 impl MidiClipInstance {
     /// The pinned length, or the clip's current length minus the trim.
     fn effective_length(&self, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> f32 {
-        match self.length {
-            Some(v) => v,
-            None => midi_library
-                .iter()
-                .find(|c| c.id == self.midi_id)
-                .map(|c| (c.length_beats(beats_per_bar) - self.trim_start).max(0.0))
-                .unwrap_or(0.0),
-        }
+        let natural = midi_library
+            .iter()
+            .find(|c| c.id == self.midi_id)
+            .map(|c| c.length_beats(beats_per_bar))
+            .unwrap_or(0.0);
+        self.placement.effective_length(natural)
     }
 }
 
@@ -175,31 +206,49 @@ struct SampleLibraryClip {
     waveform_peaks: Vec<(f32, f32)>,
 }
 
-/// One placement of a library sample on a Sample track's lane — the same
-/// shape as `MidiClipInstance` so the drag/resize code is shared. Played
+/// One placement of a library sample on a Sample track's lane, played
 /// through the track's hidden Sampler; `trim_start` becomes its "Start
-/// Offset".
+/// Offset". Its length is pinned from the drop (the sample's natural
+/// length), never following the library entry.
 #[derive(Clone)]
 struct SampleClipInstance {
     id: u64,
     sample_id: u64,
-    /// Where this instance starts in the song's absolute beats.
-    start_beat: f32,
-    trim_start: f32,
-    /// Current on-lane length, clamped by the resize handlers.
-    length_beats: f32,
+    placement: Placement,
+}
+
+impl SampleClipInstance {
+    fn length_beats(&self, sample_library: &[SampleLibraryClip]) -> f32 {
+        let natural = sample_library
+            .iter()
+            .find(|c| c.id == self.sample_id)
+            .map(|c| c.natural_length_beats)
+            .unwrap_or(0.0);
+        self.placement.effective_length(natural)
+    }
 }
 
 /// One placement of a library automation clip on an Automation track's
-/// lane; no edge-resize yet, the length is the clip's.
+/// lane (or inside a MIDI clip's own automation lane). The clip carries
+/// no parameter reference, so placing it on another track changes what
+/// it automates. Follows the clip's length until an edge is dragged.
 #[derive(Clone)]
 struct AutomationClipInstance {
-    /// Stable identity of this placement. The clip carries no parameter
-    /// reference, so placing it on another track changes what it automates.
+    /// Stable identity of this placement.
     id: u64,
     clip_id: u64,
-    /// Where this instance starts in the song's absolute beats.
-    start_beat: f32,
+    placement: Placement,
+}
+
+impl AutomationClipInstance {
+    fn effective_length(&self, automation_library: &[automation::AutomationLibraryClip]) -> f32 {
+        let natural = automation_library
+            .iter()
+            .find(|c| c.id == self.clip_id)
+            .map(|c| c.length_beats)
+            .unwrap_or(0.0);
+        self.placement.effective_length(natural)
+    }
 }
 
 /// Which library entry a shift-click rename on a placed instance targets
@@ -280,6 +329,14 @@ impl AnyPluginInfo {
     }
 }
 
+/// Which instance list a dragged placement came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ClipKind {
+    Midi,
+    Sample,
+    Automation,
+}
+
 /// What's being dragged, from wherever it started.
 #[derive(Clone)]
 enum DragPayload {
@@ -289,26 +346,16 @@ enum DragPayload {
     RouteConnection {
         source_track_id: u64,
     },
+    /// A placed clip of any kind dragged off its lane.
     /// `grab_offset_beats`: where inside the instance the drag started, so
     /// the grabbed point stays under the cursor.
-    MidiInstance {
+    Instance {
+        kind: ClipKind,
         source_track_idx: usize,
         instance_id: u64,
         grab_offset_beats: f32,
     },
     MidiFromLibrary(u64),
-    /// Same as `MidiInstance`, for a sample clip.
-    SampleInstance {
-        source_track_idx: usize,
-        instance_id: u64,
-        grab_offset_beats: f32,
-    },
-    /// Same as `MidiInstance`, for an automation clip (body-drag only).
-    AutomationInstance {
-        source_track_idx: usize,
-        instance_id: u64,
-        grab_offset_beats: f32,
-    },
     /// A fresh automation clip from the Clips browser.
     AutomationFromLibrary(u64),
     Plugin(AnyPluginInfo),
@@ -689,6 +736,8 @@ struct SlimphonicApp {
     /// Slow-decaying peak hold for the chart's numeric readout, so it can
     /// be read at a glance.
     master_chart_reading_hold: metering::PeakHold,
+    /// The chart's plotted line (`metering::AsymmetricSmoother`).
+    master_chart_smoother: metering::AsymmetricSmoother,
     playing: bool,
     recording: bool,
     playhead_beats: f32,
@@ -920,6 +969,9 @@ impl SlimphonicApp {
             master_chart_reading_hold: metering::PeakHold::new(
                 metering::MASTER_CHART_READING_HOLD_SECONDS,
                 metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
+            ),
+            master_chart_smoother: metering::AsymmetricSmoother::new(
+                metering::MASTER_CHART_RELEASE_SECONDS,
             ),
             playing: false,
             recording: false,
@@ -1273,10 +1325,15 @@ impl eframe::App for SlimphonicApp {
                         "🎵 {}",
                         wav.file_name().unwrap_or_default().to_string_lossy()
                     ),
-                    DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
+                    DragPayload::Instance {
+                        kind: ClipKind::Midi,
+                        ..
+                    }
+                    | DragPayload::MidiFromLibrary(_) => {
                         format!("🎹 {}", self.dragged_midi_name(payload))
                     }
-                    DragPayload::SampleInstance {
+                    DragPayload::Instance {
+                        kind: ClipKind::Sample,
                         source_track_idx,
                         instance_id,
                         ..
@@ -1284,7 +1341,10 @@ impl eframe::App for SlimphonicApp {
                         "🎵 {}",
                         self.dragged_sample_name(*source_track_idx, *instance_id)
                     ),
-                    DragPayload::AutomationInstance { .. }
+                    DragPayload::Instance {
+                        kind: ClipKind::Automation,
+                        ..
+                    }
                     | DragPayload::AutomationFromLibrary(_) => {
                         format!("🔗 {}", self.dragged_automation_name(payload))
                     }
@@ -1383,9 +1443,11 @@ impl eframe::App for SlimphonicApp {
                 // next; skipped while its editor is open so auto-swapping
                 // doesn't fight the user.
                 if !track.show_editor {
-                    if let Some(desired_id) =
-                        desired_sample_for_track(&track.sample_instances, playhead_beats)
-                    {
+                    if let Some(desired_id) = desired_sample_for_track(
+                        &track.sample_instances,
+                        sample_library,
+                        playhead_beats,
+                    ) {
                         if track.loaded_sample_id != Some(desired_id) {
                             sample_reloads_needed.push((track_idx, desired_id));
                         }
@@ -1397,7 +1459,7 @@ impl eframe::App for SlimphonicApp {
                         .iter()
                         .map(|inst| audio::PlacedSampleNote {
                             start_beat: inst.start_beat,
-                            length_beats: inst.length_beats,
+                            length_beats: inst.length_beats(sample_library),
                             trim_start_beats: inst.trim_start,
                             natural_length_beats: sample_library
                                 .iter()
@@ -1501,10 +1563,12 @@ fn instance_notes(
 /// can't both be current — one Sampler per track.
 fn desired_sample_for_track(
     sample_instances: &[SampleClipInstance],
+    sample_library: &[SampleLibraryClip],
     playhead_beats: f32,
 ) -> Option<u64> {
     if let Some(inst) = sample_instances.iter().find(|inst| {
-        playhead_beats >= inst.start_beat && playhead_beats < inst.start_beat + inst.length_beats
+        playhead_beats >= inst.start_beat
+            && playhead_beats < inst.start_beat + inst.length_beats(sample_library)
     }) {
         return Some(inst.sample_id);
     }
@@ -1522,6 +1586,7 @@ fn desired_sample_for_track(
 #[cfg(test)]
 mod instance_notes_tests {
     use super::*;
+    use crate::clip_placement::PlacementLength;
 
     #[test]
     fn a_note_still_sounding_at_trim_start_is_cut_short_not_dropped() {
@@ -1538,9 +1603,11 @@ mod instance_notes_tests {
         let inst = MidiClipInstance {
             id: 1,
             midi_id: 1,
-            start_beat: 10.0,
-            trim_start: 2.0,
-            length: Some(4.0),
+            placement: Placement {
+                start_beat: 10.0,
+                trim_start: 2.0,
+                length: PlacementLength::Pinned(4.0),
+            },
         };
         let notes = instance_notes(&inst, &midi_library, 4.0);
         assert_eq!(
@@ -1572,9 +1639,11 @@ mod instance_notes_tests {
         let inst = MidiClipInstance {
             id: 1,
             midi_id: 1,
-            start_beat: 10.0,
-            trim_start: 2.0,
-            length: Some(4.0),
+            placement: Placement {
+                start_beat: 10.0,
+                trim_start: 2.0,
+                length: PlacementLength::Pinned(4.0),
+            },
         };
         let notes = instance_notes(&inst, &midi_library, 4.0);
         assert!(
@@ -1598,9 +1667,11 @@ mod instance_notes_tests {
         let inst = MidiClipInstance {
             id: 1,
             midi_id: 1,
-            start_beat: 10.0,
-            trim_start: 2.0,
-            length: Some(2.0),
+            placement: Placement {
+                start_beat: 10.0,
+                trim_start: 2.0,
+                length: PlacementLength::Pinned(2.0),
+            },
         };
         let notes = instance_notes(&inst, &midi_library, 4.0);
         assert_eq!(
@@ -1616,21 +1687,24 @@ mod instance_notes_tests {
 #[cfg(test)]
 mod desired_sample_for_track_tests {
     use super::*;
+    use crate::clip_placement::PlacementLength;
 
     fn inst(id: u64, sample_id: u64, start_beat: f32, length_beats: f32) -> SampleClipInstance {
         SampleClipInstance {
             id,
             sample_id,
-            start_beat,
-            trim_start: 0.0,
-            length_beats,
+            placement: Placement {
+                start_beat,
+                trim_start: 0.0,
+                length: PlacementLength::Pinned(length_beats),
+            },
         }
     }
 
     #[test]
     fn picks_the_clip_the_playhead_is_currently_inside() {
         let instances = vec![inst(1, 100, 0.0, 4.0), inst(2, 200, 4.0, 4.0)];
-        assert_eq!(desired_sample_for_track(&instances, 5.0), Some(200));
+        assert_eq!(desired_sample_for_track(&instances, &[], 5.0), Some(200));
     }
 
     #[test]
@@ -1641,14 +1715,14 @@ mod desired_sample_for_track_tests {
             inst(3, 300, 6.0, 2.0),
         ];
         // In a gap: the nearer upcoming clip (beat 6) wins.
-        assert_eq!(desired_sample_for_track(&instances, 3.0), Some(300));
+        assert_eq!(desired_sample_for_track(&instances, &[], 3.0), Some(300));
     }
 
     #[test]
     fn none_when_nothing_is_placed_at_or_after_the_playhead() {
         let instances = vec![inst(1, 100, 0.0, 2.0)];
         assert_eq!(
-            desired_sample_for_track(&instances, 5.0),
+            desired_sample_for_track(&instances, &[], 5.0),
             None,
             "nothing upcoming to prepare for — leave whatever's loaded alone"
         );
@@ -1656,7 +1730,7 @@ mod desired_sample_for_track_tests {
 
     #[test]
     fn none_on_an_empty_track() {
-        assert_eq!(desired_sample_for_track(&[], 0.0), None);
+        assert_eq!(desired_sample_for_track(&[], &[], 0.0), None);
     }
 }
 

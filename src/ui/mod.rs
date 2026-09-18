@@ -35,10 +35,11 @@ pub(crate) use file_browser::{
     FileBrowser, LeftTab, SampleDirCache, SampleLibrary, SampleLibraryManager,
 };
 pub(crate) use timeline::{
-    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead,
-    grid_division_combo, TimelineView, OVERSCROLL_BARS,
+    apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
+    draw_playhead, grid_division_combo, grid_snap_controls, TimelineView, OVERSCROLL_BARS,
 };
 pub(crate) use top_bar::FolderPicker;
+pub(crate) use widgets::undo_redo_controls;
 // Most `widgets` items are reached by sibling `ui` submodules directly
 // (`super::widgets::{...}`) rather than through this re-export —
 // `KnobSize`/`KnobFormat`/`HOST_PERCENT_FORMAT`/`percent_of_control` are

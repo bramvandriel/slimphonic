@@ -1,0 +1,292 @@
+//! The one shape every placed clip shares. A MIDI, Sample or Automation
+//! instance is its own struct (it references its own kind of library
+//! entry), but each embeds a [`Placement`] by value and implements
+//! [`PlacedClip`], so moving, trimming, extending, hit-testing and
+//! persisting are written once, generically, and every kind keeps the
+//! same feel as those behaviours grow. Rust has no inheritance; this
+//! composition plus `Deref` to the embedded `Placement` (so `inst.
+//! start_beat` reads as before) is the idiomatic "base clip".
+//!
+//! Session-model only: no egui here. The lane's pixel-space hit tests
+//! live in `ui/tracks.rs`, generic over [`PlacedClip`].
+
+use crate::snap_beat;
+
+/// Where a placed clip sits on its lane and which window of its library
+/// content it shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Placement {
+    /// Where this instance starts in the song's absolute beats.
+    pub start_beat: f32,
+    /// Offset into the library clip's own beat-0-relative content where
+    /// this instance's window begins.
+    pub trim_start: f32,
+    pub length: PlacementLength,
+}
+
+/// A placement's length: the library clip's own until an edge is
+/// dragged, pinned from then on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum PlacementLength {
+    /// The library clip's natural length minus the trim; grows and
+    /// shrinks with the clip.
+    FollowsClip,
+    /// Pinned once the user dragged an edge (or, for a sample, from the
+    /// moment it was dropped).
+    Pinned(f32),
+}
+
+impl Placement {
+    /// A fresh placement at `start_beat`, untrimmed, following its clip.
+    pub(crate) fn at(start_beat: f32) -> Self {
+        Self {
+            start_beat,
+            trim_start: 0.0,
+            length: PlacementLength::FollowsClip,
+        }
+    }
+
+    /// The length on the lane, given the library clip's own
+    /// `natural_length` (ignored once pinned).
+    pub(crate) fn effective_length(&self, natural_length: f32) -> f32 {
+        match self.length {
+            PlacementLength::Pinned(v) => v,
+            PlacementLength::FollowsClip => (natural_length - self.trim_start).max(0.0),
+        }
+    }
+
+    pub(crate) fn end_beat(&self, natural_length: f32) -> f32 {
+        self.start_beat + self.effective_length(natural_length)
+    }
+
+    /// Whether `beat` falls inside `[start, end)`.
+    pub(crate) fn contains(&self, beat: f32, natural_length: f32) -> bool {
+        beat >= self.start_beat && beat < self.end_beat(natural_length)
+    }
+}
+
+/// What every instance kind exposes so the generic clip operations can
+/// work on any `&mut [T]`.
+pub(crate) trait PlacedClip {
+    /// Stable identity of this placement.
+    fn id(&self) -> u64;
+    fn set_id(&mut self, id: u64);
+    fn placement(&self) -> &Placement;
+    fn placement_mut(&mut self) -> &mut Placement;
+}
+
+/// Which edge a resize drag grabbed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum InstanceDragKind {
+    ResizeLeft,
+    ResizeRight,
+}
+
+/// A resize in progress, remembered from the press so the drag's delta
+/// applies to the original geometry rather than compounding per frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InstanceDragState {
+    pub instance_id: u64,
+    pub kind: InstanceDragKind,
+    pub orig_start_beat: f32,
+    pub orig_trim_start: f32,
+    pub orig_length: f32,
+}
+
+impl InstanceDragState {
+    /// Captures `inst`'s geometry at the press; `natural_length` is its
+    /// library clip's own length.
+    pub(crate) fn begin<T: PlacedClip>(
+        inst: &T,
+        kind: InstanceDragKind,
+        natural_length: f32,
+    ) -> Self {
+        let p = inst.placement();
+        Self {
+            instance_id: inst.id(),
+            kind,
+            orig_start_beat: p.start_beat,
+            orig_trim_start: p.trim_start,
+            orig_length: p.effective_length(natural_length),
+        }
+    }
+}
+
+/// Pure resize math for trimming an instance's left edge: offset and
+/// start move together, the end stays put. Returns
+/// `(start_beat, trim_start, length)`. Extracted so it's testable
+/// without a live egui pointer.
+pub(crate) fn resize_left_result(
+    state: &InstanceDragState,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) -> (f32, f32, f32) {
+    // Capped at `orig_length`: a clip shorter than one grid division
+    // would otherwise hand `clamp` a min above its max, which panics.
+    let min_len = (1.0 / grid_division.max(1) as f32).min(state.orig_length.max(0.0));
+    let raw_start = state.orig_start_beat + delta_beats;
+    let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
+    let applied_delta = (snapped_start - state.orig_start_beat)
+        .clamp(-state.orig_trim_start, state.orig_length - min_len);
+    (
+        state.orig_start_beat + applied_delta,
+        state.orig_trim_start + applied_delta,
+        state.orig_length - applied_delta,
+    )
+}
+
+/// Pure resize math for an instance's right edge. `max_length` is
+/// `f32::MAX` for a looped clip, else the content length minus the
+/// trim offset (the caller's lookup). Returns the new `length`.
+pub(crate) fn resize_right_result(
+    state: &InstanceDragState,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+    max_length: f32,
+) -> f32 {
+    // Capped at `max_length`: a sample trimmed to less than one grid
+    // division would otherwise hand `clamp` a min above its max.
+    let min_len = (1.0 / grid_division.max(1) as f32).min(max_length.max(0.0));
+    let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
+    let snapped_end = snap_beat(raw_end, grid_division, snap_enabled);
+    (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
+}
+
+/// Applies one frame of a resize drag to the instance `state` names:
+/// left trims start and offset together, right extends or shrinks; both
+/// pin the length. Every kind is free to stretch past its content (the
+/// extra plays silence / holds the last value).
+pub(crate) fn apply_resize<T: PlacedClip>(
+    instances: &mut [T],
+    state: &InstanceDragState,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) {
+    let Some(inst) = instances.iter_mut().find(|c| c.id() == state.instance_id) else {
+        return;
+    };
+    let p = inst.placement_mut();
+    match state.kind {
+        InstanceDragKind::ResizeLeft => {
+            let (start, trim, length) =
+                resize_left_result(state, delta_beats, grid_division, snap_enabled);
+            p.start_beat = start;
+            p.trim_start = trim;
+            p.length = PlacementLength::Pinned(length);
+        }
+        InstanceDragKind::ResizeRight => {
+            let length =
+                resize_right_result(state, delta_beats, grid_division, snap_enabled, f32::MAX);
+            p.length = PlacementLength::Pinned(length);
+        }
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn effective_length_follows_the_clip_until_pinned() {
+        let mut p = Placement::at(4.0);
+        assert_eq!(p.effective_length(8.0), 8.0);
+        p.trim_start = 2.0;
+        assert_eq!(
+            p.effective_length(8.0),
+            6.0,
+            "following: natural minus trim"
+        );
+        assert_eq!(p.end_beat(8.0), 10.0);
+        assert!(p.contains(9.9, 8.0) && !p.contains(10.0, 8.0));
+        p.length = PlacementLength::Pinned(3.0);
+        assert_eq!(
+            p.effective_length(8.0),
+            3.0,
+            "pinned: the natural length is ignored"
+        );
+        assert_eq!(p.effective_length(100.0), 3.0);
+    }
+
+    // resize_left_result / resize_right_result: the pure arithmetic.
+
+    fn state(kind: InstanceDragKind, start: f32, trim: f32, length: f32) -> InstanceDragState {
+        InstanceDragState {
+            instance_id: 1,
+            kind,
+            orig_start_beat: start,
+            orig_trim_start: trim,
+            orig_length: length,
+        }
+    }
+
+    #[test]
+    fn resize_right_extends_length_by_the_dragged_delta() {
+        let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
+        assert_eq!(resize_right_result(&s, 3.0, 2, true, f32::MAX), 7.0);
+    }
+
+    #[test]
+    fn resize_right_extend_is_capped_at_max_length_without_a_loop() {
+        let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
+        assert_eq!(resize_right_result(&s, 100.0, 2, true, 4.0), 4.0);
+    }
+
+    #[test]
+    fn resize_right_shrink_is_not_capped_by_max_length() {
+        let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
+        assert_eq!(resize_right_result(&s, -2.0, 2, true, 4.0), 2.0);
+    }
+
+    #[test]
+    fn resize_left_moves_start_and_trim_together_and_shrinks_length() {
+        let s = state(InstanceDragKind::ResizeLeft, 2.0, 0.0, 4.0);
+        let (start, trim, length) = resize_left_result(&s, 1.0, 2, true);
+        assert_eq!((start, trim, length), (3.0, 1.0, 3.0));
+    }
+
+    #[test]
+    fn resize_right_does_not_panic_when_max_length_is_below_a_grid_division() {
+        // A sample shorter than one grid division: `min_len` must cap at
+        // `max_length`, not sit above it.
+        let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 0.4);
+        let len = resize_right_result(&s, 5.0, 2, true, 0.4027_9168);
+        assert!(len <= 0.41 && len > 0.0);
+    }
+
+    #[test]
+    fn apply_resize_pins_the_length_on_any_placed_clip() {
+        struct Fake {
+            id: u64,
+            placement: Placement,
+        }
+        impl PlacedClip for Fake {
+            fn id(&self) -> u64 {
+                self.id
+            }
+            fn set_id(&mut self, id: u64) {
+                self.id = id;
+            }
+            fn placement(&self) -> &Placement {
+                &self.placement
+            }
+            fn placement_mut(&mut self) -> &mut Placement {
+                &mut self.placement
+            }
+        }
+        let mut list = vec![Fake {
+            id: 1,
+            placement: Placement::at(2.0),
+        }];
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeRight, 4.0);
+        apply_resize(&mut list, &s, 2.0, 2, true);
+        assert_eq!(list[0].placement.length, PlacementLength::Pinned(6.0));
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 4.0);
+        apply_resize(&mut list, &s, 1.0, 2, true);
+        assert_eq!(list[0].placement.start_beat, 3.0);
+        assert_eq!(list[0].placement.trim_start, 1.0);
+        assert_eq!(list[0].placement.length, PlacementLength::Pinned(5.0));
+    }
+}

@@ -25,7 +25,7 @@ impl SlimphonicApp {
                 let sample_ends = track
                     .sample_instances
                     .iter()
-                    .map(|inst| inst.start_beat + inst.length_beats);
+                    .map(|inst| inst.start_beat + inst.length_beats(&self.sample_library));
                 let automation_ends = track.automation_instances.iter().filter_map(|inst| {
                     self.automation_library
                         .iter()

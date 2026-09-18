@@ -350,7 +350,13 @@ impl SlimphonicApp {
                     midi_instances: c
                         .midi_instances
                         .iter()
-                        .map(|inst| (inst.midi_id, inst.start_beat, inst.trim_start, inst.length))
+                        .map(|inst| {
+                            let pinned = match inst.length {
+                                crate::clip_placement::PlacementLength::Pinned(v) => Some(v),
+                                crate::clip_placement::PlacementLength::FollowsClip => None,
+                            };
+                            (inst.midi_id, inst.start_beat, inst.trim_start, pinned)
+                        })
                         .collect(),
                     instrument: match &c.slot {
                         InstrumentSlot::Empty => InstrumentSnapshot::Empty,

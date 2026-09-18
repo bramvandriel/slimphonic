@@ -1430,7 +1430,7 @@ const HORIZONTAL_SCROLLBAR_ROOM: f32 = 12.0;
 /// height (15% shorter) less `HEADER_TINT_TRIM_PX`, ending just under
 /// the title line with a sliver of plain background before the slots.
 const HEADER_TINT_HEIGHT_FACTOR: f32 = 0.85;
-const HEADER_TINT_TRIM_PX: f32 = 2.0;
+const HEADER_TINT_TRIM_PX: f32 = 4.0;
 /// The gap between the header band and the slot row.
 const HEADER_TO_SLOTS_GAP: f32 = 6.0;
 

@@ -60,9 +60,38 @@ pub(crate) struct AutomationLibraryClip {
     pub needs_scroll_reset: bool,
     pub visible_bars: f32,
     pub scroll_beats: f32,
+    /// The editor's snap grid (divisions per beat) and whether it was
+    /// seeded from the main window's grid on the first open, as
+    /// `MidiClip::grid_division`/`grid_seeded`.
+    pub grid_division: u32,
+    pub grid_seeded: bool,
+    /// The editor's own undo/redo over the point list.
+    pub history: crate::edit_history::EditHistory<Vec<AutomationPoint>>,
+    /// While `Some(deadline)`, `draw_automation_editor_windows` re-sends
+    /// `ViewportCommand::Focus` every frame, exactly as
+    /// `MidiClip::focus_until`: a window that is already open but behind
+    /// the main one otherwise stays there when its clip is double-clicked
+    /// again, which read as "the editor doesn't open". Set by `open_editor`.
+    pub focus_until: Option<f64>,
 }
 
 impl AutomationLibraryClip {
+    /// Opens (or re-foregrounds) this clip's editor; `now` is the UI time
+    /// the focus retries run from.
+    pub fn open_editor(&mut self, now: f64) {
+        self.show_editor = true;
+        self.needs_scroll_reset = true;
+        self.focus_until = Some(now + crate::VIEWPORT_FOCUS_RETRY_SECS);
+    }
+
+    /// See `MidiClip::seed_grid_on_first_open`.
+    pub fn seed_grid_on_first_open(&mut self, daw_grid_division: u32) {
+        if !self.grid_seeded {
+            self.grid_division = daw_grid_division;
+            self.grid_seeded = true;
+        }
+    }
+
     /// A fresh clip: a flat line at 0% from 0 to `length_beats`.
     pub fn new(id: u64, name: impl Into<String>, length_beats: f32) -> Self {
         Self {
@@ -88,6 +117,10 @@ impl AutomationLibraryClip {
             needs_scroll_reset: true,
             visible_bars: 4.0,
             scroll_beats: 0.0,
+            grid_division: 4,
+            grid_seeded: false,
+            history: crate::edit_history::EditHistory::new(),
+            focus_until: None,
         }
     }
 }
@@ -136,13 +169,15 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
     {
         return evaluate_curve(&clip.points, time_beats);
     }
+    // The value the most recently ended clip held at its own end; a
+    // trimmed placement ends before its last point, so evaluate there
+    // rather than reading the last point.
     track
         .clips
         .iter()
         .filter(|c| c.end_beats() <= time_beats)
         .max_by(|a, b| a.end_beats().total_cmp(&b.end_beats()))
-        .and_then(|c| c.points.last())
-        .map(|p| p.value)
+        .and_then(|c| evaluate_curve(&c.points, c.end_beats()))
 }
 
 #[cfg(test)]
@@ -168,6 +203,23 @@ mod tests {
             length_beats,
             points,
         }
+    }
+
+    /// A placement trimmed short of its last point holds the curve's
+    /// value at its own end, not the last point's.
+    #[test]
+    fn hold_after_a_trimmed_clip_is_the_value_at_its_end() {
+        let track = PlacedAutomationTrack {
+            target: None,
+            // Points 0 % at beat 0, 100 % at beat 8; the window ends at 4.
+            clips: vec![placed(
+                0.0,
+                4.0,
+                vec![point(1, 0.0, 0.0, 0.0), point(2, 8.0, 100.0, 0.0)],
+            )],
+        };
+        let held = evaluate_track(&track, 6.0).unwrap();
+        assert!((held - 50.0).abs() < 0.01, "held {held}");
     }
 
     #[test]

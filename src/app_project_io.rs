@@ -11,6 +11,30 @@ use crate::{
     SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
 };
 
+/// `clip_placement::Placement` to and from its on-disk record; one pair
+/// for every instance kind.
+fn placement_to_data(p: &crate::clip_placement::Placement) -> project::PlacementData {
+    project::PlacementData {
+        start_beat: p.start_beat,
+        trim_start: p.trim_start,
+        length: match p.length {
+            crate::clip_placement::PlacementLength::Pinned(v) => Some(v),
+            crate::clip_placement::PlacementLength::FollowsClip => None,
+        },
+    }
+}
+
+fn placement_from_data(d: project::PlacementData) -> crate::clip_placement::Placement {
+    crate::clip_placement::Placement {
+        start_beat: d.start_beat,
+        trim_start: d.trim_start,
+        length: match d.length {
+            Some(v) => crate::clip_placement::PlacementLength::Pinned(v),
+            None => crate::clip_placement::PlacementLength::FollowsClip,
+        },
+    }
+}
+
 /// A filesystem-safe stand-in for a name, for a `.mid` filename.
 fn sanitize_filename(name: &str) -> String {
     name.chars()
@@ -127,7 +151,7 @@ impl SlimphonicApp {
                                     AutomationClipInstance {
                                         id,
                                         clip_id: ad.clip_id,
-                                        start_beat: ad.start_beat,
+                                        placement: placement_from_data(ad.placement),
                                     }
                                 })
                                 .collect();
@@ -187,6 +211,10 @@ impl SlimphonicApp {
                     needs_scroll_reset: true,
                     visible_bars: 4.0,
                     scroll_beats: 0.0,
+                    grid_division: 4,
+                    grid_seeded: false,
+                    history: crate::edit_history::EditHistory::new(),
+                    focus_until: None,
                 });
         }
         self.next_automation_clip_id = max_automation_clip_id;
@@ -256,9 +284,7 @@ impl SlimphonicApp {
                 track.midi_instances.push(MidiClipInstance {
                     id,
                     midi_id: mid.midi_id,
-                    start_beat: mid.start_beat,
-                    trim_start: mid.trim_start,
-                    length: mid.length,
+                    placement: placement_from_data(mid.placement),
                 });
             }
             for sd in td.sample_instances {
@@ -267,9 +293,7 @@ impl SlimphonicApp {
                 track.sample_instances.push(SampleClipInstance {
                     id,
                     sample_id: sd.sample_id,
-                    start_beat: sd.start_beat,
-                    trim_start: sd.trim_start,
-                    length_beats: sd.length_beats,
+                    placement: placement_from_data(sd.placement),
                 });
             }
             for ad in td.automation_instances {
@@ -278,7 +302,7 @@ impl SlimphonicApp {
                 track.automation_instances.push(AutomationClipInstance {
                     id,
                     clip_id: ad.clip_id,
-                    start_beat: ad.start_beat,
+                    placement: placement_from_data(ad.placement),
                 });
             }
             for target in td.automation_targets {
@@ -460,7 +484,7 @@ impl SlimphonicApp {
                         .iter()
                         .map(|inst| project::AutomationInstanceData {
                             clip_id: inst.clip_id,
-                            start_beat: inst.start_beat,
+                            placement: placement_to_data(&inst.placement),
                         })
                         .collect(),
                 })
@@ -633,9 +657,7 @@ impl SlimphonicApp {
                 .iter()
                 .map(|inst| project::MidiInstanceData {
                     midi_id: inst.midi_id,
-                    start_beat: inst.start_beat,
-                    trim_start: inst.trim_start,
-                    length: inst.length,
+                    placement: placement_to_data(&inst.placement),
                 })
                 .collect();
             let sample_instances = track
@@ -643,9 +665,7 @@ impl SlimphonicApp {
                 .iter()
                 .map(|inst| project::SampleInstanceData {
                     sample_id: inst.sample_id,
-                    start_beat: inst.start_beat,
-                    trim_start: inst.trim_start,
-                    length_beats: inst.length_beats,
+                    placement: placement_to_data(&inst.placement),
                 })
                 .collect();
             let automation_instances = track
@@ -653,7 +673,7 @@ impl SlimphonicApp {
                 .iter()
                 .map(|inst| project::AutomationInstanceData {
                     clip_id: inst.clip_id,
-                    start_beat: inst.start_beat,
+                    placement: placement_to_data(&inst.placement),
                 })
                 .collect();
 

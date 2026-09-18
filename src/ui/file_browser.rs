@@ -1203,6 +1203,9 @@ impl SlimphonicApp {
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
                 let filter_was_empty = self.browser_filter.is_empty();
+                // A line under the tabs, like the one under the Tracks
+                // pane's ruler and the Mixer's title.
+                ui.separator();
                 let filter_response = ui.add(egui::TextEdit::singleline(&mut self.browser_filter).hint_text("Filter…").desired_width(f32::INFINITY));
                 if tab_just_switched {
                     filter_response.request_focus();
@@ -1877,7 +1880,7 @@ impl SlimphonicApp {
                         if let Some(id) = open_automation_id {
                             self.hide_all_instrument_editors();
                             if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                                clip.show_editor = true;
+                                clip.open_editor(self.ui_time);
                             }
                         }
                     }

@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::app_midi::make_unique_name;
 use crate::{
-    audio, snap_beat, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction,
-    SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
+    audio, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction, SampleClipInstance,
+    SampleLibraryClip, SlimphonicApp, TrackKind,
 };
 
 /// A track name from a sample's file name: strips the numeric-id-and-
@@ -92,9 +92,13 @@ impl SlimphonicApp {
             track.sample_instances.push(SampleClipInstance {
                 id,
                 sample_id,
-                start_beat,
-                trim_start: 0.0,
-                length_beats,
+                // Pinned from the drop: a sample's length never follows
+                // its library entry.
+                placement: crate::clip_placement::Placement {
+                    start_beat,
+                    trim_start: 0.0,
+                    length: crate::clip_placement::PlacementLength::Pinned(length_beats),
+                },
             });
         }
         Some(sample_id)
@@ -308,10 +312,7 @@ impl SlimphonicApp {
     /// Right-click removal of one placed sample clip — same gesture as
     /// `remove_midi_instance`.
     pub(crate) fn remove_sample_instance(&mut self, track_idx: usize, instance_id: u64) {
-        self.push_app_undo();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.sample_instances.retain(|c| c.id != instance_id);
-        }
+        self.remove_placed_clip(|t| &mut t.sample_instances, track_idx, instance_id);
     }
 
     /// Repositions a sample clip (snapped unless `snap` is false), moving
@@ -324,39 +325,14 @@ impl SlimphonicApp {
         new_start_beat: f32,
         snap: bool,
     ) {
-        self.push_app_undo();
-        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
-        if source_idx == target_idx {
-            if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = track
-                    .sample_instances
-                    .iter_mut()
-                    .find(|c| c.id == instance_id)
-                {
-                    inst.start_beat = new_start_beat;
-                }
-            }
-            return;
-        }
-        let Some(source) = self.tracks.get_mut(source_idx) else {
-            return;
-        };
-        let Some(pos) = source
-            .sample_instances
-            .iter()
-            .position(|c| c.id == instance_id)
-        else {
-            return;
-        };
-        let mut inst = source.sample_instances.remove(pos);
-        inst.start_beat = new_start_beat;
-        if let Some(target) = self.tracks.get_mut(target_idx) {
-            target.sample_instances.push(inst);
-        } else if let Some(source) = self.tracks.get_mut(source_idx) {
-            // Target vanished somehow (shouldn't happen) — put it back
-            // rather than silently discarding it.
-            source.sample_instances.push(inst);
-        }
+        self.move_placed_clip(
+            |t| &mut t.sample_instances,
+            source_idx,
+            instance_id,
+            target_idx,
+            new_start_beat,
+            snap,
+        );
     }
 
     /// Finishes a Ctrl+drag duplicate of a sample clip.
@@ -364,14 +340,15 @@ impl SlimphonicApp {
         &mut self,
         track_idx: usize,
         new_id: u64,
-        mut dup: SampleClipInstance,
+        dup: SampleClipInstance,
     ) {
-        self.push_app_undo();
-        dup.id = new_id;
-        self.next_sample_instance_id = self.next_sample_instance_id.max(new_id + 1);
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.sample_instances.push(dup);
-        }
+        self.finish_duplicate_placed_clip(
+            |t| &mut t.sample_instances,
+            |app| &mut app.next_sample_instance_id,
+            track_idx,
+            new_id,
+            dup,
+        );
     }
 
     /// Drops a WAV onto a track: feeds it to the loaded instrument via
@@ -571,10 +548,10 @@ mod sample_clip_instance_tests {
         let clip = &app.tracks[idx].sample_instances[0];
         assert_eq!(clip.start_beat, 2.0);
         // 1 second at the default 120 BPM is exactly 2 beats.
+        let length = clip.length_beats(&app.sample_library);
         assert!(
-            (clip.length_beats - 2.0).abs() < 0.01,
-            "expected ~2 beats for a 1-second sample at 120 BPM, got {}",
-            clip.length_beats
+            (length - 2.0).abs() < 0.01,
+            "expected ~2 beats for a 1-second sample at 120 BPM, got {length}"
         );
 
         std::fs::remove_file(&path).ok();
@@ -703,7 +680,8 @@ mod sample_clip_instance_tests {
         let original_sample_id = app.tracks[idx].sample_instances[0].sample_id;
         // Resize it away from its natural length first, so the test can
         // confirm the replace genuinely leaves placement/size alone.
-        app.tracks[idx].sample_instances[0].length_beats = 1.5;
+        app.tracks[idx].sample_instances[0].length =
+            crate::clip_placement::PlacementLength::Pinned(1.5);
         app.tracks[idx].sample_instances[0].trim_start = 0.5;
 
         app.replace_sample_instance_content(idx, id, &path_b);
@@ -718,7 +696,8 @@ mod sample_clip_instance_tests {
             "position on the lane must be untouched"
         );
         assert_eq!(
-            inst.length_beats, 1.5,
+            inst.length_beats(&app.sample_library),
+            1.5,
             "the user's own resize must be untouched"
         );
         assert_eq!(

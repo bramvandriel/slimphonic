@@ -234,11 +234,19 @@ impl SlimphonicApp {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .to_string(),
-                            DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
-                                self.dragged_midi_name(payload)
+                            DragPayload::Instance {
+                                kind: crate::ClipKind::Midi,
+                                ..
                             }
-                            DragPayload::SampleInstance { .. } => "sample clip".to_string(),
-                            DragPayload::AutomationInstance { .. }
+                            | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
+                            DragPayload::Instance {
+                                kind: crate::ClipKind::Sample,
+                                ..
+                            } => "sample clip".to_string(),
+                            DragPayload::Instance {
+                                kind: crate::ClipKind::Automation,
+                                ..
+                            }
                             | DragPayload::AutomationFromLibrary(_) => {
                                 self.dragged_automation_name(payload)
                             }

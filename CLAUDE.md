@@ -177,6 +177,11 @@ Three layers, cleanly separated:
      `app_transport.rs`'s own, separate main transport.
    - `app_undo.rs` — undo/redo: the snapshot types and the
      snapshot/push/restore/undo/redo machinery itself.
+   - `app_clips.rs` — the placement operations every clip kind shares
+     (move, remove, finish a Ctrl+drag duplicate), generic over
+     `clip_placement::PlacedClip`; the kind-named entry points in
+     `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
+     wrappers over these.
    - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator, so
      one specific test (`effects::sidechain_tests`) can prove a hot
      path doesn't allocate; never compiled into a real build.
@@ -216,7 +221,14 @@ inventing a third way to shape new state.
   used, and a lightweight *instance* (`MidiClipInstance`,
   `SampleClipInstance`, `AutomationClipInstance` — just an id, a
   reference to the library entry, and a placement) records one specific
-  placement on one specific track's lane. The same library clip can be
+  placement on one specific track's lane. The placement itself is one
+  shared `clip_placement::Placement` (start, trim, a length that follows
+  the clip until an edge is dragged) embedded in every instance kind,
+  reached through `Deref` and the `PlacedClip` trait, so moving,
+  trimming, extending, hit-testing and persisting are written once
+  (`app_clips.rs`, `ui/tracks.rs`'s generic `hit_test_body`/
+  `hit_test_edges`/`classify_press`/`apply_resize`) — Rust has no
+  inheritance; this composition is the "base clip". The same library clip can be
   placed many times, or zero times (kept for later reuse). Automation
   additionally has a *placed* shape (`automation::PlacedAutomationTrack`/
   `PlacedAutomationClip`) — the audio thread's own flattened, absolute-
@@ -430,7 +442,10 @@ two core plugin-hosting abstractions everything else in this list
 implements — start there for "how does a hosted effect/instrument
 actually plug in" questions. Smaller, single-purpose modules:
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
-in "Audio engine" above), `lock.rs` (`LockIgnorePoison`),
+in "Audio engine" above), `clip_placement.rs` (the shared `Placement`/
+`PlacedClip` every placed clip embeds, plus the pure trim/extend math),
+`edit_history.rs` (the per-editor undo/redo history the piano roll and
+automation editor share), `lock.rs` (`LockIgnorePoison`),
 `live_events.rs` (the MIDI/GUI-to-audio event ring), `plugin_readouts.rs`
 (lock-free per-plugin meter readouts), `metering.rs` (peak/LUFS/dB(A) measurement +
 VU-meter ballistics), `midi.rs` (device I/O via `midir`, separate from

@@ -11,38 +11,32 @@ use super::timeline::{
 };
 use super::widgets::{knob_ui, picker_popup};
 use crate::app_midi::{first_instance_of, tracks_placing};
+use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::ui::KnobSize;
 use crate::{
     automation, blend_color, instance_notes, instrument_viewport_id, name_color, parameters,
     piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
-    truncate_label, AnyPluginInfo, AutomationClipInstance, ClipRef, DragPayload, InstrumentKind,
-    InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip, SlimphonicApp, Track,
-    KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS,
-    REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    truncate_label, AnyPluginInfo, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
+    InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
+    SlimphonicApp, Track, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
+    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 
-/// Which instance (if any) on this lane a beat position falls within.
-fn hit_test_midi_instance(
-    instances: &[MidiClipInstance],
+/// Which instance (if any) on this lane `beat` falls within, for any
+/// placed-clip kind; `natural_length` is an instance's library clip's
+/// own length (what an unpinned placement follows).
+pub(crate) fn hit_test_body<T: PlacedClip>(
+    instances: &[T],
     beat: f32,
-    midi_library: &[piano_roll::MidiClip],
-    beats_per_bar: f32,
+    natural_length: impl Fn(&T) -> f32,
 ) -> Option<u64> {
+    // Last match wins: instances are drawn in list order, so on an
+    // overlap the one drawn on top is the one the pointer sees.
     instances
         .iter()
-        .find(|c| {
-            beat >= c.start_beat
-                && beat < c.start_beat + c.effective_length(midi_library, beats_per_bar)
-        })
-        .map(|c| c.id)
-}
-
-/// Same idea as `hit_test_midi_instance`, for a Sample track's lane.
-fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Option<u64> {
-    instances
-        .iter()
-        .find(|c| beat >= c.start_beat && beat < c.start_beat + c.length_beats)
-        .map(|c| c.id)
+        .rev()
+        .find(|c| c.placement().contains(beat, natural_length(c)))
+        .map(|c| c.id())
 }
 
 /// Whether `track_kind` accepts a lane-drop of `payload`: Sample clips
@@ -51,65 +45,57 @@ fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Opti
 /// reads as accepted here.
 fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) -> bool {
     match payload {
-        DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
-            track_kind == crate::TrackKind::Instrument
+        DragPayload::Instance {
+            kind: ClipKind::Midi,
+            ..
         }
-        DragPayload::SampleInstance { .. } => track_kind == crate::TrackKind::Sample,
-        DragPayload::AutomationInstance { .. } | DragPayload::AutomationFromLibrary(_) => {
-            track_kind == crate::TrackKind::Automation
+        | DragPayload::MidiFromLibrary(_) => track_kind == crate::TrackKind::Instrument,
+        DragPayload::Instance {
+            kind: ClipKind::Sample,
+            ..
+        } => track_kind == crate::TrackKind::Sample,
+        DragPayload::Instance {
+            kind: ClipKind::Automation,
+            ..
         }
+        | DragPayload::AutomationFromLibrary(_) => track_kind == crate::TrackKind::Automation,
         _ => true,
     }
 }
 
-/// `hit_test_sample_instance` for an Automation track's lane; the
-/// library is needed because an instance's length is its library
-/// clip's.
-pub(crate) fn hit_test_automation_instance(
-    instances: &[AutomationClipInstance],
-    beat: f32,
-    automation_library: &[automation::AutomationLibraryClip],
-) -> Option<u64> {
-    instances
-        .iter()
-        .find(|c| {
-            automation_library
-                .iter()
-                .find(|lib| lib.id == c.clip_id)
-                .is_some_and(|lib| beat >= c.start_beat && beat < c.start_beat + lib.length_beats)
-        })
-        .map(|c| c.id)
+/// What part of an instance the pointer landed on — decides whether a
+/// drag moves the whole instance or trims one of its edges.
+#[derive(Debug)]
+enum InstanceHit {
+    Body(u64),
+    LeftEdge(u64),
+    RightEdge(u64),
 }
 
-/// `hit_test_instance_edges` for a Sample track's lane (no library
-/// lookup: a `SampleClipInstance` carries its own length). Both funnel
-/// into `hit_test_edges_generic`.
-fn hit_test_sample_instance_edges(
-    instances: &[SampleClipInstance],
-    view: TimelineView,
-    rect: egui::Rect,
-    pos: egui::Pos2,
-) -> Option<InstanceHit> {
-    hit_test_edges_generic(
-        instances
-            .iter()
-            .map(|inst| (inst.id, inst.start_beat, inst.length_beats)),
-        view,
-        rect,
-        pos,
-    )
-}
-
-/// The shared edge/body hit-test core: each caller adapts its instance
-/// list into `(id, start_beat, length)` triples first.
-fn hit_test_edges_generic(
-    items: impl Iterator<Item = (u64, f32, f32)>,
+/// Hit-tests `pos` against `instances` of any kind with a pixel
+/// tolerance around each edge so a resize drag is easy to grab.
+fn hit_test_edges<T: PlacedClip>(
+    instances: &[T],
+    natural_length: impl Fn(&T) -> f32,
     view: TimelineView,
     rect: egui::Rect,
     pos: egui::Pos2,
 ) -> Option<InstanceHit> {
     const EDGE_PX: f32 = 6.0;
-    let items: Vec<(u64, f32, f32)> = items.collect();
+    // Reversed for the same reason as `hit_test_body`: the instance drawn
+    // on top (last in the list) wins an overlap.
+    let items: Vec<(u64, f32, f32)> = instances
+        .iter()
+        .rev()
+        .map(|inst| {
+            let p = inst.placement();
+            (
+                inst.id(),
+                p.start_beat,
+                p.effective_length(natural_length(inst)),
+            )
+        })
+        .collect();
     // Edges first, in pixel space: the exact right edge is outside the
     // half-open `[start, start+length)` range, so gating edges behind the
     // containment check would make a resize impossible to start there.
@@ -130,96 +116,41 @@ fn hit_test_edges_generic(
         .map(|(id, _, _)| InstanceHit::Body(id))
 }
 
-/// What part of an instance the pointer landed on — decides whether a
-/// drag moves the whole instance or trims one of its edges.
-enum InstanceHit {
-    Body(u64),
-    LeftEdge(u64),
-    RightEdge(u64),
+/// What a press on a lane starts: a body drag (with where inside the
+/// instance it was grabbed, so that point stays under the cursor) or an
+/// edge resize captured as `InstanceDragState`. Shared by every kind.
+enum PressAction {
+    Body { id: u64, grab_offset_beats: f32 },
+    Resize(InstanceDragState),
 }
 
-/// Hit-tests `pos` against `instances` with a pixel tolerance around
-/// each edge so a resize drag is easy to grab.
-fn hit_test_instance_edges(
-    instances: &[MidiClipInstance],
+fn classify_press<T: PlacedClip>(
+    instances: &[T],
+    natural_length: impl Fn(&T) -> f32,
     view: TimelineView,
     rect: egui::Rect,
-    pos: egui::Pos2,
-    midi_library: &[piano_roll::MidiClip],
-    beats_per_bar: f32,
-) -> Option<InstanceHit> {
-    hit_test_edges_generic(
-        instances.iter().map(|inst| {
-            (
-                inst.id,
-                inst.start_beat,
-                inst.effective_length(midi_library, beats_per_bar),
-            )
-        }),
-        view,
-        rect,
-        pos,
-    )
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum InstanceDragKind {
-    ResizeLeft,
-    ResizeRight,
-}
-
-/// Local drag state for trimming an instance's edges, kept in
-/// `ui.memory()` per lane: a resize never crosses tracks, so it needs
-/// none of the app-wide drag machinery.
-#[derive(Clone, Copy)]
-struct InstanceDragState {
-    instance_id: u64,
-    kind: InstanceDragKind,
-    orig_start_beat: f32,
-    orig_trim_start: f32,
-    orig_length: f32,
-}
-
-/// Pure resize math for trimming an instance's left edge: offset and
-/// start move together, the end stays put. Returns
-/// `(start_beat, trim_start, length)`. Extracted so it's testable
-/// without a live egui pointer.
-fn resize_left_result(
-    state: &InstanceDragState,
-    delta_beats: f32,
-    grid_division: u32,
-    snap_enabled: bool,
-) -> (f32, f32, f32) {
-    // Capped at `orig_length`: a clip shorter than one grid division
-    // would otherwise hand `clamp` a min above its max, which panics.
-    let min_len = (1.0 / grid_division.max(1) as f32).min(state.orig_length.max(0.0));
-    let raw_start = state.orig_start_beat + delta_beats;
-    let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
-    let applied_delta = (snapped_start - state.orig_start_beat)
-        .clamp(-state.orig_trim_start, state.orig_length - min_len);
-    (
-        state.orig_start_beat + applied_delta,
-        state.orig_trim_start + applied_delta,
-        state.orig_length - applied_delta,
-    )
-}
-
-/// Pure resize math for an instance's right edge. `max_length` is
-/// `f32::MAX` for a looped clip, else the content length minus the
-/// trim offset (the caller's lookup). Returns the new `length`.
-fn resize_right_result(
-    state: &InstanceDragState,
-    delta_beats: f32,
-    grid_division: u32,
-    snap_enabled: bool,
-    max_length: f32,
-) -> f32 {
-    // Capped at `max_length`: a sample trimmed to less than one grid
-    // division would otherwise hand `clamp` a min above its max.
-    let min_len = (1.0 / grid_division.max(1) as f32).min(max_length.max(0.0));
-    let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
-    let snapped_end = snap_beat(raw_end, grid_division, snap_enabled);
-    (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
+    press_pos: Option<egui::Pos2>,
+) -> Option<PressAction> {
+    let pos = press_pos?;
+    let hit = hit_test_edges(instances, &natural_length, view, rect, pos)?;
+    let (id, kind) = match hit {
+        InstanceHit::Body(id) => {
+            let inst = instances.iter().find(|c| c.id() == id)?;
+            let grab_offset_beats = view.x_to_beat(rect, pos.x) - inst.placement().start_beat;
+            return Some(PressAction::Body {
+                id,
+                grab_offset_beats,
+            });
+        }
+        InstanceHit::LeftEdge(id) => (id, InstanceDragKind::ResizeLeft),
+        InstanceHit::RightEdge(id) => (id, InstanceDragKind::ResizeRight),
+    };
+    let inst = instances.iter().find(|c| c.id() == id)?;
+    Some(PressAction::Resize(InstanceDragState::begin(
+        inst,
+        kind,
+        natural_length(inst),
+    )))
 }
 
 /// What `instrument_picker_ui` handed back.
@@ -537,7 +468,7 @@ fn draw_lane(
     // and that color lightened as the overview waveform.
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
-        let x1 = view.beat_to_x(rect, inst.start_beat + inst.length_beats);
+        let x1 = view.beat_to_x(rect, inst.start_beat + inst.length_beats(sample_library));
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
         }
@@ -558,7 +489,7 @@ fn draw_lane(
             if n > 0 && lib_clip.natural_length_beats > 0.0 {
                 let content_end_beats = lib_clip
                     .natural_length_beats
-                    .min(inst.trim_start + inst.length_beats);
+                    .min(inst.trim_start + inst.length_beats(sample_library));
                 if content_end_beats > inst.trim_start {
                     // The border hue lightened partway toward white.
                     let wave_color = name_color::lighten_toward_white(border, 0.55);
@@ -601,6 +532,50 @@ fn draw_lane(
         }
     }
 
+    // Between clips, and after the last one, an Automation track holds
+    // the value the preceding clip ended on (see
+    // `automation::evaluate_track`): shown as a thin dotted line in that
+    // clip's color from its end to the next clip's start (or the lane's
+    // right edge), at the held value's height. Clipped to the lane, so it
+    // stays visible with the clip itself scrolled out of view.
+    {
+        let mut spans: Vec<(f32, f32, f32, egui::Color32)> = automation_instances
+            .iter()
+            .filter_map(|inst| {
+                let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
+                let length = inst.effective_length(automation_library);
+                let held = automation::evaluate_curve(&clip.points, inst.trim_start + length)?;
+                Some((
+                    inst.start_beat,
+                    inst.start_beat + length,
+                    held,
+                    name_color::color_for_name(&clip.name),
+                ))
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let lane_top = rect.top() + 2.0;
+        let lane_bottom = rect.bottom() - 1.0;
+        for (i, &(_, end_beat, held, color)) in spans.iter().enumerate() {
+            let x0 = view.beat_to_x(rect, end_beat).max(rect.left());
+            let x1 = spans
+                .get(i + 1)
+                .map(|next| view.beat_to_x(rect, next.0))
+                .unwrap_or(rect.right())
+                .min(rect.right());
+            if x0 >= x1 {
+                continue;
+            }
+            let y = lane_bottom - (held / 100.0).clamp(0.0, 1.0) * (lane_bottom - lane_top);
+            painter.add(egui::Shape::dashed_line(
+                &[egui::pos2(x0, y), egui::pos2(x1, y)],
+                egui::Stroke::new(1.0_f32, color),
+                2.0,
+                3.0,
+            ));
+        }
+    }
+
     // Placed automation clips: an opaque name-colored box (a named
     // library item, like a MIDI clip) with a mini-preview of the curve.
     for inst in automation_instances {
@@ -608,7 +583,10 @@ fn draw_lane(
             continue;
         };
         let x0 = view.beat_to_x(rect, inst.start_beat);
-        let x1 = view.beat_to_x(rect, inst.start_beat + clip.length_beats);
+        let x1 = view.beat_to_x(
+            rect,
+            inst.start_beat + inst.effective_length(automation_library),
+        );
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
         }
@@ -619,11 +597,16 @@ fn draw_lane(
         );
         painter.rect_filled(clip_rect, 2.0, fill);
         if clip_rect.width() > 6.0 {
+            // The preview shows the placement's own window, as the audio
+            // thread plays it: trimmed from `trim_start`, and past the
+            // curve's end holding its last value. Sampling the whole
+            // curve across the box stretched it instead of clipping it.
             const PREVIEW_SAMPLES: usize = 16;
+            let window_length = inst.effective_length(automation_library);
             let preview_pts: Vec<egui::Pos2> = (0..=PREVIEW_SAMPLES)
                 .map(|i| {
                     let frac = i as f32 / PREVIEW_SAMPLES as f32;
-                    let t = frac * clip.length_beats;
+                    let t = inst.trim_start + frac * window_length;
                     let v = automation::evaluate_curve(&clip.points, t).unwrap_or(0.0);
                     let x = clip_rect.left() + frac * clip_rect.width();
                     let y = clip_rect.bottom()
@@ -707,6 +690,12 @@ impl SlimphonicApp {
     /// sounding.
     pub(crate) fn draw_piano_roll_windows(&mut self, ctx: &egui::Context) {
         let time_sig_num = self.time_sig_num;
+        // A clip's first open takes the main window's grid (see
+        // `MidiClip::seed_grid_on_first_open`).
+        let daw_grid = self.grid_division;
+        for clip in self.midi_library.iter_mut().filter(|c| c.show_piano_roll) {
+            clip.seed_grid_on_first_open(daw_grid);
+        }
         let tracks = &self.tracks;
         let automation_library = &self.automation_library;
         let ghost_map = self.compute_ghost_clips();
@@ -926,7 +915,7 @@ impl SlimphonicApp {
         for id in open_midi_automation_editor_for {
             self.hide_all_instrument_editors();
             if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                clip.show_editor = true;
+                clip.open_editor(now);
             }
         }
         for (midi_id, instance_id) in remove_midi_automation_instance {
@@ -1035,30 +1024,27 @@ impl SlimphonicApp {
             // The dragged instance's length, looked up before the row loop so
             // every row can draw an accurate landing preview.
             let dragging_clip_len: Option<f32> = match &self.dragging {
-                Some(DragPayload::MidiInstance { source_track_idx, instance_id, .. }) => self
+                Some(DragPayload::Instance { kind: ClipKind::Midi, source_track_idx, instance_id, .. }) => self
                     .tracks
                     .get(*source_track_idx)
                     .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
                     .map(|inst| inst.effective_length(&self.midi_library, beats_per_bar_val)),
                 Some(DragPayload::MidiFromLibrary(midi_id)) => self.midi_library.iter().find(|c| c.id == *midi_id).map(|c| c.length_beats(beats_per_bar_val)),
-                Some(DragPayload::SampleInstance { source_track_idx, instance_id, .. }) => {
-                    self.tracks.get(*source_track_idx).and_then(|c| c.sample_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.length_beats)
+                Some(DragPayload::Instance { kind: ClipKind::Sample, source_track_idx, instance_id, .. }) => {
+                    self.tracks.get(*source_track_idx).and_then(|c| c.sample_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.length_beats(&self.sample_library))
                 }
-                Some(DragPayload::AutomationInstance { source_track_idx, instance_id, .. }) => self
+                Some(DragPayload::Instance { kind: ClipKind::Automation, source_track_idx, instance_id, .. }) => self
                     .tracks
                     .get(*source_track_idx)
                     .and_then(|c| c.automation_instances.iter().find(|inst| inst.id == *instance_id))
-                    .and_then(|inst| self.automation_library.iter().find(|c| c.id == inst.clip_id))
-                    .map(|c| c.length_beats),
+                    .map(|inst| inst.effective_length(&self.automation_library)),
                 Some(DragPayload::AutomationFromLibrary(clip_id)) => self.automation_library.iter().find(|c| c.id == *clip_id).map(|c| c.length_beats),
                 _ => None,
             };
             // Where inside the instance it was grabbed, so the preview keeps
             // that point under the cursor.
             let dragging_grab_offset_beats: f32 = match &self.dragging {
-                Some(DragPayload::MidiInstance { grab_offset_beats, .. }) => *grab_offset_beats,
-                Some(DragPayload::SampleInstance { grab_offset_beats, .. }) => *grab_offset_beats,
-                Some(DragPayload::AutomationInstance { grab_offset_beats, .. }) => *grab_offset_beats,
+                Some(DragPayload::Instance { grab_offset_beats, .. }) => *grab_offset_beats,
                 _ => 0.0,
             };
             // Every automatable parameter for an automation track's "connect"
@@ -1440,14 +1426,15 @@ impl SlimphonicApp {
                             let is_automation_track = track.kind == crate::TrackKind::Automation;
                             let resizing_now = !is_automation_track && lane_response.dragged() && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
                             let near_edge = resizing_now
-                                || (!is_automation_track
-                                    && lane_response
+                                || (lane_response
                                         .hover_pos()
                                         .map(|pos| {
-                                            let hit = if is_sample_track {
-                                                hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos)
+                                            let hit = if is_automation_track {
+                                                hit_test_edges(&track.automation_instances, |inst| inst.effective_length(&self.automation_library), view, lane_rect, pos)
+                                            } else if is_sample_track {
+                                                hit_test_edges(&track.sample_instances, |inst| inst.length_beats(&self.sample_library), view, lane_rect, pos)
                                             } else {
-                                                hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val)
+                                                hit_test_edges(&track.midi_instances, |inst| inst.effective_length(&self.midi_library, beats_per_bar_val), view, lane_rect, pos)
                                             };
                                             matches!(hit, Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_)))
                                         })
@@ -1469,7 +1456,7 @@ impl SlimphonicApp {
                                 if lane_response.double_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
-                                        if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
+                                        if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
                                         // Open the Sampler on the clip actually
                                         // double-clicked.
                                             if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
@@ -1481,7 +1468,7 @@ impl SlimphonicApp {
                                     }
                                 } else if lane_response.clicked() {
                                     let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_sample_instance(&track.sample_instances, view.x_to_beat(lane_rect, pos.x)));
+                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_body(&track.sample_instances, view.x_to_beat(lane_rect, pos.x), |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)));
                                     match (shift_clicked, hit) {
                                         (true, Some(instance_id)) => {
                                             if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
@@ -1509,7 +1496,7 @@ impl SlimphonicApp {
                                 if lane_response.secondary_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
-                                        if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
+                                        if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
                                             remove_sample_instance = Some((i, instance_id));
                                         }
                                     }
@@ -1519,7 +1506,7 @@ impl SlimphonicApp {
                                 if lane_response.double_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
-                                        if let Some(instance_id) = hit_test_automation_instance(&track.automation_instances, beat, &self.automation_library) {
+                                        if let Some(instance_id) = hit_test_body(&track.automation_instances, beat, |inst: &AutomationClipInstance| inst.effective_length(&self.automation_library)) {
                                             if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
                                                 open_automation_editor_for = Some(clip_id);
                                             }
@@ -1528,7 +1515,7 @@ impl SlimphonicApp {
                                     }
                                 } else if lane_response.clicked() {
                                     let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_automation_instance(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), &self.automation_library));
+                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_body(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), |inst: &AutomationClipInstance| inst.effective_length(&self.automation_library)));
                                     match (shift_clicked, hit) {
                                         (true, Some(instance_id)) => {
                                             if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
@@ -1558,7 +1545,7 @@ impl SlimphonicApp {
                                 if lane_response.secondary_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
-                                        if let Some(instance_id) = hit_test_automation_instance(&track.automation_instances, beat, &self.automation_library) {
+                                        if let Some(instance_id) = hit_test_body(&track.automation_instances, beat, |inst: &AutomationClipInstance| inst.effective_length(&self.automation_library)) {
                                             remove_automation_instance = Some((i, instance_id));
                                         }
                                     }
@@ -1566,7 +1553,7 @@ impl SlimphonicApp {
                             } else if lane_response.double_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
-                                    if let Some(instance_id) = hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                    if let Some(instance_id) = hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
                                         if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
                                             open_piano_roll_for = Some(inst.midi_id);
                                         }
@@ -1577,7 +1564,7 @@ impl SlimphonicApp {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
                                     let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                    match hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                    match hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
                                         Some(instance_id) if shift_clicked => {
                                             if let Some(midi_id) = track.midi_instances.iter().find(|c| c.id == instance_id).map(|c| c.midi_id) {
                                                 let name = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()).unwrap_or_default();
@@ -1610,7 +1597,7 @@ impl SlimphonicApp {
                             if track.kind != crate::TrackKind::Sample && track.kind != crate::TrackKind::Automation && lane_response.secondary_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
-                                    if let Some(instance_id) = hit_test_midi_instance(&track.midi_instances, beat, &self.midi_library, beats_per_bar_val) {
+                                    if let Some(instance_id) = hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
                                         remove_midi_instance = Some((i, instance_id));
                                     }
                                 }
@@ -1624,89 +1611,49 @@ impl SlimphonicApp {
                                 // fires the pointer has moved past the drag threshold,
                                 // enough to push an edge grab outside `EDGE_PX`.
                                 let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
-                                let resize_state = if is_automation_track {
-                                    // Body-only: no edge-resize for automation yet.
-                                    let hit = press_pos.and_then(|pos| hit_test_automation_instance(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), &self.automation_library));
-                                    if let Some(id) = hit {
-                                        let grab_offset_beats = press_pos
-                                            .map(|pos| view.x_to_beat(lane_rect, pos.x))
-                                            .zip(track.automation_instances.iter().find(|c| c.id == id))
-                                            .map(|(press_beat, inst)| press_beat - inst.start_beat)
-                                            .unwrap_or(0.0);
-                                        if ui.input(|inp| inp.modifiers.command) {
-                                            if let Some(original) = track.automation_instances.iter().find(|c| c.id == id).cloned() {
-                                                let new_id = self.next_automation_instance_id;
-                                                duplicate_automation_to_create = Some((i, new_id, original));
-                                                self.dragging = Some(DragPayload::AutomationInstance { source_track_idx: i, instance_id: new_id, grab_offset_beats });
-                                            }
-                                        } else {
-                                            self.dragging = Some(DragPayload::AutomationInstance { source_track_idx: i, instance_id: id, grab_offset_beats });
-                                        }
-                                    }
-                                    None
+                                // One classifier for every kind (`classify_press`):
+                                // a body press starts a cross-track drag (Ctrl:
+                                // of a fresh copy), an edge press a resize.
+                                let action = if is_automation_track {
+                                    classify_press(&track.automation_instances, |inst| inst.effective_length(&self.automation_library), view, lane_rect, press_pos)
                                 } else if is_sample_track {
-                                    let hit = press_pos.and_then(|pos| hit_test_sample_instance_edges(&track.sample_instances, view, lane_rect, pos));
-                                    match hit {
-                                        Some(InstanceHit::Body(id)) => {
-                                            let grab_offset_beats = press_pos
-                                                .map(|pos| view.x_to_beat(lane_rect, pos.x))
-                                                .zip(track.sample_instances.iter().find(|c| c.id == id))
-                                                .map(|(press_beat, inst)| press_beat - inst.start_beat)
-                                                .unwrap_or(0.0);
-                                                // Ctrl+drag duplicate, as for MIDI below.
-                                            if ui.input(|inp| inp.modifiers.command) {
-                                                if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
-                                                    let new_id = self.next_sample_instance_id;
-                                                    duplicate_sample_to_create = Some((i, new_id, original));
-                                                    self.dragging = Some(DragPayload::SampleInstance { source_track_idx: i, instance_id: new_id, grab_offset_beats });
-                                                }
-                                            } else {
-                                                self.dragging = Some(DragPayload::SampleInstance { source_track_idx: i, instance_id: id, grab_offset_beats });
-                                            }
-                                            None
-                                        }
-                                        Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => track.sample_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
-                                            instance_id: id,
-                                            kind: if matches!(hit, Some(InstanceHit::LeftEdge(_))) { InstanceDragKind::ResizeLeft } else { InstanceDragKind::ResizeRight },
-                                            orig_start_beat: inst.start_beat,
-                                            orig_trim_start: inst.trim_start,
-                                            orig_length: inst.length_beats,
-                                        }),
-                                        None => None,
-                                    }
+                                    classify_press(&track.sample_instances, |inst| inst.length_beats(&self.sample_library), view, lane_rect, press_pos)
                                 } else {
-                                    let hit = press_pos.and_then(|pos| hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
-                                    match hit {
-                                    Some(InstanceHit::Body(id)) => {
-                                            // Where inside the instance it was grabbed,
-                                            // so that point stays under the cursor.
-                                        let grab_offset_beats = press_pos
-                                            .map(|pos| view.x_to_beat(lane_rect, pos.x))
-                                            .zip(track.midi_instances.iter().find(|c| c.id == id))
-                                            .map(|(press_beat, inst)| press_beat - inst.start_beat)
-                                            .unwrap_or(0.0);
-                                            // Ctrl+drag: leave the original and drag a
-                                            // fresh copy.
+                                    classify_press(&track.midi_instances, |inst| inst.effective_length(&self.midi_library, beats_per_bar_val), view, lane_rect, press_pos)
+                                };
+                                let resize_state = match action {
+                                    Some(PressAction::Body { id, grab_offset_beats }) => {
+                                        let kind = if is_automation_track { ClipKind::Automation } else if is_sample_track { ClipKind::Sample } else { ClipKind::Midi };
+                                        let mut instance_id = id;
                                         if ui.input(|inp| inp.modifiers.command) {
-                                            if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
-                                                let new_id = self.next_midi_instance_id;
-                                                duplicate_to_create = Some((i, new_id, original));
-                                                self.dragging = Some(DragPayload::MidiInstance { source_track_idx: i, instance_id: new_id, grab_offset_beats });
+                                            // Ctrl+drag: leave the original and drag a
+                                            // fresh copy whose id is predicted here.
+                                            match kind {
+                                                ClipKind::Automation => {
+                                                    if let Some(original) = track.automation_instances.iter().find(|c| c.id == id).cloned() {
+                                                        instance_id = self.next_automation_instance_id;
+                                                        duplicate_automation_to_create = Some((i, instance_id, original));
+                                                    }
+                                                }
+                                                ClipKind::Sample => {
+                                                    if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
+                                                        instance_id = self.next_sample_instance_id;
+                                                        duplicate_sample_to_create = Some((i, instance_id, original));
+                                                    }
+                                                }
+                                                ClipKind::Midi => {
+                                                    if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
+                                                        instance_id = self.next_midi_instance_id;
+                                                        duplicate_to_create = Some((i, instance_id, original));
+                                                    }
+                                                }
                                             }
-                                        } else {
-                                            self.dragging = Some(DragPayload::MidiInstance { source_track_idx: i, instance_id: id, grab_offset_beats });
                                         }
+                                        self.dragging = Some(DragPayload::Instance { kind, source_track_idx: i, instance_id, grab_offset_beats });
                                         None
                                     }
-                                    Some(InstanceHit::LeftEdge(id)) | Some(InstanceHit::RightEdge(id)) => track.midi_instances.iter().find(|c| c.id == id).map(|inst| InstanceDragState {
-                                        instance_id: id,
-                                        kind: if matches!(hit, Some(InstanceHit::LeftEdge(_))) { InstanceDragKind::ResizeLeft } else { InstanceDragKind::ResizeRight },
-                                        orig_start_beat: inst.start_beat,
-                                        orig_trim_start: inst.trim_start,
-                                        orig_length: inst.effective_length(&self.midi_library, beats_per_bar_val),
-                                    }),
+                                    Some(PressAction::Resize(state)) => Some(state),
                                     None => None,
-                                    }
                                 };
                                 // Always written, `None` included, so a body drag
                                 // can't inherit stale resize state.
@@ -1716,46 +1663,15 @@ impl SlimphonicApp {
                                 if let Some(state) = ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten() {
                                     if let (Some(press), Some(cur)) = (ui.input(|inp| inp.pointer.press_origin()), ui.input(|inp| inp.pointer.interact_pos())) {
                                         let delta_beats = (cur.x - press.x) / lane_rect.width() * view.visible_beats();
-                                        if is_sample_track {
-                                            match state.kind {
-                                                InstanceDragKind::ResizeLeft => {
-                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, effective_snap);
-                                                    if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                        inst.start_beat = new_start;
-                                                        inst.trim_start = new_trim_start;
-                                                        inst.length_beats = new_length;
-                                                    }
-                                                }
-                                                InstanceDragKind::ResizeRight => {
-                                            // Free to stretch past the sample's length:
-                                            // playback just goes silent.
-                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, effective_snap, f32::MAX);
-                                                    if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                        inst.length_beats = new_length;
-                                                    }
-                                                }
-                                            }
+                                        // The same trim/extend for every kind; both pin
+                                        // the length, and either may stretch past the
+                                        // content (silence / the last value follows).
+                                        if is_automation_track {
+                                            apply_resize(&mut track.automation_instances, &state, delta_beats, self.grid_division, effective_snap);
+                                        } else if is_sample_track {
+                                            apply_resize(&mut track.sample_instances, &state, delta_beats, self.grid_division, effective_snap);
                                         } else {
-                                            match state.kind {
-                                                InstanceDragKind::ResizeLeft => {
-                                                    let (new_start, new_trim_start, new_length) = resize_left_result(&state, delta_beats, self.grid_division, effective_snap);
-                                                    if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                        inst.start_beat = new_start;
-                                                        inst.trim_start = new_trim_start;
-                                                // Trimming pins the length: no more
-                                                // auto-growing with the notes.
-                                                        inst.length = Some(new_length);
-                                                    }
-                                                }
-                                                InstanceDragKind::ResizeRight => {
-                                            // Free to stretch: extra space plays silence.
-                                                    let new_length = resize_right_result(&state, delta_beats, self.grid_division, effective_snap, f32::MAX);
-                                                    if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                // Pins the length (see ResizeLeft).
-                                                        inst.length = Some(new_length);
-                                                    }
-                                                }
-                                            }
+                                            apply_resize(&mut track.midi_instances, &state, delta_beats, self.grid_division, effective_snap);
                                         }
                                     }
                                 }
@@ -1764,7 +1680,7 @@ impl SlimphonicApp {
                             // Hide a dragged instance in its old spot; the landing
                             // preview under the cursor is the one shadow.
                             let dragging_this_instance = match &self.dragging {
-                                Some(DragPayload::MidiInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
+                                Some(DragPayload::Instance { kind: ClipKind::Midi, source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
                                 _ => None,
                             };
                             let lane_instances: std::borrow::Cow<[MidiClipInstance]> = match dragging_this_instance {
@@ -1772,7 +1688,7 @@ impl SlimphonicApp {
                                 None => std::borrow::Cow::Borrowed(&track.midi_instances),
                             };
                             let dragging_this_sample = match &self.dragging {
-                                Some(DragPayload::SampleInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
+                                Some(DragPayload::Instance { kind: ClipKind::Sample, source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
                                 _ => None,
                             };
                             let lane_sample_instances: std::borrow::Cow<[SampleClipInstance]> = match dragging_this_sample {
@@ -1780,7 +1696,7 @@ impl SlimphonicApp {
                                 None => std::borrow::Cow::Borrowed(&track.sample_instances),
                             };
                             let dragging_this_automation = match &self.dragging {
-                                Some(DragPayload::AutomationInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
+                                Some(DragPayload::Instance { kind: ClipKind::Automation, source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
                                 _ => None,
                             };
                             let lane_automation_instances: std::borrow::Cow<[AutomationClipInstance]> = match dragging_this_automation {
@@ -1926,7 +1842,7 @@ impl SlimphonicApp {
                     Some(DragPayload::Wav(path)) => {
                         if let Some(track) = self.tracks.get(idx).filter(|t| t.kind == crate::TrackKind::Sample) {
                             let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                            if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
+                            if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
                                 self.replace_sample_instance_content(idx, instance_id, &path);
                             } else {
                                 let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
@@ -1939,17 +1855,13 @@ impl SlimphonicApp {
                             self.load_wav_as_sampler(idx, &path);
                         }
                     }
-                    Some(DragPayload::MidiInstance { source_track_idx, instance_id, grab_offset_beats }) => {
+                    Some(DragPayload::Instance { kind, source_track_idx, instance_id, grab_offset_beats }) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        self.move_midi_instance(source_track_idx, instance_id, idx, beat, effective_snap);
-                    }
-                    Some(DragPayload::SampleInstance { source_track_idx, instance_id, grab_offset_beats }) => {
-                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        self.move_sample_instance(source_track_idx, instance_id, idx, beat, effective_snap);
-                    }
-                    Some(DragPayload::AutomationInstance { source_track_idx, instance_id, grab_offset_beats }) => {
-                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        self.move_automation_instance(source_track_idx, instance_id, idx, beat, effective_snap);
+                        match kind {
+                            ClipKind::Midi => self.move_midi_instance(source_track_idx, instance_id, idx, beat, effective_snap),
+                            ClipKind::Sample => self.move_sample_instance(source_track_idx, instance_id, idx, beat, effective_snap),
+                            ClipKind::Automation => self.move_automation_instance(source_track_idx, instance_id, idx, beat, effective_snap),
+                        }
                     }
                     Some(DragPayload::MidiFromLibrary(midi_id)) => {
                         let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
@@ -2018,9 +1930,7 @@ impl SlimphonicApp {
                         self.load_wav_as_sampler(idx, &path);
                     }
                 // No track here yet to receive a clip.
-                    Some(DragPayload::MidiInstance { .. }) => {}
-                    Some(DragPayload::SampleInstance { .. }) => {}
-                    Some(DragPayload::AutomationInstance { .. }) => {}
+                    Some(DragPayload::Instance { .. }) => {}
                     Some(DragPayload::MidiFromLibrary(_)) => {}
                     Some(DragPayload::AutomationFromLibrary(_)) => {}
                 // An instrument plugin creates a new track.
@@ -2177,8 +2087,7 @@ impl SlimphonicApp {
                 self.loaded_clip = None;
                 self.hide_all_instrument_editors();
                 if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-                    c.show_editor = true;
-                    c.needs_scroll_reset = true;
+                    c.open_editor(self.ui_time);
                 }
             }
             if let Some((clip_ref, name)) = start_rename_clip {
@@ -2250,6 +2159,7 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod midi_instance_drag_tests {
     use super::*;
+    use crate::clip_placement::PlacementLength;
     use crate::MidiClipInstance;
 
     fn test_view_and_rect() -> (TimelineView, egui::Rect) {
@@ -2269,9 +2179,14 @@ mod midi_instance_drag_tests {
         MidiClipInstance {
             id,
             midi_id,
-            start_beat,
-            trim_start: 0.0,
-            length,
+            placement: crate::clip_placement::Placement {
+                start_beat,
+                trim_start: 0.0,
+                length: match length {
+                    Some(v) => PlacementLength::Pinned(v),
+                    None => PlacementLength::FollowsClip,
+                },
+            },
         }
     }
 
@@ -2284,13 +2199,12 @@ mod midi_instance_drag_tests {
         let midi_library = Vec::new();
         // Instance spans beats [2, 6) -> pixels [20, 60).
         let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
-        let hit = hit_test_instance_edges(
+        let hit = hit_test_edges(
             &instances,
+            |inst| inst.effective_length(&midi_library, 4.0),
             view,
             rect,
             egui::pos2(60.0, 20.0),
-            &midi_library,
-            4.0,
         );
         assert!(
             matches!(hit, Some(InstanceHit::RightEdge(1))),
@@ -2304,13 +2218,12 @@ mod midi_instance_drag_tests {
         let (view, rect) = test_view_and_rect();
         let midi_library = Vec::new();
         let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
-        let hit = hit_test_instance_edges(
+        let hit = hit_test_edges(
             &instances,
+            |inst| inst.effective_length(&midi_library, 4.0),
             view,
             rect,
             egui::pos2(20.0, 20.0),
-            &midi_library,
-            4.0,
         );
         assert!(matches!(hit, Some(InstanceHit::LeftEdge(1))));
     }
@@ -2320,13 +2233,12 @@ mod midi_instance_drag_tests {
         let (view, rect) = test_view_and_rect();
         let midi_library = Vec::new();
         let instances = vec![instance_at(1, 100, 2.0, Some(4.0))];
-        let hit = hit_test_instance_edges(
+        let hit = hit_test_edges(
             &instances,
+            |inst| inst.effective_length(&midi_library, 4.0),
             view,
             rect,
             egui::pos2(40.0, 20.0),
-            &midi_library,
-            4.0,
         );
         assert!(matches!(hit, Some(InstanceHit::Body(1))));
     }
@@ -2341,15 +2253,35 @@ mod midi_instance_drag_tests {
         ];
         // Gap is beats [2, 5) -> pixels [20, 50); well clear of both
         // instances' own edge tolerance.
-        let hit = hit_test_instance_edges(
+        let hit = hit_test_edges(
             &instances,
+            |inst| inst.effective_length(&midi_library, 4.0),
             view,
             rect,
             egui::pos2(35.0, 20.0),
-            &midi_library,
-            4.0,
         );
         assert!(hit.is_none());
+    }
+
+    /// Two overlapping instances: the one drawn on top (later in the
+    /// list) is the one a click or edge grab lands on, so a clip placed
+    /// over another's extended tail still opens and trims itself.
+    #[test]
+    fn overlapping_instances_resolve_to_the_one_drawn_on_top() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        // First spans [0, 8), second [4, 8) on top of its tail.
+        let instances = vec![
+            instance_at(1, 100, 0.0, Some(8.0)),
+            instance_at(2, 100, 4.0, Some(4.0)),
+        ];
+        let natural = |inst: &MidiClipInstance| inst.effective_length(&midi_library, 4.0);
+        assert_eq!(hit_test_body(&instances, 6.0, natural), Some(2));
+        assert_eq!(hit_test_body(&instances, 2.0, natural), Some(1));
+        let hit = hit_test_edges(&instances, natural, view, rect, egui::pos2(60.0, 20.0));
+        assert!(matches!(hit, Some(InstanceHit::Body(2))), "{hit:?}");
+        let hit = hit_test_edges(&instances, natural, view, rect, egui::pos2(40.0, 20.0));
+        assert!(matches!(hit, Some(InstanceHit::LeftEdge(2))), "{hit:?}");
     }
 
     // effective_length: grow while adding notes, stop the instant the
@@ -2412,119 +2344,6 @@ mod midi_instance_drag_tests {
             3.0,
             "growing the clip's own content must not move a pinned instance's length"
         );
-    }
-
-    // resize_left_result / resize_right_result: the pure arithmetic.
-
-    #[test]
-    fn resize_right_extends_length_by_the_dragged_delta() {
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeRight,
-            orig_start_beat: 2.0,
-            orig_trim_start: 0.0,
-            orig_length: 4.0,
-        };
-        let new_length = resize_right_result(&state, 3.0, 2, true, f32::MAX);
-        assert_eq!(new_length, 7.0);
-    }
-
-    #[test]
-    fn resize_right_extend_is_capped_at_max_length_without_a_loop() {
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeRight,
-            orig_start_beat: 0.0,
-            orig_trim_start: 0.0,
-            orig_length: 4.0,
-        };
-        // Dragging past an un-looped clip's content must clamp, not
-        // silently do nothing.
-        let new_length = resize_right_result(&state, 100.0, 2, true, 4.0);
-        assert_eq!(new_length, 4.0);
-    }
-
-    #[test]
-    fn resize_right_shrink_is_not_capped_by_max_length() {
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeRight,
-            orig_start_beat: 0.0,
-            orig_trim_start: 0.0,
-            orig_length: 4.0,
-        };
-        let new_length = resize_right_result(&state, -2.0, 2, true, 4.0);
-        assert_eq!(
-            new_length, 2.0,
-            "shrinking should always work regardless of the clip's own content cap"
-        );
-    }
-
-    #[test]
-    fn resize_left_moves_start_and_trim_together_and_shrinks_length() {
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeLeft,
-            orig_start_beat: 2.0,
-            orig_trim_start: 0.0,
-            orig_length: 4.0,
-        };
-        let (new_start, new_trim_start, new_length) = resize_left_result(&state, 1.0, 2, true);
-        assert_eq!(new_start, 3.0);
-        assert_eq!(new_trim_start, 1.0);
-        assert_eq!(
-            new_length, 3.0,
-            "the end must stay put: length shrinks by exactly the start's delta"
-        );
-    }
-
-    #[test]
-    fn resize_right_does_not_panic_when_max_length_is_below_a_grid_division() {
-        // A real crash: a sample trimmed from the left until its remaining
-        // content was shorter than one grid division panicked in `clamp`.
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeRight,
-            orig_start_beat: 0.0,
-            orig_trim_start: 0.0,
-            orig_length: 0.5,
-        };
-        let new_length = resize_right_result(&state, 5.0, 2, true, 0.4027_9168);
-        assert_eq!(
-            new_length, 0.4027_9168,
-            "pinned to the clip's real remaining content, not padded out to the grid minimum"
-        );
-    }
-
-    #[test]
-    fn resize_left_does_not_panic_when_orig_length_is_below_a_grid_division() {
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeLeft,
-            orig_start_beat: 2.0,
-            orig_trim_start: 0.0,
-            orig_length: 0.3,
-        };
-        let (_, _, new_length) = resize_left_result(&state, -5.0, 2, true);
-        assert!(
-            new_length <= 0.3,
-            "cannot grow past the clip's own already-short length"
-        );
-    }
-
-    #[test]
-    fn resize_left_cannot_push_trim_start_negative() {
-        let state = InstanceDragState {
-            instance_id: 1,
-            kind: InstanceDragKind::ResizeLeft,
-            orig_start_beat: 2.0,
-            orig_trim_start: 1.0,
-            orig_length: 4.0,
-        };
-        // Dragging left past the clip's beat 0 clamps trim_start at 0.
-        let (new_start, new_trim_start, _) = resize_left_result(&state, -10.0, 2, true);
-        assert_eq!(new_trim_start, 0.0);
-        assert_eq!(new_start, 1.0);
     }
 }
 

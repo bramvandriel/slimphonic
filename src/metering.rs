@@ -252,6 +252,81 @@ pub const VU_SILENT_AT_DBFS: f32 = -100.0;
 /// readable at a glance.
 pub const MASTER_CHART_READING_HOLD_SECONDS: f32 = 1.0;
 pub const MASTER_CHART_READING_DECAY_DB_PER_SECOND: f32 = 6.0;
+/// The Master chart's plotted line: rises at once, falls as a moving
+/// average with this time constant, so a momentary dip doesn't jitter
+/// the trace while a real drop still shows within a second.
+pub const MASTER_CHART_RELEASE_SECONDS: f32 = 0.4;
+
+/// Instant attack, exponential release: the value jumps up to any
+/// higher input at once and, below that, eases down toward the input
+/// as a first-order moving average with `release_seconds` as its time
+/// constant. For a plotted level that should read calm, not a held peak
+/// (that's `PeakHold`).
+pub struct AsymmetricSmoother {
+    release_seconds: f32,
+    value: f32,
+}
+
+impl AsymmetricSmoother {
+    pub fn new(release_seconds: f32) -> Self {
+        Self {
+            release_seconds,
+            value: f32::NEG_INFINITY,
+        }
+    }
+
+    /// Feeds one measurement and `dt_seconds`; returns the smoothed value.
+    pub fn update(&mut self, input: f32, dt_seconds: f32) -> f32 {
+        if !input.is_finite() {
+            // Silence reads as -inf dB: fall toward the floor like any
+            // other drop would, without poisoning the average.
+            return self.update(f32::MIN / 2.0, dt_seconds);
+        }
+        if input >= self.value || !self.value.is_finite() {
+            self.value = input;
+        } else {
+            let alpha = 1.0 - (-dt_seconds / self.release_seconds.max(1e-3)).exp();
+            self.value += (input - self.value) * alpha;
+        }
+        self.value
+    }
+
+    pub fn reset(&mut self) {
+        self.value = f32::NEG_INFINITY;
+    }
+}
+
+#[cfg(test)]
+mod asymmetric_smoother_tests {
+    use super::*;
+
+    #[test]
+    fn jumps_up_at_once_and_eases_down() {
+        let mut s = AsymmetricSmoother::new(0.5);
+        assert_eq!(
+            s.update(-20.0, 0.016),
+            -20.0,
+            "first reading is taken as is"
+        );
+        assert_eq!(s.update(-6.0, 0.016), -6.0, "a rise lands at once");
+        let after_one_step = s.update(-30.0, 0.1);
+        assert!(
+            after_one_step < -6.0 && after_one_step > -30.0,
+            "a drop eases: {after_one_step}"
+        );
+        // One time constant later it has covered ~63% of the drop.
+        let mut v = after_one_step;
+        for _ in 0..4 {
+            v = s.update(-30.0, 0.1);
+        }
+        let covered = (-6.0 - v) / 24.0;
+        assert!((covered - 0.63).abs() < 0.05, "covered {covered}");
+        assert!(
+            s.update(f32::NEG_INFINITY, 0.1) < v,
+            "silence keeps falling"
+        );
+    }
+}
 
 /// The top bar's CPU light: a short hold, a fast decay.
 pub const CPU_LOAD_HOLD_SECONDS: f32 = 0.2;

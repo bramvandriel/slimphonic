@@ -307,6 +307,69 @@ pub(crate) fn draw_horizontal_scrollbar(
 
 /// The snap-grid dropdown ("1/N"), shared by the top bar and the piano
 /// roll; `width` lets the top bar keep its fixed width.
+/// The "Grid" combo plus the Snap toggle every clip editor's toolbar
+/// shows (the piano roll, the automation editor); `snap_enabled` is the
+/// main timeline's own toggle, shared by reference.
+pub(crate) fn grid_snap_controls(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    grid_division: &mut u32,
+    snap_enabled: &mut bool,
+) {
+    ui.label("Grid");
+    grid_division_combo(ui, id_salt, None, grid_division);
+    ui.toggle_value(snap_enabled, "Snap").on_hover_text(
+        "Snap edits to the grid (same toggle as the main timeline's own Snap button) — Alt bypasses it for the duration of a single drag either way",
+    );
+}
+
+/// The vertical beat grid a clip editor's canvas shows: the snap grid's
+/// subdivisions faintest, beat lines above them, bar lines strongest.
+/// `total_lines` is the beats spanned; `painter` should already be
+/// clipped to `rect`.
+pub(crate) fn draw_beat_grid(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &TimelineView,
+    total_lines: u32,
+    beats_per_bar: u32,
+    grid_division: u32,
+    visuals: &egui::Visuals,
+) {
+    if grid_division > 1 {
+        let sub_color = visuals
+            .widgets
+            .noninteractive
+            .bg_stroke
+            .color
+            .gamma_multiply(0.5);
+        for beat in 0..total_lines {
+            for sub in 1..grid_division {
+                let beat_frac = beat as f32 + sub as f32 / grid_division as f32;
+                let x = view.beat_to_x(rect, beat_frac);
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(0.5_f32, sub_color),
+                );
+            }
+        }
+    }
+    for beat in 0..=total_lines {
+        let x = view.beat_to_x(rect, beat as f32);
+        let is_bar = beat % beats_per_bar.max(1) == 0;
+        let color = if is_bar {
+            visuals.weak_text_color()
+        } else {
+            visuals.widgets.noninteractive.bg_stroke.color
+        };
+        let width = if is_bar { 1.0_f32 } else { 0.5_f32 };
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(width, color),
+        );
+    }
+}
+
 pub(crate) fn grid_division_combo(
     ui: &mut egui::Ui,
     id_salt: &str,

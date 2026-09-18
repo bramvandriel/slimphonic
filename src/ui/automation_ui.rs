@@ -10,12 +10,12 @@
 use eframe::egui;
 
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
-use crate::ui::widgets::drag_point_2d;
+use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::{
-    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, TimelineView,
-    OVERSCROLL_BARS,
+    apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
+    grid_snap_controls, TimelineView, OVERSCROLL_BARS,
 };
-use crate::{theme, SlimphonicApp};
+use crate::{snap_beat, theme, SlimphonicApp};
 
 /// Pixel radius within which a press grabs an existing point.
 const POINT_HIT_RADIUS: f32 = 9.0;
@@ -24,15 +24,37 @@ const POINT_HIT_RADIUS: f32 = 9.0;
 const LINE_HIT_DISTANCE: f32 = 10.0;
 /// Samples per segment for drawing and hit-testing.
 const CURVE_SAMPLES_PER_SEGMENT: usize = 24;
+/// The value axis's grid, in steps over 0..100 %: the vertical snap
+/// grid, the horizontal one being the beat grid.
+const VALUE_GRID_STEPS: u32 = 10;
 
 impl SlimphonicApp {
     /// Draws every currently-open automation clip editor as its own
     /// native OS window — mirrors `draw_piano_roll_windows`.
     pub(crate) fn draw_automation_editor_windows(&mut self, ctx: &egui::Context) {
         let mut closed_ids: Vec<u64> = Vec::new();
+        let daw_grid = self.grid_division;
+        // The main timeline's Snap toggle, shared with the editor's own
+        // button; copied out around the clip borrow, written back after.
+        let mut snap_enabled = self.snap_enabled;
+        let now = ctx.input(|i| i.time);
+        // Sent after the loop, once each viewport exists this frame; see
+        // `AutomationLibraryClip::focus_until`.
+        let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         for clip in &mut self.automation_library {
             if !clip.show_editor {
                 continue;
+            }
+            clip.seed_grid_on_first_open(daw_grid);
+            if let Some(deadline) = clip.focus_until {
+                if now < deadline {
+                    focus_retries.push(egui::ViewportId::from_hash_of((
+                        "automation_editor",
+                        clip.id,
+                    )));
+                } else {
+                    clip.focus_until = None;
+                }
             }
             let viewport_id = egui::ViewportId::from_hash_of(("automation_editor", clip.id));
             let builder = egui::ViewportBuilder::default()
@@ -43,7 +65,7 @@ impl SlimphonicApp {
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_automation_clip_editor(ui, clip);
+                    draw_automation_clip_editor(ui, clip, &mut snap_enabled);
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
@@ -53,20 +75,41 @@ impl SlimphonicApp {
                 closed_ids.push(clip.id);
             }
         }
+        self.snap_enabled = snap_enabled;
         for id in closed_ids {
             self.close_automation_editor(id);
+        }
+        for id in focus_retries {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
         }
     }
 }
 
-/// One clip's editor panel: ruler, grid, curve and point/tension
-/// editing.
-fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryClip) {
+/// One clip's editor panel: the piano roll's toolbar (name, Grid/Snap,
+/// undo/redo), the beat grid, the curve and point/tension editing.
+fn draw_automation_clip_editor(
+    ui: &mut egui::Ui,
+    clip: &mut AutomationLibraryClip,
+    snap_enabled: &mut bool,
+) {
     ui.horizontal(|ui| {
-        ui.label("Name:");
-        ui.text_edit_singleline(&mut clip.name);
+        ui.label("Name");
+        ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(160.0));
+        ui.separator();
+        grid_snap_controls(
+            ui,
+            "automation_editor_grid",
+            &mut clip.grid_division,
+            snap_enabled,
+        );
+        if let Some(points) = undo_redo_controls(ui, &mut clip.history, || clip.points.clone()) {
+            clip.points = points;
+        }
     });
     ui.separator();
+    // Alt bypasses snapping for one drag, as in the piano roll.
+    let snap_step =
+        (*snap_enabled && !ui.input(|i| i.modifiers.alt)).then(|| clip.grid_division.max(1));
 
     let total_bars = (clip.length_beats / 4.0).max(1.0) + OVERSCROLL_BARS;
     let beats_per_bar = 4.0; // an automation clip has no time signature of its own to snap to
@@ -122,7 +165,7 @@ fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryCl
         .show_inside(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             let painter = ui.painter();
-            for pct in [0, 25, 50, 75, 100] {
+            for pct in [0, 20, 40, 60, 80, 100] {
                 let y = rect.bottom() - (pct as f32 / 100.0) * rect.height();
                 painter.text(
                     egui::pos2(rect.right() - 4.0, y),
@@ -139,28 +182,33 @@ fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryCl
         let (grid_rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(grid_rect, 0.0, ui.visuals().extreme_bg_color);
-        for pct in [0, 25, 50, 75, 100] {
-            let y = grid_rect.bottom() - (pct as f32 / 100.0) * grid_rect.height();
-            let stroke = if pct == 0 || pct == 100 {
+        // The value grid: `VALUE_GRID_STEPS` lines, the midline brightest
+        // and the edges next, so the eye finds 50 % first. With Snap on,
+        // values snap to these lines too (`snap_value`).
+        for step in 0..=VALUE_GRID_STEPS {
+            let frac = step as f32 / VALUE_GRID_STEPS as f32;
+            let y = grid_rect.bottom() - frac * grid_rect.height();
+            let stroke = if step * 2 == VALUE_GRID_STEPS {
+                ui.visuals().text_color()
+            } else if step == 0 || step == VALUE_GRID_STEPS {
                 ui.visuals().weak_text_color()
             } else {
-                ui.visuals().weak_text_color().gamma_multiply(0.4)
+                ui.visuals().weak_text_color().gamma_multiply(0.35)
             };
             painter.hline(grid_rect.x_range(), y, egui::Stroke::new(1.0_f32, stroke));
         }
-        // Bar lines, same idea as the timeline/piano-roll grid.
-        let first_bar = (clip.scroll_beats / beats_per_bar).floor() as i64;
-        let last_bar = ((clip.scroll_beats + view.visible_beats()) / beats_per_bar).ceil() as i64;
-        for bar in first_bar..=last_bar {
-            let x = view.beat_to_x(grid_rect, bar as f32 * beats_per_bar);
-            if x >= grid_rect.left() && x <= grid_rect.right() {
-                painter.vline(
-                    x,
-                    grid_rect.y_range(),
-                    egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color().gamma_multiply(0.3)),
-                );
-            }
-        }
+        // The same subdivision/beat/bar grid the piano roll draws, so the
+        // snap grid is visible.
+        let total_lines = total_bars.ceil() as u32 * beats_per_bar as u32;
+        draw_beat_grid(
+            &painter.with_clip_rect(grid_rect),
+            grid_rect,
+            &view,
+            total_lines,
+            beats_per_bar as u32,
+            clip.grid_division,
+            ui.visuals(),
+        );
         // The clip's own end, past which there's nothing to edit.
         let end_x = view.beat_to_x(grid_rect, clip.length_beats);
         if end_x < grid_rect.right() {
@@ -206,22 +254,32 @@ fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryCl
             );
         }
 
-        handle_point_and_curve_interaction(ui, grid_rect, &view, clip, value_to_y, y_to_value);
+        handle_point_and_curve_interaction(
+            ui, grid_rect, &view, clip, snap_step, value_to_y, y_to_value,
+        );
     });
 }
 
 /// All click/drag handling for the grid: moving, deleting, bending a
 /// segment, adding a point.
+/// `snap_step` is the grid division to snap a point's time to, `None`
+/// with snapping off (or Alt held). Every edit snapshots the point list
+/// onto `clip.history` first: a click or double-click before it acts, a
+/// drag on its first frame.
 fn handle_point_and_curve_interaction(
     ui: &mut egui::Ui,
     grid_rect: egui::Rect,
     view: &TimelineView,
     clip: &mut AutomationLibraryClip,
+    snap_step: Option<u32>,
     value_to_y: impl Fn(f32) -> f32,
     y_to_value: impl Fn(f32) -> f32,
 ) {
     let id = ui.id().with("automation_grid");
     let response = ui.interact(grid_rect, id, egui::Sense::click_and_drag());
+    if response.drag_started() {
+        clip.history.push(clip.points.clone());
+    }
 
     // Which point this press grabbed, resolved once and remembered by
     // `drag_point_2d`.
@@ -258,13 +316,19 @@ fn handle_point_and_curve_interaction(
                 let near_line =
                     curve_distance(clip, view, grid_rect, &value_to_y, pos) <= LINE_HIT_DISTANCE;
                 if !near_point && !near_line {
-                    insert_point(clip, view.x_to_beat(grid_rect, pos.x), y_to_value(pos.y));
+                    clip.history.push(clip.points.clone());
+                    let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
+                    let value = snap_value(y_to_value(pos.y), snap_step.is_some());
+                    insert_point(clip, time, value);
                 }
             }
         }
         if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                delete_point_near(clip, view, grid_rect, &value_to_y, pos);
+                let before = clip.points.clone();
+                if delete_point_near(clip, view, grid_rect, &value_to_y, pos) {
+                    clip.history.push(before);
+                }
             }
         }
         return;
@@ -273,7 +337,9 @@ fn handle_point_and_curve_interaction(
     if let Some(point_id) = grabbed_point {
         if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
-                move_point(clip, view, grid_rect, point_id, pos.x, y_to_value(pos.y));
+                let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
+                let value = snap_value(y_to_value(pos.y), snap_step.is_some());
+                move_point(clip, point_id, time, value);
             }
         }
         return;
@@ -360,16 +426,29 @@ fn insert_point(clip: &mut AutomationLibraryClip, time_beats: f32, value: f32) {
         .sort_by(|a, b| a.time_beats.total_cmp(&b.time_beats));
 }
 
-/// Moves point `point_id` to `(x, value)`, clamped so it can't cross its
-/// neighbors; the first/last point only move in value.
-fn move_point(
-    clip: &mut AutomationLibraryClip,
-    view: &TimelineView,
-    grid_rect: egui::Rect,
-    point_id: u64,
-    x: f32,
-    value: f32,
-) {
+/// A point's value on the value grid while snapping (the same Snap
+/// toggle, and Alt bypass, as the time grid).
+fn snap_value(value: f32, snapping: bool) -> f32 {
+    if !snapping {
+        return value;
+    }
+    let step = 100.0 / VALUE_GRID_STEPS as f32;
+    ((value / step).round() * step).clamp(0.0, 100.0)
+}
+
+/// A point's time on the snap grid, if there is one.
+fn snap_time(time_beats: f32, snap_step: Option<u32>) -> f32 {
+    match snap_step {
+        Some(division) => snap_beat(time_beats, division, true),
+        None => time_beats,
+    }
+}
+
+/// Moves point `point_id` to `(time_beats, value)`, clamped so it can't
+/// cross its neighbors. The first point only moves in value (it pins
+/// beat 0); the last point is the clip's end: dragging it in time
+/// lengthens or shortens the clip itself.
+fn move_point(clip: &mut AutomationLibraryClip, point_id: u64, time_beats: f32, value: f32) {
     let Some(index) = clip.points.iter().position(|p| p.id == point_id) else {
         return;
     };
@@ -383,31 +462,34 @@ fn move_point(
     let next_time = if index + 1 < clip.points.len() {
         clip.points[index + 1].time_beats
     } else {
-        clip.length_beats
+        f32::INFINITY
     };
     let point = &mut clip.points[index];
     point.value = value;
-    if !is_first && !is_last {
+    if !is_first {
         // An epsilon gap so it never lands exactly on a neighbor's time.
         let min_time = prev_time + 0.01;
         let max_time = next_time - 0.01;
         if max_time > min_time {
-            point.time_beats = view.x_to_beat(grid_rect, x).clamp(min_time, max_time);
+            point.time_beats = time_beats.clamp(min_time, max_time);
         }
+    }
+    if is_last {
+        clip.length_beats = clip.points[index].time_beats.max(0.01);
     }
 }
 
 /// Deletes the interior point within `POINT_HIT_RADIUS` of `pos`, if
-/// any; the first and last stay.
+/// any; the first and last stay. Whether one was deleted.
 fn delete_point_near(
     clip: &mut AutomationLibraryClip,
     view: &TimelineView,
     grid_rect: egui::Rect,
     value_to_y: &impl Fn(f32) -> f32,
     pos: egui::Pos2,
-) {
+) -> bool {
     if clip.points.len() <= 2 {
-        return;
+        return false;
     }
     let hit = clip
         .points
@@ -422,5 +504,7 @@ fn delete_point_near(
         .map(|(i, _)| i);
     if let Some(index) = hit {
         clip.points.remove(index);
+        return true;
     }
+    false
 }

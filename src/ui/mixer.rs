@@ -347,11 +347,29 @@ impl SlimphonicApp {
                 egui::TopBottomPanel::bottom("mixer_master_pane")
                     .frame(inner_frame)
                     .resizable(false)
-                    .exact_height(super::effects_ui::effects_pane_height(ctx))
+                    // The pane's own line runs edge to edge and read as a
+                    // box; the plain `ui.separator()` below is inset by
+                    // the margin like the strips' own separators.
+                    .show_separator_line(false)
+                    // Taller than the effects pane by exactly what puts the
+                    // inset separator's line level with that pane's own top
+                    // line: the pane margin plus half the separator's spacing.
+                    .exact_height(
+                        super::effects_ui::effects_pane_height(ctx) + MASTER_PANE_LINE_OFFSET,
+                    )
                     .show_inside(ui, |ui| {
-                        // The top of the whole Master box, so a click anywhere in it
-                        // (label, chart, padding) selects Master.
-                        let master_box_top = ui.cursor().top();
+                        ui.separator();
+                        // The whole pane is a click target for selecting
+                        // Master, registered before its content so the
+                        // chart's own click (which also selects) still wins
+                        // hit-testing.
+                        let master_box_click = ui
+                            .interact(
+                                ui.max_rect(),
+                                egui::Id::new("mixer_master_click"),
+                                egui::Sense::click(),
+                            )
+                            .clicked();
                         // "Master" on its own line so the knobs align with the rows
                         // above; clickable like a track name.
                         let master_label_response =
@@ -466,11 +484,14 @@ impl SlimphonicApp {
                             dba: master_dba,
                         };
                         let chart_time = ui.input(|i| i.time);
-                        draw_master_loudness_chart(
+                        // A click on the chart cycles its mode *and* selects
+                        // Master, like a click anywhere else in the pane.
+                        let chart_clicked = draw_master_loudness_chart(
                             ui,
                             &mut self.master_chart_mode,
                             &mut self.master_chart_history,
                             &mut self.master_chart_reading_hold,
+                            &mut self.master_chart_smoother,
                             master_dt,
                             chart_time,
                             chart_readings,
@@ -492,21 +513,7 @@ impl SlimphonicApp {
                                 }
                             }
                         }
-                        // The full Master box, edge to edge, as one more click
-                        // target on top of the knobs/chart.
-                        let master_box_rect = egui::Rect::from_min_max(
-                            egui::pos2(ui.max_rect().left(), master_box_top),
-                            egui::pos2(ui.max_rect().right(), ui.cursor().top()),
-                        );
-                        if master_label_response.clicked()
-                            || ui
-                                .interact(
-                                    master_box_rect,
-                                    egui::Id::new("mixer_master_click"),
-                                    egui::Sense::click(),
-                                )
-                                .clicked()
-                        {
+                        if master_label_response.clicked() || master_box_click || chart_clicked {
                             select_master = true;
                         }
                     });
@@ -952,31 +959,40 @@ impl MasterChartReadings {
 const MASTER_CHART_WINDOW_SECONDS: f64 = 5.0;
 /// The chart's minimum height; it grows to fill the Master pane.
 const MASTER_CHART_HEIGHT: f32 = 40.0;
+/// How much taller the Master pane is than the Filters & Effects pane:
+/// its inner margin (8) plus half a `ui.separator()`'s spacing (3), so
+/// the inset separator line lands level with the effects pane's top
+/// line, which egui draws at that pane's very top edge.
+const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
 /// The chart's vertical dB range; quieter reads as a flat floor.
 const MASTER_CHART_DB_FLOOR: f32 = -60.0;
 const MASTER_CHART_DB_CEIL: f32 = 6.0;
 
 /// The Master loudness-history chart under the knob row, as wide as the
 /// two knobs, reading right-aligned under the endpoint. A click cycles
-/// `*mode` and clears `*history`.
+/// `*mode` and clears `*history`; returns whether it was clicked. The
+/// plotted line is `smoother`'s output (instant up, eased down), not
+/// the raw per-frame reading.
 #[allow(clippy::too_many_arguments)]
 fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
     mode: &mut MasterChartMode,
     history: &mut std::collections::VecDeque<(f64, f32)>,
     reading_hold: &mut metering::PeakHold,
+    smoother: &mut metering::AsymmetricSmoother,
     dt_seconds: f32,
     now: f64,
     readings: MasterChartReadings,
     pan_rect: egui::Rect,
     vol_rect: egui::Rect,
     endpoint_rect: egui::Rect,
-) {
+) -> bool {
     if pan_rect == egui::Rect::NOTHING || vol_rect == egui::Rect::NOTHING {
-        return;
+        return false;
     }
     let current = readings.for_mode(*mode);
-    history.push_back((now, current));
+    let plotted = smoother.update(current, dt_seconds);
+    history.push_back((now, plotted));
     while history
         .front()
         .is_some_and(|&(t, _)| now - t > MASTER_CHART_WINDOW_SECONDS)
@@ -994,8 +1010,10 @@ fn draw_master_loudness_chart(
     if response.clicked() {
         *mode = mode.next();
         history.clear();
-        history.push_back((now, current));
-        // A new mode has a different scale: restart the held reading.
+        // A new mode has a different scale: restart the held reading and
+        // the plotted line.
+        smoother.reset();
+        history.push_back((now, smoother.update(readings.for_mode(*mode), dt_seconds)));
         *reading_hold = metering::PeakHold::new(
             metering::MASTER_CHART_READING_HOLD_SECONDS,
             metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
@@ -1085,4 +1103,5 @@ fn draw_master_loudness_chart(
         egui::FontId::proportional(10.0),
         color,
     );
+    response.clicked()
 }
