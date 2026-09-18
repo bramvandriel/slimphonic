@@ -1,21 +1,8 @@
 //! Triangular-PDF (TPDF) dither noise, added just before a float signal
-//! leaves the digital domain — standard practice right before a bit-
-//! depth-reducing export, and (per the user's own "very subtle master
-//! bus dithering" request) also applied, always-on and barely audible,
-//! to the master bus's own final output, same reasoning any mastering
-//! chain's own final dither stage has.
-//!
-//! Originally hand-rolled once, inline in `plugins/slimphony_limiter`
-//! (its own optional Dither toggle); pulled out here once the master
-//! bus needed the exact same math a second time — one implementation,
-//! not two that could quietly drift, per this project's own established
-//! "standalone crate, not a module" pattern (`crates/biquad`, `crates/
-//! dynamics_core`, ...).
+//! leaves the digital domain; the Limiter's optional Dither toggle.
 
-/// A tiny, dependency-free xorshift32 PRNG — good enough for dither
-/// noise (no cryptographic or scientific-simulation quality requirement
-/// here), and avoids pulling in a `rand` crate dependency for one small
-/// feature, matching this project's own minimal-dependencies stance.
+/// A tiny xorshift32 PRNG, good enough for dither noise without a `rand`
+/// dependency.
 struct Xorshift32 {
     state: u32,
 }
@@ -34,10 +21,8 @@ impl Xorshift32 {
     }
 }
 
-/// One channel's worth of TPDF dither state — per-instance PRNG state,
-/// so a stereo signal needs two independent `TpdfDither`s (different
-/// seeds) rather than one shared instance, the same way `plugins/
-/// slimphony_limiter`'s own `dither_l`/`dither_r` fields already do.
+/// One channel's TPDF dither state; a stereo signal needs two with
+/// different seeds.
 pub struct TpdfDither {
     rng: Xorshift32,
 }
@@ -49,12 +34,8 @@ impl TpdfDither {
         }
     }
 
-    /// One sample of TPDF dither noise, scaled to a `bits`-deep signed
-    /// PCM target's own least-significant bit (the sum of two
-    /// independent uniform values is what makes it triangular rather
-    /// than rectangular — the standard construction, and the reason a
-    /// single call to `Xorshift32::next_uniform` alone wouldn't be
-    /// correct TPDF dither).
+    /// One sample of TPDF noise scaled to a `bits`-deep signed PCM LSB;
+    /// the sum of two uniforms is what makes it triangular.
     pub fn sample(&mut self, bits: u32) -> f32 {
         let lsb = 2f32.powi(-(bits as i32 - 1));
         (self.rng.next_uniform() + self.rng.next_uniform()) * lsb * 0.5
@@ -105,10 +86,8 @@ mod tests {
 
     #[test]
     fn zero_seed_is_coerced_to_a_nonzero_state() {
-        // xorshift's own state must never be exactly 0 (it would stay
-        // stuck at 0 forever) — `Xorshift32::new` coerces a `0` seed up
-        // to `1` for exactly this reason; confirm a `0`-seeded instance
-        // still produces real, varying noise rather than silence.
+        // xorshift state must never be 0 (stuck forever); `new` coerces a 0
+        // seed to 1.
         let mut d = TpdfDither::new(0);
         let samples: Vec<f32> = (0..8).map(|_| d.sample(16)).collect();
         assert!(

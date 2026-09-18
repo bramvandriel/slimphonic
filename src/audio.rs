@@ -8,12 +8,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crate::effects::EffectChain;
 use crate::instrument::Instrument;
 
-/// The default/minimum loop length, in bars, used until the song's own
-/// content asks for more — see `AudioEngine::set_loop_length_beats`. A
-/// track's real length isn't capped at this any more; a song with
-/// nothing placed past here (or nothing placed at all) still loops
-/// over a full, sensible-looking pattern instead of an unhelpfully
-/// tiny or zero-length one.
+/// Default/minimum loop length in bars; a song with nothing placed past
+/// here still loops over a sensible span (see `set_loop_length_beats`).
 pub const TIMELINE_BARS: u32 = 8;
 
 pub fn total_beats(time_sig_num: u32) -> f32 {
@@ -35,14 +31,9 @@ pub struct AudioBuffer {
     pub frames: usize,
 }
 
-/// A single, independent one-shot audio-file preview voice — the
-/// Browser's Samples tab auditioning a WAV directly (select it, hear
-/// it), completely separate from the song's own tracks/transport: no
-/// track, no Sampler instrument, nothing else touched. Real-time
-/// safety: the GUI thread only ever replaces `buffer` (`try_lock`-
-/// guarded) and flips `playing`; the audio thread only ever `try_lock`s
-/// to read it, same convention as every other cross-thread state in
-/// this file.
+/// The Browser's one-shot sample-audition voice, independent of the
+/// song's tracks and transport. The GUI replaces `buffer` and flips
+/// `playing`; the audio thread only `try_lock`s.
 pub struct PreviewPlayer {
     buffer: Mutex<Option<Arc<AudioBuffer>>>,
     position_frames: AtomicU64,
@@ -58,21 +49,16 @@ impl PreviewPlayer {
         }
     }
 
-    /// Starts playing `buffer` from the very beginning, replacing
-    /// whatever was previewing before (if anything) — the Samples tab's
-    /// own "clicked a row, or arrow-keyed to a new one" behavior.
+    /// Starts `buffer` from the top, replacing any current preview.
     fn play(&self, buffer: Arc<AudioBuffer>) {
         *self.buffer.lock_ignore_poison() = Some(buffer);
         self.position_frames.store(0, Ordering::Relaxed);
         self.playing.store(true, Ordering::Relaxed);
     }
 
-    /// Audio-thread side: mixes (adds) this voice's next `output.len() /
-    /// channels` frames starting from its current position, advancing
-    /// it — auto-stops once the buffer is exhausted, since this is a
-    /// one-shot preview, never a loop. `>2` output channels beyond the
-    /// buffer's own stereo pair get the L/R average, matching
-    /// `ClapEffect::process`'s own convention for the same situation.
+    /// Audio-thread side: adds the next block of the preview into `output`
+    /// and stops once the buffer is exhausted. Extra channels beyond
+    /// stereo get the L/R average.
     fn process_into(&self, output: &mut [f32], channels: usize) {
         if channels == 0 || !self.playing.load(Ordering::Relaxed) {
             return;
@@ -107,9 +93,7 @@ impl PreviewPlayer {
     }
 }
 
-/// A note from a channel's piano roll, mirrored here from the GUI-side
-/// `piano_roll::MidiNote` list every frame so the audio thread can trigger
-/// it during playback without ever touching GUI state directly.
+/// A piano-roll note as the audio thread sees it (absolute song beats).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedMidiNote {
     pub note: u8,
@@ -118,210 +102,94 @@ pub struct PlacedMidiNote {
     pub velocity: u8,
 }
 
-/// One placed sample clip, mirrored here from the GUI-side
-/// `SampleClipInstance` list every frame — the audio thread's own
-/// counterpart to `PlacedMidiNote`, triggering the track's (bundled
-/// Sampler) instrument the same way, just always at a fixed unpitched
-/// note/velocity instead of whatever a piano-roll note specifies, and
-/// carrying the extra fields the Sampler's "Start Offset" param needs to
-/// start playback partway into the sample rather than always at frame 0
-/// (a trimmed clip's own left edge, or the transport starting/seeking to
-/// somewhere already inside the clip's span — see `mix_callback`'s own
-/// trigger loop for exactly how these combine).
+/// One placed sample clip as the audio thread sees it. Triggers the
+/// track's bundled Sampler at a fixed note (`SAMPLE_CLIP_TRIGGER_NOTE`);
+/// the extra fields drive the Sampler's "Start Offset" so playback can
+/// begin partway into the sample (a trimmed clip, or a transport
+/// start/seek inside the clip's span).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedSampleNote {
     pub start_beat: f32,
     pub length_beats: f32,
-    /// How far into the referenced sample's own beat-0-relative content
-    /// this instance's playback window begins — `SampleClipInstance::
-    /// trim_start`, carried straight through.
+    /// Where inside the sample this instance's window starts
+    /// (`SampleClipInstance::trim_start`).
     pub trim_start_beats: f32,
-    /// The referenced library sample's own full length, in beats — the
-    /// audio thread has no access to `SlimphonyApp::sample_library` to
-    /// look this up itself, so the GUI-side flattening pass includes it
-    /// directly; used purely to normalize a beat offset into the 0..1
-    /// fraction the Sampler's "Start Offset" param expects.
+    /// The library sample's full length in beats, to normalize an
+    /// offset into the 0..1 "Start Offset" fraction.
     pub natural_length_beats: f32,
 }
 
-/// Fixed MIDI note/velocity every `PlacedSampleNote` triggers at — a
-/// sample clip plays its own recorded pitch, not a piano-roll note, so
-/// there's nothing for these to actually vary; `ROOT_NOTE`/full velocity
-/// just keeps the Sampler's own pitch-shift math (rate 1.0 at its own
-/// root note) a no-op. Matches the Sampler C plugin's own `ROOT_NOTE`
-/// (C5/72).
+/// The fixed note every sample clip triggers at: the Sampler's root
+/// note (C5/72), so its pitch shift is a no-op.
 const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 72;
 
-/// Per-channel state shared between the GUI and the audio callback thread.
-/// Knob values are plain atomics so the callback never blocks on them; the
-/// clip list is a `Mutex` because it only changes when a file is loaded
-/// (rare), and the callback skips a track for one buffer via `try_lock`
-/// rather than ever waiting on it.
+/// Per-track state shared between the GUI and the audio callback. Live
+/// scalars are atomics; lists sit behind a `Mutex` the callback only
+/// ever `try_lock`s (a miss skips that data for one block).
 pub struct TrackHandle {
-    /// This track's stable identity — the same `u64` as the GUI-side
-    /// `Track::id` it belongs to (`main.rs` assigns it once, at
-    /// construction, and it never changes). Set once here specifically
-    /// so the audio thread can resolve a `parameters::ParameterId`
-    /// (`PluginParam(ParameterOwner::TrackStrip(id), ..)`) back to
-    /// *this* handle for automation's own per-block writes, without
-    /// needing the full GUI-side `Track` struct it otherwise has no
-    /// access to — see `mix_callback`'s automation-evaluation pass.
+    /// Same `u64` as the GUI-side `Track::id`; lets the audio thread
+    /// resolve a `ParameterOwner::TrackStrip(id)` target to this handle.
     id: u64,
     input_gain_bits: AtomicU32,
-    /// This track's own built-in Volume/Pan knobs — `effects::
-    /// EffectControl`-shaped (`plans/Y.DawNativeControlsAsClapPlugins.md`),
-    /// the same shape a hosted plugin's own parameter already is,
-    /// rather than a pair of dedicated atomics + a pair of dedicated
-    /// "is this user-controlled" flags. Addressed as `parameters::
-    /// ParameterId::PluginParam(ParameterOwner::TrackStrip(id), 0|1)`
-    /// (0 = Volume, 1 = Pan — see that variant's own doc comment for why
-    /// that mapping is fixed) — `mix_callback`'s automation-evaluation
-    /// pass writes into these through the exact same `EffectControl::
-    /// apply_automated_percent` a hosted plugin's own `PluginParam`
-    /// target already uses, including the same manual-drag-wins gate
-    /// (`EffectControl::user_controlled`, set from `ui/mixer.rs`'s own
-    /// knob call sites). `pub` for the same reason `effects` below is:
-    /// GUI code (`ui/mixer.rs`, `parameters::track_volume`/`track_pan`)
-    /// reaches directly into it.
+    /// Built-in Volume/Pan, shaped like a hosted plugin's parameter so
+    /// automation addresses them uniformly (`ParameterOwner::TrackStrip`,
+    /// index 0 = Volume, 1 = Pan) with the same manual-drag-wins gate.
     pub volume_control: crate::effects::EffectControl,
     pub pan_control: crate::effects::EffectControl,
     muted: AtomicBool,
-    /// This channel's piano-roll notes, resynced wholesale from the GUI
-    /// every frame (cheap enough at hobby-project note counts) rather than
-    /// diffed — read only by the audio thread's own trigger logic.
+    /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Mutex<Vec<PlacedMidiNote>>,
-    /// Same idea as `midi_notes`, for a `TrackKind::Sample` track's
-    /// placed sample clips — empty (and never checked) for any other
-    /// kind of track, so this costs nothing beyond one always-empty
-    /// `Vec` for every non-Sample track.
+    /// Placed sample clips (Sample tracks only; empty elsewhere).
     pub sample_notes: Mutex<Vec<PlacedSampleNote>>,
-    /// The instrument module (sampler, synth, ...) plugged into this
-    /// channel's slot, if any. `note_on`/`note_off` are called from
-    /// whatever thread drives live input (the MIDI thread, or a GUI test
-    /// button) and block briefly to never drop an event; the audio thread
-    /// only ever `try_lock`s it, so it never waits on those callers.
+    /// The instrument in this track's slot. Only the audio thread (and
+    /// rare main-thread operations) lock this; live events go through
+    /// `live_events`.
     instrument: Mutex<Option<Box<dyn Instrument>>>,
-    /// Whether each of the 128 MIDI notes is currently sounding on this
-    /// track — updated wherever a note actually gets triggered (live
-    /// input, the test-note button, or piano-roll playback), read by the
-    /// piano roll to light up the note that's playing. Lock-free so any of
-    /// those callers, including the audio thread itself, can update it.
+    /// Which of the 128 notes is sounding — lit up in the piano roll.
     active_notes: [AtomicBool; 128],
-    /// Per-pitch: the absolute playhead sample piano-roll/sample-clip
-    /// *playback scheduling* (never live MIDI input or the test-note
-    /// button — neither of those has a "due at" concept, they release
-    /// on their own explicit note-off instead) considers this pitch's
-    /// own currently-sounding note due to receive its `note_off` —
-    /// frozen the moment that note's own onset actually fires, from
-    /// whichever tempo was live *then*, rather than recomputed from
-    /// whatever tempo happens to be live on some later block. Without
-    /// this, a tempo change (or, in principle, a seek) landing between
-    /// a note's onset and its originally-computed offset could
-    /// retroactively move that offset *behind* the current block,
-    /// which the plain "does end_sample fall in this exact block"
-    /// check happening fresh every block could then simply never
-    /// match again — a note stuck on for the rest of the session
-    /// (confirmed live; see `plans/V.LatencyTempoMidStreamChanges.md`
-    /// part 2). `i64::MAX` ("no note-off scheduled for this pitch")
-    /// otherwise. `mix_callback`'s own note-off sweep is what reads
-    /// this; see that function's own doc comment for the full
-    /// mechanism. Parallel array to `active_notes`, same lock-free
-    /// reasoning.
+    /// Per pitch: the absolute sample at which the currently-sounding
+    /// scheduled note gets its note-off, frozen at onset time from the
+    /// tempo live then. Recomputing it each block from the current tempo
+    /// let a tempo change move the deadline behind the playhead and
+    /// leave the note stuck on. `i64::MAX` = nothing scheduled.
     scheduled_off_sample: [AtomicI64; 128],
-    /// This channel's insert-effect chain, run on its own rendered signal
-    /// combined with anything routed in (see `received_input`), before
-    /// it's forwarded onward — see `effects::EffectChain`.
+    /// Insert-effect chain, run on this track's signal plus anything
+    /// routed in.
     pub effects: EffectChain,
-    /// Every other track this one's processed signal fans out to, each
-    /// with its own gain (0..100), in addition to (or instead of) master
-    /// — see `routes_to_master`/`master_gain_bits`. Any track can be a
-    /// destination now (not just a designated "bus"), so this doubles as
-    /// the audio engine's routing graph: `mix_callback` topologically
-    /// orders every callback so a track is only rendered once everything
-    /// routed into it has already arrived. Read fresh each callback via
-    /// `try_lock`, same pattern as every other cross-thread field here.
+    /// Other tracks this one feeds, each with a 0..100 gain — the routing
+    /// graph `mix_callback` topologically sorts every block.
     route_targets: Mutex<Vec<(Arc<TrackHandle>, f32)>>,
-    /// Whether this track's processed signal also goes straight to
-    /// master, independent of (and possibly in addition to)
-    /// `route_targets` — a track can do both at once (1-to-N fan-out).
+    /// Whether the signal also goes straight to master (a track can do
+    /// both).
     routes_to_master: AtomicBool,
-    /// This track's own gain (0..100) on its direct-to-master connection,
-    /// meaningful only while `routes_to_master` is set — the master-bound
-    /// counterpart to each entry's own gain in `route_targets`, since
-    /// Master isn't itself a `TrackHandle` in the mix graph.
+    /// Gain (0..100) on the direct-to-master connection.
     master_gain_bits: AtomicU32,
-    /// Accumulator for every other track that names this one in its
-    /// `route_targets` — cleared at the start of each callback, summed
-    /// into as each upstream track is processed in topological order
-    /// (each contribution already scaled by that specific edge's own
-    /// gain), folded directly into this track's own signal right before
-    /// its own effects chain runs. Only ever touched by the audio thread
-    /// itself, but a `Mutex` (not a plain `Vec` behind a raw pointer) so
-    /// `TrackHandle` stays `Send + Sync` the same way every other
-    /// per-track buffer here does.
+    /// Sum of everything routed into this track this block, cleared at
+    /// the start of each callback. Audio-thread only; a `Mutex` just to
+    /// keep `TrackHandle: Send + Sync`.
     received_input: Mutex<Vec<f32>>,
-    /// This track's own most recent block, post-effects but *pre-fader*
-    /// — what any other track's sidechain-aware effect slot actually
-    /// reads when it names this track as its `EffectSlot::
-    /// sidechain_source` (`plans/P.Sidechain.md`). Deliberately pre-
-    /// fader/pan (unlike `level_dbfs_bits`, which is post-): a track
-    /// dedicated to feeding a sidechain is conventionally pulled to
-    /// zero on its own output fader so it doesn't also sum into the
-    /// audible mix (FL Studio's own convention, and the user's own
-    /// suggestion here) — tapping the post-fader signal would make
-    /// that convention silence the detector too, defeating the whole
-    /// point. Written unconditionally every block (cheap at this
-    /// buffer size, same "a few tiny allocations/copies are fine here"
-    /// tolerance the routing graph itself already accepts) rather than
-    /// only when something's actually connected, so there's no separate
-    /// invalidation story for a Routing-tab connection made mid-song.
+    /// This track's latest block, post-effects and *pre-fader*, for other
+    /// tracks' sidechain-aware effects to read. Pre-fader on purpose: a
+    /// sidechain feed track is conventionally pulled to zero on its fader.
     sidechain_tap: Mutex<Vec<f32>>,
-    /// This track's own post-fader/pan peak level, in dBFS, from the most
-    /// recent audio block — see `mix_callback`'s own write site. Read by
-    /// the mixer's volume-knob VU meter (`ui/mixer.rs`); `NEG_INFINITY`
-    /// (silence) until the first block ever runs.
+    /// Post-fader peak level in dBFS from the latest block (the mixer's
+    /// VU meter).
     level_dbfs_bits: AtomicU32,
-    /// Plugin-delay-compensation: this track's own final (post-fader/
-    /// pan) output is pushed through these before being distributed to
-    /// master/routed targets, delayed by however many samples keeps it
-    /// time-aligned with whichever track in the current mix carries the
-    /// most cumulative plugin latency — see `mix_callback`'s own pre-
-    /// pass for the full reasoning. `Mutex`-wrapped like `received_
-    /// input` above purely for `Send`/`Sync` consistency (only the
-    /// audio thread ever actually touches this, `try_lock`'d the same
-    /// defensively-never-block way), sized once at construction to
-    /// `MAX_COMPENSATION_SAMPLES` rather than resized live — resizing
-    /// on the audio thread would allocate.
+    /// Plugin-delay-compensation delay lines, sized once to
+    /// `MAX_COMPENSATION_SAMPLES` (resizing on the audio thread would
+    /// allocate). See `mix_callback`'s pre-pass.
     compensation_delay_l: Mutex<delay_line::DelayLine>,
     compensation_delay_r: Mutex<delay_line::DelayLine>,
-    /// This track's own instrument's most recent block's CPU load —
-    /// same "wall-clock used against this block's own real-time budget"
-    /// percentage `effects::EffectSlot::cpu_load` computes for an
-    /// effect-chain slot, just for the one `Instrument::render` call a
-    /// track's instrument slot gets instead (see `mix_callback`'s own
-    /// write site). `0.0` for a track with no instrument loaded.
+    /// The instrument's latest-block CPU load as a percentage of the
+    /// block's real-time budget.
     instrument_cpu_load_bits: AtomicU32,
-    /// Whether this track's own hosted instrument implements `clap.gui`
-    /// — cached forever after the first successful check, exposed via
-    /// `gui_supported_cache()` below. See `effects::EffectSlot::gui_
-    /// supported_cache`'s own doc comment for why a per-frame `try_
-    /// lock` into `instrument` for this specific value was a real bug,
-    /// not just a missed optimization: a transient lock failure used to
-    /// read as "no GUI," which fed straight into hiding an already-
-    /// embedded native GUI window for that one frame.
+    /// Whether the instrument implements `clap.gui`, cached after the
+    /// first check: a transient `try_lock` miss used to read as "no GUI"
+    /// and hide an embedded window for a frame.
     gui_supported_cache: std::sync::OnceLock<bool>,
-    /// This track's own hosted CLAP instrument's `clap.gui` embedding
-    /// state, kept behind its own mutex — completely independent of
-    /// `instrument` above, and never touched by `render()`/`process()`.
-    /// See `clap_host::ClapGuiState`'s own doc comment for why this
-    /// split exists: before it, every `gui_*` call from `ui/effects_ui.
-    /// rs` needed the *same* lock the audio thread holds for the whole
-    /// duration of that instrument's own `process()` call, and losing
-    /// that race often enough (a CPU-heavy plugin like Vital) is what
-    /// read as its native GUI window flickering/rebuilding. Kept in
-    /// lockstep with `instrument` by `set_instrument`, the sole place
-    /// either ever gets replaced — see that method's own doc comment.
-    /// `None` for any non-CLAP instrument (or no instrument at all).
+    /// The CLAP instrument's `clap.gui` state, behind its own mutex so GUI
+    /// upkeep never contends with `process()`. Replaced together with
+    /// `instrument` by `set_instrument`.
     clap_gui: Mutex<Option<Box<crate::clap_host::ClapGuiState>>>,
     /// Live note/controller events from the MIDI thread and the GUI,
     /// drained by the audio thread while it holds `instrument` — see
@@ -356,28 +224,10 @@ pub struct TrackHandle {
     instrument_preset_load_supported: AtomicBool,
 }
 
-/// Tears down (but doesn't yet deallocate) `clap_gui`'s own `clap.gui`
-/// resources, if any — needs `instrument`'s `plugin_ptr` still valid,
-/// i.e. must run *before* `instrument` itself is dropped. Actual
-/// deallocation of `clap_gui`'s own memory is deliberately left to
-/// plain field-declaration-order drop afterward (`instrument` is
-/// declared well above `clap_gui`, so it drops — and fully tears the
-/// plugin down via `ClapInstrument::drop` — first): freeing `clap_gui`
-/// any earlier leaves `self.host_data.gui` (a raw pointer into its own
-/// memory, read by every `clap.gui`/`clap.timer-support`/`clap.undo`/
-/// `clap.preset-load` host callback) dangling while the plugin can
-/// still legitimately reach it — a well-behaved plugin's own
-/// `stop_processing`/`deactivate`/`destroy` routinely makes exactly
-/// one of those calls as part of its own shutdown (unregistering a
-/// `clap.timer-support` timer, say). Confirmed as a real, reproducible
-/// use-after-free crash inside a real plugin's own `destroy()`, not a
-/// theoretical concern — see `ClapInstrument::drop`'s own doc comment,
-/// which needs the identical two-phase ("destroy now, deallocate only
-/// once the plugin is fully gone") handling for the exact same reason.
-/// `set_instrument` needs its own explicit version of this same
-/// two-phase handling too, since replacing `self.instrument`'s value
-/// (rather than the whole `TrackHandle` going away) can't rely on
-/// field-declaration order at all.
+/// Tears down the `clap.gui` resources while `instrument` (declared
+/// above, so dropped later) is still valid: the plugin's own shutdown
+/// may still call a GUI/timer host callback that reaches this state.
+/// Freeing it earlier was a real use-after-free inside `destroy()`.
 impl Drop for TrackHandle {
     fn drop(&mut self) {
         if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
@@ -386,13 +236,8 @@ impl Drop for TrackHandle {
     }
 }
 
-/// Generous headroom for realistic plugin latency (a linear-phase EQ's
-/// own oversampled/FFT latency typically runs from a few hundred to a
-/// few thousand samples) — see `TrackHandle::compensation_delay_l`/`_r`.
-/// A plugin latent enough to exceed this gets a stale-but-valid
-/// compensation read rather than a crash (`DelayLine::read`'s own
-/// clamp), the same graceful-degradation behavior every other delay
-/// line in this codebase already has for an out-of-range request.
+/// Headroom for plugin latency (a linear-phase EQ runs to a few
+/// thousand samples); beyond it compensation reads clamp, not crash.
 const MAX_COMPENSATION_SAMPLES: usize = 65_536;
 
 impl TrackHandle {
@@ -465,19 +310,12 @@ impl TrackHandle {
             .unwrap_or(false)
     }
 
-    /// `mix_callback`'s own note-scheduling loop only — see `scheduled_
-    /// off_sample`'s own doc comment. Freezes `due_at_sample` as the
-    /// sample this pitch's currently-triggered note should receive its
-    /// `note_off` at, regardless of what tempo is live on any later
-    /// block.
+    /// Freezes the note-off deadline for `note` — see `scheduled_off_sample`.
     fn schedule_note_off(&self, note: u8, due_at_sample: i64) {
         if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
             cell.store(due_at_sample, Ordering::Relaxed);
         }
     }
-    /// Clears a pitch's own scheduled-off deadline once it's actually
-    /// fired (or the pitch was never scheduled by playback at all,
-    /// where this is just a no-op read/store of the same sentinel).
     fn clear_scheduled_note_off(&self, note: u8) {
         if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
             cell.store(i64::MAX, Ordering::Relaxed);
@@ -490,17 +328,12 @@ impl TrackHandle {
             .unwrap_or(i64::MAX)
     }
 
-    /// This track's own instrument's most recent block's CPU load, as a
-    /// percentage of that block's real-time budget — see `instrument_
-    /// cpu_load_bits`'s own doc comment.
+    /// See `instrument_cpu_load_bits`.
     pub fn instrument_cpu_load_percent(&self) -> f32 {
         load_f32(&self.instrument_cpu_load_bits)
     }
 
-    /// This track's own peak level, in dBFS, from the most recent audio
-    /// block — post-instrument, post-routed-in signal, post-effects,
-    /// post-fader/pan (i.e. exactly what the mixer's volume knob
-    /// represents). `NEG_INFINITY` before the first block has run.
+    /// Post-fader peak level in dBFS from the latest block.
     pub fn level_dbfs(&self) -> f32 {
         load_f32(&self.level_dbfs_bits)
     }
@@ -515,15 +348,8 @@ impl TrackHandle {
         self.pan_control.value.set(v);
     }
 
-    /// See `volume_control`'s own doc comment for why this lives on
-    /// `effects::EffectControl` now, not a dedicated flag here — set/
-    /// cleared from the Volume knob's own drag-start/drag-release, per
-    /// plans/D.Automation.md section 2. No `is_volume_user_controlled`
-    /// getter here (there used to be one): the gate is only ever read
-    /// from `EffectControl::apply_automated_percent` now, directly on
-    /// `volume_control` itself, the same as any other `PluginParam`
-    /// target's own control — nothing outside this file needs to ask a
-    /// `TrackHandle` for it specifically anymore.
+    /// Set for the duration of a Volume knob drag; automation skips the
+    /// parameter while set.
     pub fn set_volume_user_controlled(&self, v: bool) {
         self.volume_control.set_user_controlled(v);
     }
@@ -532,13 +358,7 @@ impl TrackHandle {
         self.pan_control.set_user_controlled(v);
     }
 
-    /// This track's own output-gain (0..`crate::VOLUME_MAX`) and pan
-    /// (0..100, 50 = center) knobs' current live value — the single
-    /// source of truth `parameters::Parameter`'s own `PluginParam`
-    /// accessor (`parameters::track_volume`/`track_pan`) reads and
-    /// writes directly (see that module's own doc comment), same
-    /// `EffectControl`s the audio thread's own mix already reads every
-    /// block.
+    /// Live Volume (0..`VOLUME_MAX`) / Pan (0..100, 50 = center) values.
     pub fn output_gain(&self) -> f32 {
         self.volume_control.value.get()
     }
@@ -553,9 +373,7 @@ impl TrackHandle {
         self.muted.store(m, Ordering::Relaxed);
     }
 
-    /// Replaces the full set of other tracks this one fans out to, each
-    /// with its own gain (0..100) — see the `route_targets` field doc
-    /// comment.
+    /// Replaces the set of tracks this one feeds (each with a 0..100 gain).
     pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
         let same = |a: &Vec<(Arc<TrackHandle>, f32)>, b: &Vec<(Arc<TrackHandle>, f32)>| {
             a.len() == b.len()
@@ -575,8 +393,7 @@ impl TrackHandle {
         self.routes_to_master.store(v, Ordering::Relaxed);
     }
 
-    /// This track's own gain (0..100) on its direct-to-master connection
-    /// — see `master_gain_bits`.
+    /// Gain (0..100) on the direct-to-master connection.
     pub fn set_master_gain(&self, v: f32) {
         store_f32(&self.master_gain_bits, v);
     }
@@ -598,26 +415,10 @@ impl TrackHandle {
         );
     }
 
-    /// The sole place `instrument`/`clap_gui` ever get replaced — see
-    /// `clap_gui`'s own field doc comment for why they're linked at all.
-    /// Ordering here is deliberately two-phase, not a single swap either
-    /// direction:
-    /// 1. Tear down (but don't yet deallocate) the *old* `clap_gui`'s
-    ///    own `clap.gui` resources — needs the *old* instrument's
-    ///    `plugin_ptr` still valid, i.e. must run before that instrument
-    ///    is dropped.
-    /// 2. Replace `instrument`, dropping the *old* one *now* (`plugin.
-    ///    stop_processing`/`deactivate`/`destroy` all run here) — while
-    ///    the *old* `clap_gui`'s own memory is still allocated, since a
-    ///    well-behaved plugin's own shutdown can still make a host
-    ///    callback that reaches it (`clap.timer-support` unregistering a
-    ///    timer, say) — freeing it any earlier is a real, reproducible
-    ///    use-after-free crash inside the plugin's own `destroy()`, not
-    ///    a theoretical concern. See `ClapInstrument::drop`'s own doc
-    ///    comment, which needs the identical two-phase handling for the
-    ///    exact same reason.
-    /// 3. *Now* safe to actually deallocate the *old* `clap_gui`.
-    /// 4. Populate `clap_gui` for the *new* instrument, if it's CLAP.
+    /// The only place `instrument`/`clap_gui` are replaced, in two phases:
+    /// tear down the old GUI state while the old instrument is still alive
+    /// (its shutdown may call back into it), drop the old instrument, then
+    /// free the old GUI state and install the new instrument's.
     pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
         if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
             gui_state.destroy_if_created();
@@ -719,12 +520,7 @@ impl TrackHandle {
         }
     }
 
-    /// Forwards a live MIDI controller's own pitch wheel to this track's
-    /// instrument — same `Instrument::pitch_bend` a clip-bound automation
-    /// lane's own Pitch Bend target already drives from the audio thread
-    /// (`mix_callback`'s own clip-automation pass); this is the other
-    /// caller, from `midi::handle_midi_message` on the MIDI input
-    /// callback thread, for a real hardware pitch wheel.
+    /// A live pitch wheel from `midi::handle_midi_message`.
     pub fn pitch_bend(&self, value_14bit: u16) {
         self.live_events
             .push(crate::live_events::LiveEvent::PitchBend(value_14bit));
@@ -736,26 +532,12 @@ impl TrackHandle {
             .push(crate::live_events::LiveEvent::ControlChange { cc, value });
     }
 
-    /// Hard-silences this track's instrument (every voice, release tails
-    /// included) and clears its lit-up notes — used by transport Stop and
-    /// by app shutdown (`SlimphonyApp::on_exit`), so a still-sounding
-    /// plugin never reaches teardown with a live voice.
-    ///
-    /// `reset` runs first (it clears any *other* still-queued note
-    /// events as one of its own side effects, so it has to go before,
-    /// not after, the explicit `note_off`s below), then an explicit
-    /// `note_off` for every currently-active note — the same event path
-    /// a real MIDI key-up already goes through, so it's exercised (and
-    /// proven to work) far more often than `reset`'s own CLAP-level
-    /// "kill everything" event, belt-and-suspenders alongside it. A
-    /// single wildcard "choke everything" event alone turned out not to
-    /// reliably silence at least one real plugin (Vital) in practice.
-    ///
-    /// Finally, if this is a CLAP instrument, flushes those queued
-    /// events through a synchronous `process()` call right now rather
-    /// than leaving them queued for the real audio thread's next block —
-    /// which might not come in time if the app is exiting (see
-    /// `SlimphonyApp::on_exit`).
+    /// Hard-silences the instrument (release tails included) and clears
+    /// the lit notes — transport Stop and app shutdown. `reset` first (it
+    /// also clears queued events), then an explicit note-off per held note
+    /// (a lone choke event failed to silence Vital), then a synchronous
+    /// flush so nothing waits on an audio block that may never come on
+    /// exit.
     pub fn reset_instrument(&self) {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             // Holding `instrument`, this thread is the queue's consumer.
@@ -778,21 +560,9 @@ impl TrackHandle {
         }
     }
 
-    /// A gentler sibling of `reset_instrument`: sends `note_off` for
-    /// whatever's currently held, same as `reset_instrument`, but
-    /// deliberately skips `Instrument::reset()` (the CLAP `reset()` call
-    /// plus the choke event that follows it) — a full DSP-state reset
-    /// (filters, oscillators, envelopes, LFOs all forced back to their
-    /// startup state) is jarring for some instruments (an evolving pad,
-    /// a long release tail, anything with internal timing state) right
-    /// as a seamless loop crosses back to the top. Plain note-offs let
-    /// the plugin's own release phase (or lack of one) play out
-    /// naturally, exactly as it would mid-song, while `stop_instrument`
-    /// on the plugin itself never happens — it just keeps running. Used
-    /// by `AudioEngine::stop_all_notes` for the loop-wrap case;
-    /// `reset_instrument` remains what an explicit, user-initiated Stop
-    /// uses, where an immediate hard silence is the expected DAW
-    /// behavior.
+    /// Note-offs for everything held, *without* `Instrument::reset` — used
+    /// on a loop wrap so an evolving pad or long release keeps running
+    /// naturally instead of snapping to its startup state every pass.
     pub fn stop_all_notes(&self) {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             self.live_events.discard_all();
@@ -813,13 +583,9 @@ impl TrackHandle {
         }
     }
 
-    /// Feeds `buffer` into this track's instrument via `clap.state`, if
-    /// it's a `ClapInstrument` with one (the bundled Sampler is; a plain
-    /// effect-only plugin or one with no `clap.state` extension isn't).
-    /// Returns whether it was actually loaded — the GUI's WAV-drop
-    /// handler uses that to decide whether to swap in a fresh Sampler
-    /// instance instead. Called from the GUI/main thread only (CLAP's
-    /// `state.load()` is `[main-thread]`), same as `note_on`/`note_off`.
+    /// Loads `buffer` into the instrument via `clap.state` (the bundled
+    /// Sampler); `false` if the plugin has no state extension. Main thread
+    /// only.
     pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
         if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
             if let Some(clap_instrument) = instrument
@@ -832,13 +598,7 @@ impl TrackHandle {
         false
     }
 
-    /// Runs `f` against this track's instrument if (and only if) it's a
-    /// real CLAP plugin — every instrument is, today, but this stays
-    /// `Option`-returning rather than assuming so for the same reason
-    /// `instrument_load_sample` does. Used by the wrapper window's native
-    /// GUI embedding (`ClapInstrument::gui_*`, driven from
-    /// `ui/effects_ui.rs`) — `[main-thread]` only, same as
-    /// `instrument_load_sample`.
+    /// Runs `f` on the CLAP instrument, if there is one. Main thread only.
     pub fn with_clap_instrument_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
@@ -851,20 +611,9 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
-    /// Runs `f` against this track's own `clap.gui` embedding state, if
-    /// its instrument is a real CLAP plugin that's actually been loaded
-    /// (`set_instrument` populates `clap_gui` — see that method's own
-    /// doc comment). This is a *separate* lock from `instrument`/`with_
-    /// clap_instrument_mut` above — see `clap_gui`'s own field doc
-    /// comment for why: the audio thread never touches it, so a plain
-    /// blocking `.lock()` here never actually contends with anything
-    /// real, unlike locking `instrument` itself would while the audio
-    /// thread's `try_lock()` on that one is mid-`process()`. Used by the
-    /// wrapper window's native GUI embedding (`ui/effects_ui.rs`'s
-    /// `InstrumentGuiAccess`), which can now call every `gui_*` method
-    /// unconditionally, every frame, with no risk of silently skipping
-    /// GUI upkeep on lock contention the way the old, `instrument`-
-    /// sharing `try_with_clap_instrument_mut` sometimes did.
+    /// Runs `f` on the instrument's `clap.gui` state — a separate lock the
+    /// audio thread never takes, so per-frame GUI upkeep never contends
+    /// with `process()`.
     pub fn with_clap_gui_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapGuiState) -> R,
@@ -878,16 +627,8 @@ impl TrackHandle {
         &self.gui_supported_cache
     }
 
-    /// `[main-thread]` — see `instrument::Instrument::refresh_latency_
-    /// cache`'s own doc comment. `SlimphonyApp::refresh_latency_caches`
-    /// calls this once per frame for every track. `try_lock`, not a
-    /// blocking `.lock()` (this used to be one — see `try_with_clap_
-    /// instrument_mut`'s own doc comment for the stutter that produced,
-    /// compounded across every track at once here): a stale/skipped
-    /// latency-cache refresh for one frame is inaudible and self-heals
-    /// next frame, exactly the same staleness this codebase already
-    /// accepts everywhere else a GUI-side value is rebuilt from a
-    /// `try_lock`'d read.
+    /// Main thread, once per frame per track. `try_lock`: a skipped
+    /// refresh is inaudible and self-heals next frame.
     pub fn refresh_instrument_latency_cache(&self) {
         if let Ok(guard) = self.instrument.try_lock_ignore_poison() {
             if let Some(instrument) = guard.as_ref() {
@@ -896,11 +637,7 @@ impl TrackHandle {
         }
     }
 
-    /// Test-only direct access to render this track's instrument, without
-    /// going through the real audio callback — lets a test exercise the
-    /// exact instrument that `add_channel`/`load_wav_as_sampler` installed
-    /// and confirm it actually produces audio, not just that its slot
-    /// type matches.
+    /// Test-only: renders the instrument directly, without the callback.
     #[cfg(test)]
     pub fn render_for_test(
         &self,
@@ -931,33 +668,13 @@ impl TrackHandle {
     }
 }
 
-/// Picks a well-known sample rate `[min_rate, max_rate]` actually
-/// covers, preferring 48kHz. This reverses an earlier version of this
-/// function's own "always pick the highest rate available" policy,
-/// chosen specifically so a real high-rate interface would run at its
-/// own native clock instead of being needlessly resampled on the way
-/// out — a reasonable goal, but one that turned out not to hold on a
-/// PipeWire/PulseAudio desktop (confirmed live, and the far more common
-/// setup than a bare-ALSA/JACK one): the "default" device those layers
-/// expose advertises an artificially wide range (seen in practice:
-/// `1..384000Hz`) regardless of what their own shared graph actually
-/// runs at internally (commonly 48kHz) — always maximizing against
-/// that reported range doesn't avoid resampling at all, it just forces
-/// the graph to either resample our stream continuously or repeatedly
-/// renegotiate its own rate to match, which is exactly what was
-/// causing frequent, otherwise-unexplained audio-callback stalls
-/// (observed live, independent of whether the app was actually doing
-/// anything — i.e. not a real CPU-load problem). 48kHz is also
-/// PipeWire's own default native rate, so on that setup this is now
-/// the *actual* no-resampling choice, not the highest number in the
-/// reported range. Still a list of known rates, not the raw `max_rate`
-/// outright, for the same reason as before (some devices/drivers
-/// report a maximum no real hardware clock runs at); falls back to
-/// `max_rate` itself only if the range doesn't contain any known rate
-/// at all, and still climbs through the other well-known rates
-/// (highest first) for an interface that genuinely doesn't support
-/// 48kHz/44.1kHz at all. Extracted as its own pure function so this
-/// policy is testable without a real `cpal::Device`.
+/// Picks a well-known rate inside `[min_rate, max_rate]`, preferring
+/// 48kHz. "Always take the highest rate" was tried first: on a
+/// PipeWire/PulseAudio desktop the default device advertises a range
+/// like 1..384000Hz regardless of the graph's real rate (usually 48kHz),
+/// and running above it made the graph resample or renegotiate
+/// continuously — the cause of unexplained callback stalls. Falls back
+/// to `max_rate` only if no known rate fits.
 fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
     const PREFERRED_SAMPLE_RATES: [u32; 6] = [48_000, 44_100, 192_000, 176_400, 96_000, 88_200];
     PREFERRED_SAMPLE_RATES
@@ -966,24 +683,14 @@ fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
         .unwrap_or(max_rate)
 }
 
-/// The oversampling factor (see `oversampling`) a fresh engine starts
-/// at, keyed off its own output sample rate — a lower base rate needs
-/// more oversampling for the same absolute headroom above its own
-/// Nyquist before the master's hard clip runs, so a lower `sample_rate`
-/// gets a higher default factor:
+/// Default master-clip oversampling per output rate: a lower rate needs
+/// more oversampling for the same headroom above Nyquist.
 ///
 /// | Sample Rate | Default oversampling |
 /// |---|---|
 /// | 192 kHz, 176.4 kHz, 96 kHz | 1x |
 /// | 88.2 kHz | 2x |
 /// | 48 kHz, 44.1 kHz, anything else | 4x |
-///
-/// 48kHz sits in the 4x bucket, not 2x, specifically because
-/// `pick_target_sample_rate` now prefers it as the *default* rate on
-/// most systems (see that function's own doc comment) — the same
-/// absolute headroom above Nyquist a 192kHz/1x setup enjoys is worth
-/// keeping at 48kHz too, now that it's the common case rather than the
-/// fallback for a 44.1kHz-only device.
 pub fn default_oversampling_factor(sample_rate: u32) -> u32 {
     match sample_rate {
         192_000 | 176_400 | 96_000 => 1,
@@ -992,11 +699,8 @@ pub fn default_oversampling_factor(sample_rate: u32) -> u32 {
     }
 }
 
-/// Picks the output device's best f32 stream config: prefers an explicitly
-/// stereo (2-channel) one — without this, `find` takes whatever f32 config
-/// the device lists first, which on some devices is mono or multi-channel,
-/// silently breaking left/right panning even though the pan math itself is
-/// correct, since there'd be no real "right speaker" to hear it on.
+/// The device's best f32 config, preferring stereo — some devices list a
+/// mono or multichannel config first, which silently breaks panning.
 fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfigRange, String> {
     let mut f32_configs: Vec<_> = device
         .supported_output_configs()
@@ -1010,121 +714,66 @@ fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConf
         .ok_or_else(|| "output device has no f32 stream format".to_string())
 }
 
-/// Every well-known sample rate this app understands, in natural
-/// high-to-low display order — what the Settings dialog's own Sample
-/// Rate dropdown offers (filtered down to whatever `AudioEngine::
-/// sample_rate_range` reports the current device actually supports),
-/// independent of `pick_target_sample_rate`'s own different *preference*
-/// order for which one to reach for automatically at startup.
+/// Every rate the Settings dialog can offer (filtered to the device's
+/// `sample_rate_range`), high to low.
 pub const KNOWN_SAMPLE_RATES: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
 
 pub struct AudioEngine {
     _stream: cpal::Stream,
     pub sample_rate: u32,
-    /// The device's own advertised `[min, max]` sample-rate range, as
-    /// last queried (`new()`, and refreshed by `set_sample_rate`/
-    /// `set_buffer_size` on every rebuild in case the default device
-    /// changed) — lets the Settings dialog only ever offer a rate the
-    /// device actually claims to support, same reasoning as
-    /// `pick_target_sample_rate` not blindly trusting an inflated
-    /// reported maximum (see that function's own doc comment).
+    /// The device's advertised rate range, refreshed on every stream
+    /// rebuild — the Settings dialog only offers rates inside it.
     sample_rate_min: u32,
     sample_rate_max: u32,
-    /// The buffer size the user last asked for via `set_buffer_size` —
-    /// `None` means "device default". Cpal doesn't expose what a Default
-    /// request actually resolves to, so this reflects the request, not a
-    /// measured value.
+    /// The requested buffer size (`None` = device default); cpal doesn't
+    /// report what Default resolves to.
     pub buffer_size_frames: Option<u32>,
-    /// Frames per callback as actually observed from the running stream
-    /// (`output.len() / channels` on the most recent callback) — cpal
-    /// doesn't expose what a `BufferSize::Default` request resolves to
-    /// ahead of time, so this is how the GUI shows a real number instead
-    /// of just "Default" once the stream has actually started. Zero until
-    /// the first callback fires.
+    /// Frames per callback as actually observed; zero until the first
+    /// callback.
     observed_buffer_frames: Arc<AtomicU32>,
     playing: Arc<AtomicBool>,
     playhead_samples: Arc<AtomicU64>,
     tempo_bpm_bits: Arc<AtomicU32>,
     time_sig_num: Arc<AtomicU32>,
     time_sig_den: Arc<AtomicU32>,
-    /// Where the playback loop wraps back to 0, in beats — kept in sync
-    /// with the GUI's own idea of "the song's length" every frame (see
-    /// `set_loop_length_beats`), rather than the fixed `TIMELINE_BARS`
-    /// span this used to always wrap at regardless of actual content.
+    /// Where playback wraps, in beats — the GUI pushes the song's length
+    /// here every frame.
     loop_length_beats_bits: Arc<AtomicU32>,
-    /// The master hard clip's own oversampling factor (1/2/4/8 — see
-    /// `oversampling`) — a plain integer, not float bits, since it's
-    /// already one of those four exact values.
+    /// Master hard-clip oversampling factor (1/2/4/8, see `oversampling`).
     oversampling_factor_bits: Arc<AtomicU32>,
-    /// How much of the most recent audio block's own real-time budget
-    /// actually got used, as a raw per-block percentage (0..100, though
-    /// a block that overran its own deadline can read past 100) — the
-    /// GUI applies its own peak-hold ballistics on top (see
-    /// `ui/top_bar.rs`'s CPU meter), same as every other metering
-    /// reading in this app.
+    /// Latest block's share of its real-time budget, 0..100 (past 100 on
+    /// an overrun); the GUI adds peak-hold.
     cpu_load_bits: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
-    /// The master bus's own peak level, in dBFS, from the most recent
-    /// audio block — post-volume/pan/effects, after the final hard clip
-    /// (see `mix_callback`'s own write site), so it can never itself
-    /// read past 0dBFS. Read by the mixer's Master volume-knob VU meter.
+    /// Master peak level in dBFS, post hard-clip.
     master_level_dbfs_bits: Arc<AtomicU32>,
-    /// The master bus's own momentary LUFS/dB(A) readings, from the same
-    /// block `master_level_dbfs_bits` was computed from — see
-    /// `mix_callback`'s own write site. Read by the Master loudness
-    /// chart (`ui/mixer.rs`), which cycles between these and
-    /// `master_level_dbfs_bits` depending on which of its three states
-    /// is showing.
+    /// Master momentary LUFS and dB(A), from the same block.
     master_level_lufs_bits: Arc<AtomicU32>,
     master_level_dba_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
-    /// The master bus's own insert-effect chain, run once on the fully
-    /// summed mix, after every track's own chain has already run on its
-    /// individual signal.
+    /// Master insert chain, run once on the summed mix.
     pub master_effects: Arc<EffectChain>,
-    /// Every track-bound automation track currently in the session —
-    /// evaluated once per block, per entry, against the current playhead
-    /// position (`mix_callback`'s own automation-evaluation pass), and
-    /// written into whichever `parameters::ParameterId` each one targets.
+    /// Track-bound automation, evaluated once per block against the
+    /// playhead.
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
-    /// Every clip-bound automation lane currently in the session
-    /// (plans/D.Automation.md section 4.2) — evaluated once per block,
-    /// per entry, and emitted as a MIDI CC/pitch-bend message into
-    /// whichever track's own instrument it names, alongside that
-    /// track's ordinary note scheduling. See
-    /// `crate::automation::PlacedMidiAutomation`'s own doc comment for
-    /// why this is a separate mechanism from `automation_tracks` rather
-    /// than resolved through `parameters::ParameterId`.
+    /// Clip-bound automation lanes, emitted as MIDI CC/pitch bend to the
+    /// named track's instrument (see `PlacedMidiAutomation`).
     midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
     /// GUI-only copies of the last published automation lists — see
     /// `publish_if_changed`.
     automation_tracks_shadow: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation_shadow: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
-    /// A pending `stop()`/`seek()` position, applied by the callback
-    /// itself as the first thing it does each block — see `mix_callback`'s
-    /// own comment at its read site for why this (not a direct GUI-thread
-    /// store into `playhead_samples`) is what makes the callback that
-    /// atomic's one and only writer.
+    /// A pending Stop/seek position, applied by the callback itself so
+    /// `playhead_samples` has exactly one writer.
     pending_seek: Arc<Mutex<Option<u64>>>,
-    /// Incremented once per real callback invocation — the GUI's own
-    /// watchdog (`SlimphonyApp::check_audio_watchdog`) polls this every
-    /// frame and rebuilds the stream if it ever stops moving for more
-    /// than a couple of seconds, regardless of what stalled it (an ALSA
-    /// underrun cpal/the driver didn't cleanly recover from, observed in
-    /// practice, or anything else) — the transport's own play/stop flag
-    /// and playhead position are plain atomics with no way to tell on
-    /// their own whether anything is still alive to act on them, so nothing
-    /// upstream of this would otherwise ever notice a dead stream.
+    /// Incremented per callback; the GUI watchdog rebuilds the stream if
+    /// it stops moving (an unrecovered ALSA underrun, observed live).
     heartbeat: Arc<AtomicU64>,
-    /// Set by `mix_callback` whenever the playhead wraps due to looped
-    /// playback — see that function's own doc comment at its write site
-    /// for why the actual hard-reset-every-instrument response has to
-    /// happen off the audio thread. Read (and cleared) via `take_loop_
-    /// wrapped`, polled once per frame in `SlimphonyApp::update`.
+    /// Set by the callback on a loop wrap; the GUI sends note-offs (a
+    /// CLAP main-thread call) in response.
     loop_wrapped: Arc<AtomicBool>,
-    /// The Browser's Samples tab own "select it, hear it" preview voice
-    /// — see `PreviewPlayer`.
+    /// The Browser's sample-audition voice.
     preview: Arc<PreviewPlayer>,
 }
 
@@ -1138,13 +787,8 @@ impl AudioEngine {
 
         let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
         let target_rate = pick_target_sample_rate(min_rate, max_rate);
-        // The device's own advertised rate range, not just what got
-        // picked — on a PipeWire/PulseAudio system the "default" ALSA
-        // device typically reports a wide range regardless of what the
-        // shared graph actually runs at internally (commonly 48kHz),
-        // so seeing e.g. "192000Hz (range 1..192000)" here is the clue
-        // that the top of that range was taken at face value rather
-        // than reflecting a rate the graph runs natively.
+        // The advertised range, not just the pick: a PipeWire "default"
+        // device reports e.g. 1..384000 regardless of its real graph rate.
         eprintln!(
             "Audio device: {} — picked {target_rate}Hz (range {min_rate}..{max_rate})",
             device.name().unwrap_or_else(|_| "<unknown>".to_string())
@@ -1176,10 +820,8 @@ impl AudioEngine {
         let loop_wrapped = Arc::new(AtomicBool::new(false));
         let preview = Arc::new(PreviewPlayer::new());
 
-        // 512 frames is the default request (rather than the device's own
-        // "Default", which on some drivers can be surprisingly large) —
-        // low enough for responsive plugin GUIs/live playing, still safe
-        // headroom above the smallest sizes that tend to crackle.
+        // 512 frames by default: responsive, and clear of the sizes that
+        // crackle.
         let (stream, sample_rate) = build_stream(
             &device,
             &range,
@@ -1242,35 +884,22 @@ impl AudioEngine {
         })
     }
 
-    /// Starts playing `buffer` from the very beginning through the
-    /// standalone preview voice — see `PreviewPlayer::play`.
+    /// See `PreviewPlayer::play`.
     pub fn preview_play(&self, buffer: Arc<AudioBuffer>) {
         self.preview.play(buffer);
     }
 
-    /// Whether the callback has wrapped the playhead due to looped
-    /// playback since this was last checked — cleared as a side effect
-    /// of reading it, so each real wrap is only ever reported once.
-    /// Polled once per frame by `SlimphonyApp::update` — a wrap calls
-    /// `stop_all_notes()` so nothing keeps ringing across the seam
-    /// without forcing every instrument's DSP state back to startup the
-    /// way a real Stop does (see `mix_callback`'s own `loop_wrapped` doc
-    /// comment for why that can't happen on the audio thread itself).
+    /// Whether the playhead wrapped since last asked (cleared on read).
+    /// The GUI answers with `stop_all_notes`.
     pub fn take_loop_wrapped(&self) -> bool {
         self.loop_wrapped.swap(false, Ordering::Relaxed)
     }
 
-    /// Whether the callback is still actually running — a plain counter
-    /// that only ever moves forward, so the caller just needs to notice
-    /// it stopped changing. See this struct's own `heartbeat` field doc.
+    /// See `heartbeat`.
     pub fn heartbeat(&self) -> u64 {
         self.heartbeat.load(Ordering::Relaxed)
     }
 
-    /// Replaces the full set of track-bound automation tracks — the only
-    /// way any exist right now, since there's no automation-track UI yet
-    /// (`add`/`remove`-single-entry methods can come once phase 4 of
-    /// `plans/D.Automation.md` actually needs them).
     /// Called every GUI frame; see `publish_if_changed`.
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
         publish_if_changed(
@@ -1281,8 +910,7 @@ impl AudioEngine {
         );
     }
 
-    /// Replaces the full set of clip-bound automation lanes — see
-    /// `crate::automation::PlacedMidiAutomation`'s own doc comment.
+    /// Called every GUI frame; see `publish_if_changed`.
     pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
         publish_if_changed(
             &self.midi_automation_shadow,
@@ -1292,20 +920,13 @@ impl AudioEngine {
         );
     }
 
-    /// This device's own advertised `[min, max]` sample-rate range — see
-    /// `sample_rate_min`/`sample_rate_max`'s own doc comment. Used by the
-    /// Settings dialog to filter `KNOWN_SAMPLE_RATES` down to whatever
-    /// this device actually claims to support.
+    /// See `sample_rate_min`.
     pub fn sample_rate_range(&self) -> (u32, u32) {
         (self.sample_rate_min, self.sample_rate_max)
     }
 
-    /// Rebuilds the output stream at a different buffer size (frames per
-    /// callback) — `None` for the device's own default. Every track,
-    /// effect, and transport state is untouched (all shared via `Arc`
-    /// already); only the cpal stream itself is torn down and recreated,
-    /// so a channel that glitches under a plugin-heavy chain can be given
-    /// more headroom without losing anything.
+    /// Rebuilds the stream at a new buffer size (`None` = device default);
+    /// tracks, effects and transport are `Arc`-shared and untouched.
     pub fn set_buffer_size(&mut self, frames: Option<u32>) -> Result<(), String> {
         let rate = self.sample_rate;
         self.rebuild_stream(rate, frames)?;
@@ -1313,19 +934,8 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// Rebuilds the output stream at a different sample rate — the
-    /// Settings dialog's own Sample Rate dropdown, offering whatever of
-    /// `KNOWN_SAMPLE_RATES` falls inside `sample_rate_range()`. Keeps
-    /// the buffer size (and every other track/effect/transport state)
-    /// untouched, same as `set_buffer_size` keeps the sample rate
-    /// untouched. The master clip's own oversampling factor, unlike
-    /// those, *is* re-picked here, via `default_oversampling_factor` —
-    /// there's no longer a user-facing oversampling control for this to
-    /// clobber (removed once it became clear it wasn't a setting worth
-    /// exposing — it only ever bears on the master clip, not general
-    /// "DAW audio quality"), so keeping the same *absolute* headroom
-    /// above Nyquist that a fresh engine would pick for this rate is
-    /// simply the correct behavior now, not a footgun.
+    /// Rebuilds the stream at a new sample rate, keeping the buffer size,
+    /// and re-picks the master-clip oversampling for the new rate.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), String> {
         let frames = self.buffer_size_frames;
         self.rebuild_stream(rate, frames)?;
@@ -1333,11 +943,7 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// The shared rebuild both `set_buffer_size` and `set_sample_rate`
-    /// are thin wrappers over — re-queries the device (in case the
-    /// system default changed since `new()`) and tears down/recreates
-    /// just the `cpal::Stream`, leaving every `Arc`-shared track/effect/
-    /// transport untouched.
+    /// Re-queries the default device and recreates only the `cpal::Stream`.
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         let host = cpal::default_host();
         let device = host
@@ -1384,10 +990,7 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// The actual frames-per-callback the running stream is using, as
-    /// observed from a real callback — `None` until the first one fires.
-    /// Used by the GUI to show a concrete number even when the user asked
-    /// for "Default" rather than a specific size.
+    /// Observed frames per callback, `None` before the first one.
     pub fn observed_buffer_frames(&self) -> Option<u32> {
         match self.observed_buffer_frames.load(Ordering::Relaxed) {
             0 => None,
@@ -1401,8 +1004,6 @@ impl AudioEngine {
         handle
     }
 
-    /// Removes a track from the mix entirely (used when a channel/track is
-    /// deleted). Cheap and rare enough to just lock and retain.
     pub fn remove_track(&self, track: &Arc<TrackHandle>) {
         self.tracks
             .lock_ignore_poison()
@@ -1419,26 +1020,13 @@ impl AudioEngine {
 
     pub fn stop(&self) {
         self.playing.store(false, Ordering::Relaxed);
-        // Posted, not stored directly — see `pending_seek`'s own doc
-        // comment for why a direct store here used to race the callback's
-        // own advance-and-store and could leave the playhead wherever
-        // whichever write happened to land last.
+        // Posted for the callback to apply — see `pending_seek`.
         *self.pending_seek.lock_ignore_poison() = Some(0);
         self.reset_all_instruments();
     }
 
-    /// Hard-silences every track's instrument — release tails included —
-    /// rather than just halting whatever's ringing. Each instrument is
-    /// immediately ready for fresh input right after (a reset voice is
-    /// just an idle one). Must only ever be called from the GUI/main
-    /// thread — see `TrackHandle::reset_instrument`'s own doc comment
-    /// for why (a blocking lock plus CLAP `note_off`, which is
-    /// `[main-thread]`-only per the CLAP spec).
-    ///
-    /// Used by `stop()`, and by `SlimphonyApp`'s per-frame poll of
-    /// `take_loop_wrapped` to give a looped playback wrap the same
-    /// "everything stops cleanly" guarantee a manual Stop already has,
-    /// without actually halting the transport.
+    /// Hard-silences every instrument (see `TrackHandle::reset_instrument`).
+    /// Main thread only.
     pub fn reset_all_instruments(&self) {
         {
             let tracks = self.tracks.lock_ignore_poison();
@@ -1448,14 +1036,8 @@ impl AudioEngine {
         }
     }
 
-    /// Sends note-offs for everything currently held, across every
-    /// track's instrument, without the harder full-DSP-reset
-    /// `reset_all_instruments` does — see `TrackHandle::stop_all_notes`'s
-    /// own doc comment. Used by the loop-wrap case (`SlimphonyApp`'s
-    /// per-frame `take_loop_wrapped` poll) instead of `reset_all_
-    /// instruments`, so a seamless loop's own evolving/long-tailed
-    /// instruments keep running rather than being forced back to their
-    /// startup DSP state on every single pass.
+    /// Note-offs for everything held, without a DSP reset — the loop-wrap
+    /// case (see `TrackHandle::stop_all_notes`).
     pub fn stop_all_notes(&self) {
         {
             let tracks = self.tracks.lock_ignore_poison();
@@ -1483,28 +1065,18 @@ impl AudioEngine {
         self.time_sig_den.store(d, Ordering::Relaxed);
     }
 
-    /// Where the playback loop wraps back to 0 — pushed every frame
-    /// from the GUI's own idea of the song's length (see
-    /// `SlimphonyApp::song_length_bars`), so a song that's grown past
-    /// the old fixed `TIMELINE_BARS` span loops at its own real end
-    /// instead of being cut short.
+    /// Loop length in beats, pushed every frame from the song's length.
     pub fn set_loop_length_beats(&self, beats: f32) {
         store_f32(&self.loop_length_beats_bits, beats.max(1.0));
     }
 
-    /// The master hard clip's own oversampling factor — anything other
-    /// than 1/2/4/8 is treated as 1 (a plain clip, no filtering) by
-    /// `oversampling::ChannelOversampler`, so this doesn't need to
-    /// validate `factor` itself.
+    /// Anything other than 1/2/4/8 acts as 1 (see `oversampling`).
     pub fn set_oversampling_factor(&self, factor: u32) {
         self.oversampling_factor_bits
             .store(factor, Ordering::Relaxed);
     }
 
-    /// The most recent audio block's own raw CPU load reading (see
-    /// `cpu_load_bits`'s own doc comment) — the GUI applies its own
-    /// peak-hold on top of this each frame, same as every other
-    /// metering reading.
+    /// See `cpu_load_bits`.
     pub fn cpu_load_percent(&self) -> f32 {
         load_f32(&self.cpu_load_bits)
     }
@@ -1517,22 +1089,17 @@ impl AudioEngine {
         store_f32(&self.master_pan_bits, v);
     }
 
-    /// The master bus's own peak level, in dBFS, from the most recent
-    /// audio block (post hard-clip, so never above 0dBFS) — see
-    /// `master_level_dbfs_bits`'s own doc comment.
+    /// Master peak, dBFS, post hard-clip.
     pub fn master_level_dbfs(&self) -> f32 {
         load_f32(&self.master_level_dbfs_bits)
     }
 
-    /// The master bus's own momentary LUFS reading, from the same block
-    /// `master_level_dbfs` was computed from — see
-    /// `master_level_lufs_bits`'s own doc comment.
+    /// Master momentary LUFS.
     pub fn master_level_lufs(&self) -> f32 {
         load_f32(&self.master_level_lufs_bits)
     }
 
-    /// The master bus's own A-weighted RMS ("dB(A)") reading, from the
-    /// same block `master_level_dbfs` was computed from.
+    /// Master A-weighted RMS.
     pub fn master_level_dba(&self) -> f32 {
         load_f32(&self.master_level_dba_bits)
     }
@@ -1544,55 +1111,19 @@ impl AudioEngine {
     }
 }
 
-/// Raises the audio callback thread to real-time scheduling, run on its
-/// *own* separate housekeeping thread rather than inline in the audio
-/// callback — `tid_rx` delivers the callback thread's id exactly once,
-/// the moment its first invocation captures it (cpal owns that thread
-/// and never hands us a `JoinHandle` to configure ahead of time, so
-/// this is the earliest point it's knowable at all). Doing the actual
-/// escalation work here, off the audio thread, matters concretely: a
-/// D-Bus round trip (below) has no bounded latency, and running it
-/// inline on the very first callback risked stalling/glitching that
-/// block waiting on it. A few dropped/late blocks while this resolves
-/// in the background is the worst case instead.
+/// Raises the audio thread to real-time scheduling, on a helper thread:
+/// cpal owns the callback thread (its id arrives via `tid_rx` on the
+/// first callback) and the RealtimeKit D-Bus round trip below has no
+/// bounded latency, so it must not run inside a callback.
 ///
-/// Three tiers, each tried only if the last failed:
-/// 1. `SCHED_FIFO` directly — works if this process already has
-///    `CAP_SYS_NICE` or an `RLIMIT_RTPRIO` grant (root, or a
-///    traditional `/etc/security/limits.d` "add this user to the
-///    `audio` group" setup).
-/// 2. RealtimeKit (`org.freedesktop.RealtimeKit1.MakeThreadRealtime`,
-///    system D-Bus) — the standard *unprivileged* way desktop Linux
-///    grants real-time scheduling: PipeWire, PulseAudio, and JACK all
-///    go through this exact service instead of asking for a group
-///    membership. It runs as a system-activated daemon on effectively
-///    every modern desktop and authorizes the request itself (via
-///    logind/polkit, gated on this being an active graphical session),
-///    no special group needed.
-/// 3. RealtimeKit's own nice-priority grant
-///    (`MakeThreadHighPriority`) — less capable than real-time
-///    scheduling, but still a genuine improvement, and typically
-///    authorized even more readily than tier 2.
+/// Three tiers: `SCHED_FIFO` directly (needs `CAP_SYS_NICE` or an
+/// `RLIMIT_RTPRIO` grant), then RealtimeKit `MakeThreadRealtime` (the
+/// standard unprivileged path PipeWire/PulseAudio/JACK use), then
+/// RealtimeKit's nice-level grant. All failing is fine — `SCHED_OTHER`
+/// works, just with less headroom.
 ///
-/// If all three fail (no D-Bus session at all, say — a bare TTY or a
-/// minimal container), this gives up silently. Normal `SCHED_OTHER`
-/// scheduling is a perfectly fine fallback, not a broken state worth
-/// warning about on every ordinary launch.
-///
-/// An earlier version of this function also called `mlockall(MCL_CURRENT
-/// | MCL_FUTURE)` up front, to protect against page-fault-induced audio
-/// jitter. That's process-wide, not per-thread — it forces *every*
-/// future memory mapping in the whole process to be pinned into RAM, not
-/// just the audio thread's own. That includes whatever Mesa's GPU driver
-/// maps to upload a compiled shader for a plugin's own GPU-accelerated
-/// GUI (Vital's JUCE/OpenGL editor, in particular) — pinning those
-/// mappings breaks the driver's own memory manager, observed here as a
-/// hard crash opening Vital's GUI (`radeonsi: ... LLVM failed to upload
-/// shader` immediately followed by a segfault). Removed rather than
-/// scoped down: there's no reliable way from here to lock only the
-/// audio thread's own pages while leaving a plugin's GPU allocations
-/// (made on entirely different threads, at unpredictable times as its
-/// GUI opens/resizes/redraws) alone.
+/// `mlockall` was tried and removed: it is process-wide and pinned
+/// Mesa's shader mappings for a plugin's GPU GUI (Vital), crashing it.
 #[cfg(target_os = "linux")]
 fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
     std::thread::spawn(move || {
@@ -1604,19 +1135,9 @@ fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
 #[cfg(not(target_os = "linux"))]
 fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
 
-/// The actual three-tier escalation logic, factored out of
-/// `raise_audio_thread_priority_async` so `thread_pool::ThreadPool::new`
-/// can apply the exact same mechanism to its own `clap-thread-pool-N`
-/// worker threads — those threads would otherwise sit at plain
-/// `SCHED_OTHER` priority while the real-time audio thread blocks
-/// waiting on them (`ThreadPool::execute`'s `cv.wait_while`), a textbook
-/// priority-inversion setup. Unlike the audio callback thread (whose own
-/// first invocation must not stall on a D-Bus round trip — see the
-/// caller above), a worker thread has no deadline until its first task
-/// arrives, so it's fine to call this synchronously right at the top of
-/// the thread, before `worker_loop` starts waiting for work. `label` is
-/// just for the log line (which thread this was, since several threads
-/// now call this).
+/// The escalation itself, shared with the thread-pool workers (which
+/// would otherwise be a priority inversion for the audio thread waiting
+/// on them). `label` is for the log line.
 #[cfg(target_os = "linux")]
 pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
     let param = libc::sched_param { sched_priority: 80 };
@@ -1631,12 +1152,8 @@ pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
         return;
     };
     let pid = std::process::id() as u64;
-    // RealtimeKit's own real-time priority range is typically
-    // capped well below the kernel's own 1..99 (a conservative
-    // desktop policy default, usually single digits to ~20) — 10
-    // sits comfortably inside that for practically any
-    // configuration without needing to first query
-    // `Get(MaxRealtimePriority)` just to pick a number.
+    // RealtimeKit caps real-time priority well below the kernel's 99;
+    // 10 fits any usual policy.
     const RTKIT_PRIORITY: u32 = 10;
     let realtime = conn.call_method(
         Some("org.freedesktop.RealtimeKit1"),
@@ -1694,12 +1211,8 @@ pub(crate) fn enable_flush_denormals() {
     }
 }
 
-/// The calling thread's own OS thread id — a plain `i32` (not
-/// `libc::pid_t`) specifically so this stays callable from
-/// unconditional, cross-platform code (`build_stream` below): `libc`
-/// itself is a Linux-only dependency (see Cargo.toml), so nothing
-/// outside a `#[cfg(target_os = "linux")]`-gated function body may
-/// name any of its types directly.
+/// The OS thread id as a plain `i32`, so callers outside `cfg(linux)`
+/// code never name a `libc` type.
 #[cfg(target_os = "linux")]
 pub(crate) fn current_thread_id() -> i32 {
     unsafe { libc::syscall(libc::SYS_gettid) as i32 }
@@ -1710,12 +1223,7 @@ pub(crate) fn current_thread_id() -> i32 {
     0
 }
 
-/// Builds and starts a cpal output stream at `sample_rate`/`frames`
-/// (`None` for the device's default buffer size, clamped into the
-/// device's supported range if it reports one), wiring the callback to
-/// the given shared state. Used by both `AudioEngine::new` and
-/// `set_buffer_size` so a buffer-size change is just "build a fresh
-/// stream, swap it in" rather than a special code path.
+/// Builds and starts the output stream; shared by `new` and the rebuilds.
 #[allow(clippy::too_many_arguments)]
 fn build_stream(
     device: &cpal::Device,
@@ -1766,33 +1274,22 @@ fn build_stream(
     let mut track_scratch: Vec<f32> = Vec::new();
     let mut sidechain_scratch: Vec<f32> = Vec::new();
     let mut routing_scratch = RoutingScratch::new();
-    // One weighting-filter instance per output channel, not one shared
-    // across the whole interleaved stream — an IIR filter has memory, so
-    // running it straight over interleaved L/R/L/R samples would corrupt
-    // each channel's own filtered signal with the other channel's
-    // history. Built once here (not per-callback) since each carries a
-    // real filter state that must persist frame to frame.
+    // One weighting filter per channel: an IIR has memory, so one filter
+    // over interleaved L/R would mix the channels' histories.
     let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels)
         .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
         .collect();
     let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels)
         .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
         .collect();
-    // One oversampled-clip state per output channel — see
-    // `oversampling`'s own module doc. `effects::MAX_BLOCK_FRAMES` is
-    // this app's own established "largest block we ever expect" bound
-    // (already used for CLAP/LADSPA block-size negotiation), comfortably
-    // covering every entry in `BUFFER_SIZE_OPTIONS` with room to spare.
+    // One oversampled clipper per channel; `MAX_BLOCK_FRAMES` bounds every
+    // buffer size offered.
     let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels)
         .map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES))
         .collect();
     let mut priority_tid_sent = false;
-    // The housekeeping thread does the actual (potentially slow, D-Bus-
-    // involving) escalation work — see `raise_audio_thread_priority_
-    // async`'s own doc comment for why that can't happen inline here.
-    // This callback's own first-invocation cost is just one syscall
-    // (`current_thread_id`) plus a channel send, not the escalation
-    // itself.
+    // Priority escalation happens on the helper thread; here it's one
+    // syscall and a channel send.
     let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
     raise_audio_thread_priority_async(tid_rx);
 
@@ -1809,21 +1306,10 @@ fn build_stream(
                     (output.len() / out_channels.max(1)) as u32,
                     Ordering::Relaxed,
                 );
-                // A plain counter, not a timestamp — the GUI thread (see
-                // `SlimphonyApp::check_audio_watchdog`) only cares whether
-                // this is still moving at all, and a wrapping add can
-                // never itself be the reason a callback stalls, unlike
-                // e.g. reading the system clock from a real-time thread.
+                // A plain counter, never a timestamp: nothing here can stall.
                 heartbeat.fetch_add(1, Ordering::Relaxed);
-                // A panic anywhere inside `mix_callback` — this block's
-                // own bug or one yet to be found — would otherwise unwind
-                // straight out of cpal's driving loop and permanently
-                // kill this thread: the transport controls (play/stop
-                // icon, draggable playhead) are pure GUI-thread state, so
-                // they'd keep working forever while audio silently never
-                // plays again, with nothing in the UI to show why.
-                // `catch_unwind` turns that into one silent block instead
-                // — the stream, and the next callback, survive.
+                // A panic would kill the cpal thread for good while the GUI's
+                // transport kept "working". One silent block instead.
                 let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     mix_callback(
                         output,
@@ -1870,34 +1356,12 @@ fn build_stream(
     Ok((stream, sample_rate))
 }
 
-/// Plugin-delay-compensation's own pure arithmetic, pulled out of
-/// `mix_callback` so it has a direct unit test instead of only an
-/// indirect, harder-to-pin-down full-mix one — same "extract pure
-/// arithmetic, test it directly" call `ui/delay_ui.rs::row_two_widths`
-/// already made for an unrelated layout calculation, per `plans/
-/// J.StyleGuideAndTips.md` section 8.
-///
-/// `own_latency[i]`: track `i`'s own instrument + effect chain latency,
-/// in isolation. `order`: a topological order over the routing graph
-/// (any track processed only after everything routed into it already
-/// has been — same order the real per-track mixing loop uses).
-/// `out_edges[i]`: which track indices track `i` itself feeds.
-///
-/// Returns `compensation`, where `compensation[i]` is how many samples
-/// track `i`'s own *final* output should be delayed by so every path
-/// into master — direct, or via one or more routed hops — ends up
-/// carrying the exact same total latency. Computed by propagating each
-/// track's own cumulative ("effective") latency forward along `out_
-/// edges` in topological order (exactly how `received_input` audio
-/// itself already gets accumulated in the real mixing loop), then
-/// subtracting every track's own effective latency from the global
-/// maximum.
-///
-/// `#[cfg(test)]`-only: `mix_callback`'s own real, per-block caller
-/// uses `compute_latency_compensation_into` directly (allocation-free
-/// — see its own doc comment), so this allocating wrapper only still
-/// exists for `latency_compensation_tests`' own simple `Vec`-in/
-/// `Vec`-out calls.
+/// Plugin-delay-compensation arithmetic, pure so it has a direct unit
+/// test. `own_latency[i]` is track `i`'s instrument + chain latency,
+/// `order` a topological order of the routing graph, `out_edges[i]` the
+/// tracks `i` feeds. Returns how many samples each track's final output
+/// must be delayed so every path into master carries the same total.
+/// Test-only wrapper over `compute_latency_compensation_into`.
 #[cfg(test)]
 fn compute_latency_compensation(
     own_latency: &[u32],
@@ -1919,16 +1383,8 @@ fn compute_latency_compensation(
     compensation
 }
 
-/// Same computation as `compute_latency_compensation` above (kept as a
-/// thin, allocating wrapper around this specifically so its own direct
-/// unit tests below stay simple plain-`Vec`-in, plain-`Vec`-out calls),
-/// writing into caller-owned `incoming_max_latency`/`effective_latency`/
-/// `compensation` (each already sized to `own_latency.len()` — see
-/// `RoutingScratch::ensure_len`) instead of allocating three fresh
-/// `Vec`s every call — `mix_callback`'s own real, per-block caller.
-/// `incoming_max_latency`/`effective_latency` must already be
-/// zero-filled by the caller (`ensure_len` does this); `compensation`
-/// doesn't need pre-filling since every index is written here.
+/// Allocation-free form used per block: the three output slices are
+/// caller-owned and pre-sized; the first two must be zero-filled.
 fn compute_latency_compensation_into(
     own_latency: &[u32],
     order: &[usize],
@@ -1955,10 +1411,7 @@ mod latency_compensation_tests {
 
     #[test]
     fn every_track_matches_the_slowest_one_when_all_go_direct_to_master() {
-        // Three tracks, none routed to each other (an empty `out_edges`
-        // for all three — "direct to master" isn't itself represented
-        // in this function's own inputs, matching that master isn't a
-        // `TrackHandle` in the mix graph either): latencies 0, 200, 500.
+        // Three tracks straight to master with latencies 0, 200, 500.
         let own_latency = vec![0, 200, 500];
         let order = vec![0, 1, 2];
         let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
@@ -1972,11 +1425,8 @@ mod latency_compensation_tests {
 
     #[test]
     fn a_routed_chain_accumulates_latency_along_its_own_path() {
-        // Track 0 (100 samples latency) feeds track 1 (50 samples of its
-        // own) which feeds master; track 2 (own 80 samples) goes
-        // straight to master. Track 1's own *effective* latency is
-        // 100+50=150 (it inherits track 0's own latency on top of its
-        // own), which should end up the global max here.
+        // 0 (100) feeds 1 (50), so 1's effective latency is 150, the
+        // global max; 2 (80) goes straight to master.
         let own_latency = vec![100, 50, 80];
         let order = vec![0, 2, 1]; // 0 must precede 1; 2's own position doesn't matter here
         let out_edges: Vec<Vec<usize>> = vec![vec![1], vec![], vec![]];
@@ -1997,26 +1447,12 @@ mod latency_compensation_tests {
     }
 }
 
-/// Reused, per-block-allocation-free scratch for `mix_callback`'s own
-/// automation-write accumulator and its routing-graph + latency-
-/// compensation pre-pass — every `Vec` here is sized by track count
-/// (which only changes when a track is added/removed, not every
-/// block) and cleared-in-place (`.clear()`/`.truncate()`/`.resize()`,
-/// never a fresh `Vec::new()`) rather than reallocated fresh each
-/// callback. Same "own it once outside the callback, reuse every
-/// block" pattern `track_scratch`/`sidechain_scratch` already
-/// establish elsewhere in this file — this used to be a dozen-odd
-/// `Vec::new()`/`Vec::with_capacity()`/`.clone()`/`.collect()` calls
-/// inline in `mix_callback` every single block, on the reasoning that
-/// they were each individually small; per `plans/
-/// U.ThreadingAudioFindings.md` finding 1, size doesn't bound the
-/// actual hazard (a contended allocator lock can stall the audio
-/// thread regardless of how small this particular request is), so
-/// this follows the same fix already applied to `sidechain_scratch`
-/// for exactly that reason.
+/// Per-block scratch for `mix_callback`, owned by the callback closure
+/// and reused: every `Vec` is sized by track count and cleared in place,
+/// never reallocated per block — an allocator lock can stall the audio
+/// thread however small the request.
 struct RoutingScratch {
-    /// This block's per-parameter automation sum, before it's applied
-    /// — see the track-bound-automation section of `mix_callback`.
+    /// Per-parameter automation sums for this block.
     automation_writes: Vec<(crate::parameters::ParameterId, f32)>,
     /// `out_edges[i]`/`out_gains[i]`: which tracks `i` itself routes
     /// into, and at what gain.
@@ -2024,22 +1460,17 @@ struct RoutingScratch {
     out_gains: Vec<Vec<f32>>,
     direct_to_master: Vec<bool>,
     direct_to_master_gain: Vec<f32>,
-    /// Ordering-only edges from a sidechain source to its consumer —
-    /// see `mix_callback`'s own doc comment on why these must never
-    /// join `out_edges`/`out_gains` themselves.
+    /// Ordering-only edges from a sidechain source to its consumer; never
+    /// merged into `out_edges` (those carry audio).
     sidechain_order_edges: Vec<Vec<usize>>,
-    /// `out_edges` merged with `sidechain_order_edges`, purely for the
-    /// topological sort below — copied field-by-field from `out_edges`
-    /// each block (`Vec::clear`+`extend_from_slice` into already-
-    /// allocated inner `Vec`s), never `out_edges.clone()`.
+    /// `out_edges` plus `sidechain_order_edges`, for the topological sort.
     combined_edges: Vec<Vec<usize>>,
     in_degree: Vec<u32>,
     queue: std::collections::VecDeque<usize>,
     processed: Vec<bool>,
     order: Vec<usize>,
     own_latency: Vec<u32>,
-    /// `compute_latency_compensation_into`'s own working buffers — see
-    /// that function's doc comment.
+    /// Working buffers for `compute_latency_compensation_into`.
     incoming_max_latency: Vec<u32>,
     effective_latency: Vec<u32>,
     compensation: Vec<u32>,
@@ -2086,24 +1517,10 @@ impl RoutingScratch {
         }
     }
 
-    /// Grows/shrinks every field to exactly `n` tracks — a no-op past
-    /// the first call for as long as the track count stays the same,
-    /// which is every block except the rare one where a track was
-    /// just added or removed. `resize_with`/`truncate` on the `Vec<
-    /// Vec<_>>` fields preserve whichever inner `Vec`s survive (so
-    /// their own already-grown capacity isn't lost just because the
-    /// track count briefly changed); `.clear()`ing every surviving
-    /// inner `Vec` here (rather than at each per-block use site) keeps
-    /// every call site below a plain `push`/`extend`.
-    ///
-    /// `direct_to_master`/`direct_to_master_gain`/`own_latency` are
-    /// fully overwritten by index for every `0..n` in the per-track
-    /// loops below, so `resize` alone (no fill) is enough for those —
-    /// but `in_degree`/`processed`/`incoming_max_latency`/
-    /// `effective_latency` are *accumulated into* (`+=`/`.max(...)`)
-    /// or read before every index is necessarily written this block,
-    /// so those four need an explicit zero/false fill every call, not
-    /// just on the rare size change `resize` alone would catch.
+    /// Sizes every field to `n` tracks (a no-op while the count is
+    /// stable). Fields that are accumulated into (`in_degree`,
+    /// `processed`, the latency buffers) are zero-filled every call; the
+    /// rest are fully overwritten by index each block.
     fn ensure_len(&mut self, n: usize) {
         resize_vov(&mut self.out_edges, n);
         resize_vov(&mut self.out_gains, n);
@@ -2224,12 +1641,8 @@ fn queue_onset(
     note_ons.push((pitch, velocity, offset));
 }
 
-/// Grows/shrinks a `Vec` of `Vec`s to exactly `n` outer entries,
-/// clearing (not dropping/reallocating) every surviving inner `Vec` —
-/// the one helper `RoutingScratch::ensure_len` uses for each of its
-/// `Vec<Vec<_>>` fields, generic over the inner element type since
-/// `out_edges`/`sidechain_order_edges`/`combined_edges` (`usize`) and
-/// `out_gains` (`f32`) are otherwise identical shapes.
+/// Resizes a `Vec<Vec<T>>` to `n`, clearing surviving inner `Vec`s so
+/// their capacity is kept.
 fn resize_vov<T>(v: &mut Vec<Vec<T>>, n: usize) {
     if v.len() < n {
         v.resize_with(n, Vec::new);
@@ -2261,15 +1674,9 @@ fn mix_callback(
     tracks: &Mutex<Vec<Arc<TrackHandle>>>,
     master_effects: &EffectChain,
     track_scratch: &mut Vec<f32>,
-    // Reused scratch for `EffectChain::process`'s own sidechain lookup
-    // (`plans/P.Sidechain.md`) — resized in place, never a fresh `Vec`
-    // per call, same "owned once outside the callback, reused every
-    // block" pattern `track_scratch` itself already establishes. See
-    // the `sidechain_lookup` closure's own doc comment below for why
-    // this exists.
+    // Reused sidechain-lookup scratch (see the closure below).
     sidechain_scratch: &mut Vec<f32>,
-    // Reused scratch for this callback's own routing-graph/latency-
-    // compensation pre-pass — see `RoutingScratch`'s own doc comment.
+    // See `RoutingScratch`.
     routing_scratch: &mut RoutingScratch,
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
@@ -2281,14 +1688,8 @@ fn mix_callback(
     loop_wrapped: &AtomicBool,
     preview: &PreviewPlayer,
 ) {
-    // How much of this block's own real-time budget (its wall-clock
-    // duration at `sample_rate`) actually got used — the DAW-relevant
-    // sense of "CPU load": not overall system usage, but how close this
-    // callback is to missing its own deadline (the only thing that
-    // actually causes an audible glitch). Measured across the *whole*
-    // function, including the early-return below, so a degenerate
-    // `out_channels == 0` block still reports something rather than
-    // leaving the last real reading stale forever.
+    // CPU load = wall-clock used against this block's real-time budget,
+    // measured across the whole function.
     let block_start = std::time::Instant::now();
     let report_load = |frame_count: usize| {
         let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
@@ -2306,24 +1707,14 @@ fn mix_callback(
         report_load(0);
         return;
     }
-    // Mixed in early, before any per-track content, so it flows through
-    // the same master effects/pan/hard-clip pipeline everything else
-    // does (protected from an ear-damaging spike the same way) rather
-    // than needing its own separate output path.
+    // Mixed in first so it passes through the master chain/pan/clip like
+    // everything else.
     preview.process_into(output, out_channels);
 
     let frame_count = output.len() / out_channels;
-    // `playhead_samples` has exactly one writer: this callback. A
-    // GUI-thread `stop()`/`seek()` no longer stores into it directly —
-    // it posts a request here instead, applied first thing, before this
-    // block's own read — so there's no way for a jump to 0 (Stop) and
-    // this block's own "advance by one more block" write to race each
-    // other and leave the position wherever whichever one happened to
-    // land last (previously observed live: Stop would flip the cursor to
-    // 0 for a moment and then snap back to roughly where it was, since
-    // an already-in-flight callback that had captured `is_playing` as
-    // still true a moment earlier would finish out its own advance-and-
-    // store after `stop()`'s own zero-store already landed).
+    // `playhead_samples` has exactly one writer, this callback: a GUI
+    // Stop/seek posts here instead. Two writers used to race, and Stop
+    // visibly snapped the cursor back.
     if let Ok(mut pending) = pending_seek.try_lock_ignore_poison() {
         if let Some(target) = pending.take() {
             playhead_samples.store(target, Ordering::Relaxed);
@@ -2349,25 +1740,11 @@ fn mix_callback(
     }
 
     if let Ok(tracks) = tracks.try_lock_ignore_poison() {
-        // Track-bound automation (`automation::PlacedAutomationTrack`,
-        // `plans/D.Automation.md` section 2): evaluated fresh every
-        // block, only while actually playing (a stopped transport isn't
-        // "at" any particular position worth automating toward, and
-        // this keeps automation from fighting a manual knob edit made
-        // while stopped) — before any of this block's own mixing below,
-        // so the mix reflects whatever automation just wrote. Several
-        // automation tracks can target the same parameter at once: per
-        // section 2, that's `sum`, not last-write-wins, then hard-
-        // clamped into `0..100%` (an automation clip's own value is
-        // always a plain percentage — see `automation.rs`'s own doc
-        // comment on why it isn't stored in the target's native range)
-        // — the same way an audio signal hard-clips past its headroom,
-        // not silently rescaled — evaluated in stable (track-list)
-        // order so the result is deterministic, then scaled into
-        // whichever native range this specific target actually needs.
-        // `try_lock` (never blocks the audio thread) the same way every
-        // other cross-thread state here is read; a GUI-side edit to the
-        // automation list mid-block just waits for the next one.
+        // Track-bound automation, evaluated once per block while playing (a
+        // stopped transport shouldn't fight a manual knob edit). Several
+        // tracks targeting one parameter *sum*, then clamp to 0..100%, in
+        // track-list order for determinism; the percent is scaled into the
+        // target's range.
         if let Ok(automation_tracks) = automation_tracks.try_lock_ignore_poison() {
             if is_playing {
                 let writes = &mut routing_scratch.automation_writes;
@@ -2388,23 +1765,12 @@ fn mix_callback(
                 }
                 for &(target, value_percent) in routing_scratch.automation_writes.iter() {
                     let value_percent = value_percent.clamp(0.0, 100.0);
-                    // `ParameterId` has exactly one variant — every
-                    // automatable value in the session, DAW-native or
-                    // hosted-plugin, is addressed as `PluginParam(owner,
-                    // index)` (`plans/Y.DawNativeControlsAsClapPlugins.md`)
-                    // — so this is an irrefutable destructure, not a
-                    // `match`. `EffectControl::apply_automated_percent`/
-                    // `ParamCell::apply_automated_percent` both already
-                    // check the "is a manual edit in progress" gate
-                    // (`EffectControl::user_controlled`) before writing,
-                    // so every arm below just needs to find the right
-                    // cell and hand it the raw percent.
+                    // `ParameterId` has one variant, so this destructure is
+                    // irrefutable; `apply_automated_percent` honours the
+                    // manual-drag gate itself.
                     let crate::parameters::ParameterId::PluginParam(owner, index) = target;
                     match owner {
-                        // This track's own built-in Volume (index 0) or
-                        // Pan (index 1) knob — see `ParameterOwner::
-                        // TrackStrip`'s own doc comment for why that
-                        // mapping is fixed.
+                        // Built-in Volume (0) / Pan (1).
                         crate::parameters::ParameterOwner::TrackStrip(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                                 match index {
@@ -2416,17 +1782,8 @@ fn mix_callback(
                                 }
                             }
                         }
-                        // A track's own *instrument* slot sits behind
-                        // `dyn Instrument`'s type erasure — reached
-                        // via `param_cells()`, not a plain
-                        // `&EffectControl`, since the audio thread
-                        // never sees the concrete `ClapInstrument`/
-                        // `Vst3Instrument` type. `try_lock`, never
-                        // blocks, same as every other cross-thread
-                        // read/write here — a GUI-thread edit mid-
-                        // block (loading a new instrument onto this
-                        // slot) just means this automation write
-                        // waits for the next block.
+                        // The instrument slot is behind `dyn Instrument`,
+                        // hence `param_cells()`.
                         crate::parameters::ParameterOwner::Instrument(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                                 if let Ok(guard) = handle.instrument.try_lock_ignore_poison() {
@@ -2439,11 +1796,7 @@ fn mix_callback(
                                 }
                             }
                         }
-                        // One of a track's own insert-effect-chain
-                        // slots — reached directly, the same way
-                        // `EffectChain::process` itself already
-                        // walks `handle.effects.slots` further below
-                        // in this same function.
+                        // A track's insert slot.
                         crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                                 if let Ok(slots) = handle.effects.slots.try_lock_ignore_poison() {
@@ -2457,8 +1810,7 @@ fn mix_callback(
                                 }
                             }
                         }
-                        // One of Master's own insert-effect-chain
-                        // slots.
+                        // A Master insert slot.
                         crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
                             if let Ok(slots) = master_effects.slots.try_lock_ignore_poison() {
                                 if let Some(ctl) = slots
@@ -2475,20 +1827,10 @@ fn mix_callback(
             }
         }
 
-        // Clip-bound automation (`automation::PlacedMidiAutomation`,
-        // `plans/D.Automation.md` section 4.2): same per-block
-        // evaluate-while-playing shape as track-bound automation just
-        // above, but resolved straight to a MIDI CC/pitch-bend message
-        // on the named track's own instrument instead of a
-        // `ParameterId` write — ordinary MIDI data riding alongside
-        // that same instrument's note scheduling below, per that
-        // section's own spec, never through the `ParameterId`/
-        // `Parameter` machinery at all. A percentage of `0..100` maps
-        // to a CC value of `0..127` directly; pitch bend instead centers
-        // `50%` on the 14-bit range's own center (`8192`) so a freshly
-        // created, still-flat automation clip (default value `0%`)
-        // doesn't yank pitch down to its floor before the user has
-        // drawn anything.
+        // Clip-bound automation: resolved to MIDI CC/pitch bend on the named
+        // track's instrument, never through `ParameterId`. 0..100% maps to
+        // CC 0..127; pitch bend centers 50% on 8192 so a fresh flat clip
+        // (0%) doesn't yank pitch to the floor.
         if let Ok(midi_automation) = midi_automation.try_lock_ignore_poison() {
             if is_playing {
                 for entry in midi_automation.iter() {
@@ -2559,15 +1901,8 @@ fn mix_callback(
         master_gain_curve.fill(1.0);
         *last_master_gain = ramp_gain(master_gain_curve, 0, 1, *last_master_gain, master);
 
-        // Every track can now route to every other (1-to-N fan-out, any
-        // channel to any channel — including for sidechaining), so this
-        // is a real dependency graph: a track has to be fully rendered
-        // (its own instrument, PLUS anything routed into it) before it
-        // can hand its signal to whatever it feeds in turn. Snapshot the
-        // graph once per callback as plain indices into `tracks`, into
-        // `routing_scratch`'s own reused buffers (`RoutingScratch`'s own
-        // doc comment) rather than allocating fresh ones every block —
-        // `ensure_len` above already sized/cleared everything to `n`.
+        // Snapshot the routing graph as indices into `tracks`: any track can
+        // feed any other, so rendering order is a topological sort.
         for (i, track) in tracks.iter().enumerate() {
             if let Ok(targets) = track.route_targets.try_lock_ignore_poison() {
                 for (target, gain) in targets.iter() {
@@ -2581,18 +1916,9 @@ fn mix_callback(
             direct_to_master_gain[i] = load_f32(&track.master_gain_bits) / 100.0;
         }
 
-        // A sidechain tap (`EffectSlot::sidechain_source`,
-        // `plans/P.Sidechain.md`) needs the exact same "source rendered
-        // before consumer" ordering guarantee `route_targets` already
-        // gets — but it must *never* join `out_edges`/`out_gains`
-        // themselves: those two are also what the real per-track loop
-        // below sums into `received_input` (the audible mix). A
-        // sidechain source's audio must reach the consumer's *detector*
-        // only, never its actual signal — see `EffectSlot::
-        // sidechain_source`'s own doc comment. So this builds a
-        // separate, ordering-only edge set, merged into `combined_
-        // edges` below purely for the topological sort; `out_edges`
-        // itself stays exactly what it was.
+        // A sidechain tap needs the same "source before consumer" ordering
+        // but must never join `out_edges`: those carry audio into the mix, a
+        // sidechain only feeds a detector.
         for (i, track) in tracks.iter().enumerate() {
             track.effects.for_each_sidechain_source(|source_id| {
                 if let Some(j) = tracks.iter().position(|t| t.id() == source_id) {
@@ -2605,12 +1931,8 @@ fn mix_callback(
             combined_edges[i].extend_from_slice(&sidechain_order_edges[i]);
         }
 
-        // Kahn's algorithm: a track is only processed once every track
-        // that feeds it already has been. Anything left over once the
-        // queue empties is part of a routing cycle (or downstream of
-        // one) — correct audio for a cyclic graph isn't well-defined
-        // anyway, so those are just processed last, in whatever order
-        // remains, rather than risking a hang over it.
+        // Kahn's algorithm; anything left in a routing cycle is processed
+        // last rather than hanging.
         for edges in combined_edges.iter() {
             for &j in edges {
                 in_degree[j] += 1;
@@ -2636,30 +1958,11 @@ fn mix_callback(
             }
         }
 
-        // Plugin-delay-compensation pre-pass: cheap, pure-scalar work
-        // (no audio buffers touched), so — like the routing graph itself
-        // above — it's simplest and safest to just recompute it fresh
-        // every block rather than caching it and needing a separate
-        // invalidation story for whenever a plugin's own reported
-        // latency changes. Real linear-phase/oversampled plugins (this
-        // project's own Parametric EQ's own Linear Phase mode among
-        // them) add genuine processing latency that, until this pass
-        // existed, was never compensated for anywhere in the mix — see
-        // `plans/L.ClapExtensionsReview.md`'s own "Tier 1 #1" finding.
-        //
-        // `own_latency[i]`: this track's own instrument + effect chain
-        // latency, in isolation. `effective_latency[i]`: `own_latency[i]`
-        // plus whatever the *slowest* path feeding into it already
-        // carries — computed in the same topological order as the real
-        // per-track loop below, propagating forward through `out_edges`
-        // exactly the way `received_input` audio itself does, so a
-        // multi-hop routing chain (A -> B -> master) accumulates
-        // correctly rather than only accounting for direct-to-master
-        // latency. `compensation[i]` (global max minus this track's own
-        // effective latency) is then applied to track `i`'s own final
-        // output, once, right before it's distributed anywhere — so
-        // every path into master ends up carrying the exact same total
-        // latency, master itself included.
+        // Plugin-delay compensation, recomputed every block (cheap, scalar,
+        // and needs no invalidation when a plugin's latency changes):
+        // effective latency propagates along `out_edges` in topological
+        // order, and every track is delayed by the global maximum minus
+        // its own.
         for (i, track) in tracks.iter().enumerate() {
             let instrument_latency = track
                 .instrument
@@ -2678,9 +1981,8 @@ fn mix_callback(
             compensation,
         );
 
-        // Pass zero: clear every track's incoming-routing accumulator
-        // before anything sums into it this callback — several tracks
-        // can target the same one.
+        // Clear every incoming-routing accumulator; several tracks can feed
+        // one.
         for track in tracks.iter() {
             if let Ok(mut received) = track.received_input.try_lock_ignore_poison() {
                 if received.len() != output.len() {
@@ -2691,24 +1993,11 @@ fn mix_callback(
             }
         }
 
-        // Resolves an `EffectSlot::sidechain_source` track id to that
-        // track's own most recent `sidechain_tap`, copied into the
-        // caller-owned `scratch` buffer (resized in place, never a
-        // fresh `Vec` — see `sidechain_scratch`'s own doc comment on
-        // `mix_callback`'s parameter list) rather than returned as a
-        // new allocation. This used to `.clone()` a fresh `Vec` on
-        // every single call — a real heap allocation on the audio
-        // thread, once per sidechain-consuming effect slot, every
-        // block. Safe to reuse one buffer across every slot/track that
-        // calls this within one callback: `EffectChain::process`'s own
-        // per-slot loop is strictly sequential (never two slots'
-        // lookups overlapping), and the topological order above already
-        // guarantees a source track's tap for *this* block is fully
-        // written before any consumer reaches it — `try_lock` failing,
-        // or the id simply not resolving to a live track, both just
-        // read as "no sidechain signal" (returns `false`, leaving
-        // `scratch` untouched) the same way the plugins themselves
-        // already treat an unconnected sidechain port.
+        // Resolves a sidechain source id to that track's latest
+        // `sidechain_tap`, copied into the caller-owned scratch (no
+        // allocation). One scratch is enough: slots run strictly in
+        // sequence, and the topological order guarantees the source's tap
+        // for this block is already written.
         let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> bool {
             let Some(track) = tracks.iter().find(|t| t.id() == source_id) else {
                 return false;
@@ -2732,12 +2021,8 @@ fn mix_callback(
 
             track_scratch.fill(0.0);
 
-            // Instruments render live regardless of transport state, so a
-            // MIDI keyboard (or the test-note button) can be monitored
-            // while the project is stopped, same as any real DAW. Gain
-            // here is just `in_gain` (mono-equivalent, no pan split yet)
-            // — pan and the output fader apply once, uniformly, further
-            // down, after anything routed in has been folded in too.
+            // Instruments render regardless of transport so live input can be
+            // monitored while stopped. Pan and fader apply further down, once.
             if let Ok(mut instrument) = track.instrument.try_lock_ignore_poison() {
                 if let Some(instrument) = instrument.as_mut() {
                     // Live input first (a held key, the test-note
@@ -2909,20 +2194,13 @@ fn mix_callback(
                         );
                     }
                 } else {
-                    // No instrument loaded on this track (any more) —
-                    // 0%, not whatever the last-loaded one's reading
-                    // happened to be.
+                    // No instrument: 0%, not a stale reading.
                     store_f32(&track.instrument_cpu_load_bits, 0.0);
                 }
             }
 
-            // Fold in whatever's routed into this track from
-            // already-processed upstream tracks (guaranteed by the
-            // topological order above) — already scaled by each
-            // individual connection's own gain as it was forwarded (see
-            // below), so this is a plain sum, not scaled again by
-            // `in_gain` (that knob now only trims this track's own
-            // instrument, above).
+            // Fold in what upstream tracks routed here (already scaled by each
+            // edge's gain).
             if let Ok(received) = track.received_input.try_lock_ignore_poison() {
                 if received.len() == track_scratch.len() {
                     for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
@@ -2943,11 +2221,8 @@ fn mix_callback(
                 &mut sidechain_lookup,
             );
 
-            // Publish this block's post-effects, pre-fader signal for
-            // any other track's sidechain-aware effect to read — see
-            // `sidechain_tap`'s own doc comment for why this happens
-            // here specifically (after effects, before the fader/pan
-            // stage just below).
+            // Publish the post-effects, pre-fader signal for sidechain
+            // consumers.
             if let Ok(mut tap) = track.sidechain_tap.try_lock_ignore_poison() {
                 if tap.len() != track_scratch.len() {
                     tap.resize(track_scratch.len(), 0.0);
@@ -2955,9 +2230,8 @@ fn mix_callback(
                 tap.copy_from_slice(track_scratch);
             }
 
-            // This track's own fader/pan — applied once, uniformly, to
-            // everything on the strip, same as a bus's fader on a real
-            // mixing desk controls its whole summed signal at once.
+            // Fader/pan, applied once to the whole strip, ramped (see
+            // `ramp_gain`).
             let out_gain = track.volume_control.value.get() / 100.0;
             let pan = (track.pan_control.value.get() / 100.0).clamp(0.0, 1.0);
             if out_channels >= 2 {
@@ -2990,20 +2264,10 @@ fn mix_callback(
                 store_f32(&track.last_gain_l_bits, ended);
             }
 
-            // Plugin-delay-compensation: shift this track's own final
-            // output by `compensation[i]` samples (computed in the pre-
-            // pass above) so it arrives time-aligned with whatever
-            // track in this mix carries the most cumulative plugin
-            // latency — applied once, here, before this track's signal
-            // goes anywhere (master or a routed target), so every
-            // downstream consumer sees the already-aligned version.
-            // `.max(1.0)`, never `0.0`: `DelayLine::read` reads *behind*
-            // the most recent write, so reading exactly what was just
-            // written needs a tiny nonzero floor, same reasoning
-            // `plugins/slimphony_reverb`'s own predelay uses for the
-            // identical reason. Inaudible (a single sample) for
-            // whichever track turns out to be the slowest one and so
-            // needs no real compensation at all.
+            // Plugin-delay compensation: delay this track's final output by
+            // `compensation[i]` so it lines up with the slowest path.
+            // `.max(1.0)` because `DelayLine::read` reads behind the latest
+            // write; one sample on the slowest track is inaudible.
             if out_channels >= 2 {
                 if let (Ok(mut delay_l), Ok(mut delay_r)) = (
                     track.compensation_delay_l.try_lock_ignore_poison(),
@@ -3020,9 +2284,7 @@ fn mix_callback(
                 }
             }
 
-            // For the mixer's volume-knob VU meter — this track's own
-            // final level, exactly what its fader/pan just produced,
-            // before it's summed into anything downstream.
+            // The mixer's VU meter reading, post-fader.
             store_f32(
                 &track.level_dbfs_bits,
                 crate::metering::dbfs_peak(track_scratch),
@@ -3051,17 +2313,9 @@ fn mix_callback(
         }
     }
 
-    // Master bus insert effects: run once on the fully summed mix, after
-    // every track's own chain, before the final master pan stage.
-    // Sidechain not wired up here yet (`plans/P.Sidechain.md`'s own
-    // scope cut): this runs after the `tracks.try_lock()` block above
-    // has already released its guard, and every per-track `sidechain_
-    // tap` lives behind that same lock — reaching one from here would
-    // mean re-locking `tracks` a second time per callback just for
-    // Master's own chain. The Routing tab is gated off for Master's
-    // own effect slots for exactly this reason (`ui/effects_ui.rs`), so
-    // this always resolving to "no signal" is consistent with what the
-    // UI actually offers today, not a silent gap.
+    // Master inserts, on the summed mix. No sidechain here: the per-track
+    // taps live under the `tracks` lock already released above, and the
+    // UI hides the Routing tab for Master slots.
     master_effects.process(
         output,
         out_channels,
@@ -3072,9 +2326,7 @@ fn mix_callback(
         &mut |_source_id, _scratch| false,
     );
 
-    // Master pan: a final stereo balance applied once, after all per-track
-    // mixing, rather than a per-track parameter — same knob shape as every
-    // other mixer strip, but it acts on the whole bus.
+    // Master pan, ramped (see `ramp_gain`).
     if out_channels >= 2 {
         let master_pan = (load_f32(master_pan_bits) / 100.0).clamp(0.0, 1.0);
         let mpan_l = (1.0 - master_pan).sqrt();
@@ -3095,33 +2347,18 @@ fn mix_callback(
         );
     }
 
-    // Hard clip: the final safety net on the actual output device, after
-    // every fader, pan, and effect above has already had its say. Loud
-    // instruments/effects stacking up can otherwise sum well past full
-    // scale — clamping here (rather than, say, a soft limiter) is
-    // deliberately simple and unmissable, since the whole point is
-    // protecting speakers/ears from a spike, not shaping the sound.
-    // Oversampled per `oversampling_factor_bits` (see `oversampling`'s
-    // own module doc) — clipping right at the output rate would fold
-    // whatever harmonics it generates straight back down as audible
-    // aliasing; running it at a higher rate first pushes those above
-    // the original Nyquist, where the downsample filter removes them.
+    // Hard clip: the final safety net. Oversampled so the clip's harmonics
+    // don't fold back as aliasing (see `oversampling`).
     let oversampling_factor = oversampling_factor_bits.load(Ordering::Relaxed);
     for (ch, sampler) in oversamplers.iter_mut().enumerate().take(out_channels) {
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
-    // For the mixer's Master volume-knob VU meter — after the hard clip,
-    // so this can never itself read past 0dBFS.
+    // Master VU reading, post-clip.
     store_f32(master_level_dbfs_bits, crate::metering::dbfs_peak(output));
 
-    // For the Master loudness chart's LUFS/dB(A) states — also after the
-    // hard clip, same reasoning as the peak reading above. Each output
-    // channel is filtered through its own weighting-filter instance (not
-    // the interleaved stream through one shared filter — see
-    // `master_a_weighting`/`master_k_weighting`'s own doc comment), then
-    // combined as BS.1770 does for a set of equally-weighted channels:
-    // the mean of each channel's own mean-square.
+    // Momentary LUFS/dB(A): each channel through its own weighting filter,
+    // then the mean of the per-channel mean-squares (BS.1770).
     if out_channels > 0
         && frame_count > 0
         && master_a_weighting.len() == out_channels
@@ -3160,11 +2397,7 @@ fn mix_callback(
     }
 
     if is_playing {
-        // The GUI pushes this every frame from its own idea of the
-        // song's length (`SlimphonyApp::song_length_bars`), rounded up
-        // to a full bar and floored at `TIMELINE_BARS` — replacing the
-        // fixed `total_beats(time_sig)` this used to always wrap at
-        // regardless of actual content.
+        // Loop length is pushed every frame from the song's length.
         let loop_length_beats = load_f32(loop_length_beats_bits).max(1.0);
         let total_samples = beats_to_sample(loop_length_beats as f64, tempo64, sr64) as u64;
         let new_pos = base_sample + frame_count as u64;
@@ -3173,13 +2406,8 @@ fn mix_callback(
         } else {
             new_pos
         };
-        // A real wrap happened this block if the position rolled past
-        // the loop's end — flagged for the GUI thread to notice next
-        // frame and send note-offs for everything still held on every
-        // instrument (`AudioEngine::stop_all_notes`). Can't do that
-        // directly here: it locks a `Mutex` blockingly and calls CLAP
-        // `note_off`, which is main-thread-only — not something this
-        // real-time callback is allowed to do.
+        // A wrap is flagged for the GUI, which sends the note-offs (a
+        // blocking lock plus CLAP main-thread calls — not allowed here).
         if total_samples > 0 && new_pos >= total_samples {
             loop_wrapped.store(true, Ordering::Relaxed);
         }
@@ -3189,12 +2417,8 @@ fn mix_callback(
     report_load(frame_count);
 }
 
-/// Source samples considered on each side of every output sample by
-/// `resample_stereo_sinc` — 64 taps total. Offline, so the cost is
-/// irrelevant; the width buys a sharp cutoff (well under -80dB stopband
-/// with the Blackman window) so a 96kHz file downsampled to 48kHz
-/// doesn't alias, and a 44.1kHz one upsampled to 48kHz keeps its top
-/// octave.
+/// 64 taps total. Offline, so cost is irrelevant; the width buys a sharp
+/// cutoff (well under -80dB stopband) so downsampling doesn't alias.
 const IMPORT_SINC_HALF_WIDTH: usize = 32;
 
 /// Band-limited sample-rate conversion of an interleaved stereo buffer,
@@ -3235,12 +2459,8 @@ pub(crate) fn resample_stereo_sinc(
     out
 }
 
-/// Decodes any audio file `symphonia` supports (WAV, AIFF, FLAC, MP3,
-/// AAC, OGG/Vorbis — see the `symphonia` feature list in `Cargo.toml`),
-/// downmixed to interleaved stereo, plus its native sample rate. Split out
-/// of `load_audio_file_resampled` so the format-probing/decoding half (the
-/// part that actually differs per file type) stays separate from the
-/// resampling half (which doesn't care what the source format was).
+/// Decodes any format `symphonia` supports (see the feature list in
+/// `Cargo.toml`) to interleaved stereo plus its native rate.
 pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -3283,10 +2503,8 @@ pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> 
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
-            // A truncated/corrupt trailing packet or a clean end of
-            // stream both surface as an IO error here — either way,
-            // stop decoding and keep whatever was already gathered
-            // rather than failing the whole load over it.
+            // A truncated trailing packet and a clean end of stream both
+            // surface as an IO error; keep what was decoded.
             Err(SymphoniaError::IoError(_)) => break,
             Err(e) => return Err(e.to_string()),
         };
@@ -3321,9 +2539,8 @@ pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> 
     Ok((stereo_src, src_rate))
 }
 
-/// Loads any supported audio file (see `decode_audio_file`), downmixes to
-/// stereo, and linearly resamples it to `target_sample_rate` so the audio
-/// callback never has to resample (or allocate) per-frame.
+/// Loads any supported audio file as stereo at `target_sample_rate`
+/// (band-limited sinc conversion) so the callback never resamples.
 pub fn load_audio_file_resampled(
     path: &Path,
     target_sample_rate: u32,
@@ -3344,16 +2561,8 @@ pub fn load_audio_file_resampled(
     }))
 }
 
-/// Writes `interleaved` (stereo, left/right pairs) out as a plain
-/// 32-bit IEEE-float WAV file — a fixed 44-byte RIFF/WAVE/fmt/data
-/// header (format tag 3), no extra chunks. The one place outside
-/// `plugins/slimphony_recorder` itself that needs to *write* audio
-/// rather than just decode it (`ui/recorder_ui.rs`'s "send a trimmed
-/// selection to the sample library" / drag-a-selection-to-a-track
-/// features) — hand-rolled rather than pulling in a WAV-writing
-/// dependency for one call site, same reasoning as the Recorder
-/// plugin's own `WavFile` (a separate implementation; nothing can be
-/// shared across the `cdylib` plugin boundary).
+/// Writes stereo f32 as a plain 44-byte-header IEEE-float WAV.
+/// Hand-rolled: one call site, no dependency worth it.
 pub(crate) fn write_wav_stereo_f32(
     path: &Path,
     sample_rate: u32,
@@ -3386,20 +2595,12 @@ pub(crate) fn write_wav_stereo_f32(
     w.flush()
 }
 
-/// A fixed, moderate resolution for any cached waveform summary — see
-/// `compute_waveform_peaks`. Coarse enough to stay cheap to compute once
-/// and to keep around for the life of a `SampleLibraryClip` entry
-/// (`main.rs`), fine enough to still read as a real waveform shape once
-/// stretched across a placed clip's own box on the timeline.
+/// Resolution of a cached waveform overview — computed once per library
+/// clip, coarse but still reads as a waveform across a clip box.
 pub const WAVEFORM_PEAK_POINTS: usize = 200;
 
-/// Downsamples `buffer` (interleaved stereo) into `num_points` (min, max)
-/// pairs of its mono-summed (L+R)/2 signal, each spanning an equal slice
-/// of the buffer's frames — the standard "waveform overview" shape a
-/// DAW draws inside a clip box, computed once (see `WAVEFORM_PEAK_
-/// POINTS`'s own doc comment for why once, not per-frame) rather than
-/// redecoding/rescanning the full sample every time it's drawn. Empty if
-/// the buffer has no frames.
+/// `num_points` (min, max) pairs of the mono-summed signal, the usual
+/// clip-box waveform overview.
 pub fn compute_waveform_peaks(buffer: &AudioBuffer, num_points: usize) -> Vec<(f32, f32)> {
     if buffer.frames == 0 || num_points == 0 {
         return Vec::new();
@@ -3422,12 +2623,8 @@ pub fn compute_waveform_peaks(buffer: &AudioBuffer, num_points: usize) -> Vec<(f
     peaks
 }
 
-/// Regression coverage for multi-format audio loading — `test_fixtures/`
-/// holds the same few seconds of a self-generated tone (not a
-/// third-party sample, unlike `assets/samples/`, so it's safe to commit)
-/// re-encoded into every format `decode_audio_file` is supposed to
-/// support, committed alongside the code specifically so this doesn't
-/// depend on `assets/` (gitignored) or anything downloaded at test time.
+/// `test_fixtures/` holds one self-generated tone in every supported
+/// format (no third-party audio, so it's committed).
 #[cfg(test)]
 mod multi_format_decode_tests {
     use super::*;
@@ -3469,12 +2666,6 @@ mod multi_format_decode_tests {
         assert_decodes_to_real_audio("tone.aiff");
     }
 
-    /// `write_wav_stereo_f32` is the write-side counterpart used by
-    /// `ui/recorder_ui.rs` to export a trimmed selection — this checks
-    /// the file it produces round-trips exactly through `decode_audio_
-    /// file` (same sample rate, same frame count, same sample values),
-    /// since that's the only thing that matters for a Recorder take's
-    /// selection to end up correctly registered in the sample library.
     fn stereo_tone(freq_hz: f64, sample_rate: u32, frames: usize) -> Vec<f32> {
         (0..frames)
             .flat_map(|i| {
@@ -3539,20 +2730,13 @@ mod multi_format_decode_tests {
     }
 }
 
-/// Regression coverage for the mixer routing "bus" feature — calls
-/// `mix_callback` directly (it's a plain function taking explicit refs,
-/// not tied to a real cpal stream) with fabricated tracks and a trivial
-/// constant-signal test instrument, so bus summing can be verified
-/// without a real CLAP plugin or an actual audio device. Added alongside
-/// the feature rather than after, per the same "test what just got built
-/// or fixed" pattern as `main.rs`'s `midi_instance_drag_tests`.
+/// Calls `mix_callback` directly with fabricated tracks and trivial
+/// instruments — no plugin or device needed.
 #[cfg(test)]
 mod bus_routing_tests {
     use super::*;
 
-    /// Emits a constant, silence-free signal on every render call
-    /// regardless of note state — just enough to prove a signal path
-    /// exists end to end, without needing a real instrument.
+    /// A constant signal regardless of note state.
     struct ConstantInstrument;
     impl Instrument for ConstantInstrument {
         fn note_on(&mut self, _note: u8, _velocity: u8) {}
@@ -3579,13 +2763,7 @@ mod bus_routing_tests {
         }
     }
 
-    /// Records every `note_on`/`note_off` pitch it receives — used to
-    /// verify `mix_callback`'s onset/offset scheduling (including the
-    /// mid-note catch-up path, and a note-off deadline surviving a
-    /// mid-note tempo change) without needing a real CLAP plugin. `off`
-    /// defaults to a fresh, unshared recorder for tests that only care
-    /// about onsets (the existing majority) — `with_off_tracking`
-    /// swaps in a caller-kept clone for the ones that also need it.
+    /// Records every note-on/off pitch, for scheduling tests.
     struct NoteTrackingInstrument {
         on: Arc<Mutex<Vec<u8>>>,
         off: Arc<Mutex<Vec<u8>>>,
@@ -3641,12 +2819,8 @@ mod bus_routing_tests {
         pending_seek: Mutex<Option<u64>>,
         loop_wrapped: AtomicBool,
         preview: PreviewPlayer,
-        /// Persisted across `render_block` calls, same as the real
-        /// `build_stream`'s own local — see `RoutingScratch`'s own doc
-        /// comment. Needed (not just a fresh one per call) for
-        /// `alloc_tracking_tests` below to actually exercise the reuse
-        /// this scratch exists for; every other test using this harness
-        /// benefits from the more faithful modeling too.
+        /// Persisted across blocks like the real callback's, so the
+        /// allocation test exercises the reuse.
         routing_scratch: Mutex<RoutingScratch>,
     }
 
@@ -3660,10 +2834,7 @@ mod bus_routing_tests {
                 time_sig_num: AtomicU32::new(4),
                 time_sig_den: AtomicU32::new(4),
                 loop_length_beats_bits: AtomicU32::new(total_beats(4).to_bits()),
-                // 1x — a plain clip with no filtering (see
-                // `oversampling::ChannelOversampler::process_clip`),
-                // so existing tests asserting exact clipped sample
-                // values stay correct unaffected by oversampling.
+                // 1x: a plain clip, so tests can assert exact sample values.
                 oversampling_factor_bits: AtomicU32::new(1),
                 cpu_load_bits: AtomicU32::new(0f32.to_bits()),
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
@@ -3997,9 +3168,7 @@ mod bus_routing_tests {
 
     #[test]
     fn a_track_can_fan_out_to_master_and_a_bus_at_once() {
-        // The 1-to-N case: a channel routed to both master directly *and*
-        // a bus simultaneously (e.g. a normal send plus a sidechain-input
-        // bus) should reach both, not just whichever was set last.
+        // 1-to-N: routed to master and a bus at once must reach both.
         let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
@@ -4010,10 +3179,7 @@ mod bus_routing_tests {
         bus.set_input_gain(100.0);
         bus.set_output_gain(100.0);
         bus.set_pan(50.0);
-        // The bus's own effect on `output` only shows up through this
-        // route -- give it a distinctive output gain so a test can tell
-        // whether its contribution actually landed, not just the
-        // source's own direct-to-master path.
+        // A distinctive bus gain so its contribution is distinguishable.
         bus.set_output_gain(37.0);
 
         source.set_route_targets(vec![(bus.clone(), 100.0)]);
@@ -4030,15 +3196,8 @@ mod bus_routing_tests {
         assert!(combined > direct_only, "expected the bus's contribution to add on top of the direct-to-master path, got {combined} (direct alone was {direct_only})");
     }
 
-    /// Starting (or seeking) playback with the playhead already partway
-    /// through a placed note used to leave it silent — the schedule only
-    /// ever checked whether a note's *start* fell inside the block being
-    /// rendered, so a start in the past (relative to a fresh/jumped
-    /// playhead) was never caught by anything. `mix_callback`'s own
-    /// `catch_up_onset` (gated on `!is_note_active`, not a since-removed
-    /// `discontinuity` flag — see `plans/
-    /// V.LatencyTempoMidStreamChanges.md` part 2) exists specifically to
-    /// catch this.
+    /// Starting or seeking into the middle of a note must still trigger
+    /// it (`catch_up_onset`).
     #[test]
     fn starting_playback_mid_note_still_triggers_it() {
         let on = Arc::new(Mutex::new(Vec::new()));
@@ -4093,10 +3252,7 @@ mod bus_routing_tests {
         harness.playing.store(true, Ordering::Relaxed);
         harness.playhead_samples.store(10_000, Ordering::Relaxed);
         harness.render_block();
-        // A second, immediately-following block (the harness doesn't
-        // actually advance `playhead_samples` itself — a real stream
-        // would, via the engine's own playhead-advancing logic — so bump
-        // it here by exactly one block's worth to simulate that).
+        // The harness doesn't advance the playhead; simulate one block.
         harness
             .playhead_samples
             .store(10_000 + 256, Ordering::Relaxed);
@@ -4111,8 +3267,6 @@ mod bus_routing_tests {
 
     #[test]
     fn a_track_not_routed_anywhere_still_goes_straight_to_master() {
-        // Guards the default path (no routing at all) against a
-        // regression in the same rewrite that added bus routing.
         let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
@@ -4155,10 +3309,7 @@ mod bus_routing_tests {
 
     #[test]
     fn a_routing_edges_own_gain_of_zero_silences_just_that_connection() {
-        // The "0 = sidechain" marker lives on the connection itself now
-        // (not a single shared knob on the destination) -- this pins down
-        // that a zero edge gain is real attenuation, not a knob that does
-        // nothing.
+        // A zero edge gain is real attenuation.
         let source = TrackHandle::new(0);
         source.set_instrument(Some(Box::new(ConstantInstrument)));
         source.set_input_gain(100.0);
@@ -4184,9 +3335,7 @@ mod bus_routing_tests {
 
     #[test]
     fn two_sources_feeding_one_bus_at_different_gains_contribute_proportionally() {
-        // The actual behavior this batch adds: each connection into a bus
-        // carries its own gain, independent of every other connection
-        // into that same bus.
+        // Each connection into a bus carries its own gain.
         let quiet_source = TrackHandle::new(0);
         quiet_source.set_instrument(Some(Box::new(ConstantInstrument)));
         quiet_source.set_input_gain(100.0);
@@ -4221,10 +3370,7 @@ mod bus_routing_tests {
 
     #[test]
     fn master_output_is_hard_clipped_to_full_scale() {
-        // Two full-gain sources summing at master should genuinely push
-        // past +-1.0 pre-clip — this is the realistic "too many loud
-        // things stacked up" scenario the hard clip exists to protect
-        // speakers/ears from.
+        // Two full-gain sources sum past ±1.0 pre-clip.
         let a = TrackHandle::new(0);
         a.set_instrument(Some(Box::new(ConstantInstrument)));
         a.set_input_gain(100.0);
@@ -4251,17 +3397,10 @@ mod bus_routing_tests {
         );
     }
 
-    /// Regression guard for the fixed-8-bar loop this replaced: the
-    /// playback loop must wrap at whatever `loop_length_beats_bits`
-    /// says (pushed every frame from `SlimphonyApp::song_length_bars`),
-    /// not the old `total_beats(time_sig)`/`TIMELINE_BARS` constant.
+    /// The loop must wrap at `loop_length_beats_bits`, not a fixed span.
     #[test]
     fn playback_wraps_at_the_custom_loop_length_not_the_old_fixed_span() {
-        // 120 BPM: 1 beat = 0.5s = 24000 samples @ 48000Hz, so a 2-beat
-        // loop is 48000 samples — tiny next to the old fixed span (8
-        // bars @ 4/4 = 32 beats = 768000 samples), so wrapping this
-        // early only happens if the loop point really tracks the
-        // custom value instead of that constant.
+        // 120 BPM: a 2-beat loop is 48000 samples.
         let harness = MixHarness::new(vec![]);
         harness
             .tempo_bpm_bits
@@ -4284,12 +3423,7 @@ mod bus_routing_tests {
         );
     }
 
-    /// `AudioEngine::loop_wrapped` (via `take_loop_wrapped`) is how the
-    /// GUI thread notices a loop point was crossed and sends note-offs
-    /// for everything still held on every instrument — see that field's
-    /// own doc comment for why the audio thread can't do that itself.
-    /// Must be set exactly on a real wrap, not on ordinary forward
-    /// advance.
+    /// The wrap flag must be set exactly on a real wrap.
     #[test]
     fn loop_wrapped_flag_is_set_only_when_a_wrap_actually_happens() {
         let harness = MixHarness::new(vec![]);
@@ -4320,11 +3454,7 @@ mod bus_routing_tests {
         );
     }
 
-    /// plans/D.Automation.md section 2: "while a parameter is under
-    /// automation and the user grabs its knob directly, the manual edit
-    /// should win for as long as they're interacting with it... When
-    /// the user releases the knob, automation resumes driving it on the
-    /// next block."
+    /// A manual knob drag wins over automation until released.
     #[test]
     fn manual_volume_drag_wins_over_automation_until_released() {
         let track = TrackHandle::new(1);
@@ -4367,9 +3497,7 @@ mod bus_routing_tests {
             "expected automation to drive the volume to 80%, got {automated_gain}"
         );
 
-        // Simulate a manual knob drag in progress: automation must not
-        // touch the parameter again until the drag ends, even though
-        // its own clip still covers this position.
+        // A drag in progress: automation must not overwrite the value.
         track.set_volume_user_controlled(true);
         track.set_output_gain(30.0);
         harness.render_block();
@@ -4382,32 +3510,10 @@ mod bus_routing_tests {
         assert!((resumed_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01, "expected automation to resume driving the volume once the drag ended, got {resumed_gain}");
     }
 
-    /// `RoutingScratch` exists specifically so `mix_callback`'s own
-    /// routing-graph/latency-compensation pre-pass never allocates on
-    /// the audio thread — see its own doc comment and `plans/
-    /// U.ThreadingAudioFindings.md` finding 1. Proven here the same way
-    /// `effects::sidechain_tests` already proves its own sidechain
-    /// lookup path doesn't allocate: a real, `#[cfg(test)]`-only
-    /// counting allocator (`crate::alloc_tracking`), not just an
-    /// assertion by inspection.
-    ///
-    /// Calls `mix_callback` directly with every one of its own scratch
-    /// buffers built *once*, outside the measured calls — deliberately
-    /// not going through `MixHarness::render_block`, which (correctly,
-    /// for its own purpose of testing mix *behavior*, not allocation)
-    /// rebuilds `a_weighting`/`k_weighting`/`oversamplers` fresh every
-    /// call; this test needs the real `build_stream`'s own "build once,
-    /// reuse every block" shape faithfully, for every buffer, to be a
-    /// meaningful proof of zero-allocation, not just `routing_scratch`
-    /// in isolation.
-    ///
-    /// Two routed tracks (source -> bus, both also direct-to-master) so
-    /// `out_edges`/`out_gains`/the topological sort all have real,
-    /// non-empty data to move on every block, not just the degenerate
-    /// zero-track case. The first call is a deliberate warm-up: every
-    /// scratch buffer starts empty and grows to fit on first real use
-    /// — only the *second* call onward is the steady state this test
-    /// is actually about.
+    /// Proven with the `#[cfg(test)]` counting allocator, not by
+    /// inspection. Every scratch buffer is built once outside the measured
+    /// call, exactly like `build_stream`. Two routed tracks give the graph
+    /// real data. The first call is a warm-up that lets every buffer grow.
     #[test]
     fn mix_callback_does_not_allocate_once_warmed_up() {
         let source = TrackHandle::new(0);
@@ -4484,26 +3590,11 @@ mod bus_routing_tests {
         assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
     }
 
-    /// A tempo change mid-note used to leave the note stuck on forever:
-    /// `end_sample` was recomputed fresh every block from whatever
-    /// tempo happened to be live, so a big-enough tempo *increase*
-    /// mid-note could retroactively move a note's own end behind the
-    /// current playhead, and the plain "does end_sample fall in this
-    /// exact block" check could then never match it again. See `plans/
-    /// V.LatencyTempoMidStreamChanges.md` part 2 (confirmed live before
-    /// the fix, via this exact scenario).
-    ///
-    /// The fix (`TrackHandle::schedule_note_off`/`scheduled_off_sample`)
-    /// freezes a note's own due-at sample the moment its onset actually
-    /// fires, from whichever tempo was live *then* — deliberately
-    /// **not** re-derived from a later tempo change, the same way a
-    /// note that's already sounding doesn't retroactively change length
-    /// just because the metronome sped up. This test checks both
-    /// directions of that: the note must *not* release early right
-    /// after the tempo change (that would mean the fix went the other,
-    /// continuously-re-tracking way instead), and it must still
-    /// eventually release once the playhead actually reaches its own
-    /// original, frozen deadline — not stay stuck on forever either.
+    /// A tempo change mid-note used to leave the note stuck on: its end
+    /// sample was recomputed each block from the live tempo, so a big
+    /// tempo increase moved the end behind the playhead. The deadline is
+    /// now frozen at onset time: the note must neither release early after
+    /// the change nor stay stuck; it releases at its original deadline.
     #[test]
     fn tempo_change_mid_note_does_not_leave_it_stuck_on() {
         let on = Arc::new(Mutex::new(Vec::new()));
@@ -4517,8 +3608,7 @@ mod bus_routing_tests {
         track.set_output_gain(100.0);
         track.set_pan(50.0);
         track.set_routes_to_master(true);
-        // At 20bpm, 1 beat = 3s = 144_000 samples @ 48kHz -- this
-        // note's own due-at, frozen the moment it triggers below.
+        // At 20bpm one beat is 144_000 samples: this note's frozen deadline.
         track.set_midi_notes(vec![PlacedMidiNote {
             note: 60,
             velocity: 100,
@@ -4532,8 +3622,7 @@ mod bus_routing_tests {
             .store(20f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
 
-        // Advance to sample ~99_840 (still short of the 144_000-sample
-        // due-at) -- the note should already be sounding.
+        // ~99_840 samples in: sounding, deadline not reached.
         for _ in 0..390 {
             harness.render_block();
         }
@@ -4547,18 +3636,13 @@ mod bus_routing_tests {
             "note should still be sounding at this point, under the original tempo"
         );
 
-        // The user drags the tempo control mid-playback: 20bpm ->
-        // 300bpm. Under the old, buggy per-block recompute this note's
-        // own end would now land at sample 1.0/300*60*48000 = 9_600 --
-        // already *behind* the current playhead (~99_840) -- which is
-        // exactly what used to leave it stuck. The frozen deadline
-        // (144_000) is unaffected by this.
+        // 20 -> 300bpm: a live recompute would put the end at 9_600, behind
+        // the playhead.
         harness
             .tempo_bpm_bits
             .store(300f32.to_bits(), Ordering::Relaxed);
 
-        // A few more blocks, still well short of the frozen 144_000
-        // deadline: the note must *not* have released yet.
+        // Still short of the frozen deadline: no release yet.
         for _ in 0..5 {
             harness.render_block();
         }
@@ -4571,9 +3655,7 @@ mod bus_routing_tests {
         assert_eq!(*off.lock_ignore_poison(), vec![60], "note should still release once the playhead actually reaches its own original, frozen deadline -- not stay stuck on forever");
     }
 
-    /// A no-op `Effect` just so an `EffectSlot` can be constructed —
-    /// these tests only care about `EffectControl::value`, never actual
-    /// DSP.
+    /// A no-op `Effect` so an `EffectSlot` can be built.
     struct NoopEffect;
     impl crate::effects::Effect for NoopEffect {
         fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
@@ -4582,13 +3664,8 @@ mod bus_routing_tests {
         }
     }
 
-    /// End-to-end coverage for `ParameterId::PluginParam`'s own
-    /// automation resolution (`mix_callback`'s automation-evaluation
-    /// pass) — the stub this used to be (`PluginParam(..) => {}`) meant
-    /// an Automation track connected to a hosted plugin's own parameter
-    /// silently did nothing at all. Targets a `TrackEffect`-owned
-    /// control (an effect-chain slot), the simplest of the three
-    /// `ParameterOwner` shapes to fabricate directly in a test.
+    /// Automation targeting a hosted plugin's parameter (an effect-chain
+    /// slot here) must write into its control.
     #[test]
     fn plugin_param_automation_writes_into_the_targeted_effect_control() {
         let track = TrackHandle::new(1);
@@ -4614,11 +3691,8 @@ mod bus_routing_tests {
 
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);
-        // A flat 50%-valued clip covering beat 0 (the playhead never
-        // advances in this harness — see `starting_playback_mid_note_
-        // still_triggers_it`'s own comment on why tests bump `playhead_
-        // samples` by hand instead), so `song_pos_beats == 0.0` always
-        // lands inside it.
+        // A flat 50% clip covering beat 0 (the harness never advances the
+        // playhead).
         harness.automation_tracks.lock_ignore_poison().push(
             crate::automation::PlacedAutomationTrack {
                 target: Some(crate::parameters::ParameterId::PluginParam(
@@ -4647,15 +3721,10 @@ mod bus_routing_tests {
         );
 
         harness.render_block();
-        // 50% of a 0..200 range is 100 -- proves the automated percent
-        // was actually scaled into the control's own native range, not
-        // written as a raw 0..100 value regardless of `min`/`max`.
+        // 50% of 0..200 is 100: scaled into the control's native range.
         assert_eq!(control.value.get(), 100.0, "automation should have scaled its 50% value into the control's own 0..200 native range and written it");
 
-        // Now simulate the user grabbing this exact knob mid-automation
-        // -- the manual edit must win for as long as the drag lasts,
-        // the same guarantee `TrackVolume`/`TrackPan` already give (see
-        // `EffectControl::user_controlled`'s own doc comment).
+        // A drag in progress wins over automation.
         control.set_user_controlled(true);
         control.value.set(7.0);
         harness.render_block();
@@ -4677,37 +3746,23 @@ mod sample_rate_selection_tests {
 
     #[test]
     fn prefers_48khz_in_a_wide_open_range() {
-        // A typical wide-open consumer/pro interface range — including
-        // one shaped exactly like PipeWire/PulseAudio's own "default"
-        // ALSA device (seen in practice: 1..384000Hz), which advertises
-        // essentially anything regardless of what its own shared graph
-        // actually runs natively (commonly 48kHz). 48kHz should win
-        // over the range's own much higher top.
+        // A PipeWire-style 1..384000 range: 48kHz must win over the top.
         assert_eq!(pick_target_sample_rate(8_000, 192_000), 48_000);
     }
 
     #[test]
     fn prefers_48khz_even_when_a_lower_top_is_available() {
-        // Common "up to 96kHz" interface — 48kHz still wins over
-        // reaching for the range's own top.
         assert_eq!(pick_target_sample_rate(8_000, 96_000), 48_000);
     }
 
     #[test]
     fn does_not_blindly_chase_an_absurd_reported_maximum() {
-        // A range whose top (200kHz) isn't itself a standard rate at
-        // all — the old behavior of just taking `max_rate` would land
-        // on a number no real interface's own clock runs at; 48kHz
-        // (itself inside this range) should win over both that and any
-        // higher standard rate.
+        // 200kHz isn't a real rate; 48kHz inside the range wins.
         assert_eq!(pick_target_sample_rate(44_100, 200_000), 48_000);
     }
 
     #[test]
     fn falls_back_to_max_rate_when_no_standard_rate_is_in_range() {
-        // A narrow, nonstandard range with nothing from the known list
-        // inside it — falls back to `max_rate` itself rather than
-        // picking nothing at all.
         assert_eq!(pick_target_sample_rate(50_000, 60_000), 60_000);
     }
 
@@ -4718,29 +3773,18 @@ mod sample_rate_selection_tests {
 
     #[test]
     fn an_interface_without_48k_or_44_1k_still_gets_its_own_highest_rate() {
-        // A professional-only interface fixed to a narrow high-rate
-        // range — neither of the two preferred "safe default" rates is
-        // available at all, so this should still climb to the highest
-        // standard rate the range actually covers, same as the old
-        // always-maximize policy did for every device.
+        // No 48k/44.1k available: climb to the highest known rate in range.
         assert_eq!(pick_target_sample_rate(88_200, 96_000), 96_000);
     }
 }
 
-/// Regression coverage for `TrackHandle::stop_all_notes` vs. `reset_
-/// instrument` — the loop-wrap fix that keeps a long-tailed/evolving
-/// instrument running smoothly across a seamless loop instead of
-/// forcing it back to its startup DSP state every pass (see `main.rs`'s
-/// own `take_loop_wrapped` handling and `AudioEngine::stop_all_notes`'s
-/// doc comment).
+/// `stop_all_notes` vs `reset_instrument`: the loop-wrap path must not
+/// reset DSP state.
 #[cfg(test)]
 mod stop_all_notes_tests {
     use super::*;
 
-    /// Records which `Instrument` methods actually got called — the
-    /// whole point of `stop_all_notes` is what it *doesn't* call
-    /// (`reset`), not just what it does (`note_off`), so both need to be
-    /// independently observable.
+    /// Records which `Instrument` methods were called.
     #[derive(Default)]
     struct SpyInstrument {
         reset_calls: Arc<Mutex<u32>>,

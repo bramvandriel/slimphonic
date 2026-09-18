@@ -1,44 +1,13 @@
-//! The bundled Recorder's own dedicated editor panel — reached via
-//! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, the
-//! same pattern the Parametric EQ uses. Laid out in the same spirit as
-//! `ui/sampler_ui.rs` (a state/controls row up top, a waveform view
-//! below) and built from the same shared pieces wherever they fit:
-//! `ui/widgets.rs`'s `waveform_frame_ui`/`waveform_peaks_ui`/
-//! `waveform_region_ui`/`waveform_marker_ui`/`draw_tempo_grid`/
-//! `whole_frac_to_visible_frac`/`visible_frac_to_whole_frac`/
-//! `heat_color`, `ui/timeline.rs`'s zoom/pan/scrollbar trio, and —
-//! since a finished take is exactly what `plans/G.BetterSampler.md`
-//! section 8 always said it should be — a real `sample_asset::
-//! SampleAsset` for the take itself, which is what makes reusing
-//! `sample_asset::snap_to_zero_crossing` for the selection markers a
-//! plain function call instead of a reimplementation.
-//!
-//! The waveform section (label, plot, scrollbar row) is drawn at the
-//! same fixed height whether or not a take exists yet — an empty frame
-//! with a "Nothing recorded yet" placeholder before the first take,
-//! never a layout that only grows into existence once one is captured.
-//!
-//! Everything past "load a take" (region edits, hitpoint slicing,
-//! spectrogram) works against an in-memory, destructively-editable copy
-//! of the take (`TakeView::asset` + `undo_stack`) — deliberately *not*
-//! folded into `SampleEdits`'s own non-destructive, read-time-applied
-//! model (`crates/sample_asset`'s own doc comment on why: a Recorder
-//! take is a one-shot cleanup job, never played back live through a
-//! voice while being edited, so a plain destructive edit plus a linear
-//! undo stack is simpler and just as correct — and sidesteps the much
-//! harder problem a non-destructive *length-changing* op list would
-//! raise). Edits stay in memory until "Save Edited Take" writes them
-//! back to the take's own file; every export action (Send to Library,
-//! Load onto a Sample track, Slice at Hitpoints) saves first if dirty,
-//! so the library never sees a stale on-disk copy.
-//!
-//! "Send to library", "load onto a Sample track", and "slice at
-//! hitpoints" all resolve to a `crate::RecorderPanelAction` handed back
-//! up to `main.rs` — this panel is reached through a chain of `&self`/
-//! free functions with no `&mut SlimphonyApp` of its own, so it can't
-//! register a library entry or load the cursor directly; see that
-//! enum's own doc comment (including why this reuses "load into the
-//! cursor" rather than a real cross-window drag).
+//! The bundled Recorder's dedicated editor panel: a state/controls row,
+//! then a waveform view built from `ui/widgets.rs`'s shared pieces and a
+//! real `sample_asset::SampleAsset` for the take (so zero-crossing snap
+//! is a function call). The waveform section is drawn at a fixed height
+//! before the first take too. Edits (region ops, hitpoints, spectrogram)
+//! act on an in-memory destructive copy with a linear undo stack, not
+//! `SampleEdits` (a take is a one-shot cleanup, never played live while
+//! edited); "Save Edited Take" writes back, and every export saves first
+//! if dirty. Library/track/slice actions return a `RecorderPanelAction`
+//! since this panel has no `&mut SlimphonyApp`.
 
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
@@ -57,39 +26,23 @@ use crate::{effects, theme};
 const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
 const WAVEFORM_HEIGHT: f32 = 110.0;
 const WAVEFORM_BUCKET_COUNT: usize = 512;
-/// Same reasoning as `ui/sampler_ui.rs::WAVEFORM_MIN_VISIBLE_SECS` —
-/// small enough to zoom into individual ripples, not so small any
-/// downstream division collapses to zero.
+/// The zoom floor in seconds, as in `sampler_ui`.
 const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
 const WAVEFORM_SCROLLBAR_HEIGHT: f32 = 10.0;
-/// How far a selection's edges must sit from the full `(0.0, 1.0)`
-/// range before "Selection" stops meaning the same thing as "Sample" —
-/// below this, sending it separately would just create a duplicate
-/// file with identical content, so the button stays disabled instead.
+/// How far a selection must sit from the full range before "Selection"
+/// differs from "Sample"; below this the button stays disabled.
 const FULL_RANGE_EPS: f32 = 0.001;
-/// Same value `ui/sampler_ui.rs::ZERO_CROSSING_SEARCH_RADIUS` uses for
-/// its own loop markers — how far outward (in frames) to search for a
-/// zero crossing near a dragged marker.
+/// Zero-crossing search radius in frames, as in `sampler_ui`.
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
-/// Bounded linear undo — enough for a real cleanup session without
-/// letting a long recording's own edit history grow unbounded (each
-/// entry is a full copy of the take's interleaved data).
+/// Bounded undo; each entry is a full copy of the take.
 const MAX_UNDO_STATES: usize = 20;
-/// Onset-detector frame size, in samples per channel — small enough to
-/// localize a transient to within ~10ms at typical rates, large enough
-/// that RMS-per-frame is a meaningful energy estimate rather than noise.
+/// Onset-detector frame size: ~10ms localization, meaningful RMS.
 const HITPOINT_FRAME: usize = 512;
-/// Minimum spacing between two accepted hitpoints, in multiples of
-/// `HITPOINT_FRAME` — the debounce that keeps one transient's own
-/// attack from registering as a cluster of markers.
+/// Minimum spacing between hitpoints, in frames, as a debounce.
 const HITPOINT_MIN_SPACING_FRAMES: usize = 4;
 const SPECTROGRAM_FFT_SIZE: usize = 1024;
-/// Fixed column count for the static spectrogram, independent of zoom —
-/// computed once per take (cheap: `SPECTROGRAM_COLUMNS` FFTs of size
-/// `SPECTROGRAM_FFT_SIZE`, not per-frame), then the currently visible
-/// zoom window just crops/re-tiles into whichever columns fall inside
-/// it, the same "compute once, crop for display" idea `ui/sampler_
-/// ui.rs::WAVEFORM_PEAK_POINTS` uses for its own overview peaks.
+/// Fixed spectrogram column count independent of zoom, computed once
+/// per take and cropped for display.
 const SPECTROGRAM_COLUMNS: usize = 300;
 const SPECTROGRAM_MIN_DB: f32 = -80.0;
 const SPECTROGRAM_MAX_DB: f32 = 0.0;
@@ -111,19 +64,12 @@ enum EditOp {
     Gain(f32),
 }
 
-/// A decoded take's waveform preview, its own zoom/pan/selection state,
-/// and its in-memory editable copy — the Recorder panel's equivalent of
-/// `ui/sampler_ui.rs`'s `WaveformCache`, built around a real
-/// `sample_asset::SampleAsset` instead of a bare sample buffer
-/// specifically so zero-crossing snapping is a direct function call,
-/// not a reimplementation. Peaks are re-bucketed over just the
-/// *currently visible* zoom window on any scroll/zoom change, same as
-/// `WaveformCache::raw_peaks`.
+/// A decoded take's peaks, zoom/pan/selection state and editable copy,
+/// the Recorder's `WaveformCache`, around a real `SampleAsset`. Peaks
+/// are re-bucketed over the visible window.
 struct TakeView {
     path: PathBuf,
-    /// Decoded at its *native* sample rate (`crate::audio::decode_audio_
-    /// file`, no resampling) — an edit-and-save round trip should never
-    /// silently change the take's own sample rate.
+    /// Decoded at native rate: a save round trip must never resample.
     asset: sample_asset::SampleAsset,
     total_secs: f32,
     peaks: Vec<(f32, f32)>,
@@ -132,51 +78,33 @@ struct TakeView {
     applied_view: Option<(f32, f32)>,
     scroll_secs: f32,
     visible_secs: f32,
-    /// Trim markers, normalized `0.0..=1.0` across the *whole* take.
-    /// Defaults to the full take, so "Selection" starts out meaning the
-    /// same thing as "Sample" until narrowed. Reset to full range
-    /// whenever an edit changes the take's own length (trim/delete) —
-    /// a fraction computed against the *old* length has no meaning
-    /// against the new one.
+    /// Trim markers, normalized across the whole take; default the full
+    /// take, reset whenever an edit changes the length.
     selection: (f32, f32),
     snap_to_zero_crossing: bool,
     /// Snapshots of `asset`'s raw data from before each destructive
     /// edit, oldest first, capped at `MAX_UNDO_STATES`.
     undo_stack: Vec<Vec<f32>>,
-    /// Whether `asset` has edits not yet written back to `path` — every
-    /// export action saves first if this is set, so the library never
-    /// sees a stale on-disk copy of what's on screen.
+    /// Unsaved edits; every export saves first.
     dirty: bool,
-    /// Normalized `0.0..=1.0` positions across the whole take, sorted —
-    /// cleared whenever an edit changes the take's own length, same
-    /// reasoning as `selection`.
+    /// Normalized, sorted; cleared when an edit changes the length.
     hitpoints: Vec<f32>,
     hitpoint_threshold_db: f32,
     view_mode: ViewMode,
-    /// `[column][bin]`, in dB — computed once per take (or on-demand
-    /// after an edit invalidates it), not per frame; `None` until first
-    /// needed.
+    /// `[column][bin]` in dB, computed on demand.
     spectrogram: Option<Vec<Vec<f32>>>,
 }
 
-/// One global cache, not per-slot — a first-pass simplification (see
-/// `RecorderPanelAction`'s own doc comment on this panel's general
-/// `&mut self`-less constraints): two Recorder panels open at once
-/// would fight over the same zoom/selection/edit state. Acceptable for
-/// now; promoting this to a per-slot field on `Track` if that ever
-/// matters is a mechanical follow-up, not a design change.
+/// One global cache, not per slot: two open Recorder panels would share
+/// state. Acceptable for now; a per-slot field would be mechanical.
 static TAKE_VIEW: Mutex<Option<TakeView>> = Mutex::new(None);
 
 fn marker_visible(visible_frac: f32) -> bool {
     (-0.02..=1.02).contains(&visible_frac)
 }
 
-/// (Re)decodes `path` into `view` if it names a different take than
-/// whatever's cached (discarding any in-memory edits — a path change
-/// only ever happens when the plugin reports a genuinely different
-/// take), then re-buckets `peaks` over the current visible window if
-/// the view has changed since the last bucketing. Mirrors `ui/sampler_
-/// ui.rs::ensure_waveform_cache`'s exact shape.
+/// (Re)decodes `path` if it names a different take (discarding edits),
+/// then re-buckets peaks if the view changed.
 fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
     if view.as_ref().map(|v| v.path.as_path()) != Some(path) {
         let (samples, sample_rate) =
@@ -227,9 +155,7 @@ fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
     tv.applied_view = Some(current_view);
 }
 
-/// Frame range `tv.selection` currently covers, clamped to the asset's
-/// real bounds — the common starting point for every region edit and
-/// export below.
+/// The frame range `tv.selection` covers, clamped to the asset.
 fn selection_frame_range(tv: &TakeView) -> (usize, usize) {
     let total = tv.asset.frame_count();
     let (lo, hi) = (
@@ -248,13 +174,9 @@ fn push_undo(tv: &mut TakeView) {
     }
 }
 
-/// Rebuilds `tv.asset` from `new_data`, then resets every cache that's
-/// now stale — peaks always (a fresh bucketing at the current view),
-/// the spectrogram always (its content just changed), and selection/
-/// hitpoints only if the edit changed the take's own frame count (a
-/// normalized fraction computed against the *old* length means nothing
-/// against a new one; an in-place edit like Gain or Silence leaves
-/// both perfectly valid).
+/// Rebuilds `tv.asset` from `new_data` and resets stale caches: peaks
+/// and spectrogram always, selection/hitpoints only if the length
+/// changed.
 fn replace_data(tv: &mut TakeView, new_data: Vec<f32>, length_changed: bool) {
     let channels = tv.asset.channels;
     let sample_rate = tv.asset.sample_rate;
@@ -309,17 +231,12 @@ fn apply_edit(tv: &mut TakeView, op: EditOp) {
 
 fn undo(tv: &mut TakeView) {
     if let Some(prev) = tv.undo_stack.pop() {
-        // Not `replace_data` (which would push nothing, but also treats
-        // "did the length change" as unknown) — an undo can cross a
-        // length-changing edit either direction, so always reset
-        // selection/hitpoints for safety rather than trying to guess.
+        // An undo can cross a length change either way: always reset.
         replace_data(tv, prev, true);
     }
 }
 
-/// Writes `tv.asset`'s current data back to `tv.path`, clearing `dirty`
-/// — called explicitly by "Save Edited Take", and implicitly by
-/// `ensure_saved` before any action that exports the take.
+/// Writes `tv.asset` back to `tv.path`, clearing `dirty`.
 fn save_take(tv: &mut TakeView) -> Result<(), String> {
     crate::audio::write_wav_stereo_f32(&tv.path, tv.asset.sample_rate, tv.asset.raw_data())
         .map_err(|e| format!("Couldn't save {}: {e}", tv.path.display()))?;
@@ -335,10 +252,8 @@ fn ensure_saved(tv: &mut TakeView) -> Result<(), String> {
     }
 }
 
-/// Writes `[selection.0, selection.1)` of `asset` out to a fresh,
-/// uniquely-named file under `out_dir` — shared by the "Selection"
-/// library button, "Load selection onto a Sample track", and "Slice at
-/// Hitpoints" (called once per inter-hitpoint span).
+/// Writes the selection out to a fresh uniquely named file under
+/// `out_dir`; shared by the library, Sample-track and slice actions.
 fn export_selection(
     asset: &sample_asset::SampleAsset,
     selection: (f32, f32),
@@ -373,11 +288,8 @@ fn export_selection(
     Ok(out_path)
 }
 
-/// A simple energy-based onset detector (`plans/I.RecorderAndWaveEditor.
-/// md` decision 4): per fixed-size frame, mono-summed RMS in dB; a
-/// hitpoint is wherever that jumps by more than `threshold_db` from the
-/// previous frame, gated by a minimum-spacing debounce so one
-/// transient's own attack doesn't register as a cluster of markers.
+/// A simple energy-based onset detector: per-frame mono RMS in dB, a
+/// hitpoint wherever it jumps by `threshold_db`, debounced.
 fn detect_hitpoints(asset: &sample_asset::SampleAsset, threshold_db: f32) -> Vec<f32> {
     let total = asset.frame_count();
     if total == 0 {
@@ -420,9 +332,7 @@ fn detect_hitpoints(asset: &sample_asset::SampleAsset, threshold_db: f32) -> Vec
     hits
 }
 
-/// Trims out every inter-hitpoint span (`[0, h0)`, `[h0, h1)`, ...,
-/// `[hn, 1.0]`) as its own file — "treat each marker pair as one
-/// playable slice," the plan's own framing for auto-slicing.
+/// Exports every inter-hitpoint span as its own file.
 fn slice_at_hitpoints(tv: &TakeView, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
     if tv.hitpoints.is_empty() {
         return Err("No hitpoints detected yet — click \"Detect Hitpoints\" first.".to_string());
@@ -437,10 +347,7 @@ fn slice_at_hitpoints(tv: &TakeView, out_dir: &Path) -> Result<Vec<PathBuf>, Str
     Ok(paths)
 }
 
-/// Mono-summed STFT magnitude across the *whole* take, at a fixed
-/// `SPECTROGRAM_COLUMNS` resolution independent of zoom — see this
-/// module's own `SPECTROGRAM_COLUMNS` doc comment for why a fixed
-/// resolution computed once, not recomputed per zoom level.
+/// Mono STFT magnitude across the whole take at a fixed column count.
 fn compute_spectrogram(asset: &sample_asset::SampleAsset) -> Vec<Vec<f32>> {
     let total = asset.frame_count();
     if total < 64 {
@@ -469,12 +376,8 @@ fn compute_spectrogram(asset: &sample_asset::SampleAsset) -> Vec<Vec<f32>> {
     columns
 }
 
-/// Draws whichever of `columns`' own span falls within the current zoom
-/// window (`visible_lo..visible_hi`, both `0.0..=1.0` fractions of the
-/// whole take) stretched across `rect` — the same "compute once, crop
-/// for display" idea the waveform peaks already use, just for a 2D grid
-/// instead of a 1D min/max trace. Reuses `heat_color`, the exact
-/// colormap the Parametric EQ's own live heatmap uses.
+/// Draws the columns within the zoom window stretched across `rect`,
+/// using `heat_color`.
 fn draw_spectrogram(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -534,12 +437,8 @@ pub(crate) fn draw_panel(
     playhead_beats: f32,
     _is_playing: bool,
 ) -> Option<crate::RecorderPanelAction> {
-    // A CLAP effect has no notion of "the project folder" on its own —
-    // tell the plugin where to write once a project directory is
-    // available. Falls back to the plugin's own system-temp-directory
-    // default when no project has been saved yet — the exact same
-    // fallback used below for exported selections/slices, so everything
-    // this panel writes lands in the same place.
+    // Tell the plugin where to write once a project dir exists; else the
+    // plugin's temp default, the same fallback used for exports below.
     let output_dir = match project_dir {
         Some(dir) => dir.join("samples"),
         None => std::env::temp_dir().join("slimphony_recordings"),
@@ -578,10 +477,7 @@ pub(crate) fn draw_panel(
 
         ui.separator();
 
-        // Live level meter — a plain horizontal fill, same "instant
-        // attack, timed release" ballistics idea every other meter in
-        // this app uses, computed plugin-side since it has to run on
-        // the audio thread regardless of whether this panel is open.
+        // A live level meter, computed plugin-side.
         let peak = status.map(|s| s.peak_level).unwrap_or(0.0).clamp(0.0, 1.0);
         let (meter_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
         ui.painter().rect_filled(meter_rect, 2.0, ui.visuals().extreme_bg_color);
@@ -597,9 +493,7 @@ pub(crate) fn draw_panel(
                 ui.label(format!("{} frames captured this take", status.frames_captured));
             }
             if status.overrun_count > 0 {
-                // Per-take, not lifetime-of-the-plugin — reset at the
-                // start of every take, so a stale hiccup from an
-                // earlier take can't sit here warning forever.
+                // Per take, reset at the start of each.
                 ui.colored_label(colors.status_error, format!("{} dropped block(s) this take — disk fell behind capture", status.overrun_count));
             }
         }
@@ -626,12 +520,7 @@ pub(crate) fn draw_panel(
 
         ui.separator();
 
-        // Punch-in/out (`plans/I.RecorderAndWaveEditor.md` decision 8):
-        // two independent gates on top of arm+play, each just an
-        // ordinary pair of `clap.params` this plugin already exposes
-        // generically — no custom extension needed, unlike Arm state/
-        // the level meter/the finished-take path, which have no meaning
-        // as a "what's it configured to do" param.
+        // Punch-in/out: two gates on top of arm+play, plain params.
         if let (Some(pin_en), Some(pin_beat), Some(pout_en), Some(pout_beat)) =
             (find_control(slot, "Punch In Enabled"), find_control(slot, "Punch In Beat"), find_control(slot, "Punch Out Enabled"), find_control(slot, "Punch Out Beat"))
         {
@@ -667,11 +556,8 @@ pub(crate) fn draw_panel(
             .on_hover_text("Recording ends at this song position, even if still armed and playing.");
         }
 
-        // "Capture" (`plans/I.RecorderAndWaveEditor.md` decision 3) —
-        // Ableton's "Capture MIDI," applied to audio: the plugin always
-        // keeps a rolling pre-roll buffer regardless of arm state, so
-        // this can grab something retroactively even if arming never
-        // happened.
+        // "Capture": the plugin keeps a rolling pre-roll regardless of arm
+        // state, so this grabs audio retroactively.
         let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
         if ui.button(format!("⏺ Capture last {pre_roll_seconds:.0}s")).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
             let ok = slot.with_clap_effect_mut(|effect| effect.capture_now()).unwrap_or(false);
@@ -682,10 +568,8 @@ pub(crate) fn draw_panel(
 
         ui.separator();
 
-        // The waveform/spectrogram section always occupies the same
-        // vertical space, take or no take — an empty frame with a
-        // placeholder before the first recording, not a panel that only
-        // grows into this shape once something's been captured.
+        // The waveform section always occupies the same space, take or no
+        // take.
         let last_take = slot.try_with_clap_effect_mut(|effect| effect.recorder_last_take_path()).flatten();
         ui.horizontal(|ui| {
             ui.label("Last take:");
@@ -743,16 +627,9 @@ pub(crate) fn draw_panel(
                         draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
                     }
                 } else {
-                    // Tempo/bar grid behind everything, computed fresh
-                    // from the live project tempo every frame — same
-                    // shared helper (and the same "never cached"
-                    // reason) as the Sampler's own waveform view.
+                    // The tempo grid, from the live tempo every frame.
                     draw_tempo_grid(ui, plot_rect, tempo_bpm, beats_per_bar, scroll_secs, visible_secs);
-                    // The whole take, dimmed — then the current
-                    // selection drawn brighter on top of just its own
-                    // span, the same layered "dim background, bright
-                    // foreground" trace idea the Sampler's raw/edited
-                    // pair uses, just keyed off "selected or not" here.
+                    // The whole take dimmed, the selection brighter on top.
                     waveform_peaks_ui(ui, plot_rect, &tv.peaks, ui.visuals().widgets.inactive.fg_stroke.color.gamma_multiply(0.45));
 
                     let (sel_start, sel_end) = tv.selection;
@@ -766,10 +643,7 @@ pub(crate) fn draw_panel(
                         waveform_peaks_ui(ui, sub_rect, &tv.peaks[start_b..end_b], ui.visuals().widgets.inactive.fg_stroke.color);
                     }
 
-                    // Hitpoint markers — thin, non-draggable ticks (a
-                    // read-only visual aid, unlike the selection
-                    // markers below), skipped when scrolled out of the
-                    // current zoom window.
+                    // Hitpoint ticks, read-only, skipped when out of view.
                     for &h in &tv.hitpoints {
                         let vis = whole_frac_to_visible_frac(h, total_secs, scroll_secs, visible_secs);
                         if marker_visible(vis) {
@@ -805,9 +679,7 @@ pub(crate) fn draw_panel(
                     }
                 }
 
-                // The scrollbar row is always reserved at the same
-                // height, whether or not there's a take to scroll
-                // through — only the interactive widget is conditional.
+                // The scrollbar row is always reserved.
                 let scrollbar_rect = ui.allocate_exact_size(egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT), egui::Sense::hover()).0;
                 if tv.total_secs > 0.0 {
                     draw_span_scrollbar(ui, (Arc::as_ptr(slot), "recorder_waveform_scrollbar"), scrollbar_rect, tv.total_secs, tv.visible_secs, &mut tv.scroll_secs);
@@ -828,13 +700,8 @@ pub(crate) fn draw_panel(
 
             ui.separator();
 
-            // Region-edit toolbar — a plain destructive edit plus this
-            // panel's own linear undo stack (see this file's own top
-            // doc comment for why, not the Sampler's non-destructive
-            // `SampleEdits`). Every button acts on the current
-            // selection; "Gain" additionally needs a dB value, kept in
-            // per-panel `egui` memory (nothing worth persisting past
-            // this session).
+            // Region-edit toolbar: destructive edits with a linear undo
+            // stack; "Gain" keeps its dB value in egui memory.
             ui.horizontal(|ui| {
                 ui.label("Edit selection:");
                 let mut do_op: Option<EditOp> = None;
@@ -946,15 +813,9 @@ pub(crate) fn draw_panel(
                 }
             });
 
-            // Placing this on a track can't be a real drag-and-drop:
-            // this editor is its own separate OS window, and a
-            // mouse-down-drag-up gesture that starts in one native
-            // window can't be dropped in a different one — the OS
-            // delivers the button-release back to whichever window
-            // still owns the grab. So this reuses the mechanism the app
-            // already has for exactly this: "load a clip into the
-            // cursor, then a plain click on a Sample track's lane
-            // places it" (`SlimphonyApp::loaded_clip`).
+            // Not a real drag-and-drop: a drag can't cross from this OS
+            // window into another, so this loads the clip into the cursor
+            // (`loaded_clip`) for a click on a Sample track's lane.
             if has_take {
                 let label = if has_narrowed_selection { "Load selection onto a Sample track" } else { "Load take onto a Sample track" };
                 if ui.button(label).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {

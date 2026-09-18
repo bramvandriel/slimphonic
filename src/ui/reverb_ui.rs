@@ -1,47 +1,10 @@
-//! Slimphony Reverb's own dedicated editor panel — reached via
-//! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, the
-//! same pattern `delay_ui`/`parametric_eq_ui` already use for their own
-//! bundled plugins. All 12 params live at a fixed name (`plugins/
-//! slimphony_reverb/src/lib.rs`'s own `PARAM_*` constants set each
-//! one's `clap.params` name), looked up by name here rather than a
-//! positional index, same reasoning `delay_ui.rs`'s own doc comment
-//! gives for its own small param count.
-//!
-//! Layout groups the 12 params the same way the plugin's own module
-//! order does (see that file's own doc comment): Space (Predelay,
-//! Size, Decay, Distance) -> Diffusion (Diffusion, Width) ->
-//! Modulation (Mod Rate, Mod Depth) -> Damping (HF/LF Damping, plus a
-//! small decay-vs-frequency graph visualizing what those two knobs
-//! actually do) -> Output (Shimmer, Mix), left to right then top to
-//! bottom.
-//!
-//! Visual language and layout conventions reused wholesale from
-//! `delay_ui.rs`, per `plans/J.StyleGuideAndTips.md`'s own "reuse
-//! before building" section — `widgets::styled_pane`'s gradient box and
-//! `widgets::labeled_knob_control_sized` for every knob (self-bounding,
-//! so no `widgets::right_aligned_knob`-class unbounded-width risk — see
-//! that style guide's section 1). Unlike `delay_ui.rs`, no pane here
-//! needs to force another pane's width/height (no column-alignment ask
-//! for this plugin), so every pane stays plain content-sized — no
-//! in-frame measurement probes, and therefore no `PROBE_SALT`-style
-//! salting needed either (`measure_panel_size` below runs its own probe
-//! in a fully separate headless `egui::Context`, which can't collide
-//! with the real draw pass's own widget ids regardless). The window's
-//! own real-layout sizing still applies `2.0 * effects_ui::CENTRAL_
-//! PANEL_MARGIN` on top of the measured result (that style guide's
-//! section 5, item 5 — a mistake made once already for both TriadicSynth's
-//! and Delay's own windows, applied correctly here from the start).
-//!
-//! The decay-vs-frequency graph's own formula (`decay_time_at_freq`)
-//! and the damping-shelf constants it depends on (`HF_DAMPING_FREQ_HZ`/
-//! `LF_DAMPING_FREQ_HZ`/`MAX_DAMPING_CUT_DB`) are a deliberate, verbatim
-//! mirror of `plugins/slimphony_reverb/src/dsp.rs`'s own copies — a
-//! CLAP plugin builds as a `cdylib`, not an `rlib`, so this file can't
-//! literally import them; kept identical by convention instead, the
-//! same "mirrors, but deliberately doesn't import" pattern `delay_ui.rs`'s
-//! own `DIVISION_LABELS` already established. Never change the DSP
-//! crate's own formula/constants without updating this file's copies to
-//! match.
+//! The Reverb's dedicated editor panel. Params are looked up by name and
+//! grouped in the plugin's module order: Space, Diffusion, Modulation,
+//! Damping (with a decay-vs-frequency graph), Output. Same conventions
+//! as `delay_ui`, but no pane forces another's size, so no in-frame
+//! probes. The graph's formula and damping constants are a verbatim
+//! mirror of `plugins/slimphony_reverb/src/dsp.rs` (a cdylib can't be
+//! imported); change both together.
 
 use std::sync::Arc;
 
@@ -52,15 +15,8 @@ use crate::effects;
 
 const ROW_GAP: f32 = 3.0;
 
-/// `labeled_knob_control_sized`'s own `width_factor` for every knob in
-/// this panel except the final Mix knob — one shared value across
-/// several different-length labels ("Predelay"/"Distance"/"HF Damping"/
-/// "Mod Depth"/...), the same "one factor covers a whole group of
-/// comparable-length labels" choice `delay_ui::CHARACTER_KNOB_WIDTH_
-/// FACTOR` already made for its own Character pane (Drive/Diffusion/Mod
-/// Rate/Mod Depth, at `KnobSize::M`) — reused here rather than measured
-/// fresh per label, since every label in this panel falls in the same
-/// "one or two short words" length class that factor already covers.
+/// One shared `width_factor` for every knob except Mix; every label here
+/// is one or two short words.
 const KNOB_WIDTH_FACTOR: f32 = 3.8;
 
 fn find<'a>(
@@ -83,10 +39,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     draw_panel_contents(ui, c, salt)
 }
 
-/// Split out from `draw_panel` so `measure_panel_size` can lay this out
-/// against a synthetic, real-`EffectSlot`-free control set (`probe_
-/// controls`), same reasoning as `delay_ui::draw_panel_contents`'s own
-/// doc comment.
+/// Split out so `measure_panel_size` can lay it out against
+/// `probe_controls`.
 fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Vec2 {
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
     egui::ScrollArea::both()
@@ -235,10 +189,8 @@ fn draw_modulation_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: u
     });
 }
 
-/// HF/LF Damping knobs, plus the decay-vs-frequency graph visualizing
-/// what they actually do to the tail — see this module's own doc
-/// comment for why the graph's own formula is a verbatim, deliberately-
-/// not-imported mirror of the plugin's own `dsp::decay_time_at_freq`.
+/// HF/LF Damping knobs plus the decay-vs-frequency graph (a mirror of
+/// the plugin's `dsp::decay_time_at_freq`).
 fn draw_damping_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
@@ -311,12 +263,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
     });
 }
 
-// ============================================================
-// Decay-vs-frequency graph — see this module's own top-of-file doc
-// comment for why every constant/function below is a verbatim mirror
-// of `plugins/slimphony_reverb/src/dsp.rs`'s own copies rather than an
-// import.
-// ============================================================
+// Decay-vs-frequency graph: verbatim mirrors of the plugin's dsp.rs.
 
 const HF_DAMPING_FREQ_HZ: f32 = 4_500.0;
 const LF_DAMPING_FREQ_HZ: f32 = 180.0;
@@ -367,10 +314,7 @@ fn decay_time_at_freq(
     60.0 / (base_db_per_sec + extra_db_per_sec)
 }
 
-/// Fixed on-screen size for the decay-vs-frequency graph — small enough
-/// to sit comfortably under two knobs in one pane, big enough that the
-/// curve's own shape (where HF/LF damping bends it down relative to the
-/// flat base RT60) is actually readable.
+/// The graph's fixed size: fits under two knobs, curve still readable.
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(160.0, 64.0);
 const GRAPH_CURVE_SAMPLES: usize = 64;
 
@@ -380,10 +324,8 @@ fn draw_decay_graph(ui: &mut egui::Ui, hf_damping: f32, lf_damping: f32, rt60_se
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
 
-    // The y-axis scales to the current Decay setting (not a fixed
-    // 0..30s) so the curve's own shape stays legible whether Decay is
-    // dialed to 0.3s or 20s — a fixed full-range axis would flatten a
-    // short decay's own curve down to a sliver near the bottom.
+    // The y-axis scales to the current Decay so a short decay isn't a
+    // sliver at the bottom.
     let max_decay = (rt60_seconds * 1.3).max(1.0);
     let log_min = GRAPH_FREQ_MIN_HZ.log10();
     let log_max = GRAPH_FREQ_MAX_HZ.log10();
@@ -415,18 +357,10 @@ fn draw_decay_graph(ui: &mut egui::Ui, hf_damping: f32, lf_damping: f32, rt60_se
     );
 }
 
-// ============================================================
-// Window sizing — see this module's own top-of-file doc comment for
-// why `2.0 * effects_ui::CENTRAL_PANEL_MARGIN` must be added back onto
-// this at the `effects_ui.rs` call site.
-// ============================================================
+// Window sizing; `effects_ui.rs` adds `2.0 * CENTRAL_PANEL_MARGIN`.
 
-/// One of each param this panel actually looks up by name, with the
-/// same ranges/defaults the real plugin (`plugins/slimphony_reverb/src/
-/// lib.rs`) reports — enough for every pane function to find what it's
-/// looking for. Used both as `measure_panel_size`'s own stand-in for a
-/// real `EffectSlot` and as the test module's own fixture, same dual
-/// role `delay_ui::probe_controls` plays.
+/// One control per name this panel looks up, with the plugin's ranges;
+/// the fixture for `measure_panel_size` and the tests.
 fn probe_controls() -> Vec<effects::EffectControl> {
     [
         ("Predelay", 0.0, 200.0, 20.0),
@@ -457,11 +391,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
 
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
-/// This panel's real content size — see `delay_ui::measure_panel_size`'s
-/// own doc comment for the full reasoning (headless-probed once against
-/// `probe_controls`, cached, `+4px` safety margin). `effects_ui.rs`'s
-/// own `is_reverb` branch must still add `2.0 * CENTRAL_PANEL_MARGIN` on
-/// top of this result — see this module's own top-of-file doc comment.
+/// This panel's real content size, headless-probed once and cached
+/// (`+4px` margin); the caller adds `2.0 * CENTRAL_PANEL_MARGIN`.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     *MEASURED.get_or_init(|| {
@@ -498,12 +429,7 @@ mod tests {
         width
     }
 
-    /// Same regression class `delay_ui.rs`'s own `no_pane_balloons_in_
-    /// an_ultra_wide_row` guards against — every pane here uses
-    /// `labeled_knob_control_sized`, which self-bounds regardless of
-    /// how wide a row it's placed in (see `plans/J.StyleGuideAndTips.md`
-    /// section 1), so none of them should ever report back anywhere
-    /// close to the 3000px row they're placed in for this test.
+    /// Every pane self-bounds: none reports anywhere near a 3000px row.
     #[test]
     fn no_pane_balloons_in_an_ultra_wide_row() {
         let controls = probe_controls();
@@ -524,9 +450,7 @@ mod tests {
 
     #[test]
     fn zero_damping_matches_the_base_rt60_everywhere() {
-        // Mirrors `plugins/slimphony_reverb/src/dsp.rs`'s own identical
-        // test — confirms this file's deliberately-duplicated copy of
-        // the formula hasn't drifted from the plugin's own.
+        // Mirrors the plugin's own test, so the copied formula can't drift.
         let rt60 = 3.3;
         for freq in [60.0, 500.0, 2_000.0, 10_000.0] {
             let d = decay_time_at_freq(freq, rt60, 0.0, 0.0, 48_000.0);

@@ -1,25 +1,9 @@
-//! A minimal reader for the one piece of the MusE sequencer's own
-//! Instrument Definition File format (`.idf`, plain XML) this app
-//! actually wants: a note-number -> human-readable drum name mapping.
-//! `.idf` isn't an SFZ concept at all — it's MusE's own native
-//! instrument/drum-map format — but real free drum kits (the Tchimera
-//! Drum Kit among them) ship one alongside their SFZ files anyway, and
-//! its names ("Kick Free", "Snare Center", "Hihat Open Bow", ...) are
-//! consistently nicer than deriving a pad's name from its own sample
-//! filename stem the way `plugins/slimphony_drumkit`'s "Import SFZ
-//! Kit" flow otherwise has to.
-//!
-//! Real shape (confirmed directly against the Tchimera Drum Kit's own
-//! `Tchimera-Drum-Kit.idf`, not guessed): a `<Drummaps><entry><drummap>`
-//! wrapper holds a flat list of `<entry pitch="N">` elements, one per
-//! `0..128` MIDI note slot — most either carry `<name>`/`<enote>` (a
-//! real, used drum sound; `enote` is the *actual* MIDI note, which
-//! doesn't have to equal its own `pitch=` slot index) or are empty/
-//! `<hide>1</hide>` (an unused slot, not a real drum). This crate
-//! reads just the ones with both a name and a note, ignoring
-//! `<anote>`/`<hide>`/every other MusE-specific field — not a general
-//! IDF/XML parser, the same "small subset a real feature needs, not a
-//! general-purpose engine" scope `crates/sfz` already uses.
+//! A minimal reader for the one piece of MusE's Instrument Definition
+//! File (`.idf`, XML) this app wants: note number to drum name. Real
+//! free kits (Tchimera) ship one beside their SFZ files, and its names
+//! beat a sample filename's stem. Shape: `<Drummaps><entry><drummap>`
+//! holds `<entry pitch="N">` elements; `enote` is the actual MIDI note.
+//! Entries without a name and note are unused slots.
 
 /// One named drum from a `.idf` file's own drum map.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,10 +14,8 @@ pub struct IdfDrumEntry {
     pub note: i32,
 }
 
-/// Reads and parses the `.idf` file at `path`. Best-effort, same
-/// "never hard-fails, a caller importing a kit would rather see some
-/// names than none" spirit `sfz::parse_file` already uses: a file that
-/// can't be read just produces an empty list.
+/// Reads and parses the `.idf` at `path`; an unreadable file yields an
+/// empty list.
 pub fn parse_file(path: &std::path::Path) -> Vec<IdfDrumEntry> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text),
@@ -41,23 +23,16 @@ pub fn parse_file(path: &std::path::Path) -> Vec<IdfDrumEntry> {
     }
 }
 
-/// Parses `text` (an already-read `.idf` file's own contents) into its
-/// named-drum list, skipping any `<entry pitch="...">` that has no
-/// `<name>` or no (parseable) `<enote>` — an unused/hidden slot, not a
-/// real drum.
+/// Parses `text` into its named-drum list, skipping entries without a
+/// `<name>` or a parseable `<enote>`.
 pub fn parse(text: &str) -> Vec<IdfDrumEntry> {
     let mut entries = Vec::new();
     let mut pos = 0;
-    // `<entry pitch="` (the attribute, not just `<entry>`) specifically
-    // excludes the one *outer* `<entry>` (no attribute) that wraps the
-    // whole `<drummap>` — only the per-note entries underneath it carry
-    // `pitch=`.
+    // `<entry pitch="` excludes the outer wrapping `<entry>`.
     while let Some(offset) = text[pos..].find("<entry pitch=\"") {
         let entry_start = pos + offset;
-        // These per-note entries never nest another `<entry>` inside
-        // themselves (only plain `<name>`/`<enote>`/`<anote>`/`<hide>`
-        // children), so the very next `</entry>` always bounds this
-        // one's own content — no depth tracking needed.
+        // Per-note entries never nest another `<entry>`, so the next
+        // `</entry>` bounds this one.
         let Some(close_offset) = text[entry_start..].find("</entry>") else {
             break;
         };

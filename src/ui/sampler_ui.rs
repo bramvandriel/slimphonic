@@ -1,37 +1,10 @@
-//! The bundled Sampler's own dedicated editor panel (`plans/
-//! G.BetterSampler.md` phase 5) — reached via `effects_ui::draw_
-//! instrument_panel`'s plugin-id dispatch, the same pattern `triadic_synth_ui`
-//! and `parametric_eq_ui` use. Top to bottom: the "Envelope" toggle plus
-//! (if on) the shared AHDSR knob cluster, then the waveform view (a dim
-//! background trace of the untouched original file, the edit-applied
-//! "effective" trace on top of it, loop markers, a live playhead, and
-//! the AHDSR curve overlay), then plain controls for everything else —
-//! built from as much of the existing widget library (`ui/widgets.rs`)
-//! as fits, with only the waveform+marker/curve/playhead views
-//! genuinely new (and put in `widgets.rs`, not here, specifically so a
-//! future Recorder panel can reuse them too — see that plan's own
-//! section 8).
-//!
-//! Every control here reads/writes the exact same `effects::
-//! EffectControl` atomics the generic fallback panel
-//! (`draw_generic_instrument_panel`) already does — this is a richer
-//! *view* over the same live state, not a different mechanism. Looked
-//! up by exact param name (same "opt-in by name match" convention
-//! `ADSR_PARAM_NAMES`/`draw_adsr_knob_cluster` already use), so a
-//! missing/renamed control just makes that one row disappear rather
-//! than panicking.
-//!
-//! Zoom/scroll (Ctrl+scroll, middle-drag, and a scrollbar under the
-//! waveform — the same three gestures `ui/timeline.rs` already gives
-//! the Tracks pane and piano roll, reused here via that module's own
-//! unit-agnostic `span_to_x`/`apply_span_zoom_gesture`/`apply_span_pan_
-//! gesture`/`draw_span_scrollbar`, just with plain seconds as the unit
-//! instead of beats), zero-crossing-snap buttons next to the loop
-//! markers (`sample_asset::snap_to_zero_crossing`), and a tempo/bar
-//! grid drawn behind the waveform (computed fresh from the project's
-//! live tempo every frame, so retuning the song moves the grid
-//! immediately) round out `plans/G.BetterSampler.md` section 5's three
-//! previously-deferred items.
+//! The bundled Sampler's dedicated editor panel: the Envelope toggle and
+//! AHDSR cluster, the waveform view (dim original trace, edit-applied
+//! trace on top, loop markers, playhead, envelope overlay, tempo grid)
+//! and plain controls for everything else. Every control reads/writes
+//! the same `EffectControl` atomics as the generic panel, looked up by
+//! exact param name, so a missing control just hides its row. Zoom/pan
+//! reuse `ui/timeline.rs`'s helpers with seconds as the unit.
 
 use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
@@ -49,100 +22,56 @@ use super::widgets::{
 };
 use crate::{effects, name_color, theme, ClapInstrumentHandle};
 
-/// GUI-side decoded copy of whatever `handle.sample_path` currently
-/// names, kept only for drawing the waveform — entirely separate from
-/// the plugin's own internal `SampleAsset`; re-decoded only when the
-/// path changes, and its edit-applied ("effective") peaks recomputed
-/// only when the relevant edit controls actually change. Lives on
-/// `Track`, one per instrument editor.
+/// GUI-side decoded copy of `handle.sample_path`, for drawing only;
+/// re-decoded when the path changes, effective peaks recomputed when the
+/// edit controls change. One per instrument editor, on `Track`.
 #[derive(Default)]
 pub(crate) struct WaveformCache {
     path: Option<PathBuf>,
     asset: Option<sample_asset::SampleAsset>,
-    /// The untouched original file's own peaks — drawn as a dim
-    /// background trace, per the user's own request: always show what
-    /// the sample originally was, with the edit-applied state on top of
-    /// it. Bucketed over the *currently visible* window (`scroll_secs
-    /// ..scroll_secs+visible_secs`), not the whole file — re-bucketing
-    /// on zoom/pan is what actually reveals more detail as you zoom in,
-    /// rather than just stretching the same handful of buckets wider.
+    /// The untouched file's peaks, drawn as a dim background trace.
+    /// Bucketed over the visible window only, so zooming reveals detail.
     raw_peaks: Vec<(f32, f32)>,
     edited_peaks: Vec<(f32, f32)>,
     applied_edits: Option<EditsSnapshot>,
-    /// The waveform's own zoom/pan window, in seconds — deliberately
-    /// *not* beats: this is scrolling through *audio*, not musical
-    /// time, so the window a user has zoomed into shouldn't jump around
-    /// just because the project's tempo changes. The tempo/bar grid
-    /// drawn on top of the waveform is computed fresh from the live
-    /// tempo every frame regardless of this window (see `draw_waveform_
-    /// and_loop_section`'s own grid-drawing code).
+    /// The zoom/pan window in seconds, not beats: scrolling through audio
+    /// shouldn't jump when the tempo changes.
     visible_secs: f32,
     scroll_secs: f32,
-    /// `(applied_edits, (scroll_secs, visible_secs))` the peaks above
-    /// were last computed for — recomputed whenever either half
-    /// changes; see `ensure_waveform_cache`.
+    /// `(applied_edits, (scroll_secs, visible_secs))` the peaks were last
+    /// computed for.
     applied_view: Option<(f32, f32)>,
-    /// Whether dragging a loop marker snaps to the nearest beat of the
-    /// tempo grid (`draw_tempo_grid`) — the Sampler's own toggle,
-    /// deliberately independent of the main transport's own `snap_
-    /// enabled` (which governs clip placement on the Tracks pane, a
-    /// different kind of snapping entirely). Off by default: most
-    /// loaded samples aren't tempo-locked material, so snapping loop
-    /// points to a grid that may have nothing to do with the sample
-    /// would more often surprise than help.
+    /// Whether a dragged loop marker snaps to the tempo grid; independent
+    /// of the transport's `snap_enabled`. Off by default, since most
+    /// samples aren't tempo-locked.
     snap_to_grid: bool,
 }
 
-/// Peaks are computed once per loaded file at this many buckets —
-/// enough detail for a full-width panel at typical window sizes without
-/// recomputing (or storing) one bucket per sample for a multi-minute
-/// file.
+/// Peak buckets per view; enough for a full-width panel.
 const WAVEFORM_BUCKET_COUNT: usize = 512;
 const WAVEFORM_HEIGHT: f32 = 110.0;
-/// How far in you can zoom the waveform, in seconds — small enough to
-/// clearly see individual ripples/zero-crossings for snapping, not so
-/// small that the view can collapse to a single sample and divide by
-/// zero anywhere downstream.
+/// The zoom floor in seconds: individual ripples visible, no division
+/// by zero downstream.
 const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
 const WAVEFORM_SCROLLBAR_HEIGHT: f32 = 10.0;
-/// How far outward (in frames, both directions) `snap_to_zero_crossing`
-/// searches from a loop marker's current position — generous enough to
-/// find a genuine crossing nearby without scanning the whole file; at a
-/// typical 44.1/48kHz rate this is on the order of 40ms either side.
+/// How far (in frames, both directions) zero-crossing snap searches;
+/// about 40ms at typical rates.
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
-/// A resample target used purely so `audio::load_audio_file_resampled`
-/// has one to work with — the waveform is a visual peaks plot, so the
-/// exact rate doesn't affect what it looks like, only how many raw
-/// samples get decoded before bucketing.
+/// A decode target for the waveform only; the exact rate doesn't affect
+/// the plot.
 const WAVEFORM_DECODE_SAMPLE_RATE: u32 = 48_000;
-/// The Envelope-button-plus-AHDSR-cluster row's own fixed height — tall
-/// enough for `draw_adsr_knob_cluster`'s own natural height (a label
-/// line above each `KnobSize::L` knob) with a little headroom. Fixed
-/// regardless of whether the cluster is actually drawn (the Envelope
-/// toggle is off) — see this row's own call site for why.
+/// The Envelope/AHDSR row's fixed height, whether or not the cluster is
+/// drawn, so toggling it never reflows the rows below.
 const ADSR_ROW_HEIGHT: f32 = 56.0;
-/// How much wider than a knob's own diameter the Sampler's Envelope/
-/// AHDSR/Gain row reserves per knob column — full-word labels
-/// ("Sustain", "Release", "Gain") need more room than the knob itself.
-/// Passed explicitly to `draw_adsr_knob_cluster`/`labeled_knob_control_
-/// sized` rather than baked into their own defaults, since TriadicSynth's
-/// identical cluster (short labels: "Sus"/"Rel") already fits at the
-/// plain `1.0` those default to, and widening it anyway once grew
-/// TriadicSynth's own headless-measured wrapper window out from under it —
-/// see `labeled_knob_control_sized`'s own doc comment.
+/// Column width per knob for the full-word labels ("Sustain", "Gain"),
+/// passed explicitly: widening the shared default once grew
+/// TriadicSynth's measured window.
 const SAMPLER_KNOB_WIDTH_FACTOR: f32 = 1.8;
-/// Reserved width for `draw_adsr_knob_cluster`'s own 5-slot layout when
-/// right-aligning it via a leading spacer instead of a `right_to_left`
-/// layout — `5 * KnobSize::L.px() * SAMPLER_KNOB_WIDTH_FACTOR + 4 * 3px`
-/// inter-knob spacing (`5*28*1.8 + 4*3`), both from `ui/widgets.rs`. A
-/// `right_to_left` wrapper was tried here first, but it also reordered
-/// the cluster's own internal knobs — this way the cluster always
-/// renders through its own unmodified, generic code path, in an
-/// ordinary left-to-right row like every other call site.
+/// The 5-slot cluster's width (`5 * L * factor + 4 * 3px`), for
+/// right-aligning via a spacer; a `right_to_left` wrapper reordered the
+/// cluster's own knobs.
 const ADSR_CLUSTER_WIDTH: f32 = 264.0;
-/// Same idea, for the single "Gain" knob shown next to it — `KnobSize::
-/// L` (the same size as every AHDSR knob, per the user's own request),
-/// so `KnobSize::L.px() * SAMPLER_KNOB_WIDTH_FACTOR` = `28*1.8`.
+/// The single Gain knob's width at `KnobSize::L`.
 const GAIN_KNOB_WIDTH: f32 = 50.4;
 
 fn control_by_name<'a>(
@@ -156,11 +85,8 @@ fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-/// The subset of edit-related control values that change how the
-/// "effective" waveform trace looks — snapshotted so `ensure_waveform_
-/// cache` only re-reads through `SampleAsset::read_edited` (a
-/// whole-buffer pass) when one of them actually changed, not every
-/// frame.
+/// The edit-control values that change the effective trace, so it's only
+/// re-read through `SampleAsset::read_edited` when one changes.
 #[derive(Clone, Copy, PartialEq)]
 struct EditsSnapshot {
     reverse: bool,
@@ -185,10 +111,8 @@ fn current_edits_snapshot(handle: &ClapInstrumentHandle) -> EditsSnapshot {
     }
 }
 
-/// Matches `plugins/slimphony_sampler`'s own `normalize_mode_from_param`
-/// exactly (including the fixed -0.1/-18.0 dBFS targets) — this is a
-/// *visual preview* of what the plugin's own edit stack does, so it has
-/// to agree with the plugin's own numbers, not invent its own.
+/// Must match the plugin's `normalize_mode_from_param` exactly, targets
+/// included: this previews the plugin's own edit stack.
 fn normalize_mode_from_index(i: i32) -> Option<sample_asset::NormalizeMode> {
     match i {
         1 => Some(sample_asset::NormalizeMode::Peak { target_dbfs: -0.1 }),
@@ -223,9 +147,7 @@ fn ensure_waveform_cache(
                 Err(_) => None,
             }
         });
-        // A freshly (re)loaded sample always opens fully zoomed out —
-        // whatever zoom/pan a *previous* sample was left at has no
-        // meaning for a different file's own length.
+        // A (re)loaded sample opens fully zoomed out.
         cache.visible_secs = cache_total_secs(cache).max(0.001);
         cache.scroll_secs = 0.0;
         cache.raw_peaks.clear();
@@ -249,12 +171,8 @@ fn ensure_waveform_cache(
     asset.recompute_caches();
     let gain = db_to_linear(snapshot.output_gain_db);
 
-    // Bucket both traces over the currently *visible* frame range only
-    // (see `WaveformCache::raw_peaks`'s own doc comment) — clamped to
-    // the asset's real bounds since the view's own clamping happens
-    // against `cache_total_secs` every frame in `draw_waveform_and_
-    // loop_section`, but a stale view read here (same frame edits
-    // changed and the asset just got shorter somehow) shouldn't panic.
+    // Bucket both traces over the visible range, clamped to the asset's
+    // bounds so a stale view can't panic.
     let sr = asset.sample_rate as f32;
     let frame_count = asset.frame_count() as i64;
     let start_frame = ((cache.scroll_secs * sr).round() as i64).clamp(0, frame_count);
@@ -303,37 +221,21 @@ pub(crate) fn draw_sampler_panel(
     let gain = control_by_name(handle, "Output Gain");
     if let Some(envelope_active) = control_by_name(handle, "Envelope") {
         let mut active = envelope_active.value.get() >= 0.5;
-        // A fixed-height row — reserved via `allocate_ui_with_layout`'s
-        // own desired-size mechanism (same one `labeled_knob_control`
-        // uses to bound a knob's own column), not a bordered box: the
-        // row can't reflow anything below it when toggling Envelope,
-        // without a visible frame around the AHDSR cluster.
+        // A fixed-height row reserved without a visible frame, so toggling
+        // Envelope can't reflow anything below.
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ADSR_ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-            // Full manual control over gaps below — egui's own ambient
-            // `item_spacing.x` between successive widgets in this row
-            // would otherwise add unaccounted-for gaps on top of the
-            // spacers computed here, which is exactly what pushed the
-            // Gain knob out past the row's own right edge before.
+        // Manual gaps: ambient `item_spacing.x` pushed Gain past the edge.
             ui.spacing_mut().item_spacing.x = 0.0;
 
-            // The standard button fill every ordinary (non mute/solo-
-            // style) toggle in this app uses — egui's own themed
-            // selection tint when on, its plain inactive-widget fill
-            // otherwise; both already adapt to light/dark themes, unlike
-            // a fixed app-palette accent color chosen for a different
-            // semantic purpose (track Mute/Solo).
+        // The standard themed toggle fill.
             let button = egui::Button::new("Envelope").fill(if active { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
             if ui.add(button).on_hover_text("Shows and enables AHDSR envelope shaping; off plays the entire sample at full level regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never chokes it early)").clicked() {
                 active = !active;
                 envelope_active.value.set(if active { 1.0 } else { 0.0 });
             }
 
-            // The Gain knob always sits flush against the row's own
-            // right edge; the AHDSR cluster (when shown) is centered in
-            // whatever space is left between the button and Gain,
-            // rather than crowding straight up against either one — see
-            // `ADSR_CLUSTER_WIDTH`'s own doc comment for why this uses
-            // plain spacers instead of a `right_to_left` layout.
+        // Gain flush right; the cluster centered in the space left. Plain
+        // spacers, see `ADSR_CLUSTER_WIDTH`.
             let remaining = ui.available_width();
             if active {
                 let middle = (remaining - GAIN_KNOB_WIDTH).max(0.0);
@@ -352,9 +254,7 @@ pub(crate) fn draw_sampler_panel(
         });
         ui.separator();
     } else {
-        // No "Envelope" control at all (an older/different plugin
-        // build) — fall back to always showing the cluster, same as
-        // before this toggle existed.
+        // No "Envelope" control: always show the cluster.
         ui.horizontal(|ui| {
             if let Some(indices) = &adsr_indices {
                 draw_adsr_knob_cluster(
@@ -392,15 +292,8 @@ pub(crate) fn draw_sampler_panel(
     });
 }
 
-/// A stepped param (`min..=max`, integer values) shown as an
-/// `egui::ComboBox` with `labels[value as usize]` as each entry — the
-/// established pattern for a small fixed set of named choices elsewhere
-/// in this app (`ui/top_bar.rs`'s time-signature/sample-rate/buffer-size
-/// combos), reused here for the Sampler's own Loop Mode/Interpolation
-/// choices rather than a raw 0..N slider a user would have to guess the
-/// meaning of. `width`, if given, overrides the dropdown's own default
-/// closed-button width (`ui/top_bar.rs`'s combos do the same for
-/// theirs).
+/// A stepped integer param as an `egui::ComboBox` over `labels`; `width`
+/// overrides the closed button's width.
 fn control_combo(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
@@ -430,16 +323,9 @@ fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectCon
     }
 }
 
-/// A labeled knob whose column width is whichever of the label or the
-/// knob itself is wider (plain `ui.vertical_centered`, no fixed-width
-/// bound) — unlike `labeled_knob_control`, which deliberately bounds
-/// its column to the knob's own diameter so a long label can't drag an
-/// unbounded-width container out with it (see that function's own doc
-/// comment). Used for the Sampler's Coarse/Fine Tune specifically,
-/// whose labels are wider than an `M`-sized knob's own bounded column —
-/// safe here since this always sits in an already width-bounded row
-/// (`ui.horizontal`), so there's no unbounded-container risk to guard
-/// against in the first place.
+/// A labeled knob whose column is as wide as the label or the knob,
+/// unlike `labeled_knob_control`'s knob-bound column. Safe here because
+/// it always sits in a width-bounded row.
 fn auto_width_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -448,19 +334,9 @@ fn auto_width_knob(
     size: KnobSize,
     format: KnobFormat,
 ) {
-    // Plain `ui.vertical` (`Layout::top_down(Align::Min)`), not
-    // `vertical_centered` — `Align::Center` needs an explicit reference
-    // frame to center within, and without one (this column is
-    // deliberately unbounded, sized to whichever of the label/knob is
-    // wider — see this function's own name) egui's placer "pretends"
-    // the *whole remaining row* was used (`Placer::advance_after_rects`'s
-    // own doc comment), so each knob in a row of them silently claimed
-    // most of the row instead of just its own content width — exactly
-    // the "floating in strange positions" the user reported. `Align::
-    // Min` needs no such frame: it just left-aligns the label/knob to
-    // the column's own natural width, which is also what the user
-    // explicitly asked for here (Coarse left-aligned, Fine right next
-    // to it) rather than each one centered as its own little island.
+    // Plain `ui.vertical`, not `vertical_centered`: `Align::Center` in an
+    // unbounded column made egui report the whole row as used, so each
+    // knob floated oddly. `Align::Min` needs no frame.
     ui.vertical(|ui| {
         ui.label(label);
         let mut value = control.value.get();
@@ -481,20 +357,14 @@ fn auto_width_knob(
     });
 }
 
-/// Whether a whole-sample-relative marker is at least partly within the
-/// current zoom window (with a small margin) — markers that have
-/// scrolled entirely out of view are skipped rather than drawn pinned
-/// to whichever edge they overshot, which would otherwise misleadingly
-/// read as "the marker is right here."
+/// Whether a whole-sample marker is at least partly in the zoom window;
+/// scrolled-out markers are skipped rather than pinned to an edge.
 fn marker_is_visible(visible_frac: f32) -> bool {
     (-0.02..=1.02).contains(&visible_frac)
 }
 
-/// Rounds a whole-sample-relative position to the nearest beat of the
-/// tempo grid (`draw_tempo_grid`'s own finest line) — used when a loop
-/// marker is dragged while `WaveformCache::snap_to_grid` is on. `whole_
-/// frac` unchanged if there's no meaningful grid to snap to (nothing
-/// loaded, or a non-positive tempo).
+/// Rounds a whole-sample position to the nearest tempo-grid beat;
+/// unchanged with nothing loaded or a non-positive tempo.
 fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
     if total_secs <= 0.0 || tempo_bpm <= 0.0 {
         return whole_frac;
@@ -505,16 +375,10 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
     (snapped_secs / total_secs).clamp(0.0, 1.0)
 }
 
-/// The waveform (original file dimmed in the background, current
-/// edit-applied state on top), its Loop Mode selector, its two
-/// draggable loop markers, the crossfade region between them, a live
-/// playhead, and (when the Envelope is active) the AHDSR curve overlay.
-/// The loop markers/crossfade are bound directly to controls whose own
-/// values are already normalized `0.0..=1.0` fractions of the sample's
-/// length (`plugins/slimphony_sampler`'s own `PARAM_LOOP_START`/`_END`/
-/// `_CROSSFADE` doc comments), exactly the plot's own x-axis, so no unit
-/// conversion is needed between "where the user dragged" and "what the
-/// param means."
+/// The waveform (original dimmed, edited on top), Loop Mode, the two
+/// loop markers and crossfade region, a playhead and the envelope
+/// overlay. Loop params are already `0.0..=1.0` fractions of the sample,
+/// the plot's own x-axis.
 #[allow(clippy::too_many_arguments)]
 fn draw_waveform_and_loop_section(
     ui: &mut egui::Ui,
@@ -529,10 +393,7 @@ fn draw_waveform_and_loop_section(
     let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
     let plot_rect = frame_response.rect;
 
-    // Ctrl+scroll to zoom (anchored under the cursor), middle-drag to
-    // pan — the exact same two gestures `ui/timeline.rs` already gives
-    // the Tracks pane/piano roll, just with seconds as the unit instead
-    // of beats. No-op with nothing loaded.
+    // Ctrl+scroll to zoom, middle-drag to pan, in seconds.
     if total_secs > 0.0 {
         apply_span_zoom_gesture(
             ui.ctx(),
@@ -562,11 +423,7 @@ fn draw_waveform_and_loop_section(
             visuals.weak_text_color(),
         );
     } else {
-        // The tempo/bar grid sits behind the waveform itself, computed
-        // fresh from the *live* project tempo every frame (no caching)
-        // so retuning the song moves it immediately — never baked into
-        // anything persisted. Muted enough to read as a background
-        // reference, not compete with the waveform on top of it.
+        // The tempo grid behind the waveform, from the live tempo every frame.
         draw_tempo_grid(
             ui,
             plot_rect,
@@ -589,11 +446,7 @@ fn draw_waveform_and_loop_section(
         );
     }
 
-    // The always-visible scrollbar/zoom-range indicator right under the
-    // waveform — same reasoning `ui/timeline.rs::draw_horizontal_
-    // scrollbar`'s own doc comment gives: Ctrl+scroll/middle-drag alone
-    // is purely gesture-driven, with no visual sign of where you are or
-    // how far you can go.
+    // The scrollbar/zoom indicator under the waveform.
     if total_secs > 0.0 {
         let scrollbar_rect = ui
             .allocate_exact_size(
@@ -638,28 +491,10 @@ fn draw_waveform_and_loop_section(
         );
     }
 
-    // The envelope curve, drawn at the envelope's own real, configured
-    // duration — Attack+Hold+Decay+Release, each already real seconds
-    // (`read_adsr_params`'s own doc comment on the ms -> seconds
-    // conversion) — rather than stretched to fit the sample's own
-    // length. Forcing Release to always land exactly at the sample's
-    // end (the old behavior) didn't reflect what the AHDSR knobs
-    // actually specify, and put the curve visibly out of sync with the
-    // tempo grid's own real-seconds x-axis (reported directly).
-    // Release begins immediately once Decay finishes — there's no real
-    // note-off for a static preview like this one, so Sustain is never
-    // shown holding for any length of its own — which means the
-    // envelope's own total duration can come out shorter *or* longer
-    // than the sample (`envelope_curve_overlay_ui`'s own clip to
-    // `plot_rect` handles the "longer" case: the curve just crops
-    // clean at the box's edge instead of bleeding past it). Anchored
-    // at the sample's own start (absolute time `0.0`, the same origin
-    // the waveform/grid/markers all share) and mapped through the
-    // exact same `(seconds - scroll_secs) / visible_secs` the tempo
-    // grid uses (`timeline::span_to_x`), so zooming/panning the
-    // waveform — and retuning the song, which only moves the grid,
-    // since these times are absolute, not tempo-relative — both move
-    // the curve exactly in step with everything else in the plot.
+    // The envelope at its real configured duration (A+H+D+R seconds),
+    // not stretched to the sample; Release starts as Decay ends since a
+    // static preview has no note-off. Anchored at the sample's start and
+    // mapped like the grid, so zoom/pan move it in step.
     let envelope_on = control_by_name(handle, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
     if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(handle) {
@@ -713,13 +548,8 @@ fn draw_waveform_and_loop_section(
         }
     }
 
-    // A live playhead — `track.with_clap_instrument_mut` reaches
-    // straight into the plugin's own custom `com.slimphony.sampler.
-    // playhead` extension (`ClapInstrument::sampler_playhead`); `None`
-    // whenever no voice is currently active/audible. Repaints
-    // continuously while a voice IS active so the marker actually
-    // animates, same idea as the native-GUI-embedding code's own
-    // "keep repainting while something is animating off-screen" timer.
+    // A live playhead from the plugin's playhead extension; repaint
+    // continuously while a voice is active.
     if let Some(position) = track.sampler_playhead() {
         let position_visible =
             whole_frac_to_visible_frac(position, total_secs, scroll_secs, visible_secs);
@@ -742,18 +572,11 @@ fn draw_waveform_and_loop_section(
             crossfade.value.set(v);
         }
         ui.add_space(12.0);
-        // This Sampler's own snap toggle — deliberately independent of
-        // the main transport's `snap_enabled` (Tracks-pane clip
-        // placement), which governs a different kind of snapping
-        // entirely; see `WaveformCache::snap_to_grid`'s own doc comment.
+        // The Sampler's own snap toggle, independent of the transport's.
         ui.checkbox(&mut cache.snap_to_grid, "Snap to Grid").on_hover_text("Snap dragged loop markers to the nearest beat of the tempo grid above — independent of the main window's own Snap to Grid");
     });
 
-    // "Snap to nearest zero crossing" for each loop marker independently
-    // — `plans/G.BetterSampler.md` section 5's own quick action, reading
-    // through `sample_asset::snap_to_zero_crossing` (already applies
-    // current edits via `SampleAsset::read_edited`, so this snaps to
-    // what's actually heard, not the raw file).
+    // Zero-crossing snap per loop marker, through the edit-applied view.
     if let Some(asset) = &cache.asset {
         let frame_count = asset.frame_count();
         if frame_count > 0 {
@@ -801,12 +624,8 @@ fn draw_waveform_and_loop_section(
             control_checkbox(ui, "Remove DC Offset", c);
         }
         if let Some(c) = control_by_name(handle, "Normalize") {
-            // A plain on/off toggle, not the plugin's own 3-way Off/
-            // Peak/RMS choice — RMS is hidden from this panel entirely
-            // per the user's own request; "on" always means Peak (value
-            // `1.0`), so a value already at RMS (`2.0`, e.g. from an
-            // older project) reads as "on" here and settles back to
-            // Peak the moment it's toggled at all.
+            // A plain on/off toggle: RMS is hidden; "on" means Peak, and a
+            // stored RMS reads as on until toggled.
             let mut on = c.value.get() >= 0.5;
             if ui.checkbox(&mut on, "Normalize").changed() {
                 c.value.set(if on { 1.0 } else { 0.0 });
@@ -815,25 +634,10 @@ fn draw_waveform_and_loop_section(
     });
 }
 
-/// Converts an AHDSR envelope's own real, configured shape (already
-/// real seconds — see `read_adsr_params`'s own doc comment) into the
-/// waveform plot's visible-fraction coordinate space. Pulled out of
-/// `draw_waveform_and_loop_section` so this arithmetic — the
-/// envelope's own total duration, where Release actually starts, the
-/// absolute-seconds-to-visible-fraction conversion — has a direct,
-/// deterministic test instead of only being reachable through a full
-/// panel draw (same "extract a pure function" reasoning `StyleGuideAndTips.md`
-/// section 8 gives for layout arithmetic; this is the identical class
-/// of bug, just for a plot's time axis instead of pixel widths).
-///
-/// Release begins immediately once Decay finishes — there's no real
-/// note-off for a static preview like this one, so Sustain is never
-/// shown holding for any length of its own — which means the
-/// envelope's own total duration can come out shorter *or* longer than
-/// whatever `visible_secs` currently shows; the returned points' `x`
-/// is allowed to fall outside `0.0..=1.0` for exactly that reason (see
-/// `envelope_curve_overlay_ui`'s own doc comment on why that's safe to
-/// hand it directly).
+/// Converts the envelope's real configured shape into the plot's
+/// visible-fraction space; a pure function so the time-axis arithmetic
+/// has a direct test. Release begins as Decay ends, so `x` may fall
+/// outside `0.0..=1.0`.
 fn envelope_visible_points(
     params: resampling::AdsrParams,
     scroll_secs: f32,
@@ -856,13 +660,9 @@ fn envelope_visible_points(
         .collect()
 }
 
-/// Reads the live Attack/Hold/Decay/Sustain/Release(+tensions) control
-/// values into a `resampling::AdsrParams`, converting the ms-stored
-/// Attack/Hold/Decay/Release to the seconds `AdsrParams`/
-/// `envelope_curve_points` expect (matching `PluginInstance::
-/// envelope_params`'s own conversion exactly, per `PARAM_ATTACK`'s own
-/// doc comment on why these are stored in ms in the first place). `None`
-/// if any of the 8 `ADSR_PARAM_NAMES` controls is missing.
+/// The live AHDSR control values as `resampling::AdsrParams`, ms
+/// converted to seconds exactly as the plugin does. `None` if any of the
+/// 8 controls is missing.
 fn read_adsr_params(handle: &ClapInstrumentHandle) -> Option<resampling::AdsrParams> {
     let get = |name: &str| control_by_name(handle, name).map(|c| c.value.get());
     Some(resampling::AdsrParams {
@@ -878,14 +678,8 @@ fn read_adsr_params(handle: &ClapInstrumentHandle) -> Option<resampling::AdsrPar
 }
 
 fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
-    // Coarse/Fine Tune (knobs, not sliders) sit on their own row, above
-    // Root Key — the user's own explicit call, after `auto_width_knob`'s
-    // vertically-centered column let them read as floating oddly when
-    // sharing a row with Interpolation's differently-shaped label+
-    // dropdown stack. `auto_width_knob` is still what they use (their
-    // own labels are wider than an `M`-sized knob's usual bounded
-    // column — see that function's own doc comment) rather than
-    // `labeled_knob_control`.
+    // Coarse/Fine Tune on their own row above Root Key, via
+    // `auto_width_knob` (labels wider than an `M` knob's column).
     ui.horizontal(|ui| {
         if let Some(c) = control_by_name(handle, "Coarse Tune") {
             auto_width_knob(
@@ -928,13 +722,8 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             control_checkbox(ui, "Keyboard Tracking", c);
         }
     });
-    // Polyphony is deliberately not shown at all — it's a CPU-safety
-    // ceiling (`plugins/slimphony_sampler`'s own `DEFAULT_POLYPHONY`/
-    // `MAX_POLYPHONY` doc comments), not a control a user needs to
-    // tune; its default is high enough that ordinary playing never
-    // reaches it. Still a real, automatable `clap.params` entry
-    // underneath (project files/automation/a host's generic editor can
-    // still see and set it), just not surfaced in this dedicated panel.
+    // Polyphony is deliberately not shown: a CPU-safety ceiling, still a
+    // real automatable param underneath.
     ui.horizontal(|ui| {
         if let Some(c) = control_by_name(handle, "Interpolation") {
             ui.vertical(|ui| {
@@ -977,10 +766,7 @@ mod envelope_visible_points_tests {
 
     #[test]
     fn peak_lands_at_the_real_attack_time_not_stretched_to_fill_the_window() {
-        // 0.1s attack, shown against a 1.0s-wide window (e.g. a 1s
-        // sample) starting at scroll 0.0 — the peak (level ~1.0) must
-        // land near x = 0.1, not x = 1.0 (the old, "always stretch to
-        // fill the sample" behavior this replaces).
+        // A 0.1s attack in a 1s window peaks near x = 0.1, not x = 1.0.
         let params = params_with(0.1, 0.0, 0.05, 0.7, 0.05);
         let points = envelope_visible_points(params, 0.0, 1.0, 200);
         let peak = points
@@ -996,9 +782,7 @@ mod envelope_visible_points_tests {
 
     #[test]
     fn a_fast_envelope_ends_well_before_a_long_visible_window() {
-        // A short, fast envelope (well under a second) against a much
-        // longer 10-second window — the curve must end near its own
-        // real total duration, not stretch out to x=1.0.
+        // A short envelope in a long window ends near its real duration.
         let params = params_with(0.01, 0.0, 0.01, 0.5, 0.01);
         let points = envelope_visible_points(params, 0.0, 10.0, 200);
         let last = points.last().unwrap();
@@ -1011,10 +795,8 @@ mod envelope_visible_points_tests {
 
     #[test]
     fn a_slow_envelope_runs_past_a_short_visible_window() {
-        // A slow envelope (several seconds) against a short 0.2-second
-        // window (e.g. a kick sample) — the curve must still *start*
-        // at the window's own origin, but its end is allowed past
-        // x=1.0 rather than being compressed to fit.
+        // A slow envelope in a short window starts at the origin and may
+        // end past x=1.0.
         let params = params_with(2.0, 0.0, 2.0, 0.5, 2.0);
         let points = envelope_visible_points(params, 0.0, 0.2, 200);
         assert!(
@@ -1030,10 +812,7 @@ mod envelope_visible_points_tests {
 
     #[test]
     fn scrolling_the_window_shifts_the_curve_by_the_same_amount() {
-        // Panning the visible window by 0.5s should shift every point's
-        // own visible-fraction x by exactly -0.5 / visible_secs — the
-        // same rigid-shift behavior the waveform/grid/markers all get
-        // from `(seconds - scroll_secs) / visible_secs`.
+        // Panning by 0.5s shifts every x by exactly -0.5 / visible_secs.
         let params = params_with(0.1, 0.0, 0.1, 0.5, 0.1);
         let unscrolled = envelope_visible_points(params, 0.0, 1.0, 50);
         let scrolled = envelope_visible_points(params, 0.5, 1.0, 50);

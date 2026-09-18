@@ -1,12 +1,7 @@
-//! Hosts LADSPA plugins (the Linux Audio Developer's Simple Plugin API) —
-//! a minimal, decades-stable C ABI: one exported `ladspa_descriptor`
-//! function per `.so`, returning a plain struct of ports and callback
-//! pointers. No SDK crate needed; the ABI is small and frozen enough to
-//! hand-write the FFI bindings directly against `ladspa.h`'s layout.
-//!
-//! Two things live here: `scan_plugins`, which discovers what's
-//! installed, and `instantiate`, which loads one specific plugin and wraps
-//! it as an `effects::Effect` the chain can run.
+//! Hosts LADSPA plugins: one exported `ladspa_descriptor` per `.so`,
+//! returning a plain struct of ports and callbacks, small enough to bind
+//! by hand. `scan_plugins` discovers, `instantiate` loads one as an
+//! `effects::Effect`.
 
 use std::ffi::{c_char, c_void, CStr};
 use std::os::raw::c_ulong;
@@ -18,15 +13,7 @@ use crate::effects::{Effect, EffectControl};
 
 type LadspaHandle = *mut c_void;
 
-/// `libloading::Library::new` `dlopen`s with `RTLD_LAZY` by default —
-/// see `clap_host.rs`'s own `open_library_eager` doc comment for the
-/// full "why": lazy binding lets an already-loaded plugin's first call
-/// into some external symbol land on the dynamic linker's own runtime
-/// resolver at any later, unpredictable moment — including from the
-/// audio thread mid-block — racing a concurrent `dlopen`/`dlsym`
-/// elsewhere (loading a *different* plugin) on the same process-wide
-/// linker lock. `RTLD_NOW` resolves everything up front, here, so a
-/// loaded plugin never touches the dynamic linker again afterward.
+/// `dlopen` with `RTLD_NOW`; see `clap_host::open_library_eager`.
 fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
     unsafe {
         libloading::os::unix::Library::open(
@@ -90,9 +77,7 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     CStr::from_ptr(ptr).to_string_lossy().into_owned()
 }
 
-/// Where installed LADSPA plugins usually live — `$LADSPA_PATH` if set
-/// (colon-separated, same convention every LADSPA host follows), else the
-/// standard system directories packages install into.
+/// `$LADSPA_PATH` (colon-separated) if set, else the system directories.
 fn default_search_paths() -> Vec<PathBuf> {
     if let Ok(p) = std::env::var("LADSPA_PATH") {
         if !p.is_empty() {
@@ -106,10 +91,8 @@ fn default_search_paths() -> Vec<PathBuf> {
     ]
 }
 
-/// Enough about one plugin (one `.so` can export several, indexed 0, 1,
-/// 2, ...) to list it in the Plugins tab and, on drop, load it for real.
-/// Port-level detail (exact ranges, hints) is re-read from the live
-/// descriptor at `instantiate` time rather than duplicated here.
+/// One plugin (a `.so` can export several, by index), enough to list it
+/// and load it; port detail is re-read at `instantiate`.
 #[derive(Clone)]
 pub struct LadspaPluginInfo {
     pub path: PathBuf,
@@ -121,23 +104,12 @@ pub struct LadspaPluginInfo {
     pub control_count: usize,
 }
 
-/// Cached across the whole process — see `scan_plugins`'s own doc
-/// comment for why a fresh disk scan on every call is both wasted work
-/// and, multiplied across this app's own test suite (many short-lived
-/// `SlimphonyApp` instances each triggering one scan), a real source of
-/// slow/flaky test runs.
+/// Cached for the process; see `scan_plugins`.
 static SCAN_CACHE: std::sync::OnceLock<Vec<LadspaPluginInfo>> = std::sync::OnceLock::new();
 
-/// Scans every plugin in every search-path `.so`, dlopen-ing each just
-/// long enough to read its metadata — but only the *first* time this is
-/// called in this process; every call after that just clones the same
-/// cached result (`SCAN_CACHE`). Nothing in this app ever rescans for a
-/// plugin installed mid-session (there's no "Rescan" button, and
-/// `SlimphonyApp::new` — the only production call site — only ever runs
-/// once per process), so there's no live-rescan behavior this trades
-/// away; it only removes redundant repeat work, most visible in the
-/// test suite, where dozens of short-lived `SlimphonyApp` instances used
-/// to each pay for their own fresh scan.
+/// Every plugin in every search-path `.so`, scanned once per process and
+/// cloned from `SCAN_CACHE` afterwards: nothing rescans mid-session, and
+/// the test suite's many short-lived apps each paid for a scan.
 pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
     SCAN_CACHE
         .get_or_init(|| {
@@ -156,11 +128,8 @@ pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
         .clone()
 }
 
-/// Every plugin exported by one specific `.so` — usually one, occasionally
-/// a handful bundled together (`ladspa_descriptor` is indexed, not
-/// singular). Used both by `scan_plugins` (every file in the standard
-/// search paths) and directly by the Instruments tab's file browser (any
-/// `.so` the user navigates to, anywhere on disk).
+/// Every plugin exported by one `.so`; used by `scan_plugins` and the
+/// on-disk browser.
 pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
     if path.extension().and_then(|e| e.to_str()) != Some("so") {
         return Vec::new();
@@ -211,9 +180,8 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
     found
 }
 
-/// LADSPA's port-range-hint default, per the spec: a fixed value (0/1/100/
-/// 440), or a fraction of the port's bounded range (0%/25%/50%/75%/100%,
-/// interpolated logarithmically if the port is marked as such).
+/// LADSPA's port-range-hint default: a fixed value or a fraction of the
+/// range (logarithmic if so marked).
 fn default_from_hint(hint_descriptor: i32, lower: Option<f32>, upper: Option<f32>) -> f32 {
     let logarithmic = hint_descriptor & HINT_LOGARITHMIC != 0;
     let frac = |f: f32| -> f32 {
@@ -244,12 +212,9 @@ fn default_from_hint(hint_descriptor: i32, lower: Option<f32>, upper: Option<f32
     }
 }
 
-/// The audio-thread side of one loaded LADSPA instance: connects its
-/// audio ports to fixed-size scratch buffers (allocated once, addresses
-/// never move — LADSPA connects a pointer once and expects it to keep
-/// pointing at valid memory every subsequent `run`) and its control ports
-/// to a small owned buffer this refreshes from the GUI-facing atomics
-/// before every block.
+/// The audio-thread side of one LADSPA instance: audio ports connected
+/// to fixed scratch buffers (addresses never move), control ports to an
+/// owned buffer refreshed from the atomics before every block.
 pub struct LadspaEffect {
     _library: Arc<libloading::Library>,
     handle: LadspaHandle,
@@ -264,11 +229,8 @@ pub struct LadspaEffect {
     max_block: usize,
 }
 
-// The raw pointers here (`handle`, and the function pointers pulled out of
-// the descriptor) only ever get touched from whichever single thread owns
-// this `Box<dyn Effect>` at a time (the audio callback thread, via the
-// chain's `try_lock`) — never concurrently, so it's safe to move between
-// threads even though it isn't `Sync`.
+// The raw pointers are only touched by whichever single thread owns
+// this `Box<dyn Effect>` at a time.
 unsafe impl Send for LadspaEffect {}
 
 impl Drop for LadspaEffect {
@@ -300,11 +262,8 @@ impl Effect for LadspaEffect {
             self.control_storage[storage_idx] = self.control_atomics[i].get();
         }
 
-        // Deinterleave into the plugin's own mono buffers. A mono input
-        // gets the average of whatever channels exist; a plugin with two
-        // or more audio inputs is treated as a stereo pair (extra inputs
-        // beyond the second are left silent — no LADSPA plugin in the
-        // wild has more than that).
+        // Deinterleave: a mono input gets the channel average; two or more
+        // inputs are a stereo pair (extras stay silent).
         let n_in = self.in_bufs.len();
         for (slot, buf) in self.in_bufs.iter_mut().enumerate() {
             for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
@@ -351,11 +310,9 @@ impl Effect for LadspaEffect {
     }
 }
 
-/// Loads `info` for real: dlopens its `.so`, instantiates the specific
-/// plugin at `info.index`, connects every port, and activates it. Returns
-/// the audio-thread processor plus the GUI-facing control list (already
-/// initialized to each port's LADSPA-specified default) sharing the exact
-/// atomics the processor reads every block.
+/// Loads `info` for real: dlopen, instantiate, connect every port,
+/// activate. Returns the processor plus the control list, initialized to
+/// each port's default.
 pub fn instantiate(
     info: &LadspaPluginInfo,
     sample_rate: u32,
@@ -436,9 +393,8 @@ pub fn instantiate(
                 control_atomics.push(atomic.clone());
                 controls_out.push(EffectControl::new(name, atomic, min, max, default));
             } else if is_control {
-                // Control OUTPUT port (a meter, say) — every port must be
-                // connected somewhere or `run` may crash; nothing reads
-                // this yet, so it's just a valid landing spot.
+                // A control output port (a meter) must still be connected
+                // somewhere or `run` may crash.
                 control_storage.push(0.0);
                 let storage_idx = control_storage.len() - 1;
                 let ptr = control_storage.as_mut_ptr().add(storage_idx);

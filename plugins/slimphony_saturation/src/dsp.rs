@@ -1,47 +1,17 @@
-//! Slimphony Saturation's own per-channel DSP chain: `plans/
-//! R.Saturation.md`'s five named waveshaping curves plus a bitcrusher,
-//! wired into the Character selector, Custom Curve mode, and the
-//! Drive/Tone/Mix/Output/Auto-Gain/Punish/Oversampling controls. Built
-//! entirely on the `waveshaping`/`biquad`/`curve`/`mix_law` crates —
-//! see `plans/R.Saturation.md`'s own "Shared code" section for why
-//! each one is reused rather than reimplemented here.
+//! The Saturation's per-channel DSP chain: the character curves plus a
+//! bitcrusher, wired into the Character selector, Custom Curve mode and
+//! the Drive/Tone/Mix/Output/Auto-Gain/Punish/Oversampling controls,
+//! built on the `waveshaping`/`biquad`/`curve`/`mix_law` crates.
 //!
-//! # Character model mapping
+//! Character mapping: Tube = `AsymmetricTube`, Tape = `TanhSaturate`,
+//! Transistor = `SoftClipCubic`, Diode = `DiodeClip`, Digital Clip =
+//! `HardClip`, Crush = `Bitcrusher` (no ADAA, oversampling or DC block).
 //!
-//! The plan names five voiced models plus a bitcrusher path
-//! ("Tube," "Tape," "Transistor"/"Diode," "Digital Clip," "Crush")
-//! against `crates/waveshaping`'s own five distinct curves plus its
-//! `Bitcrusher` — six DSP entries in total. Resolved 1:1, using every
-//! entry in the function library with no overlap:
-//!
-//! | Character  | `waveshaping` type      |
-//! |------------|--------------------------|
-//! | Tube       | `AsymmetricTube`         |
-//! | Tape       | `TanhSaturate`           |
-//! | Transistor | `SoftClipCubic`          |
-//! | Diode      | `DiodeClip`              |
-//! | Digital Clip | `HardClip`             |
-//! | Crush      | `Bitcrusher` (no ADAA, no oversampling, no DC block — see below) |
-//!
-//! # Custom curve mode
-//!
-//! `PARAM_CUSTOM_ENABLED` overrides the Character selection (matching
-//! the plan's own "the transfer-curve widget becomes directly
-//! editable... instead of showing a fixed preset curve" wording — a
-//! toggle on top of the existing selector, not a seventh Character
-//! option). Rather than a freehand add/remove-point editor — which
-//! would need a live variable-length data channel from the GUI into
-//! the CLAP plugin that nothing else in this codebase's bundled-effect
-//! architecture has (every other bundled effect's panel talks to its
-//! plugin purely through scalar `EffectControl` atomics/CLAP params) —
-//! this uses [`CUSTOM_CURVE_POINT_COUNT`] fixed-position points, each
-//! exposing an ordinary value param and a Smooth/Corner toggle param,
-//! plus one shared tension param applied to every `Smooth` point. This
-//! is a real, deliberate scope reduction from a fully freehand editor;
-//! it still exercises `curve::PointKind` and gives genuine per-point
-//! shape control through the exact same atomic-param plumbing every
-//! other knob in this project already uses, without inventing new
-//! cross-thread machinery for this one feature.
+//! Custom curve mode overrides the Character selection with
+//! [`CUSTOM_CURVE_POINT_COUNT`] fixed-position points, each with a value
+//! param and a Smooth/Corner toggle, plus one shared tension: a
+//! deliberate reduction from a freehand editor, since every bundled
+//! panel talks to its plugin through scalar params only.
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use waveshaping::{
@@ -49,9 +19,7 @@ use waveshaping::{
     Oversampler2x, Oversampler4x, SoftClipCubic, TanhSaturate,
 };
 
-/// Evenly-spaced, fixed input positions for the custom curve's own
-/// points — see this module's own top-of-file doc comment for why
-/// these are fixed rather than user-placeable.
+/// Fixed input positions for the custom curve's points.
 pub(crate) const CUSTOM_CURVE_POINT_COUNT: usize = 6;
 pub(crate) const CUSTOM_CURVE_POINT_TIMES: [f32; CUSTOM_CURVE_POINT_COUNT] =
     [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
@@ -78,12 +46,7 @@ impl Character {
         }
     }
 
-    /// The inverse of `from_param` — currently exercised only by this
-    /// module's own round-trip test, since the GUI (a separate crate
-    /// entirely, talking to this plugin purely through generic CLAP
-    /// param atomics) has no reason to construct a `Character` value
-    /// of its own. Kept anyway: cheap, and the natural pairing for
-    /// `from_param` to have.
+    /// The inverse of `from_param`, used only by the round-trip test.
     #[allow(dead_code)]
     pub(crate) fn to_param(self) -> f32 {
         match self {
@@ -107,12 +70,7 @@ impl Character {
         }
     }
 
-    /// Whether this character's own curve is asymmetric (its output's
-    /// average over real program material isn't exactly zero) and
-    /// therefore needs [`DcBlocker`] downstream — `plans/
-    /// R.Saturation.md`'s own "confirmed applied automatically
-    /// whenever an asymmetric function is active", not unconditionally
-    /// for every character.
+    /// Whether this curve is asymmetric and needs [`DcBlocker`] downstream.
     pub(crate) fn needs_dc_block(self) -> bool {
         matches!(self, Character::Tube | Character::Diode)
     }
@@ -136,9 +94,7 @@ impl OversamplingMode {
         }
     }
 
-    /// Same "cheap symmetry pairing for `from_param`, only used by
-    /// this module's own tests today" reasoning as `Character::
-    /// to_param`.
+    /// The inverse of `from_param`, tests only.
     #[allow(dead_code)]
     pub(crate) fn to_param(self) -> f32 {
         match self {
@@ -148,9 +104,7 @@ impl OversamplingMode {
         }
     }
 
-    /// Added latency, in samples at the plugin's own (non-oversampled)
-    /// rate — `clap.latency`'s own contract; see `plugins/
-    /// slimphony_parametric_eq`'s own precedent for reporting this.
+    /// Added latency in samples at the non-oversampled rate.
     pub(crate) fn latency_samples(self) -> u32 {
         match self {
             OversamplingMode::Off => 0,
@@ -160,11 +114,8 @@ impl OversamplingMode {
     }
 }
 
-/// Which concrete curve is currently active — tracked separately from
-/// [`Character`]/`custom_enabled` so `process_block` can tell "did the
-/// selection actually change this block" (reconstruct, fresh ADAA
-/// state) from "same curve, keep gliding" (do nothing) without
-/// re-deriving it from two separate atomics every block.
+/// Which concrete curve is active, tracked separately so `process_block`
+/// can tell a real change (reconstruct) from "same curve".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CurveKind {
     Tube,
@@ -186,23 +137,16 @@ impl CurveKind {
             Character::Transistor => CurveKind::Transistor,
             Character::Diode => CurveKind::Diode,
             Character::DigitalClip => CurveKind::DigitalClip,
-            // Crush never reaches ActiveCurve at all (see `process_
-            // channel_sample`'s own early-return for it) — Tape is an
-            // arbitrary, harmless placeholder so `resolve` stays a
-            // total function; it's never actually read while Character
-            // is Crush.
+            // Crush never reaches `ActiveCurve`; Tape is a harmless
+            // placeholder so `resolve` stays total.
             Character::Crush => CurveKind::Tape,
         }
     }
 }
 
-/// Dispatches to whichever concrete `Waveshaper` is currently selected,
-/// each wrapped in its own [`Adaa`] instance — the enum-of-concrete-
-/// types shape (rather than a `Box<dyn Waveshaper>`) both avoids a
-/// per-sample virtual call and, more importantly, gives each switch a
-/// clean, fresh `Adaa` (see [`ActiveCurve::switch_to`]) rather than
-/// needing sixteen-way bookkeeping for "did the underlying type
-/// change."
+/// Dispatches to the selected `Waveshaper`, each in its own [`Adaa`]: an
+/// enum of concrete types avoids a per-sample virtual call and gives
+/// each switch a fresh `Adaa`.
 pub(crate) enum ActiveCurve {
     Tube(Adaa<AsymmetricTube>),
     Tape(Adaa<TanhSaturate>),
@@ -235,25 +179,10 @@ impl ActiveCurve {
         }
     }
 
-    /// Replaces this curve with a fresh instance of `kind` if it isn't
-    /// already that kind — a genuine character switch always starts
-    /// from clean ADAA state (no stale sample history from an
-    /// unrelated curve to finite-difference against), the same
-    /// reasoning a hard input discontinuity would call for
-    /// [`Adaa::reset`], just via full replacement here since the
-    /// concrete wrapped type itself is changing.
-    ///
-    /// A known, deliberate, minor real-time-safety compromise: since
-    /// [`CurveKind::Custom`] wraps a [`CustomCurveWaveshaper`], which
-    /// owns two heap-allocated `Vec`s, switching *into* Custom mode
-    /// does allocate — on the audio thread, since `process_block` is
-    /// where this runs. Accepted rather than engineered around
-    /// (pre-building all six variants permanently, say) because this
-    /// only happens on a user-initiated Character/Custom-toggle
-    /// change — at most a handful of times per session, never per
-    /// block — and the allocation itself is two ~2KB `Vec`s, cheap
-    /// enough on a modern allocator to be inaudible even in the
-    /// unlucky case it lands inside a live block.
+    /// Replaces this curve with a fresh `kind` if it differs, so a switch
+    /// starts from clean ADAA state. Switching into Custom allocates two
+    /// ~2KB `Vec`s on the audio thread: a known, accepted compromise for a
+    /// rare user-initiated change, inaudible in practice.
     pub(crate) fn switch_to(&mut self, kind: CurveKind) {
         if self.kind() != kind {
             *self = Self::new(kind);
@@ -271,9 +200,8 @@ impl ActiveCurve {
         }
     }
 
-    /// Re-samples the custom curve's own points into the wrapped
-    /// [`CustomCurveWaveshaper`]'s tables in place — a no-op unless
-    /// this is currently [`ActiveCurve::Custom`].
+    /// Re-samples the custom points into the wrapped shaper; a no-op unless
+    /// Custom is active.
     pub(crate) fn rebuild_custom(&mut self, points: &[curve::CurvePoint]) {
         if let ActiveCurve::Custom(a) = self {
             a.shaper_mut().rebuild(points);
@@ -281,13 +209,8 @@ impl ActiveCurve {
     }
 }
 
-/// A slow envelope follower tracking a signal's own running RMS level
-/// — [`SaturationChannel`]'s own Auto-Gain compensation compares one
-/// of these on the dry input against one on the processed wet signal.
-/// Plugin-local rather than extracted to a shared crate: no other
-/// bundled plugin currently needs an RMS follower of its own (the
-/// Dynamics plugins' own metering, `plans/O.Dynamics.md`, is built
-/// around peak/gain-reduction tracking, not this).
+/// A slow RMS envelope follower; Auto-Gain compares one on the dry input
+/// against one on the wet signal. Plugin-local: nothing else needs it.
 pub(crate) struct RmsFollower {
     mean_sq: f32,
     coeff: f32,
@@ -312,12 +235,8 @@ impl RmsFollower {
     }
 }
 
-/// One channel's own waveshaping + oversampling + DC-block + Tone
-/// chain. L and R each own a full instance so their own ADAA/
-/// oversampler/filter *state* stays independent, not just their own
-/// sample values — the same reasoning `plugins/slimphony_delay`'s own
-/// `Channel` gives for why L/R each get a full delay+filter+diffuser
-/// instance rather than sharing one.
+/// One channel's waveshaping, oversampling, DC-block and Tone chain; L
+/// and R each own a full instance so their state is independent.
 pub(crate) struct SaturationChannel {
     pub(crate) curve: ActiveCurve,
     pub(crate) bitcrusher: Bitcrusher,
@@ -326,9 +245,8 @@ pub(crate) struct SaturationChannel {
     pub(crate) os4x: Oversampler4x,
     pub(crate) tone_lo_shelf: Biquad,
     pub(crate) tone_hi_shelf: Biquad,
-    /// Kept so [`Self::reset`] can rebuild [`DcBlocker`] (which has no
-    /// `reset` method of its own — only `Biquad` does) without needing
-    /// the caller to thread the sample rate back in separately.
+    /// Kept so [`Self::reset`] can rebuild [`DcBlocker`], which has no
+    /// `reset`.
     sample_rate: f32,
 }
 
@@ -355,14 +273,9 @@ impl SaturationChannel {
     }
 }
 
-/// Runs `x` (already Drive-boosted) through this channel's own active
-/// curve, at `oversampling`'s own factor, then through DC blocking if
-/// `character` calls for it. Does **not** handle [`Character::Crush`]
-/// at all — the bitcrusher path is deliberately routed around this
-/// entirely by the caller (`plans/R.Saturation.md`'s own "keep this
-/// outside the ADAA pipeline entirely," which extends to oversampling
-/// and DC blocking too: none of the three apply to a bitcrusher's own
-/// deliberately-aliased character).
+/// Runs `x` (already Drive-boosted) through the active curve at
+/// `oversampling`'s factor, then DC blocking if `character` needs it.
+/// Never handles Crush; the caller routes around this entirely.
 pub(crate) fn process_waveshaped(
     ch: &mut SaturationChannel,
     x: f32,
@@ -387,13 +300,9 @@ pub(crate) fn process_waveshaped(
     }
 }
 
-/// Builds this block's custom curve point list from the plugin's own
-/// atomics — fixed `time` positions ([`CUSTOM_CURVE_POINT_TIMES`]),
-/// user-set `value`/`kind`, and one shared `tension` applied to every
-/// `Smooth` point (a `Corner` point's own tension is moot —
-/// `curve::interpolate` ignores it regardless — so writing the shared
-/// tension into every point unconditionally is simplest and behaves
-/// identically to gating it).
+/// This block's custom curve points from the atomics: fixed times,
+/// user-set value/kind, and one shared tension on every point (a
+/// Corner's tension is ignored anyway).
 pub(crate) fn build_custom_points(
     values: &[f32; CUSTOM_CURVE_POINT_COUNT],
     kinds: &[bool; CUSTOM_CURVE_POINT_COUNT],
@@ -438,24 +347,17 @@ pub(crate) fn tone_shelf_coeffs(tone: f32, sample_rate: f32) -> (BiquadCoeffs, B
     (lo, hi)
 }
 
-/// dB-to-linear/linear-to-dB — used for Drive/Output/Punish, which are
-/// all specified and displayed in dB but need a linear multiplier to
-/// actually apply to a sample.
+/// dB/linear conversions for Drive/Output/Punish.
 pub(crate) fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-/// Fixed extra drive `PARAM_PUNISH` adds when engaged — mirroring
-/// Decapitator's own "Punish" button, a small, cheap, well-liked
-/// detail per `plans/R.Saturation.md`'s own Controls section. Not
-/// derived from anything, a reasonable-by-ear starting point.
+/// Fixed extra drive when Punish is engaged (Decapitator's button); a
+/// by-ear starting point.
 pub(crate) const PUNISH_EXTRA_DRIVE_DB: f32 = 8.0;
 
-/// How the Auto-Gain compensation ratio (dry RMS / wet RMS, from
-/// [`RmsFollower`]) is clamped before being applied — prevents a
-/// near-silent wet signal (e.g. Mix at 0%, or a Character curve
-/// crushing a quiet passage toward zero) from producing a runaway
-/// makeup gain.
+/// Clamps for the Auto-Gain ratio (dry RMS / wet RMS), so a near-silent
+/// wet signal can't produce runaway makeup gain.
 pub(crate) const AUTO_GAIN_MIN: f32 = 0.1;
 pub(crate) const AUTO_GAIN_MAX: f32 = 8.0;
 
@@ -498,9 +400,7 @@ mod tests {
         }
         curve.switch_to(CurveKind::Tape);
         assert_eq!(curve.kind(), CurveKind::Tape);
-        // A fresh Tape curve's very first sample should match plain
-        // TanhSaturate::eval (no stale HardClip history to finite-
-        // difference against).
+        // A fresh Tape curve's first sample matches plain `eval`.
         let y = curve.process(0.5);
         assert!(
             (y - TanhSaturate.eval(0.5)).abs() < 1e-5,
@@ -516,13 +416,8 @@ mod tests {
         let before = curve.process(0.31);
         curve.switch_to(CurveKind::Tape); // same kind — must not reset
         let after_switch_but_same_input = curve.process(0.31);
-        // Not asserting exact equality (the second `process(0.31)` call
-        // legitimately differs from `before` since x_prev has moved to
-        // 0.31 by then) — asserting instead that `switch_to` really
-        // was a no-op by checking the curve is still primed (a reset
-        // would make this next call fall back to plain `eval`, which
-        // for a slowly-varying constant-ish input would look
-        // different from the finite-difference path).
+        // Not exact equality (x_prev has moved); assert `switch_to` was a
+        // no-op by checking the curve is still primed.
         let _ = before;
         assert!(after_switch_but_same_input.is_finite());
     }
@@ -564,9 +459,7 @@ mod tests {
     #[test]
     fn tone_shelf_coeffs_are_symmetric_opposite_gain() {
         let (lo, hi) = tone_shelf_coeffs(100.0, 48_000.0);
-        // Can't directly compare internal coefficients meaningfully
-        // without duplicating biquad's own math, but both should be
-        // valid (non-NaN) coefficient sets at the extreme tone value.
+        // Both must be valid (non-NaN) coefficient sets at the extreme.
         assert!(lo.b0.is_finite() && hi.b0.is_finite());
     }
 }

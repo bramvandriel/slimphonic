@@ -1,9 +1,6 @@
-//! The on-disk project format: a plain folder containing `project.json`
-//! (everything except the raw media), a `samples/` folder of the WAVs the
-//! project actually uses, and a `midi/` folder of one real `.mid` file per
-//! track with piano-roll notes. Nothing here is a custom binary format —
-//! zip the folder and you have a complete, portable project; the samples
-//! and MIDI are independently openable in anything else, too.
+//! The on-disk project format: a folder with `project.json`, `samples/`
+//! (the WAVs used) and `midi/` (one `.mid` per clip). Zip the folder and
+//! you have a portable project; samples and MIDI open anywhere.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,9 +26,7 @@ pub struct ProjectFile {
     /// Every named sample in the project's shared library, independent
     /// of which track(s) place an instance of it — see `SampleLibraryData`.
     pub sample_library: Vec<SampleLibraryData>,
-    /// Every track-bound automation clip in the project's shared
-    /// library, independent of which Automation track(s) place an
-    /// instance of it — see `AutomationLibraryData`.
+    /// Every track-bound automation clip in the shared library.
     pub automation_library: Vec<AutomationLibraryData>,
     /// The Master bus's own Filters & Effects chain — see
     /// `TrackData::effects` for the per-track equivalent.
@@ -46,14 +41,9 @@ pub struct TrackData {
     pub output_volume: f32,
     pub pan: f32,
     pub muted: bool,
-    /// User-set Solo toggle. Whichever *other* tracks end up silenced
-    /// because of it (`Track::daw_muted`) isn't itself saved — it's
-    /// fully determined by every track's own `solo` flag, recomputed
-    /// right after load.
+    /// User-set Solo; the resulting `daw_muted` is recomputed after load.
     pub solo: bool,
-    /// `"instrument"`, `"bus"`, `"sample"`, or `"automation"` — a plain
-    /// string tag rather than an enum with `#[serde(tag = ...)]`,
-    /// matching every other `kind`-as-plain-string field in this file.
+    /// `"instrument"`, `"bus"`, `"sample"` or `"automation"`.
     pub kind: String,
     /// Placements of library MIDI clips on this track's lane — see
     /// `MidiInstanceData`.
@@ -64,9 +54,7 @@ pub struct TrackData {
     /// This track's own automation "connect" target — only ever
     /// meaningful for an `"automation"`-kind track.
     pub automation_target: Option<AutomationTargetData>,
-    /// Automation clips placed on this track's lane — only ever
-    /// non-empty for an `"automation"`-kind track. See
-    /// `AutomationInstanceData`.
+    /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
     /// This track's own Filters & Effects chain, in processing order —
@@ -77,13 +65,8 @@ pub struct TrackData {
     pub route_targets: Vec<RouteEdgeData>,
 }
 
-/// One loaded effect plugin sitting in a track's (or Master's)
-/// Filters & Effects chain — see `effects::EffectSlot`/`EffectSource`
-/// on the Rust-side model this mirrors. `plugin_path` is stored as an
-/// absolute path, same reasoning as `InstrumentData::Clap`'s own
-/// `plugin_path`: a plugin isn't project media copied into the project
-/// folder, it's part of the app/system installation the project just
-/// references.
+/// One loaded effect plugin in a chain. `plugin_path` is absolute: a
+/// plugin is part of the installation, not project media.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum EffectSlotData {
@@ -95,15 +78,8 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
-        /// This slot's own `EffectSlot::sidechain_source`
-        /// (`plans/P.Sidechain.md`), saved by the source track's
-        /// *position* in this file's own `tracks` array — same
-        /// convention as `RouteTargetData::Track`'s own `track_index`,
-        /// for the identical reason (a runtime `Track::id` isn't stable
-        /// across a reload). LADSPA itself has no
-        /// sidechain concept, but the field lives on every variant
-        /// uniformly rather than only `Clap`/`Vst3`, same as `bypassed`
-        /// above.
+        /// The sidechain source, saved by track position (a runtime id
+        /// isn't stable across a reload). On every variant for uniformity.
         sidechain_source_track_index: Option<usize>,
     },
     Clap {
@@ -114,9 +90,7 @@ pub enum EffectSlotData {
         bypassed: bool,
         sidechain_source_track_index: Option<usize>,
     },
-    /// `vst3_host`'s own first pass — see that module's own doc
-    /// comment for scope. `class_id` is the plugin's own raw 16-byte
-    /// VST3 `TUID`.
+    /// A VST3 effect; `class_id` is the raw 16-byte `TUID`.
     Vst3 {
         so_path: String,
         class_id: [u8; 16],
@@ -146,10 +120,8 @@ impl EffectSlotData {
     }
 }
 
-/// Same idea as `AutomationTargetData`: a route's destination track is
-/// saved by its *position* in this file's own `tracks` array
-/// (`track_index`), not the runtime `Track::id` — see that type's
-/// own doc comment for why.
+/// A route's destination, saved by track position (see
+/// `AutomationTargetData`).
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum RouteTargetData {
@@ -194,16 +166,13 @@ pub struct MidiLibraryData {
     /// Relative path (e.g. "midi/Bass Loop.mid") to this clip's notes, a
     /// real standalone Standard MIDI File.
     pub midi_file: String,
-    /// Clip-bound automation lanes (plans/D.Automation.md section 4.2)
+    /// Clip-bound automation lanes
     /// — see `MidiAutomationLaneData`.
     pub automation_lanes: Vec<MidiAutomationLaneData>,
 }
 
-/// Same idea as `AutomationTargetData`, for a clip-bound automation
-/// lane — see `piano_roll::MidiAutomationTarget`. No `track_index`
-/// (or any track/plugin reference at all): a clip-bound lane must never
-/// point at a specific track/plugin, only a MIDI-protocol concept every
-/// instrument understands the same way, per that section's own spec.
+/// A clip-bound automation lane's target: a MIDI concept only, never a
+/// track/plugin reference.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum MidiAutomationTargetData {
@@ -219,26 +188,18 @@ pub struct MidiAutomationLaneData {
     pub instances: Vec<AutomationInstanceData>,
 }
 
-/// One placement of a library clip (`midi_id`) on a track's lane: where
-/// it starts in the song, and which trimmed window of the clip's own
-/// notes it plays — `trim_start`/`length` let the same clip be dropped
-/// several times with a different portion of it audible each time,
-/// without ever copying or otherwise touching the clip's own notes.
+/// One placement of library clip `midi_id`: where it starts and which
+/// trimmed window of the notes it plays.
 #[derive(Serialize, Deserialize)]
 pub struct MidiInstanceData {
     pub midi_id: u64,
     pub start_beat: f32,
     pub trim_start: f32,
-    /// `None` means the instance's length was never explicitly pinned by
-    /// the user — it should keep tracking the clip's own current length
-    /// rather than a fixed saved value. See
-    /// `MidiClipInstance::effective_length`.
+    /// `None`: never pinned, tracks the clip's current length.
     pub length: Option<f32>,
 }
 
-/// A track-bound automation clip in the project's shared library — see
-/// `automation::AutomationLibraryClip` on the Rust-side model this
-/// mirrors. Defaulted for a project saved before automation existed.
+/// A track-bound automation clip in the shared library.
 #[derive(Serialize, Deserialize)]
 pub struct AutomationLibraryData {
     pub id: u64,
@@ -256,43 +217,27 @@ pub struct AutomationPointData {
     pub tension: f32,
 }
 
-/// One placement of a library automation clip (`clip_id`) on an
-/// Automation track's lane — see `AutomationClipInstance` on the
-/// Rust-side model this mirrors.
+/// One placement of a library automation clip on an Automation track.
 #[derive(Serialize, Deserialize)]
 pub struct AutomationInstanceData {
     pub clip_id: u64,
     pub start_beat: f32,
 }
 
-/// What an Automation track's own "connect" target actually is —
-/// mirrors `parameters::ParameterId::PluginParam(ParameterOwner, index)`
-/// exactly, one variant, since every automatable parameter (this DAW's
-/// own built-in Volume/Pan included — see `ParameterOwnerData::
-/// TrackStrip`) is addressed the same way now. Saved by *position*
-/// (`ParameterOwnerData`'s own fields), not the runtime `Track::id`/
-/// `EffectSlot::id` — this format has no persisted stable id for either
-/// (track identity here has always been positional; an `EffectSlot::id`
-/// is freshly assigned from a process-wide counter every time a plugin
-/// loads, `effects::EffectSlot::new`) — and position is stable across a
-/// save/load round-trip since `tracks` and each track's own `effects`
-/// always reconstruct in the exact order they were written in.
+/// An Automation track's target, mirroring `ParameterId::PluginParam`.
+/// Saved by position, not runtime ids (none are persisted); position is
+/// stable since tracks and chains reconstruct in written order.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AutomationTargetData {
     pub owner: ParameterOwnerData,
     pub param_index: usize,
 }
 
-/// Which parameter owner an `AutomationTargetData` names, mirroring
-/// `parameters::ParameterOwner` one-to-one — see `AutomationTargetData`'s
-/// own doc comment for why every field here is a position, not a
-/// persisted id.
+/// Mirrors `parameters::ParameterOwner`, every field a position.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "owner_kind")]
 pub enum ParameterOwnerData {
-    /// This DAW's own built-in Volume (`param_index` `0`) or Pan (`1`)
-    /// knob — see `parameters::ParameterOwner::TrackStrip`'s own doc
-    /// comment for why that mapping is fixed.
+    /// Built-in Volume (`param_index` 0) or Pan (1).
     TrackStrip {
         track_index: usize,
     },
@@ -308,13 +253,8 @@ pub enum ParameterOwnerData {
     },
 }
 
-/// A track's loaded instrument — every instrument, bundled (Sampler,
-/// TriadicSynth) or third-party, is a CLAP plugin, so one variant
-/// covers all of them: enough to reload the exact same plugin and put its
-/// params back where they were. `plugin_path` is stored as an absolute
-/// path rather than relative-to-project, since a plugin (unlike a sample)
-/// isn't project media that gets copied into the project folder — it's
-/// part of the app/system installation the project just references.
+/// A track's loaded instrument. `plugin_path` is absolute: a plugin is
+/// part of the installation, not project media.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum InstrumentData {
@@ -324,15 +264,11 @@ pub enum InstrumentData {
         plugin_id: String,
         display_name: String,
         params: Vec<(String, f32)>,
-        /// Relative path (e.g. "samples/kick.wav") into the project
-        /// folder — only meaningful for a plugin with a `clap.state`-
-        /// backed sample, like the bundled Sampler; `None` otherwise.
+        /// Relative path into the project folder, for a `clap.state`-backed
+        /// sample (the Sampler).
         sample_path: Option<String>,
     },
-    /// A discovered VST3 instrument — `vst3_host`'s own hosting; see
-    /// `EffectSlotData::Vst3`'s own doc comment for `class_id`. No
-    /// `sample_path` counterpart, since this pass's VST3 hosting has no
-    /// `clap.state`-equivalent mechanism.
+    /// A VST3 instrument; no `sample_path` counterpart.
     Vst3 {
         so_path: String,
         class_id: [u8; 16],
@@ -359,9 +295,8 @@ pub fn is_in_samples_dir(project_dir: &Path, path: &Path) -> bool {
 }
 
 /// Copies `source` into `<project_dir>/samples/`, picking a non-colliding
-/// filename if one with the same name (but different content) is already
-/// there, and returns the copy's absolute path. If `source` is already the
-/// project's own copy, returns it unchanged without copying.
+/// name if a different file of that name exists; returns the copy's
+/// path, or `source` unchanged if it's already the project's copy.
 pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBuf> {
     let samples_dir = project_dir.join("samples");
     std::fs::create_dir_all(&samples_dir)?;
@@ -400,9 +335,8 @@ fn same_file_content(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(std::fs::read(a)? == std::fs::read(b)?)
 }
 
-/// A path relative to `project_dir`, using forward slashes for portability
-/// regardless of platform. Falls back to the absolute path (unusual — only
-/// happens if something outside the project folder was never copied in).
+/// A path relative to `project_dir` with forward slashes; falls back to
+/// the absolute path.
 pub fn relative_to(project_dir: &Path, path: &Path) -> String {
     match path.strip_prefix(project_dir) {
         Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
@@ -434,14 +368,9 @@ pub fn cleanup_unused_samples(
     removed
 }
 
-/// Deletes every file in `<project_dir>/midi/` that isn't in `keep`
-/// (absolute, canonicalized paths) — same shape as `cleanup_unused_
-/// samples`, but run automatically at the end of every save rather than
-/// from a manual button: unlike a WAV, a `.mid` file is fully
-/// regenerated from a clip's own notes on every save (see
-/// `save_project`), so there's no irreplaceable content at risk in
-/// deleting one a rename or delete has just made stale. Returns how
-/// many files were removed.
+/// Deletes every file in `midi/` not in `keep` (canonical paths), run at
+/// the end of every save: a `.mid` is regenerated from the clip's notes
+/// each save, so nothing irreplaceable is at risk. Returns the count.
 pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
     let midi_dir = project_dir.join("midi");
     let Ok(entries) = std::fs::read_dir(&midi_dir) else {
@@ -699,9 +628,7 @@ mod tests {
         assert_eq!(relative_to(&dir, &path), "samples/kick.wav");
     }
 
-    /// The VST3 effect slot's `class_id` is a raw 16-byte `TUid` — make
-    /// sure it round-trips through JSON exactly (including non-ASCII
-    /// byte values), not just the string fields around it.
+    /// A raw 16-byte `TUid` must round-trip through JSON exactly.
     #[test]
     fn effect_slot_data_vst3_round_trips() {
         let slot = EffectSlotData::Vst3 {

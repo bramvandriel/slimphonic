@@ -5,9 +5,6 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Standalone workspace root — same reasoning as `crates/clap_abi`: this
-# crate is a plain struct/vtable transcription with zero runtime
-# dependencies of its own, referenced by path from the main `slimphony`
-# binary. `[workspace]` here is what stops Cargo from folding it into
-# whichever project references it first.
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
 [workspace]

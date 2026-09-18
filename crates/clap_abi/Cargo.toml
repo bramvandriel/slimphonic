@@ -5,13 +5,6 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Standalone workspace root, deliberately: same reasoning as
-# `crates/biquad`/`crates/fft`/`crates/resampling`'s own `[workspace]`
-# declarations — this crate is referenced by path from three otherwise-
-# unrelated Cargo projects (the main `slimphony` binary, and both
-# `plugins/slimphony_parametric_eq` and `plugins/slimphony_sampler`'s
-# own independent projects). Without an explicit `[workspace]` here,
-# Cargo would try to fold this crate into whichever of those three
-# projects references it first, which breaks the moment another one
-# also does.
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
 [workspace]

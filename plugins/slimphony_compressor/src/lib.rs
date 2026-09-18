@@ -1,49 +1,24 @@
-//! Slimphony's own Compressor — a real CLAP plugin (`plans/
-//! O.Dynamics.md` section 4), hosted the same way every other bundled
-//! effect is. Built directly on `crates/dynamics_core`'s
-//! [`dynamics_core::DynamicsProcessor::process_stereo`] — unlike the
-//! Gate (`plugins/slimphony_gate`), a compressor's own continuous
-//! soft-knee curve doesn't need a hysteresis/hold state machine layered
-//! on top (there's no "silence vs. pass" binary experience for
-//! chattering to afflict), so this plugin is considerably simpler:
-//! detect -> curve -> smooth -> makeup -> wet/dry mix.
+//! The bundled Compressor, a CLAP effect built directly on
+//! `dynamics_core::DynamicsProcessor::process_stereo` (no hysteresis
+//! state machine needed): detect, curve, smooth, makeup, mix.
+//! Implements `clap.state` and `com.slimphony.dynamics.meter`. The
+//! external-sidechain port is declared and handled honestly.
 //!
-//! Hand-rolled `#[repr(C)]` CLAP structs live in `crates/clap_abi`, not
-//! here. Rebuild after editing:
+//! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_compressor.so compressor.clap
 //!
-//! Implements `clap.state` and `com.slimphony.dynamics.meter` (drives
-//! this plugin's dedicated GUI panel, `ui/compressor_ui.rs`) — see
-//! `plugins/slimphony_gate/src/lib.rs`'s own top-of-file doc comment
-//! for the full reasoning, identical here. **Deliberately still out of
-//! scope**: the external-sidechain port is declared and handled
-//! honestly but inert until the host gains multi-input-port support —
-//! same reasoning, that same doc comment.
-//!
-//! **Auto Release**: a simple, honest program-dependent heuristic, not
-//! a sophisticated transient/sustain classifier — the *effective*
-//! release time blends between a fast (50ms) and slow (800ms) bound
-//! based on how much gain reduction the *previous* block's envelope
-//! settled at (more reduction happening => slower release, the same
-//! "don't let go of a heavily-compressed signal too fast" idea real
-//! auto-release designs use), recomputed once per event-timestamp
-//! sub-block. Feeding back the previous block's own result (rather than
-//! needing to know the future) keeps this causal and real-time-safe.
-//!
-//! Real-time safety in `process()`: every parameter is a plain atomic
-//! (`clap_abi::AtomicF32`), written from whichever thread a host calls
-//! `params.flush`/delivers events from, and read fresh each block on
-//! the audio thread — no locks, no allocation, on the audio thread's
-//! own path.
+//! Auto Release blends the effective release between 50ms and 800ms
+//! based on the previous block's gain reduction (more reduction, slower
+//! release), recomputed per event sub-block; feeding back the previous
+//! result keeps it causal. Every parameter is a plain atomic read fresh
+//! each block.
 
 use clap_abi::*;
 use dynamics_core::{DetectorMode, DynamicsProcessor, GainComputer, GainMode, MakeupGain};
 use std::ffi::{c_char, c_void, CStr};
 
-// ============================================================
 // Parameters
-// ============================================================
 
 const PARAM_THRESHOLD: u32 = 0;
 const PARAM_RATIO: u32 = 1;
@@ -165,29 +140,21 @@ const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
 const MAX_BLOCK_FRAMES: usize = 8192;
 const AUTO_RELEASE_FAST_MS: f32 = 50.0;
 const AUTO_RELEASE_SLOW_MS: f32 = 800.0;
-/// How much gain reduction (dB) counts as "fully engaged" for Auto
-/// Release's own fast-to-slow blend — reached well within a compressor
-/// working hard, not just barely crossing threshold.
+/// How much reduction (dB) counts as fully engaged for Auto Release's
+/// blend.
 const AUTO_RELEASE_FULLY_ENGAGED_DB: f32 = 18.0;
 
 struct PluginInstance {
-    // No `clap.latency` here (no lookahead, unlike the Gate/Limiter) —
-    // so unlike those two, this plugin never actually needs to call
-    // back into its own host, but `factory_create_plugin` still hands
-    // one in for symmetry with every other bundled plugin's own
-    // constructor shape.
+    // No `clap.latency` here (no lookahead), so the host pointer is never
+    // needed; kept for symmetry.
     params: [AtomicF32; PARAM_COUNT as usize],
     sample_rate: f32,
     processor: DynamicsProcessor,
     sidechain_hp_applied_hz: f32,
     sidechain_lp_applied_hz: f32,
-    /// The average (L/R) smoothed gain reduction (dB) the *previous*
-    /// block settled at — Auto Release's own feedback signal, see this
-    /// file's own top-of-file doc comment. An atomic (not a plain
-    /// `f32`) specifically because this is also read from the main
-    /// thread by `com.slimphony.dynamics.meter` (see `dynamics_meter_
-    /// get` below) while `process()` keeps writing it from the audio
-    /// thread.
+    /// The average (L/R) reduction the previous block settled at: Auto
+    /// Release's feedback signal, and an atomic because the meter reads it
+    /// from the main thread.
     last_gain_reduction_db: AtomicF32,
 }
 
@@ -217,10 +184,8 @@ impl PluginInstance {
         }
     }
 
-    /// Recomputes every derived bit of state from the current atomics —
-    /// called once per event-timestamp sub-block, not per sample, same
-    /// "none of this is cheap enough to want every sample" reasoning as
-    /// the Gate's own `apply_derived_state`.
+    /// Recomputes every derived value from the atomics, once per event
+    /// sub-block.
     fn apply_derived_state(&mut self) {
         let threshold_db = self.params[PARAM_THRESHOLD as usize].get();
         let ratio = self.params[PARAM_RATIO as usize].get();
@@ -275,9 +240,7 @@ unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
 }
 
-// ============================================================
 // clap_plugin
-// ============================================================
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
     true
@@ -416,10 +379,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-// ============================================================
-// clap.state — see `plugins/slimphony_gate/src/lib.rs`'s own
-// identically-shaped section for the full reasoning; not repeated here.
-// ============================================================
+// clap.state
 
 const STATE_MAGIC: u32 = 0x434d_5052; // "CMPR"
 const STATE_VERSION: u32 = 1;
@@ -497,11 +457,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
-// com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
-// comment. Reports `last_gain_reduction_db`, written every sample by
-// `plugin_process`.
-// ============================================================
+// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -538,10 +494,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — one main stereo in/out pair, plus one optional
-// stereo sidechain input (see this file's own top-of-file doc comment).
-// ============================================================
+// clap.audio-ports: one main stereo pair plus an optional sidechain
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -610,9 +563,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_COUNT
@@ -740,9 +691,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.compressor";
 const PLUGIN_NAME: &CStr = c"Slimphony Compressor";

@@ -1,75 +1,22 @@
-//! Hosts VST3 plugins, both effects (`Vst3Effect`) and instruments
-//! (`Vst3Instrument`) — a genuinely separate wrapper from
-//! `clap_host.rs`, sharing this project's own format-agnostic `Effect`
-//! trait/`EffectChain` integration layer (`effects.rs`'s own stated
-//! design: "the chain itself doesn't know or care whether a slot is
-//! backed by LADSPA, CLAP, or anything else") but with its own tailored
-//! technical interface underneath, per the user's own explicit call —
-//! VST3's COM/vtable ABI (`crates/vst3_abi`) has nothing in common with
-//! CLAP's plain C structs, so there's no natural code to share below
-//! the `Effect` trait line, only above it.
+//! Hosts VST3 effects (`Vst3Effect`) and instruments (`Vst3Instrument`).
+//! Separate from `clap_host.rs` below the `Effect`/`Instrument` trait
+//! line: VST3's COM/vtable ABI (`crates/vst3_abi`) shares nothing with
+//! CLAP's C structs.
 //!
-//! # Scope — this is the "first pass, as a test" from `plans/M.
-//! VST3Review.md`'s own closing section, not a general VST3 host
-//! - **Single-process, same-or-split-class plugins.** `IComponent`+
-//!   `IAudioProcessor` are queried off one object from `createInstance`;
-//!   `IEditController` is tried on that *same* object first (the
-//!   simple case some plugins use) and, if that fails, instantiated as
-//!   a genuinely separate class via `getControllerClassId` (confirmed
-//!   a real, common case, not just a theoretical one, by testing
-//!   against it directly — Surge XT Effects itself splits the two).
-//!   What's still out of scope is the spec's full generality: a
-//!   controller expected to run in a *different process*, or one that
-//!   needs `IConnectionPoint` message-passing to stay in sync with the
-//!   processor's own state (`plans/M.VST3Review.md` section 2.2) —
-//!   neither implemented here.
-//! - **One main stereo audio bus, 32-bit float only.** No bus
-//!   activation negotiation beyond activating bus 0 in/out, no
-//!   side-chain/aux buses, no 64-bit processing, no `setBusArrangements`
-//!   call (accepts the plugin's own default arrangement, and simply
-//!   declines to host anything whose default isn't 2 in/2 out).
-//! - **Note input, for instruments, is basic.** `Vst3Instrument` sends
-//!   plain note-on/note-off through a host-implemented `IEventList`
-//!   (`crates/vst3_abi::IEventListVtbl`/this module's own `EventListObj`)
-//!   on the plugin's main event input bus — no velocity curves beyond a
-//!   linear `0..127 -> 0.0..1.0` map, no per-note tuning/expression.
-//!   Pitch bend *is* implemented, via `IMidiMapping` (see `crates/
-//!   vst3_abi`'s own doc comment) rather than a raw passthrough event —
-//!   VST3 has none — but plain MIDI CC/mod wheel passthrough still isn't
-//!   (`control_change` stays the `Instrument` trait's own no-op
-//!   default); the same `IMidiMapping` mechanism would cover it too,
-//!   just not built yet. `Vst3Effect` still can't receive events at
-//!   all — a VST3 class is only ever hosted as an instrument (via
-//!   `instantiate_instrument`) if `scan_plugins` found it declaring a
-//!   `kEvent`/input bus (see `Vst3PluginInfo::is_instrument`'s own doc
-//!   comment); every
-//!   other class is only ever offered as an effect.
-//! - **No GUI embedding (`IPlugView`) yet.** Every hosted VST3 effect
-//!   renders through the same generic slider fallback panel a CLAP
-//!   effect with no dedicated panel does — see `ui/effects_ui.rs`'s own
-//!   generic panel, reused as-is; every hosted VST3 instrument gets its
-//!   own equally plain `draw_vst3_instrument_panel` (Test Note button
-//!   plus one slider per param, no per-plugin layout at all).
-//!   `IPlugView`'s own `attached()` takes a native window handle the
-//!   same way `clap.gui` does, so `embedded_gui.rs`'s existing X11
-//!   companion-window technique should carry over directly whenever
-//!   this gets picked up — flagged here as the natural next step, not
-//!   attempted this pass.
-//! - **No state persistence (`getState`/`setState`) yet.** A project
-//!   save/reload won't currently restore a hosted VST3 effect's own
-//!   internal (non-parameter) state. `crates/vst3_abi::IBStreamVtbl`
-//!   already exists for when this gets picked up.
-//! - **Parameter automation is block-granular, not sample-accurate.**
-//!   Every changed parameter gets exactly one `(sampleOffset: 0, value)`
-//!   point per block — the same "detect + push once per block, not per
-//!   sample" granularity `clap_host.rs`'s own parameter diffing uses,
-//!   just delivered through VST3's own nested `IParameterChanges`/
-//!   `IParamValueQueue` shape (`plans/M.VST3Review.md` section 2.5)
-//!   instead of CLAP's flat event list.
-//!
-//! None of these are permanent limitations of the *format* — they're
-//! this first pass's own deliberate scope, each one named so a future
-//! pass knows exactly what to extend rather than rediscovering the gap.
+//! Scope of this first pass:
+//! - Same-or-split processor/controller classes in one process
+//!   (`getControllerClassId` fallback, needed by Surge XT Effects). No
+//!   out-of-process controllers, no `IConnectionPoint`.
+//! - One main stereo bus, 32-bit float only; no `setBusArrangements`,
+//!   no sidechain/aux buses.
+//! - Notes via a host `IEventList`, pitch bend via `IMidiMapping`; no
+//!   MIDI CC passthrough. A class is offered as an instrument only if
+//!   `scan_plugins` found an event input bus.
+//! - No GUI embedding (`IPlugView`): the generic slider panel is used.
+//!   `embedded_gui.rs`'s companion-window technique should carry over.
+//! - No `getState`/`setState` persistence (`IBStreamVtbl` exists).
+//! - Parameter changes are block-granular: one `(sampleOffset: 0,
+//!   value)` point per changed parameter per block.
 
 use crate::lock::LockIgnorePoison;
 use std::ffi::c_void;
@@ -81,16 +28,9 @@ use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
 use vst3_abi::*;
 
-/// `libloading::os::unix::Library::new` `dlopen`s with `RTLD_LAZY` by
-/// default — see `clap_host.rs`'s own `open_library_eager` doc comment
-/// for the full "why": lazy binding lets an already-loaded plugin's
-/// first call into some external symbol land on the dynamic linker's
-/// own runtime resolver at any later, unpredictable moment — including
-/// from the audio thread mid-block — racing a concurrent `dlopen`/
-/// `dlsym` elsewhere (loading a *different* plugin) on the same
-/// process-wide linker lock. `RTLD_NOW` resolves everything up front,
-/// here, so a loaded plugin never touches the dynamic linker again
-/// afterward.
+/// `dlopen` with `RTLD_NOW`; see `clap_host::open_library_eager` (lazy
+/// binding lets a plugin hit the dynamic linker from the audio thread
+/// later).
 fn open_library_eager(
     path: &std::path::Path,
 ) -> Result<libloading::os::unix::Library, libloading::Error> {
@@ -102,21 +42,11 @@ fn open_library_eager(
     }
 }
 
-// ============================================================
-// Library loading — Linux-only (`libloading::os::unix`, not the
-// cross-platform wrapper), specifically because `ModuleEntry` needs the
-// *raw* `dlopen` handle as its own argument (see this module's own doc
-// comment on the Linux Module Architecture requirement) — `into_raw`/
-// `from_raw` is the documented, safe way to get it without giving up
-// the library wrapper afterward.
-// ============================================================
+// Library loading is Linux-only (`libloading::os::unix`): `ModuleEntry`
+// needs the raw `dlopen` handle.
 
-/// Never `dlclose`'d once a plugin is actually instantiated for real
-/// use (as opposed to the quick load-scan-unload pass `scan_plugins`
-/// does) — same reasoning, and same "leak it, don't fight a plugin
-/// toolkit's own teardown-on-unload bugs" policy, `clap_host.rs`'s own
-/// `LeakedLibrary` already established for CLAP. `ModuleExit` is
-/// likewise never called for an instance kept around this way.
+/// Never `dlclose`d once a plugin is instantiated for real — same policy
+/// as `clap_host::LeakedLibrary`. `ModuleExit` is never called either.
 struct LeakedLibrary(std::mem::ManuallyDrop<libloading::os::unix::Library>);
 impl LeakedLibrary {
     fn new(lib: libloading::os::unix::Library) -> Self {
@@ -130,41 +60,14 @@ impl std::ops::Deref for LeakedLibrary {
     }
 }
 
-/// Serializes every call into a loaded VST3 module's own `ModuleEntry`/
-/// `GetPluginFactory`/`createInstance` across the whole process — the
-/// VST3-side counterpart to `clap_host.rs`'s own `CLAP_ENTRY_LOCK`,
-/// same reasoning. Unlike CLAP, the public VST3 SDK docs don't spell
-/// out an explicit "never call this concurrently" rule the way `clap/
-/// entry.h` does for `entry.init()`/`deinit()` — but this host doesn't
-/// share a single cached library handle per path the way `clap_host.rs`
-/// does either (`plugins_in_file`/`instantiate`/`instantiate_
-/// instrument` each open their own), so two of those racing on the
-/// *same* underlying `.so`'s module-level init code (real, complex
-/// third-party plugins routinely build process-wide static state —
-/// factory singletons, logging, a JUCE runtime — the first time their
-/// own `ModuleEntry` runs) is the identical hazard in spirit to the
-/// one `CLAP_ENTRY_LOCK` exists for, just without a citable spec
-/// sentence to point at. `plans/U.ThreadingAudioFindings.md` finding 4:
-/// added as a structural fix for a gap that was real in principle
-/// (a genuine third-party VST3 synth — Surge XT — is exactly the kind
-/// of module this would matter for) even though it wasn't reproducing
-/// on its own yet. Never taken in either `Drop` impl's own teardown for
-/// the same reason `CLAP_ENTRY_LOCK` isn't: `Drop` can run on the real
-/// audio callback thread, and this is a genuine blocking `Mutex` —
-/// CLAUDE.md's real-time-safety rule (the audio thread only ever
-/// `try_lock()`s) still has to hold. Neither `Vst3Effect`'s nor
-/// `Vst3Instrument`'s own `Drop` touches `ModuleEntry`/`GetPluginFactory`/
-/// `createInstance` at all (only per-instance vtable calls — `set_
-/// processing`/`set_active`/`terminate`/`release`), so this was never
-/// needed there in the first place.
+/// Serializes `ModuleEntry`/`GetPluginFactory`/`createInstance` across
+/// the process, the counterpart of `clap_host::CLAP_ENTRY_LOCK`: this
+/// host opens the same `.so` per call, and a third-party module's init
+/// builds process-wide static state. Never taken in `Drop` (which may
+/// run on the audio thread, and only makes per-instance vtable calls).
 static VST3_ENTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Where installed VST3 plugins usually live — `~/.vst3` (user) and
-/// `/usr/lib/vst3` (system), the same "user, then system" convention
-/// `clap_host.rs`/`ladspa.rs` already follow for their own formats. No
-/// `VST3_PATH` env var honored yet (neither of those two does either,
-/// beyond `LADSPA_PATH`'s own single-variable precedent) — a small,
-/// easy follow-up if it turns out to matter.
+/// `~/.vst3` then the system dirs; no `VST3_PATH` yet.
 fn default_search_paths() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr/lib/vst3"),
@@ -176,51 +79,25 @@ fn default_search_paths() -> Vec<PathBuf> {
     paths
 }
 
-/// The one platform-specific subfolder a Linux `.vst3` bundle's real
-/// binary lives under — see `plans/M.VST3Review.md` section 2.4's own
-/// bundle-structure summary.
+/// Where a Linux `.vst3` bundle's binary lives.
 const BUNDLE_SO_SUBDIR: &str = "Contents/x86_64-linux";
 
-/// Enough about one discovered VST3 class to list it and, on drop,
-/// instantiate it for real — same role `ClapPluginInfo`/`LadspaPluginInfo`
-/// play for their own formats.
+/// One discovered VST3 class, enough to list and instantiate it.
 #[derive(Clone)]
 pub struct Vst3PluginInfo {
     pub so_path: PathBuf,
     pub class_id: TUid,
     pub name: String,
-    /// Whether this class exposes a `kEvent`/input bus — VST3's own
-    /// signal that a class wants note input, the same distinction CLAP's
-    /// `note-ports` extension makes explicit and LADSPA has no concept
-    /// of at all. Probed once at scan time (`plugins_in_file`, below) by
-    /// briefly instantiating the class's own `IComponent` — heavier than
-    /// the plain factory-metadata enumeration this scan otherwise does,
-    /// but there's no cheaper spec-correct way to know without it.
-    /// `scan_plugins`'s own process-wide cache (`SCAN_CACHE`) is what
-    /// keeps this affordable in practice — a real per-`SlimphonyApp`
-    /// cost this test suite's own many short-lived instances made very
-    /// visible before that cache existed.
+    /// Whether the class has an event input bus (VST3's "wants notes"
+    /// signal). Probed at scan time by briefly instantiating the
+    /// component; `SCAN_CACHE` keeps that affordable.
     pub is_instrument: bool,
 }
 
-/// Walks every bundle directory (`*.vst3`) under each of `default_
-/// search_paths`, opening each one's own platform `.so` just long
-/// enough to enumerate its factory's classes, then lets the library
-/// close — the same "quick load for scanning, reload later to actually
-/// use" split `clap_host.rs::scan_plugins`/`plugins_in_file` already
-/// establishes, and which the VST3 Module Architecture spec itself
-/// anticipates just as explicitly as CLAP's own spec does for its
-/// identical pattern.
-/// Cached across the whole process — see `ladspa::scan_plugins`'s own
-/// doc comment (same reasoning, same fix). Doubly worth it here
-/// specifically: this scan's own `is_instrument` probe briefly
-/// instantiates every discovered class's `IComponent` (real `dlopen`s,
-/// real `initialize`/`terminate` calls), by far the most expensive of
-/// the three formats' own scans — before this cache existed, this was
-/// the single biggest contributor to this app's own test suite running
-/// slow (and occasionally hitting a system OOM under parallel test
-/// execution), since dozens of short-lived `SlimphonyApp` instances
-/// each triggered a fresh one.
+/// Every audio-module class under `default_search_paths`, cached for
+/// the process: the `is_instrument` probe instantiates every class, by
+/// far the most expensive scan of the three formats, and dozens of
+/// short-lived `SlimphonyApp`s in the test suite used to each pay it.
 static SCAN_CACHE: std::sync::OnceLock<Vec<Vst3PluginInfo>> = std::sync::OnceLock::new();
 
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
@@ -254,26 +131,14 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
         .clone()
 }
 
-/// Every VST3 class exported by one specific bundle `.so`. See `scan_
-/// plugins`'s own doc comment for the load-scan reasoning.
-///
-/// Deliberately never calls `ModuleExit`/closes the library afterward
-/// any more — same "never `dlclose` a real plugin on Linux" policy
-/// `LeakedLibrary`'s own doc comment establishes for the instantiation
-/// path below (a proprietary GPU driver a plugin's GUI toolkit pulled
-/// in mid-process is well known not to tolerate being torn down before
-/// real process exit). This scan path used to do its own separate,
-/// un-leaked load-then-close, and hit the exact same crash class as
-/// `clap_host::plugins_in_file` did before its own identical fix —
-/// confirmed via `coredumpctl` as an intermittent test-suite segfault,
-/// always inside a third-party plugin's own code, only ever under the
-/// default multi-threaded test runner where this scan races other
-/// concurrent work.
+/// Every VST3 class exported by one bundle `.so`. Deliberately never
+/// closes the library afterwards (same policy as `LeakedLibrary`): an
+/// un-leaked load-then-close here produced intermittent test-suite
+/// segfaults inside third-party plugin code, exactly as
+/// `clap_host::plugins_in_file` did before its fix.
 pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     let mut found = Vec::new();
-    // See `VST3_ENTRY_LOCK`'s own doc comment — held for this whole
-    // scan, same as `instantiate`/`instantiate_instrument`'s own hold
-    // for a real load.
+    // Held for the whole scan; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let Ok(lib) = open_library_eager(so_path) else {
@@ -282,8 +147,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
         let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else {
             return found;
         };
-        // Still required to exist (a well-formed VST3 module always
-        // exports it) even though it's never actually called below.
+        // Must exist in a well-formed module, even though never called.
         if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
             return found;
         }
@@ -292,9 +156,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
         };
         let raw = lib.into_raw();
         if !(module_entry)(raw) {
-            // Init itself failed — nothing was really activated inside
-            // the module, so it's safe (and courteous) to actually
-            // close this one rather than leak it.
+            // Init failed: nothing was activated, so closing is safe.
             let _ = libloading::os::unix::Library::from_raw(raw);
             return found;
         }
@@ -309,13 +171,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
                     continue;
                 }
                 let category = c_str_from_bytes(&info.category);
-                // "Audio Module Class" is the one category VST3 uses
-                // for *any* audio-processing class — both effects and
-                // instruments; this pass hosts everything it finds
-                // under it as a generic `Effect` (see this module's own
-                // doc comment — no note input either way yet, so an
-                // instrument class found this way just wouldn't
-                // produce sound, not crash).
+                // "Audio Module Class" covers both effects and instruments.
                 if category == "Audio Module Class" {
                     let is_instrument = class_has_event_input(vtbl, factory_obj, &info.cid);
                     found.push(Vst3PluginInfo {
@@ -332,13 +188,8 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
     found
 }
 
-/// Briefly instantiates `class_id`'s own `IComponent` just to check
-/// whether it declares a `kEvent`/input bus, then tears it straight back
-/// down — see `Vst3PluginInfo::is_instrument`'s own doc comment. Returns
-/// `false` (never fatal to the scan) for anything that fails to
-/// instantiate or initialize at this stage; `instantiate_instrument`
-/// (below) is what actually surfaces a real error if a user tries to
-/// load a broken plugin.
+/// Briefly instantiates `class_id`'s component to check for an event
+/// input bus; any failure reads as `false`.
 unsafe fn class_has_event_input(
     factory_vtbl: &IPluginFactoryVtbl,
     factory_obj: *mut c_void,
@@ -373,13 +224,8 @@ fn char16_to_string(buf: &[Char16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-// ============================================================
-// FUnknown helpers — every vtable in `crates/vst3_abi` shares the same
-// 3-method prefix (`query_interface`/`add_ref`/`release`), so these
-// work against any of them by reinterpreting the object's own leading
-// vtable pointer as `*const FUnknownVtbl` — see that crate's own doc
-// comment for why that reinterpretation is valid.
-// ============================================================
+// FUnknown helpers: every vtable shares the same 3-method prefix, so the
+// leading vtable pointer can be read as `FUnknownVtbl`.
 
 unsafe fn qi(obj: *mut c_void, iid: &TUid) -> Option<*mut c_void> {
     let vtbl = *(obj as *const *const FUnknownVtbl);
@@ -397,17 +243,9 @@ unsafe fn release(obj: *mut c_void) {
     ((*vtbl).release)(obj);
 }
 
-// ============================================================
-// Host-implemented `IParameterChanges`/`IParamValueQueue` — how a
-// knob-driven parameter change reaches the plugin's own `process()`
-// call. `add_ref`/`release` are deliberate no-op stubs returning a
-// constant `1`: these two objects are only ever attached to one
-// `ProcessData` for the duration of a single `process()` call (never
-// retained by the plugin past that, per the spec's own convention for
-// per-call `ProcessData` attachments), so this host owns their lifetime
-// directly through ordinary Rust ownership rather than needing real
-// COM refcounting for them.
-// ============================================================
+// Host-implemented `IParameterChanges`/`IParamValueQueue`. `add_ref`/
+// `release` are no-op stubs: these objects live only for one `process()`
+// call, owned by Rust, never retained by the plugin.
 
 #[repr(C)]
 struct ParamValueQueueObj {
@@ -460,7 +298,7 @@ unsafe extern "C" fn pvq_add_point(
     _value: f64,
     index: *mut i32,
 ) -> TResult {
-    // Only meaningful for the plugin -> host direction (`outputParameterChanges`), never attached by this host — see this module's own doc comment.
+    // Plugin -> host direction only; never attached by this host.
     if !index.is_null() {
         *index = 0;
     }
@@ -527,20 +365,10 @@ static PARAM_CHANGES_VTBL: IParameterChangesVtbl = IParameterChangesVtbl {
     add_parameter_data: pc_add_parameter_data,
 };
 
-// ============================================================
-// Host-implemented `IBStream` — a plain in-memory byte buffer. Used
-// once, right after instantiation, to carry `IComponent::getState()`'s
-// own output straight into `IEditController::setComponentState()` —
-// several real plugins (Surge XT Effects among them, confirmed by
-// testing directly: `getParameterCount()` reports `0` *before* this
-// round trip and the plugin's own real parameter list only *after* it)
-// don't finish populating their own parameter list until the
-// controller has seen the processor's current state at least once.
-// Same `add_ref`/`release` no-op-stub reasoning as `ParamChangesObj`/
-// `ParamValueQueueObj` above — this host owns the object's lifetime
-// directly, it's never retained by the plugin past the one call it's
-// handed to.
-// ============================================================
+// Host-implemented in-memory `IBStream`, used once after instantiation
+// to feed `getState()` into `setComponentState()`: some plugins (Surge
+// XT Effects) don't populate their parameter list until the controller
+// has seen the processor's state. Same no-op refcount reasoning as above.
 
 #[repr(C)]
 struct MemBStreamObj {
@@ -637,21 +465,11 @@ static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl {
     tell: bs_tell,
 };
 
-// ============================================================
-// Host-implemented `IEventList` — how a queued note-on/note-off reaches
-// a hosted VST3 *instrument*'s `process()` call (`Vst3Instrument`,
-// below) — same per-call-object, no-real-refcounting-needed reasoning as
-// `ParamChangesObj`/`ParamValueQueueObj` above, just VST3's own event
-// shape (`crates/vst3_abi::Event`) instead of a parameter queue. Notes
-// are kept as the same plain `(note, velocity, is_on)` tuples `clap_
-// host::ClapInstrument::pending_notes` already uses — the real `Event`
-// struct is only ever constructed lazily, inside `el_get_event`, at the
-// moment the plugin actually asks for one.
-// ============================================================
+// Host-implemented `IEventList` for `Vst3Instrument`; the `Event` struct
+// is built lazily in `el_get_event`.
 
-/// One queued note: `offset` is the intra-block sample offset (see
-/// `Instrument::note_on_at`), `seq` the queue order, which keeps two
-/// events at the same offset in the order they were queued.
+/// One queued note; `offset` is the intra-block sample offset and `seq`
+/// keeps same-offset events in queue order.
 #[derive(Clone, Copy)]
 struct QueuedNote {
     offset: u32,
@@ -736,9 +554,7 @@ unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event
     K_RESULT_OK
 }
 unsafe extern "C" fn el_add_event(_this: *mut c_void, _event: *mut Event) -> TResult {
-    // Only meaningful for the plugin -> host direction (`outputEvents`),
-    // never attached by this host — see `Vst3Instrument::render`, which
-    // always passes `output_events: null`.
+    // Plugin -> host direction only; `render` passes `output_events: null`.
     K_NOT_IMPLEMENTED
 }
 
@@ -755,21 +571,15 @@ static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
 // Instantiation
 // ============================================================
 
-/// Loads `info`'s own bundle `.so` for real (kept mapped forever, never
-/// `dlclose`'d — see `LeakedLibrary`'s own doc comment), instantiates
-/// its class, queries `IComponent`+`IAudioProcessor`+`IEditController`
-/// off that *same* object (this pass's own single-class scope — see
-/// this module's own top-of-file doc comment), and brings it up through
-/// the spec's own required call sequence (`initialize` -> `activateBus`
-/// x2 -> `setActive` -> `setupProcessing` -> `setProcessing`).
+/// Loads `info`'s bundle for real (never unloaded), instantiates its
+/// class and brings it up through the spec's sequence (`initialize` ->
+/// `activateBus` -> `setActive` -> `setupProcessing` -> `setProcessing`).
 pub fn instantiate(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
-    // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
-    // load, dropped automatically on every return path (including the
-    // early `?`s below).
+    // Held for the whole load; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let lib = Arc::new(LeakedLibrary::new(
@@ -779,22 +589,16 @@ pub fn instantiate(
             lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
         let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> =
             lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
-        // `lib` itself already owns the raw handle for the lifetime of
-        // this `LeakedLibrary` (it's never dropped) — `ModuleEntry`
-        // still needs to see *a* valid handle for this same module, and
-        // `dlopen` on an already-open path is refcounted by the OS
-        // (returns the same underlying handle), so re-deriving one via
-        // the crate's own raw-handle round trip on a *second*, short-
-        // lived unix `Library` for the same path is both correct and
-        // simple — avoids consuming `lib` itself just to get one u8
-        // pointer out of it.
+        // `ModuleEntry` needs a raw handle for this module; `dlopen` on an
+        // already-open path is refcounted, so a second short-lived `Library`
+        // supplies one without consuming `lib`.
         let handle_probe = open_library_eager(&info.so_path).map_err(|e| e.to_string())?;
         let raw = handle_probe.into_raw();
         if !(module_entry)(raw) {
             let _ = libloading::os::unix::Library::from_raw(raw);
             return Err("ModuleEntry failed".to_string());
         }
-        let _ = libloading::os::unix::Library::from_raw(raw); // keep the refcount balanced; `lib` itself is what actually stays mapped
+        let _ = libloading::os::unix::Library::from_raw(raw); // balance the refcount
 
         let factory_ptr = (get_factory)();
         if factory_ptr.is_null() {
@@ -820,20 +624,9 @@ pub fn instantiate(
             return Err("IComponent::initialize failed".to_string());
         }
 
-        // Try the same-object case first (this module's own doc
-        // comment's original "single-class" scope). If that fails,
-        // fall back to the spec's general case — `getControllerClassId`
-        // names a *separate* class to `createInstance` a second time —
-        // confirmed a real, not just theoretical, need by testing
-        // against Surge XT Effects itself, which genuinely splits the
-        // two: same-object `queryInterface` for `IEditController` fails
-        // there, but `getControllerClassId` returns a real, distinct,
-        // non-null id. Still doesn't attempt the *full* general case
-        // (a controller that must run in a different process, or that
-        // needs `IConnectionPoint` message-passing to stay in sync with
-        // the processor) — just the "two classes, same process,
-        // initialized independently" shape, which is what actually
-        // shows up in practice.
+        // Same-object controller first; else `getControllerClassId` names a
+        // separate class (Surge XT Effects does this). No out-of-process
+        // controllers or `IConnectionPoint`.
         let mut controller = qi(component_obj, &IID_IEDIT_CONTROLLER);
         let mut controller_is_separate_object = false;
         if controller.is_none() {
@@ -865,14 +658,8 @@ pub fn instantiate(
             }
         }
 
-        // `setComponentState`: hands the processor's own current state
-        // (from `getState`) to the controller — several real plugins
-        // (confirmed directly against Surge XT Effects) don't finish
-        // populating their own parameter list until the controller has
-        // seen this at least once, per spec convention. Best-effort:
-        // a plugin that doesn't need this (or whose `getState` comes
-        // back empty) just keeps whatever parameter list it already
-        // had either way, nothing here is fatal to instantiation.
+        // `getState` -> `setComponentState`: some plugins only populate
+        // their parameter list after this. Best-effort.
         if let Some(controller_obj) = controller {
             let mut state = Box::new(MemBStreamObj {
                 vtbl: &MEM_BSTREAM_VTBL,
@@ -883,12 +670,7 @@ pub fn instantiate(
             if (component_vtbl.get_state)(component_obj, state_ptr) == K_RESULT_OK {
                 state.pos = 0;
                 let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
-                // Best-effort — a plugin whose controller doesn't
-                // implement this (returns `kNotImplemented`, confirmed
-                // true for Surge XT Effects itself by testing directly;
-                // see `surge_xt_effects_hosting_tests`'s own comment)
-                // just keeps whatever parameter list it already had,
-                // nothing here is fatal to instantiation either way.
+                // Best-effort: Surge XT Effects returns `kNotImplemented`.
                 (controller_vtbl.set_component_state)(controller_obj, state_ptr);
             }
         }
@@ -933,9 +715,7 @@ pub fn instantiate(
                     0,
                     &mut out_info,
                 ) == K_RESULT_OK;
-        // This pass's own "one main stereo bus" scope — see this
-        // module's own doc comment. A plugin whose default bus 0 isn't
-        // plain stereo either way is declined rather than mishandled.
+        // One main stereo bus: anything else is declined.
         if !has_out || out_info.channel_count != 2 {
             release(processor_obj);
             if let Some(c) = controller {
@@ -971,8 +751,7 @@ pub fn instantiate(
         (processor_vtbl.setup_processing)(processor_obj, &mut setup);
         (processor_vtbl.set_processing)(processor_obj, 1);
 
-        // Parameters — only if a same-object `IEditController` was
-        // actually found (see this module's own doc comment).
+        // Parameters, if a controller was found.
         let mut param_ids = Vec::new();
         let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
         let mut last_values = Vec::new();
@@ -991,12 +770,8 @@ pub fn instantiate(
                 param_ids.push(info.id);
                 param_atomics.push(Arc::new(AtomicF32::new(default)));
                 last_values.push(default);
-                // VST3 parameters are always normalized `0.0..=1.0` —
-                // the generic slider panel (`ui/effects_ui.rs`) reads
-                // `min`/`max` straight from `EffectControl`, so this is
-                // already exactly the range it needs, no per-param
-                // rescaling required the way CLAP's own arbitrary
-                // `min_value`/`max_value` ranges do.
+                // VST3 parameters are always normalized 0..=1, exactly what
+                // the generic slider panel expects.
                 controls.push(EffectControl::new(
                     name,
                     param_atomics.last().unwrap().clone(),
@@ -1039,18 +814,14 @@ pub fn instantiate(
 
 pub struct Vst3Effect {
     #[allow(dead_code)]
-    // kept alive for the instance's whole lifetime; never read directly again after `instantiate`
+    // Kept alive for the instance's lifetime; never read after `instantiate`.
     _lib: Arc<LeakedLibrary>,
     component_obj: *mut c_void,
     processor_obj: *mut c_void,
     processor_vtbl: *const IAudioProcessorVtbl,
     controller_obj: Option<*mut c_void>,
-    /// Whether `controller_obj` is the *same* underlying object as
-    /// `component_obj` (same-object case — `release` already covers
-    /// it once via `component_obj`'s own teardown) or a genuinely
-    /// separate instance this host must independently `terminate`/
-    /// `release` (the split-controller case — see `instantiate`'s own
-    /// doc comment).
+    /// Whether `controller_obj` is a separate instance this host must
+    /// `terminate`/`release` itself (the split-controller case).
     controller_is_separate_object: bool,
     sample_rate: f64,
     max_block: usize,
@@ -1065,11 +836,8 @@ pub struct Vst3Effect {
     param_changes: Box<ParamChangesObj>,
 }
 
-// The raw pointers here only ever get touched from whichever single
-// thread owns this `Box<dyn Effect>` at a time (the audio callback
-// thread, via `EffectChain`'s own `try_lock`) — never concurrently,
-// same reasoning `clap_host.rs::ClapEffect`'s identical `unsafe impl
-// Send` already documents.
+// The raw pointers are only touched by whichever single thread owns this
+// `Box<dyn Effect>` at a time; same reasoning as `ClapEffect`.
 unsafe impl Send for Vst3Effect {}
 
 impl Drop for Vst3Effect {
@@ -1079,13 +847,8 @@ impl Drop for Vst3Effect {
             (processor_vtbl.set_processing)(self.processor_obj, 0);
             release(self.processor_obj);
             if let Some(c) = self.controller_obj {
-                // A separately-instantiated controller (the split-
-                // controller case — see `instantiate`'s own doc
-                // comment) got its own independent `initialize()`, so
-                // it needs its own independent `terminate()` too,
-                // before `release`; the same-object case doesn't (its
-                // `terminate()` already happens once below, on `
-                // component_obj`, which is the same underlying object).
+                // A separately instantiated controller got its own
+                // `initialize()`, so it gets its own `terminate()`.
                 if self.controller_is_separate_object {
                     let controller_vtbl = &*(*(c as *const *const IEditControllerVtbl));
                     (controller_vtbl.terminate)(c);
@@ -1128,8 +891,7 @@ impl Effect for Vst3Effect {
             };
         }
 
-        // Block-granular parameter diffing — see this module's own doc
-        // comment on why this isn't sample-accurate yet.
+        // Block-granular parameter diffing (see the module doc).
         self.param_changes.queues.clear();
         for i in 0..self.param_ids.len() {
             let current = self.param_atomics[i].get();
@@ -1194,32 +956,18 @@ impl Effect for Vst3Effect {
     }
 }
 
-// ============================================================
-// Instrument instantiation — the same spec-required bring-up sequence
-// `instantiate` (above) uses for an effect, plus an event-input bus
-// instead of (or, in principle, alongside) an audio input one. Kept as
-// its own, mostly-parallel function rather than sharing code with
-// `instantiate` — the same "two fully separate implementations, not one
-// generalized over both" shape `clap_host.rs`'s own `ClapEffect`/
-// `ClapInstrument` already use for exactly this split, and for the same
-// reason: an instrument's and an effect's own bus/event requirements
-// differ enough (no audio input vs. required audio input/output
-// symmetry, an event bus vs. none) that forcing one function to cover
-// both would need more branching than just writing the second one.
-// ============================================================
+// Instrument instantiation: the same bring-up as `instantiate` plus an
+// event input bus. A separate function, not a generalization: the two
+// differ enough that sharing needs more branching than the second copy.
 
-/// Same bring-up as `instantiate`, but for a VST3 *instrument* class
-/// (one `Vst3PluginInfo::is_instrument` found to expose a `kEvent`/input
-/// bus): activates that event bus instead of an audio input one, and
-/// returns a `Box<dyn Instrument>` (`Vst3Instrument`, below) instead of
-/// a `Box<dyn Effect>`.
+/// `instantiate` for a VST3 instrument class: activates the event input
+/// bus and returns a `Box<dyn Instrument>`.
 pub fn instantiate_instrument(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
 ) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
-    // See `VST3_ENTRY_LOCK`'s own doc comment — held for the whole
-    // load, same as `instantiate`'s own hold.
+    // Held for the whole load; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let lib = Arc::new(LeakedLibrary::new(
@@ -1229,9 +977,7 @@ pub fn instantiate_instrument(
             lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
         let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> =
             lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
-        // See `instantiate`'s own doc comment for why a second, short-
-        // lived `Library` handle (rather than consuming `lib` itself) is
-        // the correct way to hand `ModuleEntry` a valid raw handle.
+        // See `instantiate` for the second short-lived handle.
         let handle_probe = open_library_eager(&info.so_path).map_err(|e| e.to_string())?;
         let raw = handle_probe.into_raw();
         if !(module_entry)(raw) {
@@ -1264,9 +1010,7 @@ pub fn instantiate_instrument(
             return Err("IComponent::initialize failed".to_string());
         }
 
-        // Controller lookup (same-object, falling back to a split
-        // class) and the `getState`/`setComponentState` activation round
-        // trip — identical reasoning to `instantiate`'s own doc comment.
+        // Controller lookup and the state round trip, as in `instantiate`.
         let mut controller = qi(component_obj, &IID_IEDIT_CONTROLLER);
         let mut controller_is_separate_object = false;
         if controller.is_none() {
@@ -1330,10 +1074,7 @@ pub fn instantiate_instrument(
             return Err("plugin does not support 32-bit float processing".to_string());
         }
 
-        // This pass's own "one main stereo output bus" scope, same
-        // constraint `instantiate` applies to an effect's output — an
-        // instrument whose default main output isn't plain stereo is
-        // declined rather than mishandled.
+        // One main stereo output bus, as for an effect.
         let mut out_info = BusInfo::default();
         let has_out =
             (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT)
@@ -1412,15 +1153,9 @@ pub fn instantiate_instrument(
         let param_cells: Vec<crate::effects::ParamCell> =
             controls.iter().map(|c| c.cell()).collect();
 
-        // Pitch bend: VST3 has no raw-MIDI passthrough event (unlike
-        // CLAP's own `CLAP_EVENT_MIDI`), so this host asks the plugin's
-        // `IMidiMapping` (typically implemented by the controller) which
-        // `ParamID`, if any, it wants driven for `kPitchBend` — see
-        // `crates/vst3_abi`'s own doc comment. `None` (no `IMidiMapping`,
-        // or a mapping that comes back `kResultFalse`) just means this
-        // plugin doesn't take pitch bend this way; `Vst3Instrument::
-        // pitch_bend` below is then a harmless no-op, same as it always
-        // was before this lookup existed.
+        // Pitch bend: VST3 has no raw-MIDI event, so ask `IMidiMapping`
+        // which `ParamID` (if any) is driven by `kPitchBend`. `None` makes
+        // `pitch_bend` a no-op.
         let mut pitch_bend_param_id: Option<u32> = None;
         if let Some(controller_obj) = controller {
             if let Some(midi_mapping) = qi(controller_obj, &IID_IMIDI_MAPPING) {
@@ -1473,11 +1208,8 @@ pub fn instantiate_instrument(
     }
 }
 
-// ============================================================
-// Vst3Instrument — the audio-thread side of one instantiated VST3
-// instrument. Fields/`Drop`/`unsafe impl Send` reasoning mirror
-// `Vst3Effect`'s own identical ones; see that struct's own doc comments.
-// ============================================================
+// Vst3Instrument: the audio-thread side of one instrument; fields, `Drop`
+// and `Send` mirror `Vst3Effect`.
 
 pub struct Vst3Instrument {
     #[allow(dead_code)]
@@ -1494,36 +1226,22 @@ pub struct Vst3Instrument {
     out_r: Vec<f32>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
-    /// See `clap_host::ClapInstrument`'s own identically-named field's
-    /// doc comment.
+    /// See `ClapInstrument::param_cells`.
     param_cells: Vec<crate::effects::ParamCell>,
     last_values: Vec<f32>,
     param_changes: Box<ParamChangesObj>,
     event_list: Box<EventListObj>,
-    /// Notes queued by `note_on`/`note_off` since the last `render` call
-    /// — same role, and same "only ever reached through the same outer
-    /// `Mutex`" safety reasoning, as `clap_host::ClapInstrument`'s own
-    /// identically-named field.
+    /// Notes queued since the last `render`; only reached under the outer
+    /// instrument mutex.
     pending_notes: Vec<QueuedNote>,
-    /// Currently-sounding notes (a `note_on` queued with no matching
-    /// `note_off` yet) — consulted only by `reset`, to queue a real
-    /// note-off for everything still held rather than just silently
-    /// dropping the queue. Not a full choke: unlike CLAP's dedicated
-    /// `CLAP_EVENT_NOTE_CHOKE`, VST3 has no single spec'd "silence
-    /// everything now" event this host sends instead, so a plugin's own
-    /// release tail can still ring out briefly after `reset` — a known,
-    /// named first-pass gap, not an oversight.
+    /// Currently sounding notes, so `reset` can queue a real note-off for
+    /// each. VST3 has no choke event, so a release tail can still ring
+    /// briefly after `reset`.
     held_notes: Vec<u8>,
-    /// The `ParamID` `IMidiMapping::getMidiControllerAssignment` named
-    /// for `kPitchBend`, if this plugin has one — see `instantiate_
-    /// instrument`'s own doc comment. `None` means this plugin doesn't
-    /// take pitch bend this way, and `pitch_bend` below is a no-op.
+    /// The `ParamID` `IMidiMapping` named for `kPitchBend`, if any.
     pitch_bend_param_id: Option<u32>,
-    /// The latest pitch-bend value (already normalized `0.0..=1.0`,
-    /// `0.5` = center) since the last `render` call — same block-
-    /// granular "last write wins within a block" delivery every other
-    /// parameter change already uses (see `render`'s own param-diffing
-    /// loop), just driven by `pitch_bend` instead of a knob.
+    /// The latest pitch-bend value (normalized, 0.5 = center) since the
+    /// last `render`; last write in a block wins.
     pending_pitch_bend: Option<f64>,
 }
 
@@ -1628,9 +1346,7 @@ impl Instrument for Vst3Instrument {
                 self.last_values[i] = current;
             }
         }
-        // Pitch bend rides the same `IParamValueQueue` mechanism as any
-        // other parameter, on whatever `ParamID` `IMidiMapping` named
-        // for it — see `instantiate_instrument`'s own doc comment.
+        // Pitch bend rides the same parameter queue on the mapped `ParamID`.
         if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take())
         {
             self.param_changes.queues.push(ParamValueQueueObj {
@@ -1729,14 +1445,8 @@ impl Instrument for Vst3Instrument {
 mod surge_xt_hosting_tests {
     use super::*;
 
-    /// End-to-end verification against a *real*, independently-built
-    /// third-party plugin — Surge XT Effects, confirmed installed on
-    /// this dev machine at `/usr/lib/vst3/Surge XT Effects.vst3` (the
-    /// same vendor `clap_host.rs`'s own doc comments already cite as a
-    /// CLAP-hosting reference point). Skips itself, rather than
-    /// failing, if it isn't present — matching `clap_host.rs`'s own
-    /// `parametric_eq_hosting_tests`' precedent for an environment-
-    /// dependent real-plugin test.
+    /// Against a real third-party plugin (Surge XT Effects under
+    /// `/usr/lib/vst3`); skips if absent.
     fn find_surge_effects() -> Option<Vst3PluginInfo> {
         scan_plugins()
             .into_iter()
@@ -1751,21 +1461,10 @@ mod surge_xt_hosting_tests {
         };
         let (mut effect, controls) =
             instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
-        // Not a hard assertion: Surge XT Effects' own controller
-        // returns `kNotImplemented` from `setComponentState` (confirmed
-        // by testing directly), so its own parameter list stays empty
-        // through this host's own current `IComponent::getState` ->
-        // `IEditController::setComponentState` round trip — a real
-        // plugin-specific activation quirk (it likely needs a fuller
-        // `IComponentHandler`, or an internal "which effect slot is
-        // active" selection made some other way first, neither
-        // implemented yet), not a sign this host's own COM/vtable
-        // plumbing is wrong — every call up to and including this one
-        // (`createInstance` x2, `initialize` x2, `getState`, `
-        // setComponentState` itself) succeeded and returned sane,
-        // real data (a genuine 50KB+ state blob). The audio-processing
-        // assertions below are this test's real, load-bearing proof
-        // the wrapper works end-to-end.
+        // Not asserted: Surge XT Effects' controller returns
+        // `kNotImplemented` from `setComponentState`, so its parameter list
+        // stays empty through this host's activation sequence. The audio
+        // assertions below are the real proof.
         if controls.is_empty() {
             eprintln!("note: Surge XT Effects exposed 0 parameters through this host's current controller-activation sequence (see this test's own comment) — proceeding to verify audio processing anyway");
         }
@@ -1779,8 +1478,7 @@ mod surge_xt_hosting_tests {
             "processed output should never be non-finite"
         );
 
-        // A second block, silence in — proves the plugin keeps
-        // processing cleanly block after block, not just for one call.
+        // A second block: keeps processing cleanly.
         let mut buffer2 = vec![0.0f32; 512 * 2];
         effect.process(&mut buffer2, 2, 48_000);
         assert!(
@@ -1788,9 +1486,7 @@ mod surge_xt_hosting_tests {
             "processed output on a second block should never be non-finite"
         );
 
-        // If real parameters *were* found, also prove the
-        // `IParameterChanges`/`IParamValueQueue` delivery path works,
-        // not just raw audio passthrough.
+        // If parameters were found, also exercise the parameter-change path.
         if !controls.is_empty() {
             controls[0].value.set(1.0 - controls[0].value.get());
             let mut buffer3 = vec![0.0f32; 512 * 2];
@@ -1802,14 +1498,8 @@ mod surge_xt_hosting_tests {
         }
     }
 
-    /// Same "real installed plugin, skip rather than fail if absent"
-    /// discipline as `find_surge_effects`, but for the full `Surge
-    /// XT.vst3` instrument bundle (confirmed installed on this dev
-    /// machine at `/usr/lib/vst3/Surge XT.vst3`, alongside the effects-
-    /// only rack `find_surge_effects` uses) — this is what actually
-    /// exercises `instantiate_instrument`/`Vst3Instrument`'s own note-
-    /// event delivery through the host-implemented `IEventList`,
-    /// end-to-end, against a real synth.
+    /// Same discipline for the full `Surge XT.vst3` instrument bundle;
+    /// exercises note delivery end to end.
     fn find_surge_instrument() -> Option<Vst3PluginInfo> {
         scan_plugins()
             .into_iter()
@@ -1836,8 +1526,7 @@ mod surge_xt_hosting_tests {
             song_pos_beats: 0.0,
         };
 
-        // No note played yet — a synth should render silence, not noise
-        // or garbage, before anything has ever triggered it.
+        // No note yet: silence, not garbage.
         let mut silent = vec![0.0f32; 512 * 2];
         instrument.render(&mut silent, 2, 48_000, 1.0, 1.0, &transport);
         assert!(
@@ -1849,10 +1538,8 @@ mod surge_xt_hosting_tests {
             "a synth with no note ever played should render silence"
         );
 
-        // A held note across several blocks should produce real,
-        // finite, non-silent audio — proof the note-on event actually
-        // reached the plugin through this host's own `IEventList`, not
-        // just passed through inertly.
+        // A held note must produce real audio: proof the note-on reached
+        // the plugin.
         instrument.note_on(60, 100);
         let mut heard_sound = false;
         for _ in 0..20 {
@@ -1868,13 +1555,7 @@ mod surge_xt_hosting_tests {
         }
         assert!(heard_sound, "a held note on a real synth should produce non-silent audio across 20 rendered blocks (~213ms at 48kHz)");
 
-        // Bend the still-held note — proves `IMidiMapping`'s own
-        // `getMidiControllerAssignment(kPitchBend)` lookup and the
-        // resulting `IParamValueQueue` delivery don't crash/error against
-        // a real plugin, whether or not Surge XT happens to map pitch
-        // bend this way (not asserted either way — see this module's own
-        // doc comment on why that's a genuine "plugin doesn't support
-        // it" outcome, not a host bug).
+        // Pitch bend must not crash or error, whether or not Surge maps it.
         instrument.pitch_bend(4096); // a quarter-bend down from center
         let mut bent = vec![0.0f32; 512 * 2];
         instrument.render(&mut bent, 2, 48_000, 1.0, 1.0, &transport);
@@ -1891,9 +1572,7 @@ mod surge_xt_hosting_tests {
             "rendered output right after note-off should never be non-finite"
         );
 
-        // `reset` (transport Stop) queues a note-off for anything still
-        // held — just prove it doesn't error/panic, including with
-        // nothing currently held (the note above was already released).
+        // `reset` with nothing held must not panic.
         instrument.reset();
         let mut buf2 = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
@@ -1905,9 +1584,7 @@ mod surge_xt_hosting_tests {
 
     #[test]
     fn scan_plugins_finds_at_least_one_audio_module_class_if_any_vst3_is_installed() {
-        // A softer sanity check than the hosting test above — just
-        // confirms discovery itself works, independent of which
-        // specific plugin happens to be installed.
+        // Discovery alone, independent of which plugin is installed.
         let found = scan_plugins();
         if found.is_empty() {
             eprintln!(

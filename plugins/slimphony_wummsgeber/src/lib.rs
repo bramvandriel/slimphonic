@@ -1,55 +1,25 @@
-//! Slimphony Wummsgeber — a real CLAP plugin (`plans/Q.EnvelopeShaper.md`),
-//! hosted the same way every other bundled effect is. A sync-locked,
-//! repeating gain-ducking envelope — the same category as Nicky
-//! Romero/Cableguys' Kickstart 2, Cableguys VolumeShaper, and
-//! Vengeance Multiband Sidechain (see the plan doc's own research
-//! section for what each of those does well/badly). Built on
-//! `crates/wummsgeber_core`'s shared envelope-shape/phase-clock math,
-//! itself built on `crates/curve`'s shared point+tension curve model
-//! (the same one `src/automation.rs` uses for its own automation
-//! clips).
+//! The Wummsgeber, a CLAP effect: a sync-locked (or audio-triggered),
+//! repeating gain-ducking envelope (the Kickstart/VolumeShaper category),
+//! built on `crates/wummsgeber_core` and `crates/curve`. Implements
+//! `clap.state` and `com.slimphony.dynamics.meter` so its panel can draw
+//! a live meter and curve. v1: single band; multiband and MIDI trigger
+//! are later phases.
 //!
-//! Hand-rolled `#[repr(C)]` CLAP structs live in `crates/clap_abi`, not
-//! here — see that crate's own doc comment. Rebuild after editing:
+//! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_wummsgeber.so wummsgeber.clap
-//!
-//! Implements `clap.state` (params only, same magic/version/f64-array
-//! shape `plugins/slimphony_gate` already established) and
-//! `com.slimphony.dynamics.meter` (reused as-is — a ducking envelope's
-//! own "how much reduction is active right now" reading is exactly the
-//! same shape a compressor's gain-reduction meter already reports), so
-//! this plugin's own dedicated GUI panel (`ui/wummsgeber_ui.rs`) can
-//! draw a live meter/curve the same way the Dynamics plugins already
-//! do.
-//!
-//! **v1 scope, deliberately** (`plans/Q.EnvelopeShaper.md`'s own build
-//! order): single band, **Sync trigger only** — the envelope's cycle
-//! locks to the host's own tempo/song position (`clap.process`'s
-//! `transport`), not an audio-detected sidechain transient or a MIDI
-//! note. Audio-trigger mode, multiband, and MIDI-note trigger are all
-//! named, separately-scoped later phases in that plan, not silently
-//! cut — Audio-trigger mode in particular is meant to build directly
-//! on `plans/P.Sidechain.md`'s own Routing tab once it lands here, not
-//! duplicate that plumbing.
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{cycle_beats_for_rate_index, WummsgeberEngine};
 
-/// How fast `PluginInstance::gain_smoother` chases the engine's own
-/// (deliberately stepped) gain curve — see that field's own doc
-/// comment. Short enough that the duck still reads as "instant" (the
-/// whole design point of this shape, per `wummsgeber_core::build_
-/// shape_points`'s own doc comment), long enough to fully remove the
-/// sample-to-sample discontinuity that was clicking — reported
-/// directly as "ticks and high pitched harmonics".
+/// How fast `gain_smoother` chases the engine's stepped curve: short
+/// enough that the duck reads as instant, long enough to remove the
+/// discontinuity that was clicking ("ticks and high pitched harmonics").
 const GAIN_SMOOTH_MS: f32 = 1.0;
 
-// ============================================================
 // Parameters
-// ============================================================
 
 const PARAM_RATE: u32 = 0;
 const PARAM_DEPTH: u32 = 1;
@@ -58,27 +28,22 @@ const PARAM_HOLD: u32 = 3;
 const PARAM_RELEASE: u32 = 4;
 const PARAM_CURVE: u32 = 5;
 const PARAM_OUTPUT_GAIN: u32 = 6;
-/// 0 = Sync (locked to song position, the only mode v1 shipped with),
-/// 1 = Audio (retriggers off the sidechain input — `plans/
-/// Q.EnvelopeShaper.md` step 6).
+/// 0 = Sync (locked to song position), 1 = Audio (retriggers off the
+/// sidechain input).
 const PARAM_TRIGGER_MODE: u32 = 7;
 /// Audio mode only — the level (dBFS) the detector's own smoothed
 /// envelope must cross to fire a new trigger.
 const PARAM_SENSITIVITY: u32 = 8;
-/// Audio mode only — the detector's own level-follower smoothing time;
-/// see `wummsgeber_core::TransientTrigger`'s own doc comment for why
-/// this is exposed as a knob (Cableguys VolumeShaper's own named
-/// "detector feels slow" complaint).
+/// Audio mode only: the detector's level-follower smoothing, exposed as
+/// a knob since a fixed detector feels slow on fast material.
 const PARAM_SMOOTH: u32 = 9;
 /// Audio mode only — the minimum gap between two triggers, so one
 /// transient's own decay ripple can't double-fire.
 const PARAM_RETRIGGER_GUARD: u32 = 10;
 const PARAM_COUNT: u32 = 11;
 
-/// One entry per parameter, in `PARAM_*` id order — same "single table
-/// every `params_*` function reads from" convention `plugins/
-/// slimphony_gate`'s own `PARAM_SPECS` established, so nothing can
-/// silently disagree between them.
+/// One entry per parameter in id order, the single table every
+/// `params_*` function reads.
 struct ParamSpec {
     name: &'static str,
     min: f64,
@@ -171,42 +136,22 @@ const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
 const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
 
 struct PluginInstance {
-    /// Unlike `plugins/slimphony_gate`'s own identically-shaped field,
-    /// never actually read: this plugin reports no `clap.latency` (a
-    /// pure function of song position, no lookahead/smoothing delay to
-    /// declare), so there's nothing that ever needs `request_restart`.
-    /// Kept (not read) rather than dropped, since `factory_create_
-    /// plugin` is handed a real host pointer regardless and a future
-    /// phase (Audio-trigger mode's own sidechain filtering, say) may
-    /// end up needing it the same way Gate's does.
+    /// Never read: this plugin reports no latency, so nothing needs
+    /// `request_restart`. Kept for symmetry with the other plugins.
     #[allow(dead_code)]
     host: *const ClapHost,
     params: [AtomicF32; PARAM_COUNT as usize],
     sample_rate: f32,
     engine: WummsgeberEngine,
-    /// The most recently computed reduction (dB, always `<= 0.0`) —
-    /// see `PluginInstance::engine`'s own field on `wummsgeber_core::
-    /// WummsgeberEngine::reduction_db_at_phase`. An atomic for the same
-    /// reason `plugins/slimphony_gate`'s own identically-named field
-    /// is: written every sample from the audio thread, read from the
-    /// main thread by `com.slimphony.dynamics.meter`.
+    /// The most recent reduction in dB (`<= 0.0`), an atomic because the
+    /// meter reads it from the main thread.
     last_gain_reduction_db: AtomicF32,
     was_playing: bool,
-    /// Chases `engine.gain_linear_at_phase(...)`'s own raw value one
-    /// sample at a time (`GAIN_SMOOTH_MS`) before it's actually
-    /// multiplied into the audio — the *engine*'s own curve deliberately
-    /// jumps to full reduction instantly at each cycle's start (`build_
-    /// shape_points`'s own doc comment: "not a ramp up to reduction the
-    /// way a compressor's attack is"), which is exactly the sound this
-    /// plugin is for, but a genuine sample-to-sample amplitude
-    /// discontinuity injects broadband energy into the signal when
-    /// applied raw — audible as a click, and (since it happens once
-    /// every cycle, a periodic click train) as high-pitched harmonics on
-    /// top. This smoother is audio-thread-only state, deliberately kept
-    /// out of `wummsgeber_core::WummsgeberEngine` itself: the GUI reads
-    /// that engine's own raw curve to draw the *ideal*, unsmoothed shape
-    /// the user is editing, which must stay exactly as sharp as the
-    /// knobs say.
+    /// Chases the engine's raw gain one sample at a time: the curve jumps
+    /// to full reduction instantly at each cycle start (the sound this
+    /// plugin is for), but applied raw that discontinuity is a periodic
+    /// click. Audio-thread-only, kept out of the engine so the GUI draws
+    /// the ideal unsmoothed shape.
     gain_smoother: OnePoleSmoother,
 }
 
@@ -235,13 +180,9 @@ impl PluginInstance {
         }
     }
 
-    /// Recomputes the engine's own shape/rate/depth/output-gain from
-    /// the current atomics — called once per block (see `plugin_
-    /// process`), not per sample: none of this needs sample-accurate
-    /// timing the way an envelope-follower's attack/release state
-    /// does (this plugin has no such state — the envelope is a pure
-    /// function of song position, not a smoothed follower), so a
-    /// once-per-block refresh is both correct and cheap.
+    /// Recomputes the engine's shape/rate/depth/output gain from the
+    /// atomics, once per block: the envelope is a pure function of song
+    /// position, so per-sample timing isn't needed.
     fn apply_derived_state(&mut self) {
         let rate_index = self.params[PARAM_RATE as usize]
             .get()
@@ -273,9 +214,7 @@ unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
 }
 
-// ============================================================
 // clap_plugin
-// ============================================================
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
     true
@@ -295,10 +234,8 @@ unsafe extern "C" fn plugin_activate(
     let inst = instance_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as f32;
     inst.apply_derived_state();
-    // Rebuilt at the real sample rate (the `PluginInstance::new` one is
-    // just a 48kHz placeholder) and snapped to unity rather than left
-    // wherever a previous activation's own last value was — a fresh
-    // activation has no continuous audio stream to glide from anyway.
+    // Rebuilt at the real rate and snapped to unity: a fresh activation has
+    // no stream to glide from.
     inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
     true
 }
@@ -339,11 +276,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     inst.apply_derived_state();
 
-    // Real host tempo/song-position when available (`clap.process`'s
-    // own `transport` field, the same real event `src/clap_host.rs`'s
-    // own `Effect::set_transport` always sends) — falls back to
-    // 120bpm/not-playing, same convention `plugins/slimphony_recorder`
-    // already uses for an absent transport.
+    // The host's tempo/song position from `transport`, falling back to
+    // 120bpm/not playing.
     let (is_playing, song_pos_beats, tempo_bpm) = if !proc.transport.is_null() {
         let t = &*(proc.transport as *const ClapEventTransport);
         let playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
@@ -363,10 +297,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     };
     let beats_per_sample = tempo_bpm / 60.0 / inst.sample_rate as f64;
 
-    // The instant playback starts (or restarts after a seek), lock the
-    // envelope to the real song position rather than wherever the
-    // free-running preview clock happened to drift to — see `engine`'s
-    // own field doc comment on `WummsgeberEngine::sync_free_running_to`.
+    // On play (or a seek), lock the envelope to the real song position.
     if is_playing && !inst.was_playing {
         inst.engine.sync_free_running_to(song_pos_beats);
     }
@@ -400,14 +331,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         };
 
         if inst.audio_trigger_mode() {
-            // The real sidechain input (port index 1) when a host has
-            // one connected — or, absent one, the plugin's own main
-            // signal, so "Audio" mode still does something useful
-            // rather than never triggering at all (same "an
-            // unconnected sidechain reflects 'no sidechain connected,'
-            // not silent misbehavior" contract `plugins/slimphony_gate`
-            // already established). Mono-downmixed either way — the
-            // detector only cares about level, not stereo image.
+            // The sidechain input (port 1) when connected, else the main
+            // signal so Audio mode still does something. Mono-downmixed.
             let sidechain: Option<(&[f32], &[f32])> =
                 if proc.audio_inputs_count >= 2 && !(*proc.audio_inputs.add(1)).data32.is_null() {
                     let sc_in = &*proc.audio_inputs.add(1);
@@ -462,21 +387,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-// ============================================================
-// clap.state — every param, in id order, magic-prefixed and versioned,
-// same shape `plugins/slimphony_gate`'s own `state_save`/`state_load`
-// already established.
-// ============================================================
+// clap.state: every param in id order, magic-prefixed and versioned
 
 const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
-                                      // Bumped from 1: PARAM_COUNT grew from 7 to 11 (Trigger Mode/
-                                      // Sensitivity/Smooth/Retrigger Guard, `plans/Q.EnvelopeShaper.md`
-                                      // step 6) — an old v1 state blob is shorter than this version now
-                                      // expects, so `state_load`'s own `stream_read_exact` would otherwise
-                                      // either fail on a real length mismatch or (worse) succeed by reading
-                                      // into the next unrelated stream data. Bumping means an old save
-                                      // cleanly fails to load (the plugin just keeps its defaults) instead
-                                      // of either.
+                                      // Bumped from 1 when PARAM_COUNT grew from 7 to 11: an old blob is
+                                      // shorter than expected and must fail cleanly rather than read into the
+                                      // next stream data.
 const STATE_VERSION: u32 = 2;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
@@ -552,11 +468,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
-// com.slimphony.dynamics.meter — reused as-is (see `crates/clap_abi`'s
-// own doc comment); reports `last_gain_reduction_db`, written every
-// sample by `plugin_process`.
-// ============================================================
+// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -593,12 +505,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — one main stereo in/out pair. No sidechain port in
-// v1 (see this file's own top-of-file doc comment) — Audio-trigger
-// mode is a later phase that adds one, the same declared-2-optional-
-// ports shape `plugins/slimphony_gate`/`_compressor` already use.
-// ============================================================
+// clap.audio-ports: one main stereo pair plus an optional sidechain
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -649,13 +556,8 @@ unsafe extern "C" fn audio_ports_get(
             info.in_place_pair = 0;
             true
         }
-        // The Audio-trigger mode's own detector input (`plans/
-        // Q.EnvelopeShaper.md` step 6) — declared regardless of which
-        // Trigger Mode is currently selected, same "declared, handled
-        // honestly if unconnected" convention `plugins/slimphony_gate`/
-        // `_compressor` already use for their own sidechain port, and
-        // what gates `ui/effects_ui.rs`'s Routing tab on
-        // (`ClapEffect::has_sidechain_port`).
+        // The Audio-trigger detector input, declared regardless of the
+        // current mode; gates the host's Routing tab.
         1 => {
             info.id = 1;
             write_c_string(&mut info.name, "Sidechain");
@@ -674,9 +576,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_COUNT
@@ -807,9 +707,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.wummsgeber";
 const PLUGIN_NAME: &CStr = c"Slimphony Wummsgeber";

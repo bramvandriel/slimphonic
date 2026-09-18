@@ -5,26 +5,16 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
 [lib]
-# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
-# `clap_entry` in — same shape as every other bundled plugin. This one
-# is an *effect* (audio-in, audio-out, transparent passthrough), not an
-# instrument: it sits in a track's or Master's Filters & Effects chain
-# to tap whatever signal is already flowing through that point, per
-# `plans/I.RecorderAndWaveEditor.md`.
 crate-type = ["cdylib"]
 
 [dependencies]
-# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
-# `src/clap_host.rs` and the other Rust-authored bundled plugins.
 clap_abi = { path = "../../crates/clap_abi" }
 
 [profile.release]
 opt-level = 2
 
-# Standalone workspace root — same reasoning as
-# `plugins/slimphony_parametric_eq/Cargo.toml`'s own comment: lets this
-# crate and the main `slimphony` package both depend on
-# `../../crates/clap_abi` by path without fighting over which workspace
-# owns them.
+# Standalone workspace root: not part of the main binary's build.
 [workspace]

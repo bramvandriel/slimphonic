@@ -1,39 +1,17 @@
-//! A single 2x-oversampling stage (upsample -> process at double rate ->
-//! downsample), used by `lib.rs` to run this plugin's own biquad
-//! cascade at twice the session sample rate whenever any active band's
-//! own frequency gets close enough to Nyquist that the bilinear-
-//! transform-mapped response would otherwise visibly skew from the
-//! analog prototype (`plans/F.ParametricEq.md`'s own "Oversampling: why,
-//! and when" — phase 5).
-//!
-//! Same halfband-FIR design (and the same reasoning for it) as this
-//! app's own `src/oversampling.rs`, reimplemented here — trimmed to a
-//! single fixed 2x stage, since that's all this plugin ever needs —
-//! rather than shared across the cdylib boundary: this crate
-//! deliberately depends on nothing from the main `slimphony` binary
-//! (see `lib.rs`'s own doc comment).
+//! A single 2x-oversampling stage (upsample, process at double rate,
+//! downsample) so the biquad cascade can run at twice the session rate
+//! when a band nears Nyquist. The same halfband-FIR design as
+//! `src/oversampling.rs`, trimmed to one fixed 2x stage; this crate
+//! depends on nothing from the binary.
 
 const HALFBAND_TAPS: usize = 15;
-/// How many of `HALFBAND_TAPS`'s taps are ever actually nonzero for an
-/// ideal halfband design: the single center tap, plus every *odd*-
-/// offset tap (`sin(pi*k/2)` is exactly zero for every even, non-center
-/// offset `k`). Specific to `HALFBAND_TAPS`'s current value (15: 1
-/// center + 8 odd-offset taps) rather than computed generally from it —
-/// `HalfbandFilter::new`'s own assertions catch a mismatch immediately
-/// if `HALFBAND_TAPS` ever changes without this being updated to match.
+/// Nonzero taps for an ideal 15-tap halfband: the center plus every odd
+/// offset; `HalfbandFilter::new` asserts the count.
 const ACTIVE_HALFBAND_TAPS: usize = 9;
 
-/// Each halfband stage's own group delay is `(HALFBAND_TAPS - 1) / 2 =
-/// 7` samples, at whichever rate it runs at (a symmetric FIR's group
-/// delay is exactly half its tap count minus one, regardless of its
-/// cutoff). Both the up- and down-filter run at the *oversampled* (2x)
-/// rate, each contributing 7 oversampled-rate samples — equivalently,
-/// 3.5 original-rate samples apiece — for a combined round trip of
-/// exactly 7 original-rate samples (a clean integer specifically
-/// because the two halves are equal). Reported via `clap.latency`
-/// whenever oversampling is active; see this crate's own top-of-file
-/// doc comment for the honest limitation that this app's own host
-/// doesn't act on that report yet.
+/// Each halfband stage's group delay is `(HALFBAND_TAPS - 1) / 2 = 7`
+/// samples at the 2x rate, so the two stages sum to exactly 7
+/// original-rate samples. Reported via `clap.latency` when active.
 pub const OVERSAMPLE_LATENCY_SAMPLES: u32 = 7;
 
 fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
@@ -66,10 +44,8 @@ fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
     taps
 }
 
-/// One halfband FIR filter's runtime state: a circular delay line, plus
-/// only the *nonzero* taps (see `ACTIVE_HALFBAND_TAPS`'s own doc
-/// comment) as `(offset, coefficient)` pairs, `offset` counting back
-/// from the most recently written sample.
+/// One halfband filter's state: a circular delay line plus only the
+/// nonzero taps as `(offset, coefficient)`.
 struct HalfbandFilter {
     active_taps: [(usize, f32); ACTIVE_HALFBAND_TAPS],
     delay: [f32; HALFBAND_TAPS],
@@ -119,9 +95,8 @@ impl HalfbandFilter {
     }
 }
 
-/// One channel's fixed 2x upsample/downsample pair. `lib.rs` runs the
-/// biquad band cascade on the upsampled signal in between the two
-/// calls below, at double the session sample rate.
+/// One channel's 2x upsample/downsample pair; the band cascade runs on
+/// the upsampled signal between the two calls.
 pub struct Oversample2x {
     up: HalfbandFilter,
     down: HalfbandFilter,
@@ -135,16 +110,9 @@ impl Oversample2x {
         }
     }
 
-    /// Clears both filters' delay lines — call whenever oversampling
-    /// re-engages after a block (or more) spent bypassed, so the
-    /// cascade doesn't convolve fresh audio against stale, unrelated
-    /// history from long before. This does mean the first few samples
-    /// after a re-engage are a short settling ramp rather than
-    /// perfectly seamless, the same accepted trade-off `state_load`'s
-    /// own doc comment (`lib.rs`) already makes for a full preset
-    /// reload — a discrete, comparatively rare transition, not
-    /// something worth a more elaborate crossfade for for this plugin's
-    /// current v1 scope.
+    /// Clears both delay lines when oversampling re-engages after a
+    /// bypassed stretch, so the cascade doesn't convolve against stale
+    /// history; the first samples are a short settling ramp.
     pub fn reset(&mut self) {
         self.up.reset();
         self.down.reset();
@@ -160,9 +128,8 @@ impl Oversample2x {
         }
     }
 
-    /// Downsamples `in_2x` (length `2n`) back into `out` (length `n`):
-    /// lowpass-filters (removing anything above the original Nyquist)
-    /// then decimates.
+    /// Downsamples `in_2x` (length `2n`) into `out` (length `n`): lowpass
+    /// then decimate.
     pub fn downsample(&mut self, in_2x: &[f32], out: &mut [f32]) {
         debug_assert_eq!(in_2x.len(), out.len() * 2);
         for (j, out_j) in out.iter_mut().enumerate() {
@@ -185,9 +152,7 @@ mod tests {
         os.upsample(&input, &mut up);
         let mut down = vec![0.0_f32; 200];
         os.downsample(&up, &mut down);
-        // The filters' own group delay means the very first samples are
-        // still ramping up from the initial all-zero delay line — only
-        // the settled tail matters here.
+        // The first samples are still ramping up from the zero delay line.
         let settled = &down[100..];
         let mean: f32 = settled.iter().sum::<f32>() / settled.len() as f32;
         assert!(
@@ -205,13 +170,11 @@ mod tests {
         os.upsample(&input, &mut up);
         let mut down = vec![0.0_f32; n];
         os.downsample(&up, &mut down);
-        // Compare the settled tail against the same tone delayed by the
-        // filter pair's own known group delay (`OVERSAMPLE_LATENCY_
-        // SAMPLES`) — a clean round trip should reproduce it closely.
+        // Compare the settled tail against the tone delayed by the known
+        // group delay.
         let delay = OVERSAMPLE_LATENCY_SAMPLES as usize;
-        // `i` itself feeds the expected-value formula below (not just
-        // an index into `down`), so `enumerate()` wouldn't simplify
-        // this.
+        // `i` feeds the expected-value formula, so `enumerate()` wouldn't
+        // simplify this.
         #[allow(clippy::needless_range_loop)]
         for i in 200..n - 10 {
             let expected = (((i - delay) as f32) * 0.05).sin();

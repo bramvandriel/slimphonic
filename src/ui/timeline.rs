@@ -1,39 +1,18 @@
-//! The timeline mini-tool cluster shared by the track lanes and the piano
-//! roll: `TimelineView` (beat↔x-pixel mapping), Ctrl+scroll zoom and
-//! middle-drag pan gestures, the ruler (bar numbers, click/drag-to-seek),
-//! and the playhead line itself (with its short trailing fade while
-//! playing). Isolated here rather than living in `ui/tracks.rs` — despite
-//! that being where it originated — since `piano_roll.rs` shares every
-//! piece of it too, and a file named after tracks isn't an honest home for
-//! something the piano roll depends on just as much.
-//!
-//! The underlying "visible span + scroll offset -> x" math (`span_to_x`/
-//! `x_to_span`), and the zoom/pan gesture handling built on it
-//! (`apply_span_zoom_gesture`/`apply_span_pan_gesture`), are unit-
-//! agnostic — `TimelineView` and the bar-flavored `apply_timeline_zoom`/
-//! `apply_timeline_pan`/`draw_horizontal_scrollbar` below are thin
-//! beats-and-bars wrappers over them. The Sampler's own zoomable
-//! waveform (`ui/sampler_ui.rs`, `plans/G.BetterSampler.md` section 5)
-//! calls the generic versions directly with plain seconds as its unit,
-//! rather than a second, parallel implementation of the same math.
+//! The timeline cluster shared by the track lanes and the piano roll:
+//! `TimelineView` (beat to x mapping), Ctrl+scroll zoom, middle-drag
+//! pan, the ruler and the playhead. The underlying span math
+//! (`span_to_x`, `apply_span_*_gesture`, `draw_span_scrollbar`) is
+//! unit-agnostic; the Sampler's waveform uses it with seconds.
 
 use eframe::egui;
 
 use crate::theme;
 
-/// Bars of headroom appended past a song's/clip's own real content
-/// length for scrolling room — enough to nudge a little further
-/// without feeling like you've hit a wall, not enough to scroll
-/// forever into empty space. Applied on top of whatever the caller's
-/// own real content length comes out to (see
-/// `SlimphonyApp::song_length_bars` for the Tracks pane, and the
-/// piano roll's own per-clip equivalent).
+/// Bars of headroom past the real content length, for scrolling room.
 pub(crate) const OVERSCROLL_BARS: f32 = 4.0;
 
-/// A horizontally zoomable/scrollable window onto a beat timeline: maps
-/// beats to x pixels within a rect given how many beats are currently
-/// visible and how far scrolled in. Shared by the track lanes/ruler and
-/// the piano roll so zoom and pan behave identically in both.
+/// A zoomable, scrollable window onto a beat timeline, mapping beats to
+/// x pixels; shared so zoom and pan behave identically everywhere.
 #[derive(Clone, Copy)]
 pub(crate) struct TimelineView {
     visible_beats: f32,
@@ -60,12 +39,7 @@ impl TimelineView {
     }
 }
 
-/// The pure "visible span + scroll offset -> x" mapping every zoomable
-/// timeline-shaped widget in this app reduces to, independent of
-/// whatever unit `scroll`/`visible` are actually counted in — beats,
-/// for `TimelineView` above; plain seconds, for the Sampler's own
-/// waveform view. Pulled out so that math (and the zoom/pan gesture
-/// handling built on it, below) only has to exist once.
+/// The pure "visible span + scroll offset -> x" mapping, in any unit.
 pub(crate) fn span_to_x(rect: egui::Rect, value: f32, scroll: f32, visible: f32) -> f32 {
     rect.left() + (value - scroll) / visible.max(0.0001) * rect.width()
 }
@@ -73,10 +47,8 @@ pub(crate) fn x_to_span(rect: egui::Rect, x: f32, scroll: f32, visible: f32) -> 
     scroll + (x - rect.left()) / rect.width().max(1.0) * visible
 }
 
-/// Ctrl+scroll zoom, generalized over whatever unit `visible`/`scroll`/
-/// `total` are counted in — see this module's own doc comment. Zooms
-/// around whatever's currently under the pointer, so that point stays
-/// fixed on screen rather than the view recentering underneath you.
+/// Ctrl+scroll zoom in any unit, around the point under the pointer so
+/// it stays fixed on screen.
 pub(crate) fn apply_span_zoom_gesture(
     ctx: &egui::Context,
     area: egui::Rect,
@@ -129,11 +101,9 @@ pub(crate) fn apply_span_pan_gesture(
     *scroll = (*scroll + delta).clamp(0.0, (total - visible).max(0.0));
 }
 
-/// Applies a Ctrl+scroll zoom gesture to `(visible_bars, scroll_beats)` if
-/// the pointer is hovering `area` — consuming the scroll delta so whatever
-/// `ScrollArea` contains `area` doesn't also treat it as a vertical
-/// scroll. Zooms around the beat currently under the pointer, so that beat
-/// stays fixed on screen rather than the view recentering underneath you.
+/// Ctrl+scroll zoom on `(visible_bars, scroll_beats)` while hovering
+/// `area`, consuming the delta so the enclosing `ScrollArea` doesn't
+/// also scroll.
 pub(crate) fn apply_timeline_zoom(
     ctx: &egui::Context,
     area: egui::Rect,
@@ -156,9 +126,7 @@ pub(crate) fn apply_timeline_zoom(
     *visible_bars = visible_beats / beats_per_bar;
 }
 
-/// Middle-mouse-drag panning: while the pointer is over `area` and the
-/// middle button is held, dragging scrolls the timeline horizontally —
-/// the mouse becomes a "grab the timeline and pull" hand tool.
+/// Middle-drag panning while over `area`: a "grab and pull" hand tool.
 pub(crate) fn apply_timeline_pan(
     ctx: &egui::Context,
     area: egui::Rect,
@@ -172,11 +140,8 @@ pub(crate) fn apply_timeline_pan(
     apply_span_pan_gesture(ctx, area, total_beats, visible_beats, scroll_beats);
 }
 
-/// A short, static fade trailing the playhead on its left (the direction
-/// it's coming from) while playing — a plain, minimal stand-in for the
-/// motion cue an animated effect would otherwise give, without actually
-/// animating anything: a handful of thin strokes in the playhead's own
-/// color, each a little more transparent than the last.
+/// A short static fade trailing the playhead while playing: a few thin
+/// strokes, each more transparent.
 pub(crate) fn draw_playhead_fade(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -217,11 +182,8 @@ pub(crate) fn draw_playhead(
     );
 }
 
-/// The ruler above the track rows: bar numbers plus the playhead. Click
-/// or drag to seek. `total_bars` is the caller's own current idea of
-/// the timeline's full span (see `OVERSCROLL_BARS`'s own doc comment)
-/// — no longer a fixed constant, so a longer song draws more bar
-/// lines instead of the ruler silently running out partway through it.
+/// The ruler: bar numbers plus the playhead; click or drag to seek.
+/// `total_bars` is the caller's current span, not a constant.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_ruler(
     ui: &mut egui::Ui,
@@ -265,15 +227,9 @@ pub(crate) fn draw_ruler(
     seek_to
 }
 
-/// A thin, hand-drawn horizontal scrollbar: a draggable thumb whose
-/// position/width represents `scroll`/`visible` within `[0, total)`, in
-/// whatever unit those are counted in — see this module's own doc
-/// comment on `span_to_x` for why that's generic. Dragging it pans the
-/// same scroll state Ctrl+scroll/middle-drag already do — this is
-/// purely a second, always-visible handle onto that state, not a
-/// separate source of truth, so all of them stay perfectly in sync.
-/// `id_salt` keeps multiple scrollbars (one per Sampler window, say)
-/// from colliding on id.
+/// A thin hand-drawn horizontal scrollbar over `scroll`/`visible` in
+/// `[0, total)`, any unit; a second handle onto the same state the
+/// gestures pan. `id_salt` keeps several instances distinct.
 pub(crate) fn draw_span_scrollbar(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
@@ -309,10 +265,7 @@ pub(crate) fn draw_span_scrollbar(
         let delta_frac = response.drag_delta().x / rect.width().max(1.0);
         *scroll = (*scroll + delta_frac * total).clamp(0.0, max_scroll);
     } else if response.clicked() {
-        // Clicked the track outside the thumb — jump so the thumb's
-        // center lands under the pointer, same convention most native
-        // scrollbars use for a track click (as opposed to a page-by-
-        // page step).
+        // A track click jumps so the thumb centers under the pointer.
         if let Some(pos) = response.interact_pointer_pos() {
             let clicked_frac = ((pos.x - rect.left()) / rect.width().max(1.0) - thumb_frac / 2.0)
                 .clamp(0.0, 1.0 - thumb_frac);
@@ -337,10 +290,7 @@ pub(crate) fn draw_span_scrollbar(
     painter.rect_filled(thumb_rect, 2.0, thumb_color);
 }
 
-/// Bars/beats-flavored wrapper over [`draw_span_scrollbar`] for the
-/// Tracks pane and piano roll — added for both, which had no visual
-/// indication of scroll position/range at all before this — purely
-/// gesture-driven, blind panning.
+/// Bars/beats wrapper over [`draw_span_scrollbar`].
 pub(crate) fn draw_horizontal_scrollbar(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -355,11 +305,8 @@ pub(crate) fn draw_horizontal_scrollbar(
     draw_span_scrollbar(ui, id_salt, rect, total_beats, visible_beats, scroll_beats);
 }
 
-/// The snap-grid resolution dropdown ("1/N"), shared verbatim by the top
-/// bar (main window) and the piano roll so the two never drift apart —
-/// same `GRID_OPTIONS` list, same label format. `id_salt` keeps the two
-/// instances' egui ids distinct; `width` lets the (narrower) top-bar call
-/// site keep its existing fixed width while the piano roll auto-sizes.
+/// The snap-grid dropdown ("1/N"), shared by the top bar and the piano
+/// roll; `width` lets the top bar keep its fixed width.
 pub(crate) fn grid_division_combo(
     ui: &mut egui::Ui,
     id_salt: &str,

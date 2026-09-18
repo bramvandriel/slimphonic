@@ -1,51 +1,19 @@
-//! Slimphony's own algorithmic reverb — a real CLAP plugin, hosted the
-//! same way the bundled Delay/Parametric EQ are, superseding this
-//! directory's earlier `reverb.c` (a small hand-rolled Schroeder comb/
-//! allpass reverb explicitly written as this DAW's own "LADSPA test
-//! filter," never meant to be the final bundled reverb — see that
-//! file's own now-removed header comment). Authored in Rust for the
-//! same reason `slimphony_delay`/`slimphony_parametric_eq` are: direct
-//! access to `crates/biquad`'s already-tested filter math instead of
-//! re-deriving it by hand in C a second time.
+//! The bundled algorithmic reverb, a CLAP effect in Rust superseding
+//! the earlier `reverb.c` test filter. An 8-channel feedback delay
+//! network (`dsp::Tank`), chosen over a 2-line plate because echo
+//! density is the biggest lever against a thin sound; predelay, early
+//! reflections balanced by Distance, HF+LF damping inside the loop,
+//! per-line modulation against metallic ringing, Width, and an optional
+//! Shimmer return (`dsp::PitchShifterUp`, +12 semitones fed back).
 //!
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_reverb.so reverb.clap
 //!
-//! Design, researched before building (see `plans/K.Reverb.md` for the
-//! full research pass — why cheap/stock reverbs read as "thin," what
-//! FabFilter Pro-R/Valhalla/Soundtoys Little Plate/Eventide Blackhole/
-//! Bricasti each do differently, and the feature menu the user picked
-//! from): an 8-channel feedback delay network (`dsp::Tank`) — chosen
-//! over a 2-line Dattorro-style plate specifically because echo
-//! *density* (how fast a tail stops sounding like discrete repeats and
-//! starts sounding like a smooth wash) is the single biggest lever
-//! against a thin/cheap result, and more channels reach that density
-//! faster. Predelay, a small early-reflection tap cluster balanced
-//! against the tank by Distance, HF+LF damping shelves *inside* the
-//! feedback loop (not just an output EQ — this is what makes damping
-//! change the tail's own character over time, not just its final
-//! tone), per-line delay modulation (the standard fix for metallic
-//! ringing — see `plans/K.Reverb.md` section 1), a Width control
-//! blending the tank's own 8 channels down to mono or full stereo
-//! decorrelation, and an optional Shimmer return path (a real-time
-//! delay-line pitch shifter, `dsp::PitchShifterUp`, feeding a +12-
-//! semitone-shifted copy of the tail back into the tank's own input —
-//! the classic Eno/Lanois technique).
-//!
-//! Real-time safety in `process()`: same pattern as `slimphony_delay` —
-//! every parameter is a plain atomic (`AtomicF32`), read fresh each
-//! block on the audio thread; no locks, no allocation on that path (the
-//! tank/diffusers/pitch-shifter are all sized once in `activate()`,
-//! which the CLAP spec runs on the main thread).
-//!
-//! Panel layout: `ui/reverb_ui.rs` is this plugin's own dedicated panel
-//! (not the generic slider fallback) — see that file's own doc comment.
-//! Params below are still declared in the same left-to-right/top-to-
-//! bottom signal-flow order that panel reads in (Space -> Diffusion/
-//! Width -> Modulation -> Damping -> Output), matching `slimphony_
-//! delay`'s own convention, so a host with no dedicated panel (a
-//! grouped/hierarchical generic param tree) still reads sensibly.
+//! Every parameter is a plain atomic read fresh each block; everything
+//! is sized once in `activate()`. `ui/reverb_ui.rs` is the panel; params
+//! are declared in its Space, Diffusion/Width, Modulation, Damping,
+//! Output order.
 
 mod dsp;
 
@@ -54,9 +22,7 @@ use delay_line::DelayLine;
 use dsp::{EarlyReflections, InputDiffuser, PitchShifterUp, Tank, NUM_CHANNELS};
 use std::ffi::{c_char, c_void, CStr};
 
-// ============================================================
 // Parameter identity, ranges, defaults
-// ============================================================
 
 const PREDELAY_MIN_MS: f64 = 0.0;
 const PREDELAY_MAX_MS: f64 = 200.0;
@@ -79,11 +45,8 @@ const DEFAULT_WIDTH_PCT: f64 = 100.0;
 const DEFAULT_SHIMMER_PCT: f64 = 0.0;
 const DEFAULT_MIX_PCT: f64 = 30.0;
 
-/// Every parameter this plugin exposes, in the exact order `clap.
-/// params` iterates them — see this crate's own top-of-file doc comment
-/// for why that order is deliberately grouped (Space, Diffusion/Width,
-/// Modulation, Damping, Output). Never reorder once shipped (`clap.
-/// state`'s own flat save format is positional).
+/// Every parameter, in `clap.params` order; never reorder once shipped
+/// (`clap.state` is positional).
 const PARAM_PREDELAY_MS: u32 = 0;
 const PARAM_SIZE: u32 = 1;
 const PARAM_DECAY_S: u32 = 2;
@@ -106,17 +69,11 @@ fn param_id_at_index(index: u32) -> Option<u32> {
     }
 }
 
-// ============================================================
 // Plugin state
-// ============================================================
 
 const MAX_BLOCK_FRAMES: usize = 8192;
-/// Time constants for the per-sample glides on the few params whose
-/// value directly moves a read position (a sudden jump would click) —
-/// see `biquad::OnePoleSmoother`'s own doc comment. Diffusion/Damping/
-/// Modulation/Distance/Width/Shimmer are all "shape" controls applied
-/// at block rate instead, same split `slimphony_delay` uses for its own
-/// Low Cut/High Cut/Drive/Diffusion vs. Time/Feedback/Mix.
+/// Glide time constants for the params that move a read position (a
+/// jump would click); the shape controls apply at block rate.
 const PREDELAY_SMOOTH_MS: f32 = 30.0;
 const SIZE_SMOOTH_MS: f32 = 60.0;
 const MIX_SMOOTH_MS: f32 = 10.0;
@@ -145,14 +102,9 @@ struct PluginInstance {
     early_r: EarlyReflections,
     tank: Tank,
     pitch_shifter: PitchShifterUp,
-    /// This sample's own shimmer return, computed from the *previous*
-    /// sample's tank output and injected into *this* sample's tank
-    /// input — a genuine one-sample feedback loop (Shimmer needs to
-    /// feed its own pitch-shifted output back into the tank, so reading
-    /// "this sample's tank output" to compute "this sample's tank
-    /// input" isn't available; one sample of latency on the shimmer
-    /// return specifically is inaudible and standard for this
-    /// technique).
+    /// This sample's shimmer return, computed from the previous sample's
+    /// tank output and injected into this sample's input: a genuine
+    /// one-sample feedback loop, inaudible and standard.
     shimmer_feedback: f32,
 
     predelay_smoother: biquad::OnePoleSmoother,
@@ -285,9 +237,7 @@ impl PluginInstance {
         })
     }
 
-    /// The full per-block DSP pass — see `slimphony_delay::PluginInstance::
-    /// process_block`'s own doc comment for why this is a plain method
-    /// (test-callable without any CLAP FFI plumbing).
+    /// The per-block DSP pass, a plain method so tests call it without FFI.
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
         let sr = self.sample_rate as f32;
 
@@ -319,25 +269,16 @@ impl PluginInstance {
         let width = (self.width_pct.get() / 100.0).clamp(0.0, 1.0);
         let shimmer_amount = (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0);
 
-        // Damping coefficients recomputed once per block (not per-
-        // sample) — a "shape the tail" tone control, same reasoning
-        // `slimphony_delay`'s own Low Cut/High Cut gets.
+        // Damping coefficients once per block, a shape control.
         self.tank.set_damping(hf_damping, lf_damping);
-        // Distance rebalances early reflections against the tank
-        // (Pro-R's own "make a sound feel closer or further away" —
-        // see `plans/K.Reverb.md` section 3) rather than changing the
-        // tank itself.
+        // Distance rebalances early reflections against the tank.
         let er_gain = 1.0 - distance * 0.7;
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
             let size = self.size_smoother.tick();
-            // A minimum floor well above 0 — see `dsp::DelayLine::read`'s
-            // own doc comment: reading a delay line before it has ever
-            // been written that far back returns stale wrapped-around
-            // content, not silence, so 0ms predelay still needs a tiny
-            // nonzero floor to stay a legitimate "almost no predelay"
-            // rather than a garbage read.
+            // A floor above 0: reading a delay line before it's been written
+            // that far back returns stale content, not silence.
             let predelay_samples = self.predelay_smoother.tick().max(1.0);
 
             let pd_l = self.predelay_l.read(predelay_samples);
@@ -351,11 +292,8 @@ impl PluginInstance {
             let er_l = self.early_l.process(pd_l, size) * er_gain;
             let er_r = self.early_r.process(pd_r, size) * er_gain;
 
-            // Shimmer: last sample's pitch-shifted tank output re-
-            // enters the tank's own input this sample — see
-            // `PluginInstance::shimmer_feedback`'s own doc comment for
-            // why this is a genuine (one-sample) feedback loop, not an
-            // ordering bug.
+            // Shimmer: last sample's pitch-shifted output re-enters this
+            // sample's input (a one-sample feedback loop, not an ordering bug).
             let net_in_l = diff_l + self.shimmer_feedback;
             let net_in_r = diff_r + self.shimmer_feedback;
 
@@ -363,10 +301,8 @@ impl PluginInstance {
                 .tank
                 .process(net_in_l, net_in_r, size, rt60, mod_rate, mod_depth);
 
-            // Width: blends between the tank's own full 8-channel mono
-            // sum (width=0) and a fully decorrelated split (even
-            // channels -> L, odd -> R, width=1) — see `plans/K.Reverb.md`
-            // section 2's own "width/decorrelation" step.
+            // Width blends the 8-channel mono sum (0) with a decorrelated
+            // even/odd split (1).
             let mono_sum: f32 = channels.iter().sum::<f32>() / NUM_CHANNELS as f32;
             let even_sum: f32 = channels.iter().step_by(2).sum::<f32>() / (NUM_CHANNELS / 2) as f32;
             let odd_sum: f32 =
@@ -380,10 +316,7 @@ impl PluginInstance {
             let wet_l = er_l + tail_l;
             let wet_r = er_r + tail_r;
 
-            // `mix_law::dry_wet_gains` — same "spillover" blend law
-            // `slimphony_delay` uses for its own Mix knob; see that
-            // crate's own doc comment for why a plain crossfade would
-            // dip both signals at the 50% midpoint.
+            // `mix_law::dry_wet_gains`, the spillover blend.
             let mix = self.mix_smoother.tick();
             let (dry_gain, wet_gain) = mix_law::dry_wet_gains(mix);
             out_l[i] = in_l[i] * dry_gain + wet_l * wet_gain;
@@ -392,9 +325,7 @@ impl PluginInstance {
     }
 }
 
-// ============================================================
 // clap_plugin vtable
-// ============================================================
 
 unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
@@ -494,9 +425,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — one stereo input, one stereo output
-// ============================================================
+// clap.audio-ports: one stereo input, one stereo output
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -535,9 +464,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
@@ -753,10 +680,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
-// clap.state — same small fixed-layout binary format as `slimphony_
-// delay`'s own `state_save`/`state_load`.
-// ============================================================
+// clap.state: the same fixed-layout format as the Delay
 
 const STATE_MAGIC: u32 = 0x5350_5256; // "SPRV"
 const STATE_VERSION: u32 = 1;
@@ -835,9 +759,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.reverb";
 const PLUGIN_NAME: &CStr = c"Slimphony Reverb";
@@ -944,9 +866,7 @@ static clap_entry: ClapPluginEntry = ClapPluginEntry {
     get_factory: entry_get_factory,
 };
 
-// ============================================================
 // Plugin-level behavior tests
-// ============================================================
 
 #[cfg(test)]
 mod tests {
@@ -992,18 +912,9 @@ mod tests {
 
     #[test]
     fn an_impulse_produces_a_decaying_tail_consistent_with_its_own_decay_setting() {
-        // Diffusion at 0% and Distance/early-reflections left out of
-        // the energy comparison below on purpose: the early-reflection
-        // cluster's own taps are sharp, near-instantaneous spikes (a
-        // genuinely different signal shape from the tank's own smooth,
-        // spread-out diffuse tail), so comparing "energy in the first
-        // 50ms" against "energy at 300ms" — an earlier version of this
-        // test did — mostly measured the size of those spikes, not
-        // whether the tank itself was building density. Comparing two
-        // *later* windows (both well past the early-reflection cluster
-        // and past the tank's own ~50ms fill-up time, see `dsp::tests::
-        // tank_builds_dense_echoes_quickly_from_a_single_impulse`)
-        // against each other isolates the tank's own decay instead.
+        // Diffusion at 0% and early reflections left out: the ER taps are
+        // sharp spikes, and comparing the first 50ms against 300ms mostly
+        // measured them. Two later windows isolate the tank's decay.
         let mut inst = instance_with_params(
             48_000.0,
             &[
@@ -1028,11 +939,8 @@ mod tests {
             mid_energy > 1e-6,
             "expected the tank to still carry meaningful energy at 300-400ms, got {mid_energy}"
         );
-        // At RT60=1.5s, 950ms is ~63% of the way to -60dB (~-38dB, an
-        // amplitude ratio of ~0.0126, energy ratio ~1.6e-4) versus 350ms
-        // (~23% of the way, ~-14dB, energy ratio ~0.04) — so late/mid
-        // should be at least an order of magnitude down, comfortably
-        // clear of any measurement noise.
+        // At RT60=1.5s, 950ms is ~-38dB vs 350ms at ~-14dB, so late/mid is
+        // at least an order of magnitude down.
         assert!(late_energy < mid_energy * 0.1, "expected the tail to have decayed substantially by 900ms-1s given a 1.5s Decay setting: mid={mid_energy} late={late_energy}");
     }
 
@@ -1192,10 +1100,8 @@ mod tests {
 
     #[test]
     fn hf_and_lf_damping_shorten_decay_relative_to_no_damping() {
-        // A coarse end-to-end sanity check on top of `dsp`'s own more
-        // precise `decay_time_at_freq` unit tests: with heavy damping,
-        // a mid-length tail should carry visibly less late-tail energy
-        // than the same setup with no damping at all.
+        // A coarse end-to-end check: heavy damping carries less late-tail
+        // energy than none.
         let late_energy = |hf: f64, lf: f64| {
             let mut inst = instance_with_params(
                 48_000.0,

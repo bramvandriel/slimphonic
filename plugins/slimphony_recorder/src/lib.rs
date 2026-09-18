@@ -1,55 +1,18 @@
-//! Slimphony's own bundled Recorder — a real CLAP **effect** plugin
-//! (`plans/I.RecorderAndWaveEditor.md`), not an instrument: it sits in a
-//! track's or Master's Filters & Effects chain to tap whatever audio is
-//! already flowing through that point, always passing it straight
-//! through unchanged (fully transparent — this plugin never alters the
-//! signal, only copies it), and captures it to a WAV file while armed
-//! and the transport is playing.
+//! The bundled Recorder, a CLAP effect that passes audio through
+//! unchanged and captures it to a WAV while armed and playing.
 //!
-//! ## Synchronization: why this is sample-accurate, not "close enough"
+//! Synchronization: arming is a param; a take starts on the first block
+//! where `armed && transport.is_playing` (the transport event the host
+//! sends via `Effect::set_transport`), recomputed fresh every block.
+//! Transport state only changes at a block boundary, so this is
+//! sample-accurate with no edge-triggered state machine. Armed is sticky
+//! across play/stop cycles, each its own take.
 //!
-//! Arming is a plain `clap.params` toggle. Actually *starting* a take
-//! depends on the transport, delivered as a real `clap.process`
-//! `transport` event exactly like `ClapInstrument::render` already
-//! sends for instruments (`src/effects.rs`'s `Effect::set_transport` —
-//! added specifically for this plugin, but usable by any hosted CLAP
-//! effect). Each block, this plugin computes `should_record = armed &&
-//! transport.is_playing` fresh — no edge-triggered state machine, no
-//! separate "just started" flag to get out of sync. Because Slimphony's
-//! own audio callback (`src/audio.rs::mix_callback`) reads its `playing`
-//! atomic exactly once per callback, transport state can only ever
-//! change at a block boundary as observed here — so the very first
-//! sample of the very first block where `should_record` is true is
-//! genuinely the first sample after playback started (or after arming,
-//! if armed while already playing), with zero drift. Recording stops
-//! the same way: the first block where `should_record` goes false
-//! (transport stopped, or disarmed) is where the take ends. "Armed"
-//! itself is sticky across multiple play/stop cycles — each one becomes
-//! its own take — rather than a one-shot that disarms itself, matching
-//! a hardware mixer's own record-arm behavior.
-//!
-//! ## Capture pipeline
-//!
-//! The audio thread never touches the filesystem and never blocks:
-//! every block's captured samples (already reduced to the current
-//! Input Mode's own channel count) go into a small `Mutex`-guarded ring
-//! buffer via `try_lock` (never `.lock()`) — same "audio thread never
-//! blocks, just skips this block and counts it as an overrun" contract
-//! `src/effects.rs::SpectrumRing` already establishes elsewhere in this
-//! codebase, not a bespoke lock-free structure. A dedicated writer
-//! thread (spawned once, for this plugin instance's whole lifetime)
-//! drains it and appends to a hand-rolled 32-bit-float WAV file,
-//! periodically re-writing the header's size fields so a crash mid-take
-//! still leaves a valid, playable file up to the last flush (`plans/
-//! G.BetterSampler.md` section 8's own durability requirement) — not
-//! just once at the end via a library's own `finalize()`.
-//!
-//! No `hound`/other WAV-writing dependency: the format is simple enough
-//! (RIFF/WAVE, one `fmt ` chunk, one `data` chunk) that hand-rolling it
-//! is both simpler than adapting a library to periodic in-place header
-//! patching and keeps this plugin dependency-free, matching every other
-//! bundled plugin's own "hand-rolled DSP/formats, minimal dependencies"
-//! convention.
+//! Capture: the audio thread never touches the filesystem or blocks.
+//! Captured samples go into a `Mutex` ring via `try_lock` (a miss is
+//! counted as an overrun); a dedicated writer thread drains it into a
+//! hand-rolled 32-bit-float WAV, re-writing the header periodically so a
+//! crash mid-take still leaves a playable file. No WAV crate.
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};
@@ -60,24 +23,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// Raw FFI struct/vtable layout lives in `crates/clap_abi` — see that
-// crate's own doc comment for why (shared, byte-for-byte, with
-// `src/clap_host.rs` and every other Rust-authored bundled plugin).
+// Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 
-// ============================================================
 // Parameters
-// ============================================================
 
 const PARAM_ARM: u32 = 0;
 const PARAM_INPUT_MODE: u32 = 1;
-/// Punch-in/out (`plans/I.RecorderAndWaveEditor.md` decision 8): when
-/// enabled, gates `should_record` by song position (in beats) on top of
-/// armed+playing — recording starts no earlier than `PUNCH_IN_BEAT` and
-/// ends at `PUNCH_OUT_BEAT`, letting a take be scoped to a specific
-/// section of the song instead of "from whenever I hit play." Each pair
-/// is independent — punch-in alone, punch-out alone, both, or neither
-/// (plain arm/play behavior, unchanged) are all valid combinations.
+/// Punch-in/out: gates `should_record` by song position on top of
+/// armed+playing. Each pair is independent.
 const PARAM_PUNCH_IN_ENABLED: u32 = 2;
 const PARAM_PUNCH_IN_BEAT: u32 = 3;
 const PARAM_PUNCH_OUT_ENABLED: u32 = 4;
@@ -90,15 +44,11 @@ const PARAM_IDS: [u32; 6] = [
     PARAM_PUNCH_OUT_ENABLED,
     PARAM_PUNCH_OUT_BEAT,
 ];
-/// Generous upper bound for a punch point, in beats — at 120 BPM this is
-/// roughly 8 hours of song position, far past any real use, just a
-/// finite `clap.params` range rather than `f64::MAX`.
+/// A finite upper bound for a punch point (~8 hours at 120 BPM).
 const PUNCH_BEAT_MAX: f64 = 100_000.0;
 
-/// What gets written to disk while recording — independent of the
-/// output, which is *always* the untouched stereo input (this plugin is
-/// always transparent, regardless of Input Mode). `Stereo` writes a
-/// 2-channel file, everything else writes mono.
+/// What gets written to disk; the output is always the untouched stereo
+/// input. `Stereo` writes 2 channels, everything else mono.
 #[derive(Clone, Copy, PartialEq)]
 enum InputMode {
     Stereo,
@@ -133,10 +83,7 @@ impl InputMode {
     }
 }
 
-// ============================================================
-// Hand-rolled 32-bit-float WAV writer with periodic header re-flush —
-// see this file's own top-of-file doc comment for why no `hound`.
-// ============================================================
+// Hand-rolled 32-bit-float WAV writer with periodic header re-flush
 
 struct WavFile {
     file: File,
@@ -161,12 +108,9 @@ impl WavFile {
         })
     }
 
-    /// Writes (or re-writes, from the start) the full 44-byte header —
-    /// `frames` determines the two size fields (`RIFF`'s own chunk size
-    /// and `data`'s), everything else is fixed for the lifetime of one
-    /// file. Leaves the file cursor right after the header; callers that
-    /// call this mid-recording (`flush_header`) must restore the cursor
-    /// themselves afterward.
+    /// Writes the 44-byte header from the start; `frames` sets the two
+    /// size fields. Leaves the cursor after the header; a mid-recording
+    /// caller restores it.
     fn write_header(
         file: &mut File,
         channels: u16,
@@ -176,10 +120,8 @@ impl WavFile {
         let block_align: u16 = channels * (WAV_BITS_PER_SAMPLE / 8);
         let byte_rate: u32 = sample_rate * block_align as u32;
         let data_size = frames.saturating_mul(block_align as u64);
-        // A `u32` size field can't express a take past ~4GB (well over a
-        // day at 48kHz stereo float) — clamp rather than wrap, so an
-        // absurdly long take just stops growing its *header* (the file
-        // itself keeps recording) instead of producing a corrupt size.
+        // A `u32` size can't express a take past ~4GB; clamp rather than
+        // wrap.
         let riff_size = (36u64 + data_size).min(u32::MAX as u64) as u32;
         let data_size = data_size.min(u32::MAX as u64) as u32;
 
@@ -201,9 +143,8 @@ impl WavFile {
         Ok(())
     }
 
-    /// Appends already-interleaved samples (in this file's own channel
-    /// count) to the end of the file. `scratch` is reused byte buffer
-    /// space the caller owns, so repeated calls don't allocate.
+    /// Appends interleaved samples; `scratch` is caller-owned so repeated
+    /// calls don't allocate.
     fn append_samples(&mut self, samples: &[f32], scratch: &mut Vec<u8>) -> std::io::Result<()> {
         scratch.clear();
         scratch.reserve(samples.len() * 4);
@@ -216,13 +157,8 @@ impl WavFile {
         Ok(())
     }
 
-    /// Re-writes the header's size fields to reflect `frames_written` so
-    /// far, then restores the cursor to the end of the file — the
-    /// crash-durability behavior `plans/G.BetterSampler.md` section 8
-    /// asks for: a crash right after this call still leaves a valid,
-    /// playable file (missing only whatever was captured after it),
-    /// rather than a file whose header claims zero data until a clean
-    /// `finalize()` that never happens.
+    /// Re-writes the header's size fields and restores the cursor: a crash
+    /// right after leaves a valid file up to this point.
     fn flush_header(&mut self) -> std::io::Result<()> {
         Self::write_header(
             &mut self.file,
@@ -240,140 +176,68 @@ impl WavFile {
     }
 }
 
-// ============================================================
-// Capture pipeline: audio-thread-safe handoff to a dedicated writer
-// thread. See this file's own top-of-file doc comment for the "never
-// block the audio thread" contract this follows.
-// ============================================================
+// Capture pipeline: audio-thread-safe handoff to a writer thread
 
-/// Everything the audio thread and the writer thread share — owned by
-/// an `Arc` so the writer thread (spawned once, outliving any single
-/// `process()` call) can keep a clone independent of `PluginInstance`
-/// itself.
-///
-/// Take start/stop is signaled with two monotonically-increasing
-/// counters, `start_count`/`stop_count` — deliberately *not* a single
-/// "current target" flag plus a generation number (an earlier version
-/// of this used exactly that, and a standalone harness caught the real
-/// bug in it: if a start *and* a stop both happen before the writer
-/// thread's next poll — trivially possible if it's ever scheduled late,
-/// not just in a pathological test — a single "what's the target now"
-/// flag can only see the *final* state, and the whole take in between
-/// silently never gets written at all). Two counters that only ever go
-/// up can't lose a transition that way: the writer thread compares how
-/// many starts/stops it's *applied* against how many have actually
-/// happened and replays every one of them, in order, however late it
-/// gets to look — see `writer_thread_body`'s own two `while` loops.
-/// Also deliberately *not* a `Mutex`-guarded command queue: that would
-/// need the audio thread to `try_lock()` it, and losing a start/stop to
-/// lock contention (rare, but the audio thread must never block to
-/// guarantee it doesn't happen) is the exact same class of bug — a take
-/// that never starts, or never stops, or (worse) starts using the
-/// *next* take's own channel count. Plain atomic increments can't fail
-/// to register.
+/// Everything the audio thread and the writer thread share, in an `Arc`.
+/// Take start/stop are two monotonic counters, not a single target flag:
+/// a start and a stop both landing before the writer's next poll would
+/// leave a target flag showing only the final state and the take in
+/// between never written. The writer replays every transition in order.
+/// Not a mutex-guarded command queue either: the audio thread would have
+/// to `try_lock` it, and losing a start/stop to contention is the same
+/// bug. Atomic increments can't fail to register.
 struct CaptureShared {
-    /// Interleaved samples awaiting write, in whatever channel count
-    /// the take currently being written uses. Bounded loosely by
-    /// `RING_CAPACITY_FRAMES` below — the writer thread drains it every
-    /// `WRITER_POLL_INTERVAL` in ordinary operation, so this only
-    /// matters if the disk stalls.
+    /// Interleaved samples awaiting write, in the current take's channel
+    /// count; bounded by `RING_CAPACITY_FRAMES`.
     ring: Mutex<VecDeque<f32>>,
     output_dir: Mutex<PathBuf>,
     running: AtomicBool,
-    /// Incremented by the audio thread every time `should_record` goes
-    /// false -> true (see `plugin_process`) — see this struct's own doc
-    /// comment for why two counters instead of one target flag.
+    /// Incremented on every false -> true `should_record` transition.
     start_count: AtomicU64,
-    /// Incremented on every true -> false transition. Transitions
-    /// strictly alternate (a second start can't happen before the
-    /// matching stop, since `should_record` is a plain boolean), so the
-    /// writer thread can safely apply pending starts and pending stops
-    /// in two separate passes each poll rather than needing an
-    /// interleaved log of which happened in what order.
+    /// Incremented on every true -> false transition. Transitions strictly
+    /// alternate, so pending starts and stops can be applied in two passes.
     stop_count: AtomicU64,
-    /// Optimistic "captured so far this take" count, incremented by the
-    /// audio thread as it *pushes* into the ring (not by the writer
-    /// thread as it drains) — same "as captured", not "as confirmed on
-    /// disk", convention a live level meter already uses elsewhere in
-    /// this app. Reset to `0` by the audio thread at the start of each
-    /// take.
+    /// "Captured so far this take", counted as pushed into the ring, reset
+    /// at the start of each take.
     frames_captured: AtomicU64,
     overrun_count: AtomicU32,
     peak_level: AtomicF32,
     last_take_path: Mutex<Option<PathBuf>>,
-    /// Channel count/sample rate for the take about to start — set by
-    /// the audio thread just before bumping `start_count`. Only one
-    /// slot, not a per-take queue: two starts landing before the writer
-    /// thread processes either of them (meaning two full play/stop
-    /// cycles inside one `WRITER_POLL_INTERVAL`, far faster than any
-    /// real transport interaction) would let the second start's values
-    /// win for both — an accepted, extremely narrow gap given how short
-    /// the poll interval already is, rather than a full per-take
-    /// metadata queue for a scenario ordinary use can't reach.
+    /// Channel count/sample rate for the take about to start, set just
+    /// before bumping `start_count`. One slot: two starts inside one poll
+    /// interval would let the second win for both, an accepted gap.
     take_channels: AtomicU32,
     take_sample_rate: AtomicU32,
-    /// Mirrors `PluginInstance::was_recording`, but readable from other
-    /// threads — `was_recording` itself is a plain, audio-thread-owned
-    /// `bool` field, not something `recorder_status_get`/`capture_now`
-    /// (both `[main-thread]` CLAP calls, a different thread) may read
-    /// directly without a data race. The audio thread stores here
-    /// alongside updating `was_recording` itself.
+    /// Mirrors `was_recording` for other threads (the `[main-thread]`
+    /// status/capture calls).
     is_recording: AtomicBool,
-    /// Set once, in `plugin_activate` — `take_sample_rate` above is only
-    /// meaningful once a normal take has actually started (`start_take`
-    /// sets it fresh each time), so `capture_now`'s own snapshot (which
-    /// can happen before any normal take ever has) needs its own always-
-    /// current copy instead.
+    /// Set in `plugin_activate`; `capture_now` can run before any normal
+    /// take has set `take_sample_rate`.
     sample_rate: AtomicU32,
-    /// Always-filling rolling buffer of the last `PRE_ROLL_SECONDS` of
-    /// (always stereo, regardless of Input Mode) audio, independent of
-    /// arm/record state — Ableton's "Capture MIDI" idea applied to audio
-    /// (`plans/I.RecorderAndWaveEditor.md` decision 3). `capture_now`
-    /// finalizes whatever's in here as a brand-new take retroactively.
-    /// Best-effort, not sample-accurate like the main `ring` above: a
-    /// missed block here just makes an occasional capture very slightly
-    /// shorter, not a correctness problem worth an audio-thread-visible
-    /// overrun counter for.
+    /// A rolling buffer of the last `PRE_ROLL_SECONDS` of stereo audio,
+    /// independent of arm state, for "Capture". Best-effort: a missed
+    /// block only shortens a capture slightly.
     pre_roll: Mutex<VecDeque<f32>>,
-    /// Same "monotonic counter the writer thread replays, never a
-    /// command queue" reasoning as `start_count`/`stop_count` — bumped
-    /// by `capture_now` (a `[main-thread]` call, not the audio thread,
-    /// but atomics don't care which thread increments them).
+    /// The same monotonic-counter scheme as `start_count`, bumped by
+    /// `capture_now` on the main thread.
     capture_count: AtomicU64,
 }
 
-/// Several seconds of stereo headroom at a generous sample rate — cheap
-/// relative to modern RAM, and sized so a genuinely "practically
-/// lossless" claim (`plans/G.BetterSampler.md` section 8) holds even
-/// against a multi-second disk stall, not just an ordinary scheduling
-/// hiccup.
+/// Several seconds of stereo headroom, so capture stays lossless even
+/// against a multi-second disk stall.
 const RING_CAPACITY_FRAMES: usize = 192_000 * 10; // ~10s of stereo @ 192kHz-equivalent sample count
-/// How far back "Capture" can reach — several seconds to tens-of-MB
-/// range per `plans/G.BetterSampler.md` section 8's own sizing
-/// guidance; always stereo (2 samples/frame) regardless of Input Mode.
+/// How far back "Capture" reaches; always stereo.
 const PRE_ROLL_SECONDS: u32 = 20;
 const PRE_ROLL_CAPACITY_SAMPLES: usize = 192_000 * PRE_ROLL_SECONDS as usize * 2;
-/// Short enough that, at any ordinary audio block size/rate, the writer
-/// thread checks in well within a single block's own duration — the
-/// margin that keeps a same-block start-then-stop (a vanishingly rare
-/// but real possibility if this thread is ever scheduled late) from
-/// slipping past a single poll uncaught. Harmless either way: see this
-/// module's own `CaptureShared` doc comment for why a late poll still
-/// can't *lose* a transition, just delay noticing it.
+/// Short enough that the writer polls well within one block; a late
+/// poll can't lose a transition, only delay noticing it.
 const WRITER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 const HEADER_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Swaps the ring buffer out for a fresh empty one under the lock — an
-/// `O(1)` pointer swap, not an `O(n)` drain-and-copy — and only
-/// converts the taken-out queue into a contiguous `Vec` (the `O(n)`
-/// part) after the lock has already been released. The audio thread's
-/// own `try_lock` (`plugin_process`) should only ever have to contend
-/// with this for a handful of nanoseconds, not for however long copying
-/// out a large backlog would otherwise take — a real gap the previous
-/// `ring.lock().unwrap().drain(..).collect()` had: that held the lock
-/// for the *entire* copy, so a writer thread that woke up late to a
-/// large backlog could occasionally still cost the audio thread a
-/// dropped block right when there was the most audio to lose.
+/// Swaps the ring out for an empty one under the lock (an `O(1)` swap),
+/// converting to a `Vec` after releasing it, so the audio thread's
+/// `try_lock` contends for nanoseconds; a lock held for the whole copy
+/// used to cost a dropped block right when there was most to lose.
 fn take_ring(shared: &CaptureShared) -> Vec<f32> {
     let taken: VecDeque<f32> = {
         let mut ring = shared.ring.lock().unwrap();
@@ -382,12 +246,8 @@ fn take_ring(shared: &CaptureShared) -> Vec<f32> {
     taken.into()
 }
 
-/// Same `O(1)`-swap-then-convert-outside-the-lock shape as [`take_ring`],
-/// for the pre-roll buffer `capture_now` reads from — a snapshot, not a
-/// drain: the pre-roll keeps rolling immediately afterward (a fresh
-/// empty `VecDeque` left in its place, same as an ordinary drain would
-/// leave, just without needing the audio thread's own push loop to know
-/// anything happened).
+/// The same swap-then-convert shape for the pre-roll: a snapshot, and
+/// the pre-roll keeps rolling.
 fn take_pre_roll(shared: &CaptureShared) -> Vec<f32> {
     let taken: VecDeque<f32> = {
         let mut ring = shared.pre_roll.lock().unwrap();
@@ -406,14 +266,8 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
     let mut applied_captures: u64 = 0;
 
     while shared.running.load(Ordering::Relaxed) {
-        // Replays every start/stop transition in strict alternating
-        // order, one at a time — not "jump straight to whatever the
-        // latest state is" — so a start immediately followed by a stop,
-        // both landing before this thread's next look (a real
-        // possibility if it's ever scheduled late, not just a
-        // pathological test), still produces a real, complete take
-        // instead of silently vanishing. See `CaptureShared`'s own doc
-        // comment for the full reasoning.
+        // Replays every start/stop in strict alternating order, so a start
+        // immediately followed by a stop still produces a complete take.
         loop {
             if applied_starts == applied_stops
                 && applied_starts < shared.start_count.load(Ordering::Acquire)
@@ -445,12 +299,8 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
             } else if applied_stops < applied_starts
                 && applied_stops < shared.stop_count.load(Ordering::Acquire)
             {
-                // Drain whatever's queued for *this* take before
-                // finalizing it — both so the last fraction of a second
-                // isn't dropped, and (when a start and stop are being
-                // replayed back to back here) so this take's own audio
-                // is pulled out of the ring before the *next* take's
-                // own start below has a chance to add more to it.
+                // Drain this take's audio before finalizing, and before the
+                // next take's start can add more.
                 if let Some(file) = &mut current_file {
                     let drained = take_ring(&shared);
                     if !drained.is_empty() {
@@ -469,11 +319,8 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
             }
         }
 
-        // "Capture" — see `CaptureShared::pre_roll`'s own doc comment.
-        // Only meaningful when no normal take is open (`capture_now`
-        // itself already refuses to bump `capture_count` in that case,
-        // but re-checking here costs nothing and keeps this loop honest
-        // even if that ever changes).
+        // "Capture", only when no normal take is open (`capture_now`
+        // already refuses otherwise; re-checked cheaply).
         if current_file.is_none() && applied_captures < shared.capture_count.load(Ordering::Acquire)
         {
             let snapshot = take_pre_roll(&shared);
@@ -517,16 +364,9 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
     }
 }
 
-// ============================================================
 // Plugin state
-// ============================================================
 
-/// How fast the live peak meter's held value falls back toward the
-/// current level, per block at a typical session rate — instant attack
-/// (a new peak shows immediately, same block), timed release, same
-/// ballistics idea `metering::VU_DECAY_DB_PER_SECOND` uses host-side,
-/// just expressed directly in linear amplitude per block since this
-/// plugin has no access to that host-side constant.
+/// The peak meter's release per block: instant attack, timed release.
 const PEAK_DECAY_PER_BLOCK: f32 = 0.01;
 
 struct PluginInstance {
@@ -539,20 +379,16 @@ struct PluginInstance {
     punch_out_beat: AtomicF32,
     shared: Arc<CaptureShared>,
     writer_thread: Option<std::thread::JoinHandle<()>>,
-    /// Audio-thread-only record of whether the *last* block was
-    /// recording — comparing `should_record` against this each block is
-    /// what detects the exact block a transition happens on. Not shared
-    /// state: `shared.start_count`/`stop_count` are what the writer
-    /// thread watches instead.
+    /// Audio-thread-only: whether the last block was recording, for
+    /// detecting the transition block.
     was_recording: bool,
     /// Reused per-block scratch for the current Input Mode's own
     /// interleaved samples, sized once so `process()` never allocates.
     scratch: Vec<f32>,
 }
 
-/// Matches `effects::MAX_BLOCK_FRAMES` on the host side (`src/
-/// effects.rs`) — `scratch`'s own capacity, and a defensive clamp on
-/// `frames_count` even though a well-behaved host never exceeds it.
+/// Matches the host's `MAX_BLOCK_FRAMES`; `scratch`'s capacity and a
+/// defensive clamp.
 const MAX_BLOCK_FRAMES: usize = 8192;
 
 impl PluginInstance {
@@ -620,11 +456,8 @@ impl PluginInstance {
         }
     }
 
-    /// Begins a new take: tells the writer thread what channel count/
-    /// sample rate to open the file at, resets the visible frame
-    /// counter, then registers the start — see `CaptureShared`'s own
-    /// doc comment for why this is a monotonic counter, not a command
-    /// queue or a single "current target" flag.
+    /// Begins a take: sets the channel count/rate, resets the frame
+    /// counter, bumps `start_count`.
     fn start_take(&mut self) {
         let mode = InputMode::from_param_value(self.input_mode.get());
         self.shared
@@ -634,11 +467,7 @@ impl PluginInstance {
             .take_sample_rate
             .store(self.sample_rate, Ordering::Relaxed);
         self.shared.frames_captured.store(0, Ordering::Relaxed);
-        // Reset per take, same as `frames_captured` — an overrun from
-        // one take (a one-off scheduling hiccup, or the writer thread's
-        // very first file-create syscall) used to stay displayed as a
-        // permanent warning for every future take that session, long
-        // after it stopped being true of anything currently happening.
+        // Reset per take: an old overrun used to stay displayed forever.
         self.shared.overrun_count.store(0, Ordering::Relaxed);
         self.shared.start_count.fetch_add(1, Ordering::Release);
     }
@@ -650,25 +479,17 @@ impl PluginInstance {
 
 impl Drop for PluginInstance {
     fn drop(&mut self) {
-        // Make sure any take in progress is finalized (not silently
-        // truncated with a stale header) before the writer thread exits
-        // — `stop_take` is safe to call unconditionally, it's a no-op
-        // status-wise if nothing was recording.
+        // Finalize any take in progress before the writer thread exits.
         self.stop_take();
         self.shared.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.writer_thread.take() {
-            // Bounded by `WRITER_POLL_INTERVAL` plus one file flush —
-            // milliseconds in practice, not a real-time-thread concern
-            // since plugin destruction only ever happens on the main
-            // thread.
+            // Bounded by the poll interval plus a flush; main thread only.
             let _ = handle.join();
         }
     }
 }
 
-// ============================================================
 // clap_plugin vtable
-// ============================================================
 
 unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
@@ -727,21 +548,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
     }
 
-    // `process->transport` is a plain struct pointer (not delivered via
-    // the timed event list) per the CLAP spec — `src/clap_host.rs`'s own
-    // `Effect::set_transport` populates it with a real event now,
-    // mirroring what `ClapInstrument::render` already sends for
-    // instruments. `IS_PLAYING` is the only flag this plugin needs: see
-    // this file's own top-of-file doc comment for why checking it fresh
-    // every block, with no separate edge-detection state, is already
-    // sample-accurate given how this host's own audio callback works.
+    // `process->transport` is a plain struct pointer; `IS_PLAYING` read
+    // fresh every block is already sample-accurate here.
     let (is_playing, song_pos_beats) = if !proc.transport.is_null() {
         let t = &*(proc.transport as *const ClapEventTransport);
         let playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
-        // Punch-in/out (below) needs song position, not just play/stop —
-        // `HAS_BEATS_TIMELINE` is the flag `src/clap_host.rs::Effect::
-        // set_transport` always sets alongside it, so this is really
-        // just defensive against some other, future host that doesn't.
+        // Punch-in/out needs song position; `HAS_BEATS_TIMELINE` is
+        // always set by this host, checked defensively.
         let beats = if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 {
             t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR
         } else {
@@ -769,15 +582,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    // Fully transparent — the whole point of this plugin: whatever's
-    // flowing through this chain slot reaches the next one completely
-    // unchanged, regardless of arm/record state.
+    // Fully transparent.
     out_l.copy_from_slice(in_l);
     out_r.copy_from_slice(in_r);
 
-    // Live peak meter (drives `ui/recorder_ui.rs`'s own level display)
-    // — updates whether or not a take is actually running, so opening
-    // the panel and arming shows real signal presence immediately.
+    // The live peak meter, updated whether or not a take is running.
     let mut peak = 0.0f32;
     for i in 0..frame_count {
         peak = peak.max(in_l[i].abs()).max(in_r[i].abs());
@@ -785,10 +594,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let decayed = (inst.shared.peak_level.get() - PEAK_DECAY_PER_BLOCK).max(0.0);
     inst.shared.peak_level.set(peak.max(decayed));
 
-    // "Capture" pre-roll: always rolling, regardless of arm/record state
-    // — see `CaptureShared::pre_roll`'s own doc comment. Best-effort
-    // (`try_lock`, silently skip this block on contention) since it's
-    // explicitly not the sample-accurate path.
+    // The "Capture" pre-roll, always rolling; best-effort `try_lock`.
     if let Ok(mut pre_roll) = inst.shared.pre_roll.try_lock() {
         for i in 0..frame_count {
             pre_roll.push_back(in_l[i]);
@@ -799,15 +605,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
     }
 
-    // The entire arm/sync model — see this file's own top-of-file doc
-    // comment. No edge detection needed beyond "did this change since
-    // last block", since `is_playing` itself can only change at a block
-    // boundary as this host's own audio callback observes it. Punch-in/
-    // out (`PARAM_PUNCH_IN_*`/`PARAM_PUNCH_OUT_*`) layers on top as two
-    // more gates, each a no-op when its own "enabled" flag is off — same
-    // "recompute fresh every block" reasoning applies to them too, since
-    // `song_pos_beats` is just as block-boundary-quantized as `is_
-    // playing` is.
+    // The arm/sync model: no edge detection beyond "did this change since
+    // last block"; punch-in/out layer on as two more gates.
     let armed = inst.arm.get() >= 0.5;
     let punch_in_ok =
         inst.punch_in_enabled.get() < 0.5 || song_pos_beats >= inst.punch_in_beat.get() as f64;
@@ -844,9 +643,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             InputMode::MonoLeft => inst.scratch.extend_from_slice(in_l),
             InputMode::MonoRight => inst.scratch.extend_from_slice(in_r),
         }
-        // Never blocks — see `CaptureShared`'s own doc comment. A failed
-        // `try_lock` (the writer thread mid-drain) or a full ring both
-        // just drop this block's audio and count it, rather than stall.
+        // Never blocks: a failed `try_lock` or a full ring drops this block
+        // and counts it.
         match inst.shared.ring.try_lock() {
             Ok(mut ring) if ring.len() + inst.scratch.len() <= RING_CAPACITY_FRAMES * 2 => {
                 ring.extend(inst.scratch.iter().copied());
@@ -874,13 +672,8 @@ fn write_c_string(dst: &mut [c_char], s: &str) {
     dst[n] = 0;
 }
 
-// ============================================================
-// clap.audio-ports — one stereo input, one stereo output. Always
-// stereo regardless of Input Mode: what the *plugin* does with the
-// signal (capture mono or stereo) is independent of the ports it
-// exposes to the host, and this plugin is always fully transparent —
-// the output port always carries the untouched input.
-// ============================================================
+// clap.audio-ports: one stereo input, one stereo output, always stereo
+// regardless of Input Mode
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
     1
@@ -910,9 +703,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
-// clap.params — Arm, Input Mode
-// ============================================================
+// clap.params
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_IDS.len() as u32
@@ -1086,10 +877,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
-// com.slimphony.recorder.status / .control — see `crates/clap_abi`'s
-// own doc comment on these two extensions for why they exist.
-// ============================================================
+// com.slimphony.recorder.status / .control
 
 unsafe extern "C" fn recorder_status_get(
     plugin: *const ClapPlugin,
@@ -1100,9 +888,8 @@ unsafe extern "C" fn recorder_status_get(
     }
     let inst = instance_of(plugin);
     let armed = inst.arm.get() >= 0.5;
-    // Reads `shared.is_recording`, not `inst.was_recording` directly —
-    // this is a `[main-thread]` CLAP call, a different thread than the
-    // one that owns `was_recording` (see that field's own doc comment).
+    // `shared.is_recording`, not `inst.was_recording`: this is a
+    // main-thread call.
     let state = if inst.shared.is_recording.load(Ordering::Relaxed) {
         2
     } else if armed {
@@ -1193,19 +980,14 @@ unsafe extern "C" fn plugin_get_extension(
     }
 }
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.recorder";
 const PLUGIN_NAME: &CStr = c"Slimphony Recorder";
 const PLUGIN_VENDOR: &CStr = c"Slimphony";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr = c"Records whatever's flowing through this chain slot to a WAV file, armed and synced to the transport";
-// Deliberately *not* `"instrument"` — see `src/clap_host.rs::descriptor_
-// is_instrument`'s own doc comment on how that's detected. This plugin
-// must only ever be offered on a track's/Master's effect chain, never
-// as something droppable onto a track's instrument slot.
+// Not `"instrument"`: this plugin belongs on an effect chain only.
 const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
 const FEATURE_UTILITY: &CStr = c"utility";
 

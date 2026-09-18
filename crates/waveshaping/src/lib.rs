@@ -1,43 +1,16 @@
-//! Waveshaping function library for `plugins/slimphony_saturation`
-//! (`plans/R.Saturation.md`) — phase 1: the DSP core, standalone from
-//! CLAP plumbing and the GUI.
-//!
-//! Five distinct, named nonlinearities (hard clip, soft clip, tanh,
-//! asymmetric tube, diode), each implementing [`Waveshaper`] — a direct
-//! evaluation plus its own analytically-derived antiderivative — for
-//! first-order Antiderivative Antialiasing ([`Adaa`]), the technique
-//! `plans/R.Saturation.md` specifies (Parker et al.'s antiderivative
-//! antialiasing, established/peer-reviewed, not novel here). ADAA
-//! approximates "oversample → distort → filter → downsample" far more
-//! cheaply, by evaluating a nonlinearity's own antiderivative and
-//! taking a finite difference between consecutive samples instead of
-//! evaluating the nonlinearity directly per sample.
-//!
-//! [`Bitcrusher`] is deliberately a separate, non-antialiased path —
-//! its own "aliasing" *is* the desired lo-fi character, so it never
-//! goes through [`Adaa`] at all.
-//!
-//! [`DcBlocker`] wraps `crates/biquad`'s existing `HighPass` — needed
-//! because [`AsymmetricTube`]/[`DiodeClip`] shift the signal's DC
-//! component (their own curves aren't odd-symmetric), and an
-//! unblocked DC offset propagates into whatever's next in the chain.
-//!
-//! Deliberately no `Drive`/gain baked into any of these curves — per
-//! `plans/R.Saturation.md`'s own control layout, Drive is a *separate*
-//! pre-gain the caller applies to `x` before handing it to
-//! [`Waveshaper::eval`]/[`Adaa::process`], keeping each curve's own
-//! shape (and its antiderivative) independent of how hard it's being
-//! driven.
+//! The Saturation plugin's waveshaping library: five named
+//! nonlinearities (hard clip, soft clip, tanh, asymmetric tube, diode)
+//! implementing [`Waveshaper`] (a curve plus its antiderivative) for
+//! first-order Antiderivative Antialiasing ([`Adaa`], Parker et al.),
+//! which approximates oversample/distort/filter/downsample cheaply.
+//! [`Bitcrusher`] is a separate, deliberately non-antialiased path.
+//! [`DcBlocker`] removes the DC the asymmetric curves add. No Drive is
+//! baked into any curve; the caller applies pre-gain to `x`.
 
-// ============================================================
 // The Waveshaper trait + ADAA wrapper
-// ============================================================
 
-/// One waveshaping curve: a direct evaluation (`eval`) plus its own
-/// antiderivative (`antiderivative`) — `∫eval(x)dx`, needed by
-/// [`Adaa::process`]'s finite-difference approximation. A caller that
-/// only wants the plain, un-antialiased curve (a GUI preview, say) can
-/// call `eval` directly and ignore `antiderivative` entirely.
+/// One waveshaping curve: `eval` plus its antiderivative, needed by
+/// [`Adaa::process`]. A GUI preview can call `eval` alone.
 pub trait Waveshaper {
     /// f(x) — this curve's own value at `x`.
     fn eval(&self, x: f32) -> f32;
@@ -45,29 +18,17 @@ pub trait Waveshaper {
     fn antiderivative(&self, x: f32) -> f32;
 }
 
-/// Below this, `x` and the previous sample are close enough that the
-/// ADAA finite difference `(F(x) - F(x_prev)) / (x - x_prev)` would
-/// divide by a near-zero denominator — numerically unstable, not just
-/// imprecise (it can produce a spurious spike far larger than either
-/// operand). Standard ADAA practice (see Parker et al., and every
-/// real-world ADAA implementation surveyed for this plan) falls back
-/// to direct evaluation at the midpoint between the two samples
-/// instead, which stays continuous with the finite-difference branch
-/// as the gap shrinks toward (but never quite reaches) zero.
+/// Below this gap the ADAA finite difference divides by a near-zero
+/// denominator (a spurious spike, not just imprecision); standard
+/// practice falls back to direct evaluation at the midpoint.
 const ADAA_MIN_DELTA: f32 = 1e-5;
 
-/// Wraps any [`Waveshaper`] with first-order Antiderivative
-/// Antialiasing. One `Adaa` instance per independent signal path (one
-/// per channel, typically) — it carries its own one-sample history, so
-/// sharing a single instance across unrelated signals would smear one
-/// into the other's own antialiasing.
+/// Wraps any [`Waveshaper`] with first-order ADAA. One instance per
+/// signal path: it carries a one-sample history.
 pub struct Adaa<W> {
     shaper: W,
     x_prev: f32,
-    /// The very first sample processed has no real "previous" to
-    /// difference against — `eval`'d directly instead, same as the
-    /// near-zero-delta fallback below effectively would anyway (a
-    /// `0`-gap read as "not enough new information yet").
+    /// The first sample has no previous to difference against.
     primed: bool,
 }
 
@@ -97,43 +58,30 @@ impl<W: Waveshaper> Adaa<W> {
         y
     }
 
-    /// Drops the carried-over previous sample — call this on a hard
-    /// discontinuity in the *input* the caller already knows about
-    /// (e.g. a note-off silencing the signal, a bypass toggle), so the
-    /// next `process` call doesn't finite-difference across a jump
-    /// that was never part of the actual audio.
+    /// Drops the carried-over sample; call on a known input discontinuity
+    /// (note-off, bypass toggle) so the next call doesn't difference
+    /// across it.
     pub fn reset(&mut self) {
         self.primed = false;
     }
 
-    /// The wrapped curve's own plain evaluation, bypassing ADAA
-    /// entirely — for a GUI preview of the character model's shape,
-    /// which wants the curve itself, not a per-sample antialiased
-    /// reading of it.
+    /// The wrapped curve's plain evaluation, for a GUI preview.
     pub fn eval_curve(&self, x: f32) -> f32 {
         self.shaper.eval(x)
     }
 
-    /// Mutable access to the wrapped shaper — for a stateful
-    /// [`Waveshaper`] like [`CustomCurveWaveshaper`] whose own curve
-    /// needs live updates (the user editing it) without losing this
-    /// `Adaa`'s own carried-over sample history the way replacing the
-    /// whole `Adaa` (`*self = Adaa::new(new_shaper)`) would. A curve
-    /// edit isn't the kind of discontinuity [`Self::reset`] exists
-    /// for — the underlying audio signal itself hasn't jumped, only
-    /// the shape mapping it goes through.
+    /// Mutable access to the shaper, so a [`CustomCurveWaveshaper`] can
+    /// be updated live without losing this `Adaa`'s history (a curve edit
+    /// isn't a signal discontinuity).
     pub fn shaper_mut(&mut self) -> &mut W {
         &mut self.shaper
     }
 }
 
-// ============================================================
 // The five character-model curves
-// ============================================================
 
-/// Sharp threshold cutoff at `±1.0` — brightest, harshest, most
-/// digital-sounding of the five; also the one most in need of ADAA,
-/// since a hard corner generates the most high-order harmonic content.
+/// A sharp cutoff at `±1.0`: the harshest, and the one most in need of
+/// ADAA.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HardClip;
 
@@ -141,9 +89,8 @@ impl Waveshaper for HardClip {
     fn eval(&self, x: f32) -> f32 {
         x.clamp(-1.0, 1.0)
     }
-    // f(x) = clamp(x, -1, 1); F is the running integral of that
-    // piecewise-constant-then-linear shape, continuous at ±1 with the
-    // x²/2 middle branch (F(1) = F(-1) = 0.5).
+    // F is the running integral of clamp, continuous at ±1 with the x²/2
+    // middle branch.
     fn antiderivative(&self, x: f32) -> f32 {
         if x > 1.0 {
             x - 0.5
@@ -155,13 +102,9 @@ impl Waveshaper for HardClip {
     }
 }
 
-/// A smooth cubic curve approaching its own `±2/3` ceiling gradually
-/// rather than a sharp corner — gentler harmonic content than
-/// [`HardClip`]. The `2/3` (not `1.0`) ceiling is the standard cubic
-/// soft-clipper's own natural asymptote (`x - x³/3` evaluated at
-/// `x = 1`); left as-is rather than rescaled to hit exactly `±1.0`, so
-/// this curve's own antiderivative below stays a plain, exact
-/// polynomial rather than absorbing an extra scale factor throughout.
+/// A smooth cubic approaching its `±2/3` ceiling (the standard cubic
+/// soft-clipper's asymptote, left unscaled so the antiderivative stays
+/// an exact polynomial).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SoftClipCubic;
 
@@ -175,9 +118,7 @@ impl Waveshaper for SoftClipCubic {
             x - x * x * x / 3.0
         }
     }
-    // Middle branch: ∫(x - x³/3)dx = x²/2 - x⁴/12. Outer branches:
-    // constant f, so F is linear, continuous at ±1 with the middle
-    // branch (F(1) = F(-1) = 1/2 - 1/12 = 5/12).
+    // Middle: x²/2 - x⁴/12; outer branches linear, continuous at ±1.
     fn antiderivative(&self, x: f32) -> f32 {
         const F_AT_ONE: f32 = 5.0 / 12.0;
         if x >= 1.0 {
@@ -190,12 +131,8 @@ impl Waveshaper for SoftClipCubic {
     }
 }
 
-/// Smooth, symmetric, classic "analog-style" saturation — a natural
-/// default/neutral character. `crates/saturation::warm` is a related,
-/// deliberately much narrower tanh-based curve (tuned specifically for
-/// the Drum Kit's own subtle Warmth knob, pre-gain/post-gain baked in)
-/// — this is the plain, undriven `tanh(x)` a Drive knob scales into,
-/// not a fork of that one.
+/// Plain `tanh(x)`, a neutral default. `crates/saturation::warm` is a
+/// narrower tanh curve with pre/post gain baked in for the Drum Kit.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TanhSaturate;
 
@@ -203,39 +140,23 @@ impl Waveshaper for TanhSaturate {
     fn eval(&self, x: f32) -> f32 {
         x.tanh()
     }
-    // ∫tanh(x)dx = ln(cosh(x)). `cosh` grows quickly enough that this
-    // is evaluated via `ln_1p`-style care isn't needed at any x this
-    // plugin's own Drive range would ever reach (a few tens at most).
+    // ∫tanh(x)dx = ln(cosh(x)); fine for any x this plugin's Drive reaches.
     fn antiderivative(&self, x: f32) -> f32 {
         x.cosh().ln()
     }
 }
 
-/// A shifted-tanh curve: `tanh(x + bias) - tanh(bias)`, so `f(0) == 0`
-/// (no DC offset baked into the curve's own zero-crossing) while the
-/// positive and negative halves still see genuinely different local
-/// slopes — the source of the even-order harmonics real tube/tape
-/// emulations are described as "warm" for. `BIAS` is a fixed, tuned
-/// constant, not user-exposed (the front panel's own "Tube" character
-/// model *is* this fixed shape — versatility comes from Drive/Tone/Mix
-/// around it, not from exposing the bias itself, per this plan's own
-/// "simple front panel" philosophy). DC-block downstream: unlike the
-/// three curves above, this one is not odd-symmetric, so its own
-/// average output over real (AC, not just a single sample) program
-/// material is not exactly zero.
+/// A shifted tanh, `tanh(x + bias) - tanh(bias)`, so `f(0) == 0` while
+/// the two halves see different slopes: the even harmonics tube/tape
+/// emulations read as "warm". `BIAS` is fixed, not user-exposed. Not
+/// odd-symmetric, so DC-block downstream.
 #[derive(Clone, Copy, Debug)]
 pub struct AsymmetricTube {
     bias: f32,
 }
 
 impl AsymmetricTube {
-    /// A gentle, deliberately modest asymmetry — enough to read as
-    /// "tube warmth" rather than an obviously lopsided waveform. A
-    /// judgment call, worth re-tuning by ear once this is actually
-    /// audible through the plugin's own GUI (phase 5), the same
-    /// "not derived from anything, worth re-tuning by ear" caveat
-    /// `crates/saturation::warm`'s own `MAX_DRIVE_BOOST` already
-    /// carries for its comparable constant.
+    /// A modest asymmetry, worth re-tuning by ear.
     const DEFAULT_BIAS: f32 = 0.3;
 }
 
@@ -257,13 +178,9 @@ impl Waveshaper for AsymmetricTube {
     }
 }
 
-/// A hard clip with independently-set positive/negative thresholds —
-/// models diode clipping's own sharper, more lopsided onset (as used
-/// in overdrive-pedal-style circuits), distinct in character from
-/// [`AsymmetricTube`]'s smooth shifted-tanh: this one has the same
-/// sharp corners [`HardClip`] does, just at asymmetric thresholds
-/// instead of a symmetric one. Also not odd-symmetric — DC-block
-/// downstream, same as [`AsymmetricTube`].
+/// A hard clip with independent positive/negative thresholds, modelling
+/// diode clipping's sharper, lopsided onset. Not odd-symmetric; DC-block
+/// downstream.
 #[derive(Clone, Copy, Debug)]
 pub struct DiodeClip {
     positive_threshold: f32,
@@ -271,11 +188,8 @@ pub struct DiodeClip {
 }
 
 impl DiodeClip {
-    /// Diodes conventionally clip earlier in one direction than the
-    /// other (a real forward-vs-reverse-bias asymmetry) — these two
-    /// defaults are a plausible, documented starting point rather than
-    /// a measured circuit model; re-tune by ear alongside
-    /// [`AsymmetricTube::DEFAULT_BIAS`] once both are actually audible.
+    /// Diodes clip earlier in one direction; a plausible starting point,
+    /// not a measured circuit.
     const DEFAULT_POSITIVE_THRESHOLD: f32 = 0.7;
     const DEFAULT_NEGATIVE_THRESHOLD: f32 = -1.0;
 }
@@ -293,11 +207,8 @@ impl Waveshaper for DiodeClip {
     fn eval(&self, x: f32) -> f32 {
         x.clamp(self.negative_threshold, self.positive_threshold)
     }
-    // Same shape as `HardClip::antiderivative`, generalized to two
-    // independent thresholds: F(x) = x²/2 in the linear middle region,
-    // and F(x) = t*x - t²/2 beyond whichever threshold `t` was crossed
-    // (continuous with the middle branch at x = t, since (t²/2) is
-    // exactly what the middle branch gives there too).
+    // `HardClip::antiderivative` generalized to two thresholds: x²/2 in
+    // the middle, t*x - t²/2 beyond threshold t.
     fn antiderivative(&self, x: f32) -> f32 {
         if x > self.positive_threshold {
             let t = self.positive_threshold;
@@ -311,26 +222,17 @@ impl Waveshaper for DiodeClip {
     }
 }
 
-// ============================================================
-// Bitcrusher — separate, deliberately non-antialiased path
-// ============================================================
+// Bitcrusher: a separate, deliberately non-antialiased path
 
-/// Bit-depth quantization plus optional sample-and-hold downsampling —
-/// a lo-fi digital character where the "aliasing" that quantization/
-/// downsampling produces *is* the point, so this never goes through
-/// [`Adaa`] (there is no meaningful antiderivative of a staircase
-/// function to begin with — [`Waveshaper`] is deliberately not
-/// implemented for this type).
+/// Bit-depth quantization plus optional sample-and-hold downsampling; the
+/// aliasing is the point, so this never goes through [`Adaa`] (a
+/// staircase has no useful antiderivative).
 pub struct Bitcrusher {
-    /// `1.0..=16.0` in practice (a real plugin param would clamp this
-    /// range) — fractional values are allowed and just quantize to a
-    /// non-power-of-two step count, which is harmless, not meaningless.
+    /// `1.0..=16.0` in practice; fractional values quantize to a
+    /// non-power-of-two step count, harmlessly.
     bit_depth: f32,
-    /// `1` = no downsampling (every input sample passes through as its
-    /// own quantized value). `N > 1` holds each captured sample for
-    /// `N` calls to `process` before capturing a new one — a literal
-    /// sample-and-hold, the same mechanism a lower effective sample
-    /// rate produces.
+    /// `1` = no downsampling; `N` holds each captured sample for `N`
+    /// calls.
     downsample_factor: u32,
     hold_countdown: u32,
     held_value: f32,
@@ -356,14 +258,8 @@ impl Bitcrusher {
         (self.held_value * levels).round() / levels
     }
 
-    /// Updates `bit_depth`/`downsample_factor` in place, without
-    /// resetting `held_value`/`hold_countdown` the way constructing a
-    /// fresh `Bitcrusher` would — for a caller (e.g. a live Drive knob
-    /// driving how aggressive a "Crush" character model is) that wants
-    /// to change these every block without introducing an audible
-    /// click at each block boundary. `hold_countdown` is clamped down
-    /// to the new `downsample_factor` if it would otherwise be left
-    /// holding longer than the new factor calls for.
+    /// Updates the params in place without resetting the hold state, so a
+    /// live Drive knob doesn't click at block boundaries.
     pub fn set_params(&mut self, bit_depth: f32, downsample_factor: u32) {
         self.bit_depth = bit_depth.max(1.0);
         self.downsample_factor = downsample_factor.max(1);
@@ -371,25 +267,14 @@ impl Bitcrusher {
     }
 }
 
-// ============================================================
 // DC blocking
-// ============================================================
 
-/// The DC-block high-pass's own cutoff — low enough to leave audible
-/// bass content untouched, high enough to actually remove a real DC
-/// offset within a few dozen milliseconds rather than letting it decay
-/// away over seconds. `plans/R.Saturation.md`'s own "5-20Hz" range,
-/// picked near its middle.
+/// The DC-block high-pass cutoff: low enough to leave bass alone, high
+/// enough to remove an offset within tens of milliseconds.
 const DC_BLOCK_HZ: f32 = 10.0;
 
-/// A single-pole-equivalent (2-pole, maximally flat — see
-/// `biquad::MAX_LOWPASS_HIGHPASS_Q`) high-pass at [`DC_BLOCK_HZ`],
-/// wrapping `crates/biquad` rather than a second, hand-rolled DC
-/// blocker — this project already has one well-tested RBJ-cookbook
-/// filter implementation, per `plans/O.Dynamics.md`'s own "ensure
-/// future improvements to the Parametric EQ (and other plugins with
-/// shared components) also improve [everything depending on it]"
-/// reasoning.
+/// A maximally flat high-pass at [`DC_BLOCK_HZ`], wrapping
+/// `crates/biquad` rather than a second hand-rolled blocker.
 pub struct DcBlocker {
     filter: biquad::Biquad,
 }
@@ -412,44 +297,20 @@ impl DcBlocker {
     }
 }
 
-// ============================================================
-// Custom curve mode — a Waveshaper built from crates/curve points
-// ============================================================
+// Custom curve mode: a Waveshaper built from crates/curve points
 
-/// How finely [`CustomCurveWaveshaper`] samples the user's own curve
-/// into its lookup tables. `curve::evaluate_curve` itself is cheap (a
-/// handful of points, linear scan), but re-evaluating it per audio
-/// sample would still be wasteful and — worse — has no antiderivative
-/// of its own to hand ADAA; sampling it once into a table on rebuild
-/// and interpolating that table both per-sample gives ADAA a real
-/// (numerically integrated) antiderivative to work with. 513 = 2⁹ + 1,
-/// dense enough that linear interpolation between adjacent samples
-/// introduces negligible error for anything but a near-vertical
-/// corner segment.
+/// Table resolution for [`CustomCurveWaveshaper`]: the curve is sampled
+/// once into tables on rebuild (a freehand curve has no analytic
+/// antiderivative to hand ADAA). 2⁹ + 1 is dense enough for linear
+/// interpolation except at a near-vertical corner.
 const CUSTOM_CURVE_TABLE_LEN: usize = 513;
 
-/// Turns a `crates/curve` point list into a [`Waveshaper`] — the
-/// bridge `plans/R.Saturation.md`'s custom curve mode needs to feed
-/// the same ADAA pipeline the built-in character models use. Domain
-/// and range are both the fixed `-1.0..=1.0` bipolar audio range
-/// (`CurvePoint::time` = input sample value, `CurvePoint::value` =
-/// output sample value) — the caller is responsible for supplying
-/// points that span that domain.
-///
-/// Works by sampling `curve::evaluate_curve` once into
-/// [`CUSTOM_CURVE_TABLE_LEN`] evenly-spaced points across `-1.0..=1.0`
-/// (`eval_table`), then numerically integrating that table via the
-/// trapezoidal rule into a second table (`antideriv_table`) — a
-/// discretized antiderivative in place of an analytic one, since an
-/// arbitrary freehand curve has no closed form to differentiate. Both
-/// [`Waveshaper::eval`]/[`Waveshaper::antiderivative`] then just
-/// linearly interpolate into their own table. Both `Vec`s are sized
-/// once and reused in place on every [`Self::rebuild`] call (no
-/// reallocation after the first `rebuild`/`from_points`) — this type
-/// is meant to be rebuilt on the audio thread whenever the user's
-/// curve changes, and repeated heap allocation there would work
-/// against this project's own real-time-safety conventions even
-/// though nothing here technically blocks.
+/// A [`Waveshaper`] from a `crates/curve` point list over the bipolar
+/// `-1.0..=1.0` domain and range (`time` = input, `value` = output).
+/// Samples `evaluate_curve` into `eval_table`, integrates it by the
+/// trapezoidal rule into `antideriv_table`, and interpolates both. The
+/// tables are sized once and reused on every [`Self::rebuild`], since
+/// this is rebuilt on the audio thread when the user edits the curve.
 pub struct CustomCurveWaveshaper {
     eval_table: Vec<f32>,
     antideriv_table: Vec<f32>,
@@ -483,13 +344,8 @@ impl CustomCurveWaveshaper {
         this
     }
 
-    /// Re-samples `points` (must be sorted by `time`, per
-    /// `crates/curve`'s own contract) into this waveshaper's tables.
-    /// `points` empty is treated as silence (constant `0.0`) rather
-    /// than panicking — `curve::evaluate_curve` itself already returns
-    /// `None` for that case, propagated here as a flat curve so a
-    /// caller mid-way through constructing a fresh point set never
-    /// hits a panic on the audio thread.
+    /// Re-samples `points` (sorted by `time`) into the tables; an empty
+    /// list is a flat `0.0` curve rather than a panic on the audio thread.
     pub fn rebuild(&mut self, points: &[curve::CurvePoint]) {
         self.eval_table.clear();
         for i in 0..CUSTOM_CURVE_TABLE_LEN {
@@ -533,12 +389,8 @@ impl Waveshaper for CustomCurveWaveshaper {
     }
 }
 
-// ============================================================
-// Light oversampling — generic halfband-FIR-based 2x/4x, for the
-// remaining aliasing margin ADAA alone doesn't close (plans/
-// R.Saturation.md's own "ADAA doing the heavy lifting, a modest
-// oversampling factor on top for the remaining margin" design).
-// ============================================================
+// Light oversampling: generic halfband-FIR 2x/4x for the aliasing margin
+// ADAA alone doesn't close.
 
 fn sinc(x: f32) -> f32 {
     if x.abs() < 1e-8 {
@@ -554,20 +406,12 @@ fn blackman_window(k: usize, n: usize) -> f32 {
     0.42 - 0.5 * (2.0 * PI * x).cos() + 0.08 * (4.0 * PI * x).cos()
 }
 
-/// Odd tap count for the halfband design below — same "15-tap
-/// Blackman-windowed halfband" shape `src/oversampling.rs`'s own
-/// master-bus oversampler already uses (that file's own design is not
-/// reusable here across the crate boundary — see this crate's own
-/// history — but the design itself is proven in this codebase, worth
-/// repeating rather than inventing a different filter shape).
+/// Odd tap count for the halfband design, the same 15-tap
+/// Blackman-windowed shape `src/oversampling.rs` uses.
 const HALFBAND_TAPS: usize = 15;
 
-/// A windowed-sinc halfband lowpass (cutoff at exactly a quarter of
-/// the *operating* sample rate — the Nyquist of whatever original rate
-/// this operating rate is 2x of), normalized to exactly unity DC gain
-/// (dividing the raw windowed-sinc coefficients by their own sum, so
-/// truncating to [`HALFBAND_TAPS`] taps doesn't leave a slight gain
-/// error the way an un-normalized ideal-response truncation would).
+/// A windowed-sinc halfband lowpass (cutoff at a quarter of the
+/// operating rate), normalized to exactly unity DC gain.
 fn design_halfband() -> [f32; HALFBAND_TAPS] {
     let m = (HALFBAND_TAPS - 1) as f32 / 2.0;
     let mut raw = [0.0f32; HALFBAND_TAPS];
@@ -582,15 +426,9 @@ fn design_halfband() -> [f32; HALFBAND_TAPS] {
     raw
 }
 
-/// One running halfband FIR section — a plain circular-buffer
-/// convolution (not the "skip the structurally-zero even taps"
-/// optimization `src/oversampling.rs`'s own `HalfbandFilter` uses;
-/// correctness over that specific micro-optimization here, since a
-/// 15-tap convolution per sample is already cheap relative to the
-/// waveshaping itself). Used at unity gain for a downsample stage
-/// (filter-then-decimate keeps the passband amplitude unchanged); an
-/// upsample stage additionally multiplies its own output by 2 (see
-/// [`Oversampler2x::process`]) to restore the amplitude zero-stuffing
+/// One running halfband FIR section, a plain circular convolution (cheap
+/// next to the waveshaping). Unity gain for a downsample stage; an
+/// upsample stage multiplies by 2 to restore the level zero-stuffing
 /// halves.
 struct HalfbandFilter {
     coeffs: [f32; HALFBAND_TAPS],
@@ -625,15 +463,9 @@ impl HalfbandFilter {
     }
 }
 
-/// 2x oversampling around an arbitrary per-sample nonlinearity: for
-/// each input sample, upsamples to two samples at 2x the rate
-/// (zero-stuff + halfband lowpass, gain-compensated back to unity),
-/// applies `f` to each of those two (this is where the actual
-/// waveshaping happens — at the higher rate, so its own harmonics that
-/// would exceed the *original* Nyquist still have headroom before they
-/// exceed the *oversampled* Nyquist), then downsamples back to one
-/// output sample (halfband lowpass + decimate, discarding every other
-/// filtered sample).
+/// 2x oversampling around a per-sample nonlinearity: zero-stuff and
+/// lowpass, apply `f` to both samples at the higher rate, lowpass and
+/// decimate.
 pub struct Oversampler2x {
     up: HalfbandFilter,
     down: HalfbandFilter,
@@ -654,10 +486,8 @@ impl Oversampler2x {
         let s1 = self.up.process(0.0) * 2.0;
         let w0 = f(s0);
         let w1 = f(s1);
-        // Decimate: filter both (a decimating filter must see every
-        // sample to reject images correctly), keep only the second of
-        // each pair — an arbitrary but fixed decimation phase, kept
-        // consistent call to call.
+        // Filter both (a decimating filter must see every sample), keep
+        // the second of each pair.
         let _ = self.down.process(w0);
         self.down.process(w1)
     }
@@ -667,12 +497,8 @@ impl Oversampler2x {
         self.down.reset();
     }
 
-    /// This stage's own added latency, in *original-rate* samples: the
-    /// up- and down-stage halfband filters each contribute
-    /// `(HALFBAND_TAPS - 1) / 2` samples of group delay at the 2x
-    /// operating rate, i.e. half that many at the original rate;
-    /// summed, the two stages' original-rate delays add back up to
-    /// exactly `(HALFBAND_TAPS - 1) / 2` again.
+    /// This stage's latency in original-rate samples: the two halfband
+    /// filters' group delays sum to `(HALFBAND_TAPS - 1) / 2`.
     pub fn latency_samples() -> u32 {
         (HALFBAND_TAPS as u32 - 1) / 2
     }
@@ -684,10 +510,7 @@ impl Default for Oversampler2x {
     }
 }
 
-/// 4x oversampling — two [`Oversampler2x`] stages nested (the inner
-/// stage's own `f` runs at 4x the caller's original rate), rather than
-/// a separately-designed 4-times filter. `plans/R.Saturation.md`'s own
-/// "Off/Light/Heavy" oversampling amount — this is `Heavy`.
+/// 4x oversampling: two nested [`Oversampler2x`] stages ("Heavy").
 pub struct Oversampler4x {
     outer: Oversampler2x,
     inner: Oversampler2x,
@@ -711,10 +534,8 @@ impl Oversampler4x {
         self.inner.reset();
     }
 
-    /// The outer stage's own delay is in original-rate samples
-    /// already; the inner stage runs at 2x (post-outer-upsampling)
-    /// rate, so its own delay contributes half as many original-rate
-    /// samples.
+    /// The outer stage's delay is in original-rate samples; the inner runs
+    /// at 2x, so its delay counts half.
     pub fn latency_samples() -> u32 {
         (Oversampler2x::latency_samples() as f32 + Oversampler2x::latency_samples() as f32 / 2.0)
             .round() as u32
@@ -731,13 +552,8 @@ impl Default for Oversampler4x {
 mod waveshaper_tests {
     use super::*;
 
-    /// Checks `shaper.antiderivative`'s own derivative (via a central
-    /// finite difference, fine-grained enough to be a tight check)
-    /// against `shaper.eval` at a spread of `x` values — the actual
-    /// property ADAA's own correctness depends on: get this wrong for
-    /// any curve and `Adaa::process` silently produces a musically
-    /// wrong (not just "still aliased") result instead of an
-    /// antialiased one.
+    /// Checks the antiderivative's finite-difference derivative against
+    /// `eval`: the property ADAA's correctness depends on.
     fn assert_antiderivative_matches_eval(shaper: &impl Waveshaper, xs: &[f32]) {
         const H: f32 = 1e-3;
         for &x in xs {
@@ -951,9 +767,7 @@ mod dc_blocker_tests {
 
     #[test]
     fn passes_a_mid_frequency_tone_through_close_to_unchanged() {
-        // 10Hz cutoff is far below any audible tone this plugin would
-        // actually see — a 440Hz sine's own peak should survive
-        // essentially untouched.
+        // 10Hz is far below any audible tone; a 440Hz sine survives intact.
         let mut blocker = DcBlocker::new(48_000.0);
         let freq = 440.0;
         let mut peak = 0.0f32;
@@ -972,24 +786,12 @@ mod dc_blocker_tests {
     }
 }
 
-/// Sine-sweep aliasing comparison: drives a waveshaper directly
-/// (aliased, no antialiasing at all — the honest baseline ADAA is
-/// meant to improve on, not oversampling, which phase 1 deliberately
-/// excludes) vs. through [`Adaa`], and checks that ADAA measurably
-/// reduces energy at a specific, predictable *aliased* distortion
-/// product — not just "the spectra differ somehow."
-///
-/// Choice of test tone (`F0_HZ` = 9kHz at `SAMPLE_RATE_HZ` = 48kHz):
-/// a hard/soft clipper's odd-harmonic series puts the 3rd harmonic at
-/// 27kHz, above the 24kHz Nyquist limit — it folds back
-/// (`48kHz - 27kHz`) to 21kHz. At `FFT_LEN` = 8192, `9000`, `18000`
-/// (2nd harmonic, unaliased) and `21000` (the folded 3rd harmonic) Hz
-/// all land on exact, distinct integer FFT bins (1536 / 3072 / 3584 —
-/// see the `bin_for_hz` values asserted in
-/// `test_tone_lands_on_exact_bins` below), so the aliased product can
-/// be read at a single bin with no spectral leakage from the
-/// fundamental or its legitimate lower harmonics muddying the
-/// comparison.
+/// Sine-sweep aliasing comparison: a waveshaper driven directly vs
+/// through [`Adaa`], checking ADAA reduces energy at a specific aliased
+/// product. A 9kHz tone at 48kHz puts the 3rd harmonic at 27kHz, folding
+/// to 21kHz; at `FFT_LEN` 8192 the fundamental, 2nd harmonic and folded
+/// 3rd all land on exact integer bins, so the product is read at one bin
+/// without leakage.
 #[cfg(test)]
 mod aliasing_tests {
     use super::*;
@@ -1008,10 +810,7 @@ mod aliasing_tests {
 
     #[test]
     fn test_tone_lands_on_exact_bins() {
-        // If these ever go fractional (e.g. from changing SAMPLE_RATE_HZ/
-        // F0_HZ/FFT_LEN without checking), the whole harness starts
-        // reading spectral leakage instead of a clean bin — so pin the
-        // exact values down explicitly.
+        // If these go fractional the harness reads leakage; pin them.
         assert_eq!(bin_for_hz(F0_HZ), 1536);
         assert_eq!(bin_for_hz(2.0 * F0_HZ), 3072);
         assert_eq!(bin_for_hz(ALIASED_PRODUCT_HZ), 3584);
@@ -1041,11 +840,8 @@ mod aliasing_tests {
 
     #[test]
     fn adaa_reduces_the_aliased_distortion_product_for_hard_clip() {
-        // Amplitude must exceed HardClip's own ±1.0 threshold for any
-        // clipping (and therefore any harmonic content to alias) to
-        // happen at all — 0.8 was tried first and silently measured
-        // pure FFT noise floor instead of a real distortion product,
-        // since eval(x) == x for every sample at that amplitude.
+        // The amplitude must exceed HardClip's ±1.0 for any clipping to
+        // happen; 0.8 measured pure noise floor.
         let mut adaa = Adaa::new(HardClip);
         let (direct_db, adaa_db) =
             aliased_product_db(|x| HardClip.eval(x), |x| adaa.process(x), 1.8);
@@ -1055,12 +851,7 @@ mod aliasing_tests {
 
     #[test]
     fn adaa_reduces_the_aliased_distortion_product_for_tanh_saturate() {
-        // A driven amplitude (>1.0) — undriven tanh(sin(x)) at
-        // amplitude 1.0 is close enough to linear that it doesn't
-        // generate much harmonic content to alias in the first place;
-        // this is the "how hard the Drive knob is pushing" phase 1
-        // deliberately leaves to the caller, per this module's own
-        // top-of-file doc comment.
+        // Driven above 1.0: undriven tanh(sin) is nearly linear.
         let mut adaa = Adaa::new(TanhSaturate);
         let (direct_db, adaa_db) =
             aliased_product_db(|x| TanhSaturate.eval(x), |x| adaa.process(x), 4.0);
@@ -1068,10 +859,8 @@ mod aliasing_tests {
         assert!(adaa_db < direct_db - 3.0, "expected ADAA to reduce the aliased product by >3dB, got direct={direct_db}dB adaa={adaa_db}dB");
     }
 
-    /// Phase 2: confirms 2x oversampling further reduces the same
-    /// aliased product *on top of* ADAA alone — `plans/R.Saturation.md`'s
-    /// own "light oversampling combined with ADAA beats either alone"
-    /// design, not just "oversampling alone helps."
+    /// 2x oversampling must further reduce the same product on top of
+    /// ADAA alone.
     #[test]
     fn oversampling_2x_further_reduces_the_aliased_product_beyond_adaa_alone_for_hard_clip() {
         let mut adaa_only = Adaa::new(HardClip);
@@ -1090,14 +879,9 @@ mod aliasing_tests {
         let bin = bin_for_hz(ALIASED_PRODUCT_HZ);
         let (adaa_db, os_db) = (adaa_spectrum[bin], oversampled_spectrum[bin]);
         println!("HardClip @ 21kHz alias product: ADAA alone={adaa_db:.1}dB, ADAA+2x oversampling={os_db:.1}dB, further reduction={:.1}dB", adaa_db - os_db);
-        // A modest margin (not the >3dB ADAA-alone tests use above):
-        // ADAA has already done most of the work on this specific
-        // 21kHz product by the time oversampling gets a turn, and a
-        // 15-tap halfband filter's own stopband rejection is nowhere
-        // near a "mastering-grade" 64+-tap design's — leaving real but
-        // limited extra headroom here. The measured improvement is
-        // consistently a few dB; 1.5dB is a robust floor that still
-        // fails if oversampling stops doing anything at all.
+        // A modest margin: ADAA has done most of the work on this product,
+        // and a 15-tap halfband's rejection is limited. A few dB measured;
+        // 1.5dB still fails if oversampling does nothing.
         assert!(os_db < adaa_db - 1.5, "expected 2x oversampling to further reduce the aliased product beyond ADAA alone, got adaa={adaa_db}dB os={os_db}dB");
     }
 }
@@ -1108,11 +892,8 @@ mod oversampling_tests {
 
     #[test]
     fn oversampler_2x_with_an_identity_function_reproduces_a_low_frequency_tone() {
-        // A low-frequency (well below Nyquist) sine through an identity
-        // waveshaper should survive 2x oversampling essentially intact
-        // (aside from the fixed group delay and a little filter
-        // ripple) — a sanity check that the up/downsample round trip
-        // itself is correct, independent of any waveshaping.
+        // A low sine through an identity shaper must survive 2x
+        // oversampling intact apart from group delay and a little ripple.
         let mut os = Oversampler2x::new();
         let sample_rate = 48_000.0f32;
         let freq = 440.0f32;
@@ -1233,10 +1014,8 @@ mod custom_curve_tests {
             },
         ];
         shaper.rebuild(&points);
-        // A sharp peak at x=0 — values just below and just above 0
-        // should both be close to the peak (1.0), not smoothly bowed
-        // toward it, since both segments touching the Corner point are
-        // forced straight.
+        // A sharp peak at x=0: both segments touching the Corner point are
+        // straight, so values just either side stay near the peak.
         assert!(shaper.eval(-0.02) > 0.9);
         assert!(shaper.eval(0.02) > 0.9);
         assert!((shaper.eval(0.0) - 1.0).abs() < 0.01);

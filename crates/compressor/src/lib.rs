@@ -1,34 +1,16 @@
-//! A small VCA-style bus compressor — stereo-linked (one shared gain-
-//! reduction envelope for both channels, driven by whichever channel is
-//! louder at any given instant: `max(|l|, |r|)`, the standard "linked"
-//! detector every stereo bus compressor uses so a loud hit on one side
-//! doesn't pull the *other* side's own level around and smear the
-//! stereo image) with a sample-accurate attack/release envelope
-//! follower in the dB domain, and a `mix` knob for parallel blending
-//! (dry + compressed, rather than fully replacing the signal) — the
-//! shape `plugins/slimphony_drumkit`'s own "glue" control needs (see
-//! that plugin's own doc comment for the actual recipe/knob mapping).
-//!
-//! Deliberately a single small `process_stereo` call per sample, not a
-//! block API — matches `resampling::AdsrEnvelope::advance`'s own "one
-//! sample at a time" shape, the natural fit for an envelope follower
-//! whose whole point is smooth, sample-accurate attack/release timing.
+//! A small VCA-style bus compressor: stereo-linked (`max(|l|, |r|)`
+//! drives one shared envelope), a sample-accurate attack/release
+//! follower in dB, and a `mix` knob for parallel blending; the Drum
+//! Kit's "glue". One `process_stereo` call per sample, not a block API.
 
-/// Floor for the envelope's own dB tracking — plain digital silence
-/// (`0.0` linear) has no finite dB value; clamping here keeps every
-/// downstream calculation (attack/release smoothing, the threshold
-/// comparison) working with an ordinary finite number instead of
-/// `-inf` propagating through and needing special-casing everywhere.
+/// Floor for the envelope's dB tracking, so digital silence stays a
+/// finite number rather than `-inf`.
 const SILENCE_FLOOR_DB: f32 = -100.0;
 
 pub struct Compressor {
     sample_rate: f32,
-    /// The detector's own smoothed level, in dB — attack/release is
-    /// applied *here* (a peak-follower design: smooth the detected
-    /// level, then compute gain straight from it), not to the gain
-    /// itself afterward. Simpler to reason about and test than a
-    /// separate gain-smoothing stage, and the audible result is the
-    /// same either way for a single-stage compressor like this one.
+    /// The detector's smoothed level in dB; attack/release is applied
+    /// here (a peak-follower design), then gain is computed from it.
     envelope_db: f32,
 }
 
@@ -40,29 +22,20 @@ impl Compressor {
         }
     }
 
-    /// Back to a cold, silent start — same "no stale state carried
-    /// across an unrelated new signal" reasoning `resampling::
-    /// AdsrEnvelope`'s own note-on already needs, useful for a caller
-    /// that wants a clean slate (e.g. after a long stretch of silence,
-    /// or when tests want independent runs).
+    /// Back to a cold, silent start.
     pub fn reset(&mut self) {
         self.envelope_db = SILENCE_FLOOR_DB;
     }
 
-    /// The detector's own current smoothed level, in dB — exposed only
-    /// for tests to check the envelope's *own* exponential convergence
-    /// directly, rather than re-deriving it from the (nonlinear, only-
-    /// above-threshold) gain-reduction curve a second, error-prone way.
+    /// The smoothed level in dB, for tests to check the envelope's
+    /// convergence directly.
     #[cfg(test)]
     fn envelope_db(&self) -> f32 {
         self.envelope_db
     }
 
-    /// One-pole smoothing coefficient for a given `time_ms` time
-    /// constant at this compressor's own sample rate — standard RC
-    /// exponential smoothing (`exp(-1 / (tau_secs * sample_rate))`);
-    /// `time_ms <= 0.0` means "instant", coefficient `0.0` (the next
-    /// sample fully replaces the envelope, no smoothing at all).
+    /// The one-pole coefficient for `time_ms` (`exp(-1 / (tau * sr))`);
+    /// `<= 0.0` means instant.
     fn smoothing_coeff(&self, time_ms: f32) -> f32 {
         if time_ms <= 0.0 {
             return 0.0;
@@ -72,15 +45,9 @@ impl Compressor {
     }
 
     /// Processes one stereo frame in place. `threshold_db` is where
-    /// gain reduction starts; `ratio` (`1.0` = no compression at all,
-    /// higher = harder) sets how much of the signal *above* threshold
-    /// gets pulled back down; `attack_ms`/`release_ms` are the
-    /// envelope's own rise/fall time constants; `makeup_db` is a flat
-    /// gain applied after compression (to compensate for the level the
-    /// compressor itself removes); `mix` (`0.0` = fully dry, `1.0` =
-    /// fully compressed) blends the two in parallel rather than
-    /// replacing the input outright — real "glue" compression is
-    /// almost always used this way, not fully in-line.
+    /// reduction starts; `ratio` (`1.0` = none) how hard; `attack_ms`/
+    /// `release_ms` the envelope's time constants; `makeup_db` a flat gain
+    /// after; `mix` (`0.0` dry, `1.0` compressed) a parallel blend.
     #[allow(clippy::too_many_arguments)]
     pub fn process_stereo(
         &mut self,
@@ -103,10 +70,7 @@ impl Compressor {
             SILENCE_FLOOR_DB
         };
 
-        // Rising toward a louder input uses the attack time constant;
-        // falling back down toward a quieter one uses release — the
-        // standard asymmetric peak-follower shape every compressor
-        // needs (fast to react to a transient, slower to let go).
+        // Attack while rising toward a louder input, release while falling.
         let coeff = if input_db > self.envelope_db {
             self.smoothing_coeff(attack_ms)
         } else {
@@ -190,13 +154,8 @@ mod tests {
 
     #[test]
     fn attack_reaches_roughly_63_percent_of_the_target_within_one_time_constant() {
-        // The standard RC-envelope check: after exactly one time
-        // constant, an exponential approach has covered ~63.2% of the
-        // distance to its target. Checked on the envelope's own dB
-        // value directly (not the derived gain, which is a nonlinear,
-        // only-above-threshold function of it and would need its own
-        // separate reasoning about where the envelope starts relative
-        // to threshold).
+        // After one time constant an exponential approach has covered
+        // ~63.2%; checked on the envelope's dB value directly.
         let sample_rate = 48_000.0;
         let mut comp = Compressor::new(sample_rate);
         let attack_ms = 20.0;
@@ -204,10 +163,7 @@ mod tests {
         let target_db = 0.0;
         let attack_samples = (attack_ms * 0.001 * sample_rate).round() as usize;
 
-        // Settle the envelope near `start_db` first — many time
-        // constants of a steady input, so it's converged well within
-        // float precision rather than still mid-rise from the initial
-        // silence floor.
+        // Settle near `start_db` first, over many time constants.
         let start_amp = 10f32.powf(start_db / 20.0);
         for _ in 0..(attack_samples * 50) {
             let mut l = start_amp;

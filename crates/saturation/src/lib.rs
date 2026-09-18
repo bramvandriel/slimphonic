@@ -1,39 +1,17 @@
-//! A small tape-style "warmth" waveshaper — the subtle-saturation
-//! technique real mixing guidance converges on for exactly this kind of
-//! use (a gentle drive stage on a drum bus, not a distortion effect):
-//! symmetric `tanh` soft-clipping, pre-gain into the curve then a
-//! compensating post-gain so the knob changes *character* (how
-//! aggressively quieter content gets pulled toward the same ceiling
-//! peaks already sit at) rather than doubling as a second volume knob —
-//! a real, named complaint about saturation plugins that don't do this.
-//!
-//! `plugins/slimphony_drumkit`'s own "Warmth" knob is the one caller
-//! today, applied to the summed drum bus before `compressor`'s own
-//! "glue" stage (saturate first, then glue-compress the now-textured
-//! signal — the order real drum-bus mixing guidance uses).
+//! A small tape-style "warmth" waveshaper: symmetric `tanh` soft
+//! clipping with pre-gain into the curve and a compensating post-gain,
+//! so the knob changes character rather than doubling as a volume knob.
+//! The Drum Kit's "Warmth", applied before its "glue" compressor.
 
-/// How much `warm`'s own internal pre-gain ranges over as `amount` goes
-/// `0.0..=1.0` — `drive` itself ranges `1.0..=1.0+MAX_DRIVE_BOOST`.
-/// Deliberately modest (not the harsh end of what `tanh` can do): tuned
-/// so `amount = 1.0` still reads as "hot but musical" warmth, not
-/// distortion — a judgment call, not derived from anything, worth
-/// re-tuning by ear if it turns out too much or too little in practice.
+/// The pre-gain range as `amount` goes `0.0..=1.0`; modest so full
+/// amount reads as hot but musical. Worth re-tuning by ear.
 const MAX_DRIVE_BOOST: f32 = 5.0;
 
-/// Applies the warmth curve to one sample. `amount` is `0.0..=1.0`
-/// (clamped) — `0.0` is an exact bypass (identity, not just "very
-/// subtle"), `1.0` is this stage's own maximum drive.
-///
-/// For an `input` already within the normal `-1.0..=1.0` audio range,
-/// output stays in that same range too — full-scale input (`|input| ==
-/// 1.0`) always maps to exactly full-scale output regardless of
-/// `amount`, which is *why* the knob doesn't change perceived peak
-/// loudness, only how quieter content curves up toward that same
-/// ceiling. This does **not** hold for an `input` already beyond
-/// `±1.0` (already clipping/over) — this is a warmth stage, not a
-/// limiter, and doesn't try to pull an already-hot signal back down;
-/// callers with hotter-than-unity signals should gain-stage or limit
-/// separately.
+/// Applies the warmth curve to one sample; `amount` `0.0` is an exact
+/// bypass, `1.0` maximum drive. Full-scale input always maps to
+/// full-scale output, which is why the knob doesn't change peak
+/// loudness; this does not hold for input already beyond `±1.0` (not a
+/// limiter).
 pub fn warm(input: f32, amount: f32) -> f32 {
     let amount = amount.clamp(0.0, 1.0);
     if amount <= 0.0 {
@@ -106,9 +84,8 @@ mod tests {
 
     #[test]
     fn higher_amount_pulls_a_quiet_signal_up_more() {
-        // The actual "warmth"/character effect: a signal well below
-        // full scale should sit closer to the ceiling as drive
-        // increases (more of the curve's own bend applied to it).
+        // A signal well below full scale sits closer to the ceiling as
+        // drive increases.
         let quiet = 0.3;
         let low = warm(quiet, 0.1);
         let high = warm(quiet, 1.0);

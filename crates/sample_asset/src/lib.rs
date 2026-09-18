@@ -1,62 +1,41 @@
-//! `SampleAsset` and its non-destructive edit stack (phase 2), plus
-//! loop points and crossfade looping (phase 3) — `plans/G.BetterSampler.md`.
-//! This is the "shared core" that document's intro describes: not the
-//! Sampler's own internal format, but the representation any
-//! loaded-or-recorded audio asset in Slimphony uses, so a future
-//! Recorder (section 8 of that plan) gets it for free.
-//!
-//! Layered bottom-up:
-//! - [`SampleAsset`] — `channels`/`sample_rate`/raw interleaved `data`,
-//!   kept forever untouched, plus [`SampleEdits`] applied at *read*
-//!   time via [`SampleAsset::read_edited`] (never baked into `data`).
-//! - [`LoopSettings`]/[`LoopMode`] + [`LoopedSampleSource`] — wraps a
-//!   `SampleAsset` with loop-point wrapping and crossfade blending,
-//!   implementing `resampling::PlaybackSource` so it plugs directly
-//!   into `resampling::Voice`/`VoicePool` without that crate needing to
-//!   know anything about loops or edits at all.
-//! - [`snap_to_zero_crossing`] — the loop-point-editor quick action from
-//!   section 4.
+//! `SampleAsset` and its non-destructive edit stack, plus loop points and
+//! crossfade looping: the representation any loaded or recorded audio
+//! asset uses. Layered bottom-up: [`SampleAsset`] (raw interleaved
+//! `data`, never touched, plus [`SampleEdits`] applied at read time via
+//! [`SampleAsset::read_edited`]), [`LoopSettings`]/[`LoopMode`] +
+//! [`LoopedSampleSource`] (implementing `resampling::PlaybackSource`
+//! with loop wrapping and crossfades), and [`snap_to_zero_crossing`].
 
 use resampling::PlaybackSource;
 
 /// Which offline measurement `SampleEdits::normalize`'s cached gain
-/// targets — see `plans/G.BetterSampler.md` section 3.
+/// targets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NormalizeMode {
     /// Scale so the loudest sample hits `target_dbfs` (a negative
     /// number, e.g. `-0.1` to stay just under full scale).
     Peak { target_dbfs: f32 },
-    /// Scale so the RMS level hits `target_dbfs` — loudness-matching
-    /// across a library of samples, which peak normalize alone can't
-    /// achieve (peak level and perceived loudness aren't the same
-    /// thing).
+    /// Scale so the RMS level hits `target_dbfs`: loudness matching,
+    /// which peak normalization can't do.
     Rms { target_dbfs: f32 },
 }
 
-/// Non-destructive edit metadata for a [`SampleAsset`] — every field
-/// here is applied at read time by [`SampleAsset::read_edited`], never
-/// baked into the asset's own `data`. Plain, directly-mutable fields
-/// (matching `plans/G.BetterSampler.md` section 3's own struct shape,
-/// e.g. for a GUI toggle to flip `reverse` directly) — call
-/// [`SampleAsset::recompute_caches`] after changing anything here so
-/// `dc_offset`/`normalize_gain` stay consistent with the new settings;
-/// `reverse`/`swap_stereo` need no recompute (they're pure reindexing),
-/// but it's harmless to call it after any edit unconditionally.
+/// Non-destructive edit metadata for a [`SampleAsset`], applied at read
+/// time. Plain mutable fields; call [`SampleAsset::recompute_caches`]
+/// after changing anything (harmless for `reverse`/`swap_stereo`, which
+/// need no cache).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SampleEdits {
     pub reverse: bool,
     /// No-op if the asset is mono.
     pub swap_stereo: bool,
     pub remove_dc_offset: bool,
-    /// Cached per-channel mean, measured once over the *raw* (channel 0,
-    /// channel 1) data — reversing or swapping channels doesn't change
-    /// either channel's own mean, so this stays valid across those two
-    /// toggles without needing to be recomputed for them specifically.
+    /// Cached per-channel mean over the raw data; reversing or swapping
+    /// doesn't change it.
     pub dc_offset: Option<(f32, f32)>,
     pub normalize: Option<NormalizeMode>,
     /// Cached gain for `normalize`, measured over the reverse/swap/DC-
-    /// corrected (but not yet normalized) signal — see
-    /// [`SampleAsset::recompute_caches`].
+    /// corrected signal.
     pub normalize_gain: Option<f32>,
 }
 
@@ -64,17 +43,15 @@ fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-/// A loaded-or-recorded audio asset: raw interleaved `data` at its own
-/// native `sample_rate`, kept forever untouched, plus a non-destructive
-/// [`SampleEdits`] stack applied at read time. See
-/// `plans/G.BetterSampler.md` section 1.
+/// A loaded or recorded audio asset: raw interleaved `data` at its
+/// native rate, never touched, plus a [`SampleEdits`] stack applied at
+/// read time.
 #[derive(Clone, Debug)]
 pub struct SampleAsset {
     pub channels: u16,
     pub sample_rate: u32,
-    /// Interleaved, e.g. `[L0, R0, L1, R1, ...]` for stereo. Never
-    /// mutated after construction — every edit in [`SampleEdits`] reads
-    /// through this without ever writing back into it.
+    /// Interleaved (`[L0, R0, L1, R1, ...]`); never mutated after
+    /// construction.
     data: Vec<f32>,
     pub edits: SampleEdits,
 }
@@ -89,9 +66,7 @@ impl SampleAsset {
         }
     }
 
-    /// The number of frames (one frame == one sample per channel) —
-    /// `data.len() / channels`. `0` if `channels == 0` (a degenerate
-    /// asset with no data).
+    /// Frames (`data.len() / channels`); `0` if `channels == 0`.
     pub fn frame_count(&self) -> usize {
         if self.channels == 0 {
             0
@@ -100,28 +75,20 @@ impl SampleAsset {
         }
     }
 
-    /// Read-only access to the untouched raw interleaved data — for
-    /// callers building their own `PlaybackSource` (e.g. a future
-    /// Recorder's live-monitoring path) that need the original signal
-    /// directly rather than through [`Self::read_edited`].
+    /// The untouched raw data, for a caller building its own
+    /// `PlaybackSource`.
     pub fn raw_data(&self) -> &[f32] {
         &self.data
     }
 
-    /// Resets every entry in [`SampleEdits`] back to its default (no
-    /// edits at all) — the "reset to original" affordance
-    /// `plans/G.BetterSampler.md` section 3 requires the UI to expose.
+    /// Resets every edit to its default ("reset to original").
     pub fn reset_edits(&mut self) {
         self.edits = SampleEdits::default();
     }
 
-    /// Recomputes `edits.dc_offset`/`edits.normalize_gain` from the
-    /// rest of `edits`' current settings — the one place the "compute
-    /// once, cache it" contract from section 3 is implemented. Callers
-    /// must call this after directly mutating `self.edits` (a GUI
-    /// toggle, loading saved project state, ...); kept separate from
-    /// field mutation itself so toggling `reverse`/`swap_stereo` (which
-    /// need no cache) doesn't pay for a whole-buffer scan.
+    /// Recomputes the DC-offset and normalize-gain caches from the current
+    /// edits; call after mutating `self.edits`. Separate from mutation so
+    /// toggling `reverse`/`swap_stereo` doesn't pay for a buffer scan.
     pub fn recompute_caches(&mut self) {
         self.edits.dc_offset = if self.edits.remove_dc_offset {
             Some(self.measure_dc_offset())
@@ -134,14 +101,9 @@ impl SampleAsset {
             .map(|mode| self.compute_normalize_gain(mode));
     }
 
-    /// Mean sample value per channel (up to stereo — `plans/
-    /// G.BetterSampler.md` section 3's own `dc_offset: Option<(f32,
-    /// f32)>` shape), measured once over the whole *raw* buffer. An
-    /// offline, one-shot measurement, not a running filter — the right
-    /// tool for static, already-fully-available audio data (a running
-    /// high-pass filter would introduce its own transient/edge
-    /// artifacts on a short buffer that a plain mean subtraction
-    /// doesn't).
+    /// Mean sample value per channel (up to stereo) over the whole raw
+    /// buffer: a one-shot measurement, since a running high-pass would add
+    /// edge artifacts on a short buffer.
     fn measure_dc_offset(&self) -> (f32, f32) {
         let n = self.frame_count();
         if n == 0 || self.channels == 0 {
@@ -163,20 +125,15 @@ impl SampleAsset {
         (mean0, mean1)
     }
 
-    /// The signal as of every edit *except* normalize — reverse, swap
-    /// stereo, and (if enabled) DC removal — at frame `frame`, channel
-    /// `channel`. Out-of-range frames read as silence, same contract as
-    /// [`resampling::PlaybackSource::read`] (this is exactly what a
-    /// non-looping [`LoopedSampleSource`] delegates straight to).
+    /// The signal with every edit except normalize at `frame`/`channel`;
+    /// out-of-range frames read as silence (the `PlaybackSource` contract).
     fn effective_before_normalize(&self, channel: usize, frame: i64) -> f32 {
         let n = self.frame_count() as i64;
         if frame < 0 || frame >= n || self.channels == 0 {
             return 0.0;
         }
-        // A mono asset has only one real channel — a caller asking for
-        // "channel 1" (e.g. a stereo output port's right channel, fed by
-        // a mono sample) should read the same data channel 0 does, not
-        // an out-of-range/shifted index into the interleaved buffer.
+        // A mono asset's "channel 1" reads channel 0, not an out-of-range
+        // interleaved index.
         let channel = if self.channels == 1 { 0 } else { channel };
         let src_channel = if self.edits.swap_stereo && self.channels == 2 {
             1 - channel
@@ -198,14 +155,10 @@ impl SampleAsset {
         v
     }
 
-    /// The fully edit-applied sample at frame `frame`, channel
-    /// `channel` — reverse, swap stereo, DC removal, and normalize, in
-    /// that order, all read from `self.edits` with **zero allocation
-    /// and no whole-buffer scan** (safe to call from a real-time audio
-    /// thread; the only whole-buffer work — measuring DC offset,
-    /// computing normalize gain — happens once in
-    /// [`Self::recompute_caches`], off the audio thread). Out-of-range
-    /// frames read as silence.
+    /// The fully edit-applied sample at `frame`/`channel` (reverse, swap,
+    /// DC, normalize, in that order) with zero allocation and no buffer
+    /// scan: safe on the audio thread. The scans happen once in
+    /// [`Self::recompute_caches`].
     pub fn read_edited(&self, channel: usize, frame: i64) -> f32 {
         let v = self.effective_before_normalize(channel, frame);
         match self.edits.normalize_gain {
@@ -214,13 +167,9 @@ impl SampleAsset {
         }
     }
 
-    /// Computes the gain `mode` implies, measured over
-    /// [`Self::effective_before_normalize`] (i.e. after reverse/swap/DC
-    /// removal, before normalize itself — normalizing the signal the
-    /// user will actually hear with every *other* edit applied, not the
-    /// raw file). A silent (or all-but-silent) signal returns unity gain
-    /// rather than dividing by (near) zero and producing a huge,
-    /// meaningless gain.
+    /// The gain `mode` implies, measured after reverse/swap/DC removal (the
+    /// signal the user will hear). A near-silent signal returns unity
+    /// rather than a huge gain.
     fn compute_normalize_gain(&self, mode: NormalizeMode) -> f32 {
         let n = self.frame_count() as i64;
         let channels = self.channels as usize;
@@ -266,11 +215,8 @@ impl SampleAsset {
     }
 }
 
-/// A non-looping [`SampleAsset`] channel is itself a valid
-/// [`PlaybackSource`] — the plain, `LoopMode::Off` case, with no extra
-/// wrapper needed. `crates/resampling`'s tests use raw `&[f32]`
-/// directly for this same purpose; this impl is what a real Sampler
-/// voice reads through once edits (but not looping) matter.
+/// A non-looping [`SampleAsset`] channel as a [`PlaybackSource`]: the
+/// `LoopMode::Off` case.
 pub struct SampleAssetChannel<'a> {
     pub asset: &'a SampleAsset,
     pub channel: usize,
@@ -286,29 +232,23 @@ impl PlaybackSource for SampleAssetChannel<'_> {
     }
 }
 
-/// See `plans/G.BetterSampler.md` section 4.
+/// Loop points and crossfade settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopMode {
     Off,
-    /// Loops `[start, end)` indefinitely, regardless of note-on/off —
-    /// the voice's own amplitude envelope release is what ends the
-    /// note, not the loop itself.
+    /// Loops `[start, end)` indefinitely; the envelope's release ends the
+    /// note.
     Forward,
-    /// Like `Forward`, but reverses direction at each boundary instead
-    /// of jumping — often forgiving enough on its own that it doesn't
-    /// need a crossfade (not applied by [`LoopedSampleSource`] for this
-    /// mode in this pass; a future refinement per the plan's own
-    /// "can still benefit from a short crossfade if not symmetric").
+    /// Reverses direction at each boundary; no crossfade applied for this
+    /// mode yet.
     PingPong,
-    /// Loops `[start, end)` only while the note is held; once released,
-    /// stops wrapping and continues linearly into whatever material
-    /// follows `end` (the natural decay/release tail), if any.
+    /// Loops only while held; once released, continues linearly into the
+    /// material after `end`.
     UntilRelease,
 }
 
-/// See `plans/G.BetterSampler.md` section 4. `start`/`end` are frame
-/// indices into the (edit-applied) asset; `crossfade_len` is in frames,
-/// `0` meaning no crossfade.
+/// `start`/`end` are frame indices into the edit-applied asset;
+/// `crossfade_len` is in frames, `0` for none.
 #[derive(Clone, Copy, Debug)]
 pub struct LoopSettings {
     pub mode: LoopMode,
@@ -328,26 +268,18 @@ impl Default for LoopSettings {
     }
 }
 
-/// Equal-power (constant-power) crossfade gains for fade position `t`
-/// (clamped to `0.0..=1.0`; `0.0` = fully the outgoing signal, `1.0` =
-/// fully the incoming one): `(cos(t*pi/2), sin(t*pi/2))`, which sum to
-/// constant *power* (`cos^2 + sin^2 == 1`) rather than constant
-/// amplitude — a linear crossfade of two correlated/similar signals
-/// (which loop boundaries usually are) can dip in perceived loudness
-/// mid-transition; this doesn't. `plans/G.BetterSampler.md` section 4.
+/// Equal-power crossfade gains for `t` (`0.0` outgoing, `1.0`
+/// incoming): `(cos, sin)` of `t*pi/2`, constant power rather than
+/// amplitude, so similar signals (loop boundaries) don't dip
+/// mid-transition.
 pub fn equal_power_crossfade_gains(t: f32) -> (f32, f32) {
     let angle = t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
     (angle.cos(), angle.sin())
 }
 
-/// Searches outward from `from` (checking `from`, `from+1`, `from-1`,
-/// `from+2`, `from-2`, ... up to `search_radius`) for the nearest frame
-/// where consecutive samples on `channel` cross zero (opposite signs,
-/// or land exactly on zero), reading through [`SampleAsset::read_edited`]
-/// so it snaps to what the user actually sees/hears with current edits
-/// applied. Returns `from` unchanged if nothing qualifies within range —
-/// `plans/G.BetterSampler.md` section 4's "snap to nearest zero
-/// crossing" quick action.
+/// Searches outward from `from` (up to `search_radius`) for the nearest
+/// zero crossing on `channel`, reading through [`SampleAsset::read_edited`]
+/// so it snaps to what's heard. Returns `from` if none qualifies.
 pub fn snap_to_zero_crossing(
     asset: &SampleAsset,
     channel: usize,
@@ -356,10 +288,8 @@ pub fn snap_to_zero_crossing(
 ) -> usize {
     let n = asset.frame_count() as i64;
     let crosses = |i: i64| -> bool {
-        // Out-of-range reads are defined as silence (`read_edited`'s own
-        // contract), which would otherwise look like a spurious "crosses
-        // zero" at every buffer edge — require both taps to be genuinely
-        // in range before treating a `0.0` as a real crossing.
+        // Out-of-range reads are silence, which would look like a crossing
+        // at every edge; require both taps in range.
         if i - 1 < 0 || i >= n {
             return false;
         }
@@ -383,12 +313,9 @@ pub fn snap_to_zero_crossing(
     from
 }
 
-/// Wraps a [`SampleAsset`] channel with loop-point wrapping and
-/// crossfade blending, implementing [`PlaybackSource`] so it plugs
-/// directly into `resampling::Voice`/`VoicePool`. See
-/// `plans/G.BetterSampler.md` section 4.
-///
-/// For `LoopMode::Off`, behaves exactly like [`SampleAssetChannel`].
+/// Wraps a [`SampleAsset`] channel with loop wrapping and crossfade
+/// blending as a [`PlaybackSource`]. `LoopMode::Off` behaves like
+/// [`SampleAssetChannel`].
 pub struct LoopedSampleSource<'a> {
     pub asset: &'a SampleAsset,
     pub channel: usize,
@@ -400,11 +327,9 @@ impl LoopedSampleSource<'_> {
         (self.loop_settings.end as i64 - self.loop_settings.start as i64).max(1)
     }
 
-    /// Maps a raw, ever-increasing frame index into `Forward` mode's
-    /// actual read position: unchanged before the loop end is ever
-    /// reached (so material before/through the loop region plays
-    /// through normally on the first pass), then wrapped into
-    /// `[start, end)` for every index at or past `end`.
+    /// Maps a raw frame index to `Forward` mode's read position: unchanged
+    /// before the loop end is first reached, then wrapped into
+    /// `[start, end)`.
     fn wrap_forward(&self, i: i64) -> i64 {
         let end = self.loop_settings.end as i64;
         if i < end {
@@ -421,12 +346,9 @@ impl LoopedSampleSource<'_> {
         let crossfade_len = ls.crossfade_len as i64;
         let end = ls.end as i64;
         if crossfade_len > 0 && wrapped >= end - crossfade_len && wrapped < end {
-            // Approaching the loop end: blend the natural continuation
-            // (the outgoing tail) with the corresponding position just
-            // after loop start (the incoming head material this loop is
-            // about to jump to) — section 4's primary click-prevention
-            // tool, since a hard jump only guarantees matching
-            // amplitude at a single instant, not slope/timbre.
+            // Approaching the loop end: blend the outgoing tail with the
+            // material just after loop start; a hard jump only matches
+            // amplitude at one instant, not slope or timbre.
             let into_fade = wrapped - (end - crossfade_len);
             let fade_pos = into_fade as f32 / crossfade_len as f32;
             let (gain_out, gain_in) = equal_power_crossfade_gains(fade_pos);
@@ -440,12 +362,9 @@ impl LoopedSampleSource<'_> {
         }
     }
 
-    /// `n` distinct positions [start, end) form a triangle wave with
-    /// period `2*(n-1)` — *not* `2*n`: the turnaround samples (`start`
-    /// and `end-1`) each occur once per direction change, not once per
-    /// direction *and* an extra repeated instant, or the reflection
-    /// plays that boundary sample twice in a row (a brief, audible
-    /// "held" duplicate) instead of reversing cleanly through it.
+    /// `n` positions form a triangle wave with period `2*(n-1)`, not
+    /// `2*n`: otherwise the turnaround sample plays twice in a row (an
+    /// audible held duplicate).
     fn pingpong_index(&self, i: i64) -> i64 {
         let ls = &self.loop_settings;
         let start = ls.start as i64;
@@ -467,15 +386,9 @@ impl LoopedSampleSource<'_> {
         self.asset.read_edited(self.channel, self.pingpong_index(i))
     }
 
-    /// Resolves a raw, ever-increasing frame index (a voice's own
-    /// playhead) to the actual frame index this source currently reads
-    /// from, applying this source's own loop wrapping — the same
-    /// resolution [`PlaybackSource::read`] uses internally, exposed
-    /// separately so a caller that only wants "where is this at" (e.g. a
-    /// GUI's waveform playhead marker) doesn't need to read audio to get
-    /// it. During a `Forward`-mode crossfade this reports the outgoing
-    /// (pre-crossfade) tail position rather than a blend of two indices
-    /// — a reasonable simplification for a single visual marker.
+    /// Resolves a raw frame index to the frame actually read, with loop
+    /// wrapping applied, for a GUI playhead marker. During a `Forward`
+    /// crossfade this reports the outgoing tail position.
     pub fn wrapped_index(&self, i: i64, release_anchor: Option<i64>) -> i64 {
         match self.loop_settings.mode {
             LoopMode::Off => i,
@@ -496,11 +409,8 @@ impl LoopedSampleSource<'_> {
 impl PlaybackSource for LoopedSampleSource<'_> {
     fn len(&self) -> usize {
         match self.loop_settings.mode {
-            // A voice reading a looping source never "finishes" from
-            // length alone — its own amplitude envelope reaching Idle
-            // is what ends it (`resampling::Voice::is_finished`'s other
-            // clause). `i64::MAX` avoids ever tripping the length check
-            // while still being a safe, non-overflowing `usize`.
+            // A looping source never finishes on length; the envelope ends
+            // the voice. `i64::MAX` is a safe `usize`.
             LoopMode::Forward | LoopMode::PingPong | LoopMode::UntilRelease => i64::MAX as usize,
             LoopMode::Off => self.asset.frame_count(),
         }
@@ -513,12 +423,8 @@ impl PlaybackSource for LoopedSampleSource<'_> {
             LoopMode::PingPong => self.read_pingpong_looped(i),
             LoopMode::UntilRelease => match release_anchor {
                 None => self.read_forward_looped(i),
-                // Stop wrapping: continue linearly from exactly the
-                // wrapped position the voice was at when released, into
-                // the sample's natural tail (or silence, once past the
-                // asset's real end — `read_edited`'s own out-of-range
-                // contract). `wrapped_index` does the same offset
-                // arithmetic this branch used to inline directly.
+                // Stop wrapping: continue linearly from the wrapped release
+                // position into the natural tail (or silence past the end).
                 Some(_) => self
                     .asset
                     .read_edited(self.channel, self.wrapped_index(i, release_anchor)),
@@ -527,29 +433,15 @@ impl PlaybackSource for LoopedSampleSource<'_> {
     }
 }
 
-// ============================================================
-// Region-level destructive edits (`plans/I.RecorderAndWaveEditor.md`
-// decision 1's simpler, Audacity-style alternative) — pure functions
-// over an interleaved buffer, deliberately *not* folded into
-// `SampleEdits`'s own non-destructive, read-time-applied model above.
-// `SampleEdits` exists for a *live-playback* asset (the Sampler's own
-// voices read through it every block, so "always compare against the
-// untouched original" matters and none of its ops change frame count).
-// A Recorder take is a one-shot "clean up my recording" buffer, never
-// played back through a realtime voice while being edited — a plain
-// destructive edit plus an in-memory undo stack (`ui/recorder_ui.rs`)
-// is simpler and just as correct for that job, and sidesteps the much
-// harder problem a non-destructive *length-changing* op list would
-// raise (trim/delete/insert-silence all change `frame_count`, which
-// `SampleEdits`'s read-time model has no index-remapping story for).
-// These are still shared, reusable primitives — not Recorder-specific
-// — should anything else ever want the same operations.
-// ============================================================
+// Region-level destructive edits: pure functions over an interleaved
+// buffer, deliberately not folded into `SampleEdits`'s read-time model.
+// A Recorder take is a one-shot cleanup, never played live while edited,
+// so a destructive edit plus an undo stack is simpler and just as
+// correct, and length-changing ops (trim/delete/insert) have no
+// index-remapping story in the read-time model.
 
-/// Clamps and orders an arbitrary `(start, end)` frame pair against
-/// `frame_count`, returning `None` if the resulting range is empty —
-/// every region-edit function below starts with this so out-of-range or
-/// crossed input never panics on a slice index.
+/// Clamps and orders `(start, end)` against `frame_count`; `None` for an
+/// empty range, so bad input never panics on a slice.
 fn clamp_range(start: usize, end: usize, frame_count: usize) -> Option<(usize, usize)> {
     let start = start.min(frame_count);
     let end = end.min(frame_count);
@@ -581,13 +473,9 @@ pub enum FadeDirection {
     Out,
 }
 
-/// Linear fade across `[start, end)` — `FadeDirection::In` ramps from
-/// `0.0` up to unity gain by `end`; `Out` ramps from unity down to
-/// `0.0`. A linear (not equal-power) ramp is the right choice here
-/// specifically because there's only ever one signal fading against
-/// silence, not two overlapping signals the way `equal_power_crossfade_
-/// gains` guards against (that function's own doc comment) — a linear
-/// fade-to-silence has no "dip in the middle" problem to begin with.
+/// Linear fade across `[start, end)`: `In` ramps 0 to unity, `Out` unity
+/// to 0. Linear, not equal-power: one signal fading against silence has
+/// no mid-fade dip.
 pub fn apply_fade_range(
     data: &mut [f32],
     channels: u16,
@@ -629,9 +517,8 @@ pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) 
     }
 }
 
-/// Reverses the frame order within `[start, end)` in place — samples
-/// outside the range, and each frame's own channel order, are
-/// untouched.
+/// Reverses the frame order within `[start, end)` in place; channel
+/// order is untouched.
 pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
@@ -671,9 +558,7 @@ pub fn trim_to_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usiz
     *data = data[start * channels..end * channels].to_vec();
 }
 
-/// Inserts `frames` frames of silence at `at` (clamped to the buffer's
-/// own current length) — lengthens `data` by `frames * channels`
-/// samples.
+/// Inserts `frames` frames of silence at `at` (clamped).
 pub fn insert_silence(data: &mut Vec<f32>, channels: u16, at: usize, frames: usize) {
     let channels = channels.max(1) as usize;
     let frame_count = data.len() / channels;
@@ -799,10 +684,7 @@ mod tests {
 
     #[test]
     fn requesting_channel_1_on_a_mono_asset_duplicates_channel_0() {
-        // A stereo output port's right channel, fed by a mono sample,
-        // should read the identical stream channel 0 does — not a
-        // shifted/out-of-range index into the interleaved (here: plain,
-        // one-channel) buffer.
+        // A mono sample's right channel reads the same stream as channel 0.
         let asset = mono_asset(&[1.0, 2.0, 3.0], 1000);
         for frame in 0..3 {
             assert_eq!(asset.read_edited(1, frame), asset.read_edited(0, frame));
@@ -830,10 +712,7 @@ mod tests {
 
     #[test]
     fn dc_offset_cache_is_independent_of_reverse_and_swap() {
-        // Per-channel mean shouldn't change whether or not reverse/swap
-        // are also toggled — only the *order*/*channel assignment* of
-        // reads should change, not the offset each channel had measured
-        // for it.
+        // The per-channel mean doesn't change with reverse/swap.
         let mut asset = SampleAsset::new(2, 1000, vec![1.0, 5.0, 3.0, 7.0]); // ch0 mean=2, ch1 mean=6
         asset.edits.remove_dc_offset = true;
         asset.edits.reverse = true;
@@ -871,10 +750,8 @@ mod tests {
 
     #[test]
     fn normalize_is_computed_after_dc_removal() {
-        // Raw peak (3.0) sits far from true zero (mean 2.0); DC-removed
-        // peak is only 1.0 either side. Peak-normalizing to 0dBFS should
-        // target the DC-removed peak (gain ~1.0), not the raw one
-        // (which would under-use headroom).
+        // Peak normalizing must target the DC-removed peak (gain ~1.0), not
+        // the raw peak.
         let mut asset = mono_asset(&[1.0, 2.0, 3.0], 1000); // mean = 2.0
         asset.edits.remove_dc_offset = true;
         asset.edits.normalize = Some(NormalizeMode::Peak { target_dbfs: 0.0 });

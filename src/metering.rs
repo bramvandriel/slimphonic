@@ -1,49 +1,13 @@
-//! Fast, allocation-free level-metering primitives — the groundwork for
-//! VU/peak meters on any channel or bus, requested ahead of the meters
-//! themselves actually being wired into the UI. Everything here is plain
-//! Rust, no external DSP crate: a handful of small, well-defined filters
-//! and running-value trackers, each cheap enough to run on the audio
-//! thread once per block.
-//!
-//! Two corrections to the request this was built from, worth recording
-//! here since they shaped what's implemented:
-//!
-//! - **No FFT.** FFTW/KissFFT compute a *frequency spectrum* — needed for
-//!   a spectrum analyzer or per-band EQ display, not for a level meter.
-//!   dBFS, dB(A), and LUFS are all *time-domain* measures (they reduce a
-//!   block of samples to a single loudness number); pulling in an FFT
-//!   library for them would be unnecessary weight, working against this
-//!   project's own "minimal dependencies" goal for zero benefit.
-//! - **dBFS peak convention.** "-3 dBFS is a halving of the volume" is
-//!   the *power* convention (10·log10); the near-universal convention
-//!   for a digital peak meter is the *amplitude* one (20·log10), where
-//!   -6 dBFS is half amplitude. Using anything else would make this
-//!   DAW's numbers not match any other DAW's meters, so `dbfs_peak`/
-//!   `dbfs_rms` below use the standard 20·log10 form.
-//!
-//! LUFS here is a **simplified, momentary** loudness estimate — the
-//! ITU-R BS.1770 K-weighting pre-filter (hardcoded coefficients,
-//! calibrated for 48kHz — see `k_weighting_coeffs_48k`) followed by
-//! mean-square and the spec's -0.691 dB offset, applied to whatever
-//! block is handed in. It does **not** implement BS.1770's gating or
-//! multi-window (momentary/short-term/integrated) loudness — that's a
-//! meaningfully bigger feature (buffering history, silence-gating,
-//! relative/absolute thresholds) that can be layered on top of this same
-//! K-weighting filter later if full EBU R128 compliance is ever actually
-//! needed.
-//!
-//! `dbfs_peak` and `PeakHold` now drive the mixer's volume-knob VU
-//! meters (`ui/mixer.rs`) — `dba_rms`/`AWeighting` and
-//! `lufs_momentary`/`KWeighting` are still unconnected, kept for
-//! whenever a meter wants a perceptually-weighted reading instead of a
-//! plain peak; hence the blanket allow below rather than pruning them.
+//! Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, and a
+//! simplified momentary LUFS (BS.1770 K-weighting + mean-square, no
+//! gating or integration), plus VU ballistics. Peak dBFS uses the
+//! amplitude convention (20·log10, -6 dB = half amplitude) so the
+//! numbers match other DAWs. `dba_rms`/`lufs_momentary` have no meter
+//! consumer yet, hence the blanket allow.
 #![allow(dead_code)]
 
-/// A general-purpose IIR filter (arbitrary order), run one sample at a
-/// time via Direct Form II Transposed — the same structure both
-/// `AWeighting` and `KWeighting` are built from. `b`/`a` are ascending
-/// powers of z^-1 (`b[0]`/`a[0]` are the z^0 coefficients); `a[0]` need
-/// not be pre-normalized to 1.0, `new` does that once up front.
+/// A general IIR filter, Direct Form II Transposed; `a[0]` is normalized
+/// in `new`.
 struct IirFilter {
     b: Vec<f64>,
     a: Vec<f64>,
@@ -86,10 +50,7 @@ impl IirFilter {
     }
 }
 
-/// Multiplies two polynomials given as ascending-power-of-z^-1
-/// coefficient lists — used to build up the A-weighting filter's
-/// numerator/denominator as a product of first-order factors, one per
-/// analog pole/zero.
+/// Multiplies two polynomials in ascending powers of z^-1.
 fn poly_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; a.len() + b.len() - 1];
     for (i, &ai) in a.iter().enumerate() {
@@ -100,31 +61,16 @@ fn poly_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The standard analog A-weighting curve (IEC 61672-1) has 4 zeros at
-/// s=0 and 6 real poles — at `-2*pi*f1` (doubled), `-2*pi*f4` (doubled),
-/// `-2*pi*f2`, and `-2*pi*f3`. Every pole/zero here is real (no complex
-/// conjugate pairs), so the whole design — including the bilinear
-/// transform down to a digital filter — only ever needs real-number
-/// arithmetic.
+/// The analog A-weighting curve (IEC 61672-1): 4 zeros at s=0 and 6 real
+/// poles, so the whole design stays in real arithmetic.
 const A_WEIGHTING_F1: f64 = 20.598997057568145;
 const A_WEIGHTING_F2: f64 = 107.65264864304628;
 const A_WEIGHTING_F3: f64 = 737.8622307362899;
 const A_WEIGHTING_F4: f64 = 12194.21714799801;
 
-/// Builds the digital A-weighting filter's `(b, a)` coefficients at
-/// `sample_rate` via the bilinear transform (`s = -2*pi*f`, each analog
-/// pole `p` mapping to `z = (2*fs + p) / (2*fs - p)`) — real poles in,
-/// real digital poles out, no complex arithmetic needed. The bilinear
-/// transform pads two implicit zeros at Nyquist (`z = -1`) to match the
-/// numerator's order to the denominator's, which is expected/correct
-/// for a strictly-proper analog filter (more poles than zeros), not an
-/// omission.
-///
-/// The *overall gain* here is arbitrary (not analytically normalized to
-/// 0dB at 1kHz) — `AWeighting::new` calibrates it empirically instead,
-/// by measuring the filter's own response to a 1kHz test tone, which
-/// sidesteps needing to evaluate the analog transfer function at a
-/// complex frequency just to compute a normalization constant.
+/// Digital A-weighting coefficients at `sample_rate` via the bilinear
+/// transform. Overall gain is left arbitrary; `AWeighting::new`
+/// calibrates 0dB at 1kHz empirically.
 fn a_weighting_coeffs(sample_rate: f32) -> (Vec<f64>, Vec<f64>) {
     let fs = sample_rate as f64;
     let two_fs = 2.0 * fs;
@@ -154,9 +100,7 @@ fn a_weighting_coeffs(sample_rate: f32) -> (Vec<f64>, Vec<f64>) {
     (numer, denom)
 }
 
-/// A running A-weighting filter, calibrated to 0dB gain at 1kHz — feed
-/// it samples one at a time via `process`, or a whole block via
-/// `dba_rms`/`dba_peak`.
+/// A running A-weighting filter, 0dB at 1kHz.
 pub struct AWeighting {
     filter: IirFilter,
 }
@@ -166,9 +110,7 @@ impl AWeighting {
         let (b, a) = a_weighting_coeffs(sample_rate);
         let mut filter = IirFilter::new(b, a);
 
-        // Empirical 0dB-at-1kHz calibration: run a 1kHz test tone through
-        // a scratch copy of the filter, drop the startup transient, and
-        // rescale `b` so the steady-state RMS ratio comes out to 1.0.
+        // Empirical 0dB-at-1kHz calibration on a scratch copy.
         let test_len = (sample_rate * 0.05).max(64.0) as usize;
         let mut calib = IirFilter::new(filter.b.clone(), filter.a.clone());
         let mut in_sq = 0.0f64;
@@ -202,11 +144,7 @@ impl AWeighting {
     }
 }
 
-/// dB(A): A-weighted RMS level of `samples`, in dB relative to full
-/// scale (same 0dB-at-amplitude-1.0 reference as `dbfs_rms` — the
-/// A-weighting curve only reshapes the frequency response, it doesn't
-/// change what "full scale" means). Not capped at 0dB: a plugin or
-/// effect amplifying past unity can genuinely read positive.
+/// A-weighted RMS in dB relative to full scale; not capped at 0.
 pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;
@@ -218,14 +156,9 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
     to_db((sum_sq / samples.len() as f64).sqrt() as f32)
 }
 
-/// ITU-R BS.1770's K-weighting pre-filter — a high-shelf stage followed
-/// by a high-pass stage. Coefficients are the spec's own published
-/// values, calibrated for **48kHz**; used as-is regardless of the
-/// engine's actual sample rate, since a proper per-rate re-derivation
-/// (bilinear-transforming the underlying analog shelf/highpass design,
-/// the same way `a_weighting_coeffs` does) isn't warranted for a
-/// momentary-only, "good enough for a meter" estimate — see this
-/// module's own doc comment.
+/// BS.1770 K-weighting: a high shelf then a high-pass, with the spec's
+/// 48kHz coefficients used at every rate (good enough for a momentary
+/// meter).
 fn k_weighting_coeffs_48k() -> [(Vec<f64>, Vec<f64>); 2] {
     let stage1 = (
         vec![1.53512485958697, -2.69169618940638, 1.19839281085285],
@@ -238,17 +171,14 @@ fn k_weighting_coeffs_48k() -> [(Vec<f64>, Vec<f64>); 2] {
     [stage1, stage2]
 }
 
-/// A running K-weighting filter pair, for LUFS metering — see
-/// `lufs_momentary`.
+/// A running K-weighting filter pair.
 pub struct KWeighting {
     stage1: IirFilter,
     stage2: IirFilter,
 }
 
 impl KWeighting {
-    /// `sample_rate` isn't used yet (see `k_weighting_coeffs_48k`'s own
-    /// doc comment) — taken as a parameter anyway so a future per-rate
-    /// re-derivation doesn't need to change every call site.
+    /// `sample_rate` is unused for now (48kHz coefficients).
     pub fn new(_sample_rate: f32) -> Self {
         let [(b1, a1), (b2, a2)] = k_weighting_coeffs_48k();
         Self {
@@ -268,10 +198,7 @@ impl KWeighting {
     }
 }
 
-/// A simplified, momentary LUFS estimate for `samples` (one channel's
-/// worth) — K-weight, mean-square, then BS.1770's own -0.691 dB offset.
-/// Not full EBU R128 (no gating, no multi-window integration) — see this
-/// module's own doc comment for what that would additionally take.
+/// Momentary LUFS of one channel's block (not full EBU R128).
 pub fn lufs_momentary(samples: &[f32], weighting: &mut KWeighting) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;
@@ -295,19 +222,13 @@ fn to_db(linear_amplitude: f32) -> f32 {
     }
 }
 
-/// Peak (not RMS) dBFS of `samples` — the loudest single sample in the
-/// block, relative to full scale (amplitude 1.0 = 0dB, standard digital
-/// peak-meter convention — see this module's own doc comment on why
-/// that's 20·log10, not 10·log10).
+/// Peak dBFS of the block (amplitude 1.0 = 0dB).
 pub fn dbfs_peak(samples: &[f32]) -> f32 {
     let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
     to_db(peak)
 }
 
-/// RMS dBFS of `samples` — steadier and less spiky than `dbfs_peak`,
-/// closer to perceived loudness for a sustained signal (though still not
-/// a perceptual/loudness-weighted measure the way `dba_rms`/
-/// `lufs_momentary` are).
+/// RMS dBFS of the block.
 pub fn dbfs_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;
@@ -316,53 +237,28 @@ pub fn dbfs_rms(samples: &[f32]) -> f32 {
     to_db((sum_sq / samples.len() as f32).sqrt())
 }
 
-/// Defaults for the mixer's volume-knob VU meters (`ui/mixer.rs`): no
-/// real hold (falls immediately once the signal quiets down, since
-/// there's no separate numeric peak readout here to make readable — just
-/// a knob's glow) and a smooth decay, fast enough to feel responsive
-/// without flickering frame to frame.
+/// Mixer VU defaults: no hold, a smooth decay.
 pub const VU_HOLD_SECONDS: f32 = 0.0;
 pub const VU_DECAY_DB_PER_SECOND: f32 = 24.0;
-/// Where the knob-fill VU meters go fully dark / reach full brightness —
-/// the user's own request: 0dBFS (or louder, capped) is full color,
-/// -20dBFS is "totally dark again".
+/// Fully dark at -20dBFS, full at 0dBFS.
 pub const VU_DARK_AT_DBFS: f32 = -20.0;
 pub const VU_FULL_AT_DBFS: f32 = 0.0;
-/// At or below this, a level reads as genuine silence rather than just
-/// "quiet" — `VU_DARK_AT_DBFS` alone (-20dBFS) already drives
-/// `vu_fraction` down to `0.0`, but `name_color::scale_lightness` at
-/// `t=0.0` still leaves a barely-visible tint (OKLCH `L=0` with nonzero
-/// chroma is out-of-gamut, so the round-trip back to sRGB doesn't land
-/// on exact black — see that function's own regression test), which is
-/// what the user's own report ("VU meters do not fade to full black")
-/// was actually seeing. Same threshold the Master loudness chart
-/// (`ui/mixer.rs`) already uses for its own "-∞" reading, reused here
-/// rather than a second, independently-chosen number.
+/// At or below this a level is genuine silence: the OKLCH tint at `t=0`
+/// isn't exact black, so the meter needs a hard floor. Shared with the
+/// Master chart's "-∞".
 pub const VU_SILENT_AT_DBFS: f32 = -100.0;
 
-/// Ballistics for the Master strip's loudness-chart numeric readout
-/// (`ui/mixer.rs`'s `draw_master_loudness_chart`), much gentler than the
-/// VU meter's own — the user's own report that the plain, per-frame
-/// instantaneous reading was too jumpy to read at a glance. The chart's
-/// scrolling *trace* stays instantaneous either way; only the number
-/// drawn on top of it goes through this hold.
+/// Slow ballistics for the Master chart's numeric readout, so it's
+/// readable at a glance.
 pub const MASTER_CHART_READING_HOLD_SECONDS: f32 = 1.0;
 pub const MASTER_CHART_READING_DECAY_DB_PER_SECOND: f32 = 6.0;
 
-/// Defaults for the top bar's CPU-load light (`ui/top_bar.rs`), fed
-/// through this same `PeakHold` but in plain percent rather than dB — a
-/// short hold (long enough that a brief spike is still visible for a
-/// moment) followed by a fast decay (loud enough per second that the
-/// light still reads as "current load", not a slow-fading average).
+/// The top bar's CPU light: a short hold, a fast decay.
 pub const CPU_LOAD_HOLD_SECONDS: f32 = 0.2;
 pub const CPU_LOAD_DECAY_PERCENT_PER_SECOND: f32 = 150.0;
 
-/// Classic VU-meter ballistics: holds at the loudest value seen for
-/// `hold_seconds` after it's reached, then decays down at
-/// `decay_db_per_second` until either a new (higher) peak arrives or it
-/// settles at whatever floor `update` is fed. Works in dB (or any
-/// already-logarithmic unit) — pass in `dbfs_peak`/`dba_rms`/
-/// `lufs_momentary`'s own output each block.
+/// VU ballistics: hold the peak for `hold_seconds`, then decay at
+/// `decay_db_per_second`. Works in any "louder is bigger" unit.
 #[derive(Clone)]
 pub struct PeakHold {
     hold_seconds: f32,
@@ -381,9 +277,7 @@ impl PeakHold {
         }
     }
 
-    /// Feeds one new measurement (e.g. this block's `dbfs_peak`) and
-    /// `dt_seconds` (this block's duration) forward, returning the held
-    /// value to actually display.
+    /// Feeds one measurement and `dt_seconds`; returns the held value.
     pub fn update(&mut self, input_db: f32, dt_seconds: f32) -> f32 {
         if input_db >= self.current_db {
             self.current_db = input_db;
@@ -404,11 +298,8 @@ impl PeakHold {
     }
 }
 
-/// Maps a dB level to a `0.0..=1.0` "how full" fraction for a VU-style
-/// meter — `0.0` at/below `dark_at_db`, `1.0` at/above `full_at_db`,
-/// linear in dB in between. `level_db` being non-finite (silence reads
-/// as `NEG_INFINITY` throughout this module) reads as `0.0`, same as any
-/// level at or below `dark_at_db`.
+/// Maps dB to a 0..1 meter fraction, linear in dB between `dark_at_db`
+/// and `full_at_db`; non-finite reads as 0.
 pub fn vu_fraction(level_db: f32, dark_at_db: f32, full_at_db: f32) -> f32 {
     if !level_db.is_finite() || full_at_db <= dark_at_db {
         return 0.0;
@@ -448,9 +339,7 @@ mod tests {
 
     #[test]
     fn dbfs_rms_of_a_sine_is_about_3db_below_its_peak() {
-        // RMS of a sine = amplitude / sqrt(2), i.e. ~-3.01dB relative to
-        // its own peak — a basic sanity check that dbfs_rms and
-        // dbfs_peak agree with each other, not just with themselves.
+        // RMS of a sine is ~3.01dB below its peak.
         let s = sine(1000.0, 48000.0, 4800, 1.0);
         let diff = dbfs_peak(&s) - dbfs_rms(&s);
         assert!(
@@ -485,20 +374,14 @@ mod tests {
         let mut w_mid = AWeighting::new(sample_rate);
         let low_db = dba_rms(&low, &mut w_low);
         let mid_db = dba_rms(&mid, &mut w_mid);
-        // The A-weighting curve attenuates 31.5Hz by roughly 39dB per
-        // the standard table — leave generous margin, this is a
-        // real-time-safe approximation, not a certified implementation.
+        // The standard table attenuates 31.5Hz by ~39dB; generous margin.
         assert!(mid_db - low_db > 20.0, "expected 31.5Hz to read at least 20dB quieter than 1kHz under A-weighting, got low={low_db} mid={mid_db}");
     }
 
     #[test]
     fn lufs_of_full_scale_sine_is_in_a_sane_ballpark() {
-        // A 0dBFS 1kHz sine's integrated loudness is well-known to land
-        // around -3.01 LUFS (K-weighting is close to flat at 1kHz, and
-        // -0.691 + 10*log10(0.5) ≈ -3.7); this is a momentary, single-
-        // block estimate so it won't match that exactly, but it should
-        // be in the right neighborhood, not off by an order of
-        // magnitude.
+        // A 0dBFS 1kHz sine is about -3 LUFS; a single-block estimate lands
+        // nearby.
         let s = sine(1000.0, 48000.0, 48000, 1.0);
         let mut w = KWeighting::new(48000.0);
         let lufs = lufs_momentary(&s, &mut w);

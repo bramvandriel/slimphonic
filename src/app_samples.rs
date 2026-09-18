@@ -1,8 +1,5 @@
-//! `SlimphonyApp`'s sample clip/instance lifecycle: the library/instance
-//! split for Sample-track clips (`SampleLibraryClip`/`SampleClipInstance`),
-//! plus the Sampler/Recorder loading paths that create or reload one.
-//! Split out of `main.rs` (`plans/S.MainRsRefactor.md`) -- purely a file
-//! move, no behavior changed.
+//! Sample clip/instance lifecycle (`SampleLibraryClip`/
+//! `SampleClipInstance`), plus the Sampler/Recorder loading paths.
 
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
@@ -13,14 +10,9 @@ use crate::{
     SampleClipInstance, SampleLibraryClip, SlimphonyApp, TrackKind,
 };
 
-/// Derives a track name from a dropped sample's file name: strips a
-/// leading run of alphanumeric characters, spaces, dots, and dashes —
-/// the numeric-id-and-punctuation prefix many sample packs (Freesound's
-/// own `<id>__<user>__<description>.<ext>` convention included) put in
-/// front of the part that actually describes the sound — then drops the
-/// extension. Falls back to the plain file stem if that strip would
-/// otherwise leave nothing (a name with no such prefix to strip, e.g.
-/// "kick.wav").
+/// A track name from a sample's file name: strips the numeric-id-and-
+/// punctuation prefix many sample packs use and the extension; falls
+/// back to the plain stem if nothing would remain.
 pub(crate) fn sample_display_name(path: &Path) -> String {
     let file_name = path
         .file_name()
@@ -61,18 +53,11 @@ impl SlimphonyApp {
             .unwrap_or_else(|| "sample clip".to_string())
     }
 
-    /// Places a sample dropped on a `TrackKind::Sample` track's lane at
-    /// `start_beat` (already snapped by the caller), sized to the
-    /// sample's own real playback duration at the current tempo — see
-    /// `SampleClipInstance`'s own doc comment for why this doesn't go
-    /// through the MIDI-clip-style shared-library/instance split. A no-op
-    /// (with a status message) if the track isn't actually a Sample
-    /// track, or if the file fails to decode — mirrors `load_wav_as_
-    /// sampler`'s own refusal for the same "dropping content must never
-    /// change what kind of track this is" reason.
-    /// Returns the placed instance's library `sample_id` on success —
-    /// used by the drop handler in `ui/tracks.rs` to "load the cursor"
-    /// with whatever was just dropped (see `loaded_clip`).
+    /// Places a sample dropped on a Sample track at `start_beat` (already
+    /// snapped), sized to its real duration at the current tempo. A no-op
+    /// with a status message on the wrong track kind or a decode failure.
+    /// Returns the library `sample_id` so the drop handler can load the
+    /// cursor.
     pub(crate) fn create_sample_instance(
         &mut self,
         track_idx: usize,
@@ -115,17 +100,10 @@ impl SlimphonyApp {
         Some(sample_id)
     }
 
-    /// Decodes `sample_id`'s file and feeds it into `track_idx`'s (a
-    /// `TrackKind::Sample` track) hidden Sampler, recording it in
-    /// `loaded_sample_id` on success — the one place that actually does
-    /// this (disk-decoding) work, shared by the playhead-driven auto-
-    /// preload (`update`'s own per-frame track loop, which only collects
-    /// *which* tracks need this rather than doing it inline, to avoid
-    /// holding `self.tracks` borrowed two ways at once) and by forcing a
-    /// specific clip's sample to be current when its editor is about to
-    /// open (`set_sample_editor_target`). A no-op if `sample_id` is
-    /// already loaded. Returns whether it ends up loaded, either just
-    /// now or already.
+    /// Decodes `sample_id`'s file into `track_idx`'s hidden Sampler and
+    /// records it in `loaded_sample_id`; shared by the playhead-driven
+    /// auto-preload and `set_sample_editor_target`. No-op if already loaded.
+    /// Returns whether it's loaded.
     pub(crate) fn reload_sample_track_instrument(
         &mut self,
         track_idx: usize,
@@ -146,13 +124,8 @@ impl SlimphonyApp {
                 };
                 if track.track.instrument_load_sample(buffer) {
                     track.loaded_sample_id = Some(sample_id);
-                    // Same bookkeeping `load_wav_as_sampler` does for an
-                    // Instrument track's own drop — without this, the
-                    // hidden Sampler has real audio loaded (playback
-                    // works), but its own dedicated editor panel
-                    // (`ui/sampler_ui.rs`), which reads `sample_path` to
-                    // know whether/what to show, would still say "No
-                    // sample loaded" and draw an empty waveform.
+                    // Same bookkeeping as `load_wav_as_sampler`: without it the
+                    // Sampler panel said "No sample loaded".
                     if let InstrumentSlot::Clap(handle) = &track.slot {
                         *handle.sample_path.lock_ignore_poison() = Some(path);
                     }
@@ -168,22 +141,15 @@ impl SlimphonyApp {
         }
     }
 
-    /// Forces `sample_id` to be what's loaded in `track_idx`'s hidden
-    /// Sampler, overriding whatever the playhead-driven auto-preload
-    /// would otherwise have chosen — used right before opening a Sample
-    /// track's editor by clicking a specific placed clip (`ui/tracks.
-    /// rs`), so the editor that opens actually shows/plays the clip the
-    /// user just clicked rather than whatever happens to be under the
-    /// playhead. The per-frame auto-preload itself then leaves this
-    /// alone for as long as the editor stays open — see its own comment
-    /// in `update`.
+    /// Forces `sample_id` to be loaded in `track_idx`'s hidden Sampler,
+    /// overriding the auto-preload, right before opening the editor from a
+    /// clicked clip; the auto-preload leaves it alone while the editor is
+    /// open.
     pub(crate) fn set_sample_editor_target(&mut self, track_idx: usize, sample_id: u64) {
         self.reload_sample_track_instrument(track_idx, sample_id);
     }
 
-    /// Applies one `RecorderPanelAction` gathered this frame from a
-    /// Recorder effect's editor panel — see that enum's own doc comment
-    /// for why this is deferred rather than handed `&mut self` directly.
+    /// Applies one `RecorderPanelAction` gathered this frame.
     pub(crate) fn apply_recorder_panel_action(&mut self, action: RecorderPanelAction) {
         match action {
             RecorderPanelAction::AddToLibrary(path) => match self.find_or_create_sample_clip(&path)
@@ -230,13 +196,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Finds an existing library entry for `path` by canonicalized path
-    /// (so the same file dropped again reuses the same entry — and its
-    /// name, however it's been renamed since — rather than creating an
-    /// unrelated duplicate), or decodes it fresh and adds a new one, deduped
-    /// against existing library names the same way a MIDI clip import is
-    /// (see `make_unique_name`). Returns its id, or `Err` with a status-
-    /// message-ready reason if the file can't be decoded.
+    /// Finds an existing library entry for `path` by canonical path (so a
+    /// re-dropped file reuses its entry and name) or decodes and adds one,
+    /// deduped by name. `Err` with a status message on decode failure.
     pub(crate) fn find_or_create_sample_clip(
         &mut self,
         path: &std::path::Path,
@@ -272,12 +234,8 @@ impl SlimphonyApp {
         Ok(id)
     }
 
-    /// The actual sample-clip rename logic, without pushing an app-undo
-    /// entry — see `rename_sample_clip` (one undo-able action) vs.
-    /// `live_rename_sample_clip` (no undo entry, per-keystroke), same
-    /// split as `set_midi_clip_name`/`rename_midi_clip`/`live_rename_
-    /// midi_clip`. Empty/whitespace-only input falls back to the clip's
-    /// own current name (a no-op) rather than failing.
+    /// The rename logic without an undo entry, mirroring
+    /// `set_midi_clip_name`; empty input falls back to the current name.
     pub(crate) fn set_sample_clip_name(&mut self, sample_id: u64, desired: &str) -> Result<(), ()> {
         let desired = desired.trim();
         let desired = if desired.is_empty() {
@@ -300,10 +258,7 @@ impl SlimphonyApp {
         Ok(())
     }
 
-    /// Renames a library sample as one undo-able action — used by the
-    /// shift-click-on-lane popup (`ui/tracks.rs`'s `draw_clip_rename_
-    /// popup`); see `rename_midi_clip`'s own doc comment for the shape
-    /// this mirrors.
+    /// Renames a library sample as one undo-able action.
     pub(crate) fn rename_sample_clip(&mut self, sample_id: u64, desired: &str) -> Result<(), ()> {
         self.push_app_undo();
         let result = self.set_sample_clip_name(sample_id, desired);
@@ -320,16 +275,9 @@ impl SlimphonyApp {
         let _ = self.set_sample_clip_name(sample_id, desired);
     }
 
-    /// Swaps a placed sample clip's own referenced content, without
-    /// touching its position or size on the lane — used when a sample
-    /// from the Browser is dropped directly onto an already-placed clip
-    /// instead of empty lane space (which instead creates a new one via
-    /// `create_sample_instance`). `trim_start` resets to 0 (whatever
-    /// offset it held was into the *old* sample's content, meaningless
-    /// for the new one); `length_beats` is left exactly as the user sized
-    /// it, which may now run past the new sample's own natural length —
-    /// harmless, same "stays silent past the content" behavior any
-    /// stretched sample clip already has.
+    /// Swaps a placed sample clip's content without touching its position
+    /// or size (a Browser sample dropped onto an existing clip).
+    /// `trim_start` resets to 0; `length_beats` stays as sized.
     pub(crate) fn replace_sample_instance_content(
         &mut self,
         track_idx: usize,
@@ -366,10 +314,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Repositions a sample clip (snapped to the grid unless `snap` is
-    /// `false` — Alt held down, see `ui/tracks.rs`'s own drag handling),
-    /// moving it to a different track's `sample_instances` list if
-    /// dropped there — same shape as `move_midi_instance`.
+    /// Repositions a sample clip (snapped unless `snap` is false), moving
+    /// it to another track if dropped there.
     pub(crate) fn move_sample_instance(
         &mut self,
         source_idx: usize,
@@ -413,9 +359,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Finishes a Ctrl+drag duplicate of a sample clip, started in
-    /// `tracks.rs`'s row loop — same shape as
-    /// `finish_duplicate_midi_instance`.
+    /// Finishes a Ctrl+drag duplicate of a sample clip.
     pub(crate) fn finish_duplicate_sample_instance(
         &mut self,
         track_idx: usize,
@@ -430,30 +374,12 @@ impl SlimphonyApp {
         }
     }
 
-    /// Drops a WAV file onto a track: feeds it into whatever's
-    /// currently loaded there via `clap.state` if it accepts one (the
-    /// bundled Sampler does) — or, if the track is empty, loads a fresh
-    /// bundled Sampler first and feeds it into that. A track that
-    /// already has some *other* instrument loaded (TriadicSynth, a
-    /// third-party synth, ...) is left alone: this used to silently swap
-    /// such an instrument out for a Sampler whenever it didn't accept a
-    /// sample, which is exactly backwards — dropping a WAV on a synth
-    /// track should tell you it can't take a sample, not quietly
-    /// replace the synth you deliberately chose.
-    ///
-    /// Only ever acts on an `Instrument`-kind track: a Bus or Sample
-    /// track has an empty `slot` too, but "empty" there means
-    /// deliberately instrument-less, not "not configured yet" — treating
-    /// it the same as a fresh instrument track used to silently load a
-    /// Sampler onto it, turning a Sample track into an instrument track
-    /// just by dropping a sample on it. Dropping content onto a track
-    /// must never change what kind of track it is.
-    /// The Samples tab's own "select it, hear it" behavior: decodes and
-    /// plays `path` once from the start through the standalone preview
-    /// voice (`audio::PreviewPlayer`, via `AudioEngine::preview_play`),
-    /// completely independent of any track. A decode failure just
-    /// surfaces as a status message — nothing about the current
-    /// selection changes.
+    /// Drops a WAV onto a track: feeds it to the loaded instrument via
+    /// `clap.state` if it accepts one, or loads a fresh Sampler into an
+    /// empty Instrument track. Any other instrument is left alone with a
+    /// message (this used to silently swap a synth for a Sampler). Only an
+    /// Instrument track: a Bus or Sample track's empty slot is deliberate,
+    /// and dropping content must never change a track's kind.
     pub(crate) fn preview_sample(&mut self, path: &std::path::Path) {
         let Some(audio) = &self.audio else { return };
         match audio::load_audio_file_resampled(path, audio.sample_rate) {
@@ -464,10 +390,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Double-click or Enter on a Samples-tab row: creates a brand new
-    /// Instrument track with the bundled Sampler loaded and this sample
-    /// in it — distinct from a plain click/arrow-key selection, which
-    /// only previews the sample without touching any track at all.
+    /// Double-click or Enter on a Samples-tab row: a new Instrument track
+    /// with the Sampler and this sample (a plain click only previews).
     pub(crate) fn add_instrument_track_with_sample(&mut self, path: &std::path::Path) {
         let idx = self.add_track(InstrumentKind::Sampler);
         self.load_wav_as_sampler(idx, path);
@@ -532,9 +456,8 @@ impl SlimphonyApp {
             *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
         }
 
-        // Renaming after a successful load (not before) means a rejected
-        // drop onto an incompatible instrument above never touches the
-        // track's name.
+        // Renamed after a successful load, so a rejected drop never
+        // touches the name.
         let base_name = sample_display_name(path);
         let new_name = self.unique_name_excluding(&base_name, Some(idx));
         if let Some(track) = self.tracks.get_mut(idx) {
@@ -568,10 +491,8 @@ mod sample_display_name_tests {
 
     #[test]
     pub(crate) fn falls_back_to_the_plain_stem_when_theres_no_prefix_to_strip() {
-        // Every character here is alphanumeric or a dot, so the strip
-        // would otherwise consume the whole name (extension included),
-        // leaving nothing -- the fallback keeps this a sane result
-        // instead of an empty track name.
+        // Every character here is strippable, so the fallback keeps a
+        // sane name.
         assert_eq!(sample_display_name(Path::new("kick.wav")), "kick");
     }
 }
@@ -580,9 +501,7 @@ mod sample_display_name_tests {
 mod sample_clip_instance_tests {
     use super::*;
 
-    /// A minimal valid PCM16 mono WAV file — just enough for
-    /// `audio::load_audio_file_resampled` (via `symphonia`) to decode
-    /// without pulling in a WAV-writing dependency just for tests.
+    /// A minimal PCM16 mono WAV, so tests need no WAV-writing crate.
     pub(crate) fn write_test_wav(path: &std::path::Path, sample_rate: u32, frames: u32) {
         let data_size = frames * 2; // 16-bit mono: 2 bytes/frame
         let mut bytes = Vec::with_capacity(44 + data_size as usize);
@@ -644,13 +563,8 @@ mod sample_clip_instance_tests {
 
     #[test]
     pub(crate) fn opening_a_sample_clips_editor_populates_the_hidden_samplers_sample_path() {
-        // Regression test: `reload_sample_track_instrument` loaded real
-        // audio into the hidden Sampler (playback worked) but never told
-        // its `ClapInstrumentHandle::sample_path` — the field its own
-        // dedicated editor panel (`ui/sampler_ui.rs`) reads to decide
-        // whether/what waveform to show — so opening a placed clip's
-        // editor showed "No sample loaded" despite the plugin actually
-        // having the sample loaded.
+        // `reload_sample_track_instrument` loaded audio but never set
+        // `sample_path`, so the editor showed "No sample loaded".
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
@@ -846,10 +760,7 @@ mod sample_clip_instance_tests {
         std::fs::remove_file(&path).ok();
     }
 
-    /// `ui/tracks.rs`'s drop handler leans on this return value to "load
-    /// the cursor" with whatever sample was just dropped (see
-    /// `SlimphonyApp::loaded_clip`) — a silent `()` would leave it with
-    /// nothing to load.
+    /// The drop handler needs this return value to load the cursor.
     #[test]
     pub(crate) fn create_sample_instance_returns_the_placed_clips_library_id() {
         let ctx = egui::Context::default();
@@ -860,9 +771,7 @@ mod sample_clip_instance_tests {
         let first = app
             .create_sample_instance(idx, &path, 0.0)
             .expect("expected a library id back");
-        // Same file dropped again finds the existing library entry
-        // rather than creating a second one (`find_or_create_sample_
-        // clip`) — the returned id should reflect that reuse.
+        // The same file dropped again reuses the library entry.
         let second = app
             .create_sample_instance(idx, &path, 4.0)
             .expect("expected a library id back");
@@ -891,18 +800,11 @@ mod sample_clip_instance_tests {
         dir
     }
 
-    /// Regression test: `cleanup_unused_samples` used to build its
-    /// "still referenced" set only from `InstrumentSlot::Clap` handles,
-    /// never from `sample_library` — so a WAV placed only on a Sample
-    /// track (never loaded into any instrument's Sampler) looked
-    /// unreferenced and got deleted by the "Clean Up Unused WAVs"
-    /// button, even though a `SampleClipInstance` was still actively
-    /// using it.
+    /// `cleanup_unused_samples` only looked at instrument handles, so a
+    /// WAV placed only on a Sample track got deleted.
     #[test]
     pub(crate) fn cleanup_unused_samples_keeps_a_wav_used_only_by_a_sample_track() {
-        // `save_project` calls `settings::remember_recent_project` on
-        // success, which writes the *real* settings file unless
-        // sandboxed — see `with_temp_config_home`'s own doc comment.
+        // `save_project` writes the real settings file unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
             let mut app = SlimphonyApp::new(ctx, None, None);
@@ -912,10 +814,7 @@ mod sample_clip_instance_tests {
 
             let dir = temp_project_dir("cleanup");
             app.project_dir = Some(dir.clone());
-            // Copies the dropped WAV into `<dir>/samples/` and repoints
-            // `sample_library[0].path` there — the same step a real save
-            // does, and the state `cleanup_unused_samples` actually runs
-            // against in practice.
+            // Copies the WAV into `samples/` and repoints the library entry.
             app.save_project().expect("save should succeed");
             let library_path = app.sample_library[0].path.clone();
             assert!(
@@ -939,10 +838,7 @@ mod sample_clip_instance_tests {
         });
     }
 
-    /// Regression test: `rename_sample_file` used to patch only
-    /// `InstrumentSlot::Clap` handles' `sample_path`, leaving any
-    /// `sample_library` entry pointing at the same file with a now-
-    /// dangling path after the rename.
+    /// `rename_sample_file` left a `sample_library` entry dangling.
     #[test]
     pub(crate) fn renaming_a_sample_file_updates_the_sample_library_path_too() {
         crate::settings::with_temp_config_home(|| {

@@ -8,22 +8,19 @@ several plugin-hosting decisions below (hand-rolled CLAP/LADSPA hosts
 instead of SDK crates) exist specifically to keep that true.
 
 > This file describes the current architecture. Feature-level design
-> docs (what's being built next, and why) live in `plans/`, lettered
-> `A.`, `B.`, `C.`, ... in the order they were written — read the
-> highest letter for the most recent plan. `plans/` is gitignored on
-> purpose (working notes, not shipped project content), so it's local
-> to whoever's working on the project at the time, not part of the
-> repo history. A finished plan moves to `plans/done/` rather than
-> being deleted.
+> docs live in `plans/`, lettered in the order they were written
+> (`A.`, `B.`, ...; finished ones move to `plans/done/`). `plans/` is
+> gitignored on purpose: working notes, local to whoever is working on
+> the project. Because a fresh clone has none of them, the "Design
+> notes" section near the end of this file summarizes what each plan
+> decided and which of it shipped.
 >
-> `StyleGuideAndTips.md`, at the project root (tracked, not
-> gitignored — unlike everything in `plans/`), is different in kind:
-> not a feature plan but a living reference for *how* to build/fix
-> things in this codebase (recurring egui layout bugs, CLAP-hosting
-> conventions, reuse-before-build notes, ...), distilled from past
-> feature work and updated whenever a new class of mistake gets made
-> and fixed. Read it before touching `ui/*.rs` or `clap_host.rs`/
-> `crates/clap_abi`.
+> `StyleGuideAndTips.md` (tracked) is different in kind: a living
+> reference for *how* to build/fix things here (recurring egui layout
+> bugs, CLAP-hosting conventions, reuse-before-build notes), updated
+> whenever a new class of mistake gets made and fixed. Read it before
+> touching `ui/*.rs` or `clap_host.rs`/`crates/clap_abi`. `README.md`
+> and `CONTRIBUTING.md` are the short public-facing versions.
 
 ## Tech stack
 
@@ -97,7 +94,26 @@ Three layers, cleanly separated:
      ever `try_lock()`s it — it never blocks waiting for the GUI thread.
      A `try_lock` failure just means that block skips whatever it was
      about to read, never a stall. The GUI thread is free to use a
-     normal blocking `.lock()`.
+     normal blocking `.lock()`. Every lock site goes through
+     `lock::LockIgnorePoison` rather than `.lock().unwrap()`: the
+     callback's `catch_unwind` (below) would otherwise leave a poisoned
+     mutex that reads as "busy" forever.
+   - The instrument slot's mutex is taken by the audio thread only.
+     Live note/CC/pitch-bend events from the MIDI thread and the GUI go
+     through `live_events.rs` (a wait-free single-consumer ring the
+     callback drains while it already holds the instrument), and
+     per-frame GUI readouts (gain reduction, sampler playhead, recorder
+     status) come from `plugin_readouts.rs` (atomics the plugin wrapper
+     publishes after each `process`), so neither side ever contends
+     with rendering.
+   - Events are sample-accurate: every scheduled note carries its frame
+     offset into the block (`Instrument::note_on_at`, CLAP `header.time`,
+     VST3 `sampleOffset`), and beat-to-sample arithmetic is `f64`.
+     Fader/pan/master gain ramp linearly across the block (`ramp_gain`),
+     and the audio threads enable FTZ/DAZ so denormals can't stall them.
+   - Per-frame GUI-to-audio snapshots (note lists, automation) are
+     republished only when they changed (`publish_if_changed`), so the
+     audio thread's `try_lock` on them almost never misses.
    - The callback itself is wrapped in `std::panic::catch_unwind` — a
      panic anywhere inside it produces one silent block instead of
      permanently killing the stream (a real, previously-shipped bug
@@ -120,7 +136,8 @@ Three layers, cleanly separated:
      block, see `mix_callback`'s own comment on why), transport, and the
      oversampled hard-clip on the master bus (`oversampling.rs` — clips
      at a higher rate than the output, then filters back down, so the
-     clip's own harmonics don't fold back as aliasing).
+     clip's own harmonics don't fold back as aliasing). The output stream
+     is 32-bit float, so there is no master-bus dither.
 2. **Session model** — tracks, clips, routing, undo/redo, all GUI-
    thread-owned. See "Core data-model patterns" below for the two
    shapes almost everything here is built from. `main.rs` itself now
@@ -336,8 +353,7 @@ independently `cargo test`-able:
   Wummsgeber envelope shape are both built from.
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
-- `dither` — TPDF dither (the master bus's own always-on dithering,
-  and the Limiter's own optional one).
+- `dither` — TPDF dither, used by the Limiter's optional Dither toggle.
 - `fft` — hand-rolled radix-2 FFT (Parametric EQ's Linear Phase mode,
   the Recorder's spectrogram view).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
@@ -393,7 +409,9 @@ two core plugin-hosting abstractions everything else in this list
 implements — start there for "how does a hosted effect/instrument
 actually plug in" questions. Smaller, single-purpose modules:
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
-in "Audio engine" above), `metering.rs` (peak/LUFS/dB(A) measurement +
+in "Audio engine" above), `lock.rs` (`LockIgnorePoison`),
+`live_events.rs` (the MIDI/GUI-to-audio event ring), `plugin_readouts.rs`
+(lock-free per-plugin meter readouts), `metering.rs` (peak/LUFS/dB(A) measurement +
 VU-meter ballistics), `midi.rs` (device I/O via `midir`, separate from
 `midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
@@ -402,6 +420,81 @@ last MIDI port, etc. — separate from `project.rs`'s per-project one),
 side of `clap.thread-pool`, see "Audio engine" above for why its
 workers are raised to the same real-time priority the callback thread
 itself uses).
+
+## Design notes (`plans/`, local only)
+
+The plans are gitignored, so this is the record of what they decided.
+Letters are chronological. **Done** (`plans/done/`):
+
+- **A. Additive/Triadic Synth overhaul** — the bundled C synth became a
+  real 3-oscillator instrument: per-osc unison, FM/AM/RM cross-mod, a
+  filter with its own envelope, one LFO. Still C, prebuilt, and its
+  rebuild needs an un-vendored `clap/clap.h` (the one open item).
+- **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
+  copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
+- **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
+  smoothing, sample-accurate param events, 2x oversampling near
+  Nyquist, a Linear Phase FFT mode, and a spectrum analyzer.
+- **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
+  interpolation, AHDSR ported from `plugins/common/adsr.h`) and
+  `crates/sample_asset` (non-destructive edits, loop points, crossfade),
+  the Rust Sampler plugin, and the shared waveform editor widgets.
+- **I. Recorder + wave editor** — the Recorder effect (transparent
+  pass-through, crash-safe WAV writer thread, punch in/out, retroactive
+  "Capture"), hitpoint slicing, a spectrogram. Comping and elastic
+  time/pitch were explicitly scoped out.
+- **K. Reverb** — an 8-line Householder FDN with in-loop damping,
+  modulation, early reflections and shimmer; chosen over a 2-line plate
+  for echo density.
+- **M. VST3 review** — `crates/vst3_abi` + `vst3_host.rs` (single
+  process, same-or-split controller, one stereo bus, notes and pitch
+  bend; no GUI or state persistence yet).
+- **N. Drum Kit** — 16 pads, choke groups, Glue/Warmth bus, SFZ/IDF
+  import. One sample per pad, no velocity layers.
+- **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
+  hysteresis/hold state machine), Compressor (auto release) and Limiter
+  (true peak, lookahead, dither); shared transfer-curve graph and
+  gain-reduction meter widgets; `com.slimphony.dynamics.meter`.
+- **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
+  curves, bitcrusher, 2x/4x oversampling) plus a fixed-point custom
+  curve mode on `crates/curve`.
+- **S. main.rs refactor** — the `SlimphonyApp` impl split by domain into
+  the `app_*.rs` files listed above; a pure file move.
+- **V. Mid-stream changes** — a plugin's latency change now re-runs
+  compensation, and note scheduling remembers the tempo it was
+  scheduled at.
+
+**Open or partly built:**
+
+- **C. Audio quality** — the master oversampled clipper, the CPU-load
+  light and the mixer cable animation shipped; its dither request was
+  later reverted (float output). Its code-reuse questions (Clip/Note
+  shared behavior, a generic routing-line widget, one routing matrix)
+  are still open.
+- **D. Automation** — the design behind `parameters.rs`/`automation.rs`:
+  one `ParameterId` for every automatable value, summed-then-clipped
+  targets, manual drag wins over automation, and two never-merged
+  binding mechanisms (track-bound vs clip-bound). Built.
+- **E./H. Collaboration** — research only: shared-folder sync with
+  ULIDs, per-unit files, advisory lock files and conflict prompts. No
+  code.
+- **L. CLAP extensions review** — latency/PDC, tail, note-ports,
+  preset-load, undo and context-menu were built from it; track-info and
+  voice-info remain.
+- **P. Sidechain** — real sidechain routing for CLAP effects (tap, not a
+  route; Routing tab; deletion warning) is built; VST3 sidechain and
+  Master-chain sidechain are not.
+- **Q. Wummsgeber** — v1 shipped (single band, Sync and Audio trigger);
+  the free-draw "Advanced view" and multiband are not.
+- **T./U. Threading review** — the checklist and the audit; every
+  finding was fixed except the process-wide VST3 library dedupe.
+- **W./X./Y. Plugin parameter sync** — research on catching parameter
+  changes made inside a plugin's own GUI (poll with a dirty flag) and on
+  treating the mixer's Volume/Pan as plugin parameters; Y's addressing
+  change shipped (`ParameterOwner::TrackStrip`), the polling did not.
+- **Z. Architecture review 2026-09-17** — best-practice research plus a
+  code review; everything in its work order shipped in v0.5.0 except
+  the TriadicSynth rebuild and CI.
 
 ## Established conventions
 
@@ -420,6 +513,9 @@ itself uses).
   than piped through another command — piping alongside `timeout` has
   silently dropped buffered stdout in practice). All four clean before
   considering a change done.
+- **Formatting:** `rustfmt` with `max_width = 100` (`rustfmt.toml`);
+  run `cargo fmt` in the main project and in every crate/plugin you
+  touched. Comments say *why*, briefly; no history narration.
 - **Never `git add -A`** — name files explicitly. Two stray paths
   (`session.txt`, `test_song/`) show up as untracked in this working
   copy and are deliberately left alone; they aren't part of the source

@@ -5,54 +5,29 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-# Same DSP core the Saturation plugin uses — a real, already-tested
-# tanh curve + ADAA, not reinvented for this experiment.
 waveshaping = { path = "../../crates/waveshaping" }
 biquad = { path = "../../crates/biquad" }
-# The raw CLAP C ABI — same shared crate every bundled plugin uses,
-# already carrying the clap.gui struct layout (ClapPluginGui/
-# ClapWindow/ClapHostGui) verified against Vital's own build (see
-# that crate's own doc comment on CLAP_EXT_GUI) — this experiment is
-# the first thing to ever populate that side of it, rather than only
-# reading it as a host.
 clap_abi = { path = "../../crates/clap_abi" }
 
-# Experiment-only dependencies — deliberately NOT added to any other
-# bundled plugin or to the main app. Every other bundled plugin in
-# this project draws its GUI as a host-side egui panel inside our own
-# process specifically to avoid a second GUI toolkit
-# (`plans/R.Saturation.md`'s own correction note, made three times
-# now) — that reasoning holds for a plugin only ever loaded by *our*
-# host. It does not hold for a plugin meant to also carry its own
-# working GUI into a completely different, foreign host (Bitwig, ...)
-# that has no idea our panel-dispatch-by-plugin-id trick exists: that
-# plugin has to render itself, in its own window, the same way any
-# real standalone CLAP/VST plugin does. `baseview`/`egui-baseview` is
-# the standard, purpose-built tool for exactly that job (used by
-# real shipped plugins via frameworks like `nih-plug`) — this is a
-# deliberate, scoped exception for this one experimental plugin, not
-# a reversal of the no-second-toolkit stance for the rest of the
-# project.
+# Experiment-only: this plugin carries its own native GUI (see src/lib.rs),
+# a scoped exception to the no-second-GUI-toolkit rule.
 baseview = "0.3"
 egui-baseview = { version = "0.7", default-features = false, features = ["opengl", "tracing"] }
 egui = "0.36"
 raw-window-handle = "0.6"
 
 [dev-dependencies]
-# Only for tests/clap_loading.rs's own standalone smoke test — dlopens
-# the freshly built .so and drives it through the raw CLAP entry point
-# directly, independent of Slimphony's own host (src/clap_host.rs),
-# which this experiment deliberately never touches. Proves this is a
-# genuinely valid, loadable CLAP binary on its own terms.
+# tests/clap_loading.rs dlopens the built .so through the raw entry point.
 libloading = "0.8"
 
 [profile.release]
 opt-level = 2
 
-# Standalone workspace root — same reasoning as every other bundled
-# plugin's own Cargo.toml.
+# Standalone workspace root: not part of the main binary's build.
 [workspace]

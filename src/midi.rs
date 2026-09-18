@@ -5,36 +5,22 @@ use eframe::egui;
 
 use crate::audio::TrackHandle;
 
-/// Owns the live MIDI input connection (if any) and routes incoming note
-/// on/off events to whichever track the GUI has marked as "active" — today
-/// that's simply the currently selected channel, kept in sync from the GUI
-/// thread each frame via `set_active_track`.
+/// Owns the live MIDI input connection and routes events to the active
+/// (selected) track.
 pub struct MidiManager {
     active_track: Arc<Mutex<Option<Arc<TrackHandle>>>>,
     connection: Option<midir::MidiInputConnection<()>>,
     connected_port_name: Option<String>,
-    /// (note, is_note_on) for the most recent message, so the top bar can
-    /// show live MIDI activity in its simplest form (e.g. "C5 ↓" / "C5 ↑").
+    /// The latest note event, for the top bar's activity readout.
     last_event: Arc<Mutex<Option<(u8, bool)>>>,
-    /// Cloned once at startup so the MIDI callback thread — which has no
-    /// other way to reach the GUI — can ask for a repaint the instant a
-    /// note arrives, rather than waiting for whatever next redraws the app.
+    /// Lets the MIDI callback thread request a repaint.
     ctx: egui::Context,
-    /// Every port name seen on the last `poll_hotplug` pass — compared
-    /// against the current list each poll to notice what changed since.
-    /// `None` until the very first poll, so that one never reads every
-    /// already-present port as "just connected".
+    /// Port names seen on the last hotplug poll (`None` before the first).
     last_seen_ports: Option<Vec<String>>,
-    /// This session's connection history, oldest first — a literal stack:
-    /// `select_port` pushes the newly selected device (no consecutive
-    /// duplicates); losing the currently-connected device pops back down
-    /// to whichever entry is both still on the stack *and* still actually
-    /// present, skipping over anything else that's also since vanished.
-    /// See `poll_hotplug`.
+    /// Connection history, oldest first; losing the current device falls
+    /// back to the most recent still-present entry.
     connect_stack: Vec<String>,
-    /// `ctx.input(|i| i.time)` as of the last hotplug poll — throttles how
-    /// often `available_ports()` (not free — see its own doc) gets called
-    /// for this, independent of the UI's own on-demand calls to it.
+    /// Throttles `available_ports()` calls for hotplug polling.
     last_poll_time: f64,
 }
 
@@ -60,15 +46,9 @@ impl MidiManager {
         self.connected_port_name.as_deref()
     }
 
-    /// Connects to a device if nothing's connected yet — preferring
-    /// `preferred` (the last device the user actually had selected, per
-    /// `settings::load_last_midi_port`, read once at startup) if it's
-    /// among the ports available right now, on the assumption that
-    /// whatever they were playing with last session is still what they
-    /// want; otherwise falls back to the first port whose name doesn't
-    /// look like a virtual loopback ("Midi Through" and friends), never
-    /// that loopback itself. No-op if already connected or nothing's
-    /// available.
+    /// Connects if nothing is connected yet: `preferred` (last session's
+    /// device) if present, else the first port that isn't a virtual
+    /// loopback.
     pub fn auto_connect(&mut self, preferred: Option<&str>) {
         if self.connected_port_name.is_some() {
             return;
@@ -89,21 +69,8 @@ impl MidiManager {
         }
     }
 
-    /// Connects to `port_name` and records it in the connection-history
-    /// stack (skipping a push if it's already the top entry, so
-    /// re-selecting the same device twice in a row doesn't pile up
-    /// duplicates) — the entry point every real "the user picked this
-    /// device" path should go through, whether that's the top bar's own
-    /// dropdown or hotplug auto-selection (`poll_hotplug`). Falling back
-    /// to a *previous* selection after a disconnect deliberately calls
-    /// the plain `connect` below instead — restoring history isn't the
-    /// same event as creating new history.
-    ///
-    /// Also persists `port_name` as the last-selected device
-    /// (`settings::save_last_midi_port`) so it's preferred again by
-    /// `auto_connect` next launch, if it's still around by then. A save
-    /// failure isn't surfaced here — same reasoning as the sample-
-    /// library settings' own save path, no user work is at risk.
+    /// Connects to `port_name`, records it in the history and persists it
+    /// as the last-selected device.
     pub fn select_port(&mut self, port_name: &str) -> Result<(), String> {
         self.connect(port_name)?;
         if self.connect_stack.last().map(String::as_str) != Some(port_name) {
@@ -113,26 +80,15 @@ impl MidiManager {
         Ok(())
     }
 
-    /// Call once a frame (cheap no-op most of the time — throttled
-    /// internally) to notice MIDI devices connecting/disconnecting during
-    /// the session: a newly-appeared port is auto-selected (the last one,
-    /// if several showed up between polls) on the assumption that if the
-    /// user just plugged something in, that's what they want to play
-    /// with; losing the currently-connected port falls back to whichever
-    /// device was selected before it, per `connect_stack`.
+    /// Once a frame, throttled: a newly appeared port is auto-selected;
+    /// losing the current one falls back per `connect_stack`.
     pub fn poll_hotplug(&mut self, now: f64) {
         const POLL_INTERVAL_SECS: f64 = 1.0;
         if now - self.last_poll_time < POLL_INTERVAL_SECS {
             return;
         }
-        // Otherwise this would only ever notice a hotplug on whatever
-        // frame happens to run next — which, with no other activity
-        // (mouse/keyboard idle), might not be for a long while, since
-        // egui doesn't redraw continuously on its own. Scheduling the
-        // next wake-up explicitly keeps the poll interval actually
-        // meaningful without asking for a *continuous* repaint (which
-        // would needlessly redraw the whole UI every frame forever just
-        // for this).
+        // Schedule the next poll explicitly; egui doesn't redraw on its own
+        // while idle.
         self.ctx
             .request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL_SECS));
         self.last_poll_time = now;
@@ -154,11 +110,8 @@ impl MidiManager {
         self.last_seen_ports = Some(current);
     }
 
-    /// The currently-connected port just vanished — pop the connection-
-    /// history stack down to whichever entry is both still on it *and*
-    /// still actually present in `current_ports` (skipping over any
-    /// other stale entries along the way), and connect to that. Ends up
-    /// fully disconnected only if nothing usable is left in the history.
+    /// The current port vanished: pop the history to the most recent
+    /// still-present entry.
     fn fall_back_from_disconnect(&mut self, current_ports: &[String]) {
         self.connection = None;
         self.connected_port_name = None;
@@ -167,14 +120,8 @@ impl MidiManager {
         }
     }
 
-    /// The most recent note on/off, formatted in its simplest form, e.g.
-    /// "C5 ↓" for a note-on or "C5 ↑" for a note-off — or, if the
-    /// currently active track's own instrument implements `clap.note-
-    /// name` and names this specific key, that name instead ("Kick ↓"),
-    /// same override `piano_roll::draw_panel`'s own key labels use.
-    /// Persists (rather than expiring) until the next event, so it
-    /// always reads as "last thing that happened" instead of flickering
-    /// blank between notes.
+    /// The latest note event as text ("C5 ↓"), using the active
+    /// instrument's note names if it has them.
     pub fn last_event_text(&self) -> Option<String> {
         self.last_event.lock_ignore_poison().map(|(note, is_on)| {
             let overrides = self
@@ -190,9 +137,8 @@ impl MidiManager {
         })
     }
 
-    /// Names of all currently available MIDI input ports. Cheap to call
-    /// (only opens a throwaway handle to enumerate), but not free — call it
-    /// when the port list is actually being shown, not every frame.
+    /// Every available input port name. Not free: call when the list is
+    /// shown, not every frame.
     pub fn available_ports(&self) -> Vec<String> {
         match midir::MidiInput::new("slimphony-list") {
             Ok(input) => input
@@ -233,11 +179,8 @@ impl MidiManager {
     }
 }
 
-/// Pops `stack` down to (and returns) the first entry that's still
-/// present in `current_ports`, discarding every stale entry above it
-/// along the way. `None` (with the stack left empty) if nothing on it is
-/// still available. A free function, not a method, purely so the
-/// fallback logic itself is unit-testable without a real MIDI backend.
+/// Pops `stack` to the first entry still in `current_ports`. A free
+/// function so it's testable without a MIDI backend.
 fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option<String> {
     while let Some(candidate) = stack.pop() {
         if current_ports.contains(&candidate) {
@@ -247,10 +190,8 @@ fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option
     None
 }
 
-/// Parses a raw MIDI message, forwards note on/off to the active track, and
-/// records it as the latest activity for the top bar to display. A note-on
-/// with velocity 0 is conventionally a note-off (running-status keyboards
-/// commonly send it that way instead of a real 0x80).
+/// Parses a raw message and forwards note on/off, pitch bend and CC to
+/// the active track. Note-on with velocity 0 is a note-off.
 fn handle_midi_message(
     message: &[u8],
     active_track: &Mutex<Option<Arc<TrackHandle>>>,
@@ -275,14 +216,9 @@ fn handle_midi_message(
     match status {
         0x90 if velocity > 0 => track.note_on(note, velocity),
         0x80 | 0x90 => track.note_off(note),
-        // Pitch Bend: 2 data bytes, LSB then MSB, combined into the
-        // same 14-bit range (`0..16383`, `8192` = center) `Instrument::
-        // pitch_bend`/the clip-bound automation Pitch Bend lane already
-        // use — `note`/`velocity` above are just this message's own
-        // first two data bytes under their note-on/off names.
+        // Pitch bend: LSB then MSB into the 14-bit range.
         0xE0 => track.pitch_bend(((velocity as u16) << 7) | note as u16),
-        // A hardware controller's CC (mod wheel, expression, ...) —
-        // forwarded raw, same as a clip-bound automation lane's own CC.
+        // Hardware CC, forwarded raw.
         0xB0 => track.control_change(note, velocity),
         _ => {}
     }
@@ -296,9 +232,7 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    /// Records every `pitch_bend` value it receives — just enough to
-    /// verify `handle_midi_message`'s own 0xE0 parsing/forwarding
-    /// without needing a real CLAP/VST3 plugin loaded.
+    /// Records every pitch-bend value.
     struct PitchBendRecordingInstrument {
         bends: Arc<Mutex<Vec<u16>>>,
     }
@@ -324,12 +258,8 @@ mod tests {
         }
     }
 
-    /// A real MIDI keyboard's pitch wheel — dropped entirely before this
-    /// test's own fix (`handle_midi_message` only ever matched `0x90`/
-    /// `0x80`) — now reaches the active track's instrument, LSB/MSB
-    /// combined into the same 14-bit range (`0..16383`, `8192` = center)
-    /// a clip-bound automation lane's own Pitch Bend target already uses
-    /// (see `audio.rs`'s `mix_callback`).
+    /// A hardware pitch wheel reaches the active track's instrument,
+    /// LSB/MSB combined.
     #[test]
     fn pitch_bend_message_forwards_to_the_active_track() {
         let bends = Arc::new(Mutex::new(Vec::new()));
@@ -357,9 +287,7 @@ mod tests {
     #[test]
     fn falls_back_to_the_immediately_previous_entry() {
         let mut stack = s(&["Keyboard A", "Keyboard B"]);
-        // "Keyboard B" (the current top/connected device) just vanished
-        // — both it and "Keyboard A" are still on the stack, but only A
-        // is in `current_ports` now.
+        // B (the connected device) vanished; A is still present.
         let current = s(&["Keyboard A"]);
         assert_eq!(
             pop_to_available(&mut stack, &current),
@@ -370,9 +298,7 @@ mod tests {
 
     #[test]
     fn skips_past_stale_entries_that_are_also_gone() {
-        // A, then B, then C were selected in turn; B and C are both now
-        // gone at once (e.g. a hub unplugged) — falls all the way back
-        // to A, not just one level down to the also-vanished B.
+        // B and C vanished at once: fall back to A.
         let mut stack = s(&["A", "B", "C"]);
         let current = s(&["A"]);
         assert_eq!(
@@ -392,19 +318,14 @@ mod tests {
 
     #[test]
     fn duplicate_non_consecutive_history_entries_dont_confuse_it() {
-        // Selected A, then B, then A again (dedup only ever applies to
-        // *consecutive* pushes — see `select_port`) — B vanishes; should
-        // fall back to the most recent A, not get stuck comparing the
-        // stale earlier A entry.
+        // A, B, A selected in turn; B vanishes: the top A wins.
         let mut stack = s(&["A", "B", "A"]);
         let current = s(&["A"]);
         assert_eq!(
             pop_to_available(&mut stack, &current),
             Some("A".to_string())
         );
-        // Only the top "A" got popped-and-returned; "B" beneath it was
-        // never even inspected (the top entry was available, so the loop
-        // stopped there) and is still on the stack.
+        // Only the top entry was popped.
         assert_eq!(stack, s(&["A", "B"]));
     }
 }

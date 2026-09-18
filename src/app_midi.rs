@@ -1,8 +1,5 @@
-//! `SlimphonyApp`'s MIDI clip/instance lifecycle: the library/instance
-//! split for MIDI clips specifically (`piano_roll::MidiClip`/
-//! `MidiClipInstance`) -- create, import, rename, clone, delete, place,
-//! move, and remove. Split out of `main.rs` (`plans/S.MainRsRefactor.md`)
-//! -- purely a file move, no behavior changed.
+//! MIDI clip/instance lifecycle: create, import, rename, clone, delete,
+//! place, move and remove `piano_roll::MidiClip`/`MidiClipInstance`.
 
 use std::path::Path;
 
@@ -15,25 +12,15 @@ use crate::{
 #[cfg(test)]
 use eframe::egui;
 
-/// Suffix characters tried, in order, when a MIDI clip name collides —
-/// "1".."9" then "A".."Z", appended (not prepended, unlike track
-/// naming) since that's what reads naturally for something like "Bass 2".
+/// Suffixes tried, in order, when a MIDI clip name collides ("Bass 2").
 const NAME_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-/// The counter alphabet for a freshly-created MIDI clip's default name
-/// (see `default_midi_clip_name`) — "1".."9" then "A".."Z", same
-/// characters as `NAME_SUFFIXES` but with its own recursive continuation
-/// once all 35 are taken (see `midi_default_suffix`) instead of ever
-/// giving up.
+/// The counter alphabet for a new MIDI clip's default name, continued
+/// recursively past 35 (see `midi_default_suffix`).
 const MIDI_DEFAULT_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-/// The Nth (1-based) suffix in the default-MIDI-name counting scheme:
-/// "1", "2", ... "9", "A", ... "Z" for `n` in `1..=35`; past that it
-/// prepends "Z" and recurses — "Z1", "Z2", ... "ZZ", "ZZ1", ... — rather
-/// than a standard bijective-base-35 counter (which would move on to
-/// "A1" after "Z"), since a stable "Z" prefix reads more clearly as
-/// "still counting past Z" than a leading letter that looks like it
-/// could be a fresh first letter.
+/// The Nth (1-based) default suffix: "1".."9", "A".."Z", then "Z1",
+/// "Z2", ... "ZZ", "ZZ1" (a stable "Z" prefix reads as "past Z").
 fn midi_default_suffix(n: u64) -> String {
     let chars: Vec<char> = MIDI_DEFAULT_SUFFIXES.chars().collect();
     let base = chars.len() as u64;
@@ -44,11 +31,8 @@ fn midi_default_suffix(n: u64) -> String {
     }
 }
 
-/// The first whitespace-separated word in `name` that contains a letter
-/// — trimmed of any leading/trailing punctuation — or `None` if there
-/// isn't one. Skips a purely-numeric leading token (like the "3" in a
-/// disambiguated track name "3. Vital") so it lands on the actually
-/// meaningful word instead.
+/// The first whitespace-separated word containing a letter, trimmed of
+/// punctuation; skips a numeric leading token ("3. Vital").
 fn first_alphanumeric_word(name: &str) -> Option<String> {
     name.split_whitespace()
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -56,13 +40,8 @@ fn first_alphanumeric_word(name: &str) -> Option<String> {
         .map(|w| w.to_string())
 }
 
-/// A freshly-created MIDI clip's default name: `<word>_<suffix>` where
-/// `word` is `source_track`'s own first alphanumeric word (its
-/// instrument's name, typically — "Vital" for a track named "Vital" or
-/// "3. Vital") and `suffix` is the first free `midi_default_suffix`
-/// value — "Vital_1", "Vital_2", and so on. Falls back to plain "MIDI"
-/// naming (see `make_unique_name`) with no source track to draw a word
-/// from.
+/// A new MIDI clip's default name: `<word>_<suffix>` from the source
+/// track's first word ("Vital_1"), else plain "MIDI" naming.
 fn default_midi_clip_name(
     tracks: &[Track],
     midi_library: &[piano_roll::MidiClip],
@@ -84,11 +63,8 @@ fn default_midi_clip_name(
     unreachable!("midi_default_suffix never repeats, so a free candidate always exists")
 }
 
-/// If `desired` doesn't collide (per `taken`), returns it unchanged.
-/// Otherwise tries appending " 1", " 2", ... " 9", " A", ... " Z" and
-/// returns the first that's free. `None` if all 36 of those still
-/// collide too — the caller should then ask the user to pick a different
-/// name outright rather than silently failing.
+/// `desired` if free, else the first free " 1".." 9", " A".." Z"
+/// variant; `None` if all collide.
 pub(crate) fn make_unique_name(desired: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
     if !taken(desired) {
         return Some(desired.to_string());
@@ -102,9 +78,8 @@ pub(crate) fn make_unique_name(desired: &str, taken: impl Fn(&str) -> bool) -> O
     None
 }
 
-/// Splits a trailing " N" or "-N" token off `name` — `N` being either a
-/// run of digits or a single letter — returning `(prefix, separator,
-/// token)`. `None` if the name doesn't end that way.
+/// Splits a trailing " N"/"-N" token (digits or one letter) off `name`
+/// as `(prefix, separator, token)`.
 fn split_trailing_token(name: &str) -> Option<(&str, char, &str)> {
     let last_sep = name.rfind([' ', '-'])?;
     let sep = name.as_bytes()[last_sep] as char;
@@ -120,12 +95,8 @@ fn split_trailing_token(name: &str) -> Option<(&str, char, &str)> {
     }
 }
 
-/// Clone naming: if `base` ends with a recognizable "N" or single-letter
-/// token (space- or dash-separated), increments it — "Vital A" clones to
-/// "Vital B", "Bass-3" clones to "Bass-4" — so a family of clips reads as
-/// a sequence. Falls back to the general uniqueness scheme (`make_unique_
-/// name`) if there's no such token, the increment is somehow still taken,
-/// or the token can't be incremented further (a letter already at 'Z').
+/// Clone naming: increments a trailing token ("Vital A" -> "Vital B",
+/// "Bass-3" -> "Bass-4"), else `make_unique_name`.
 fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if let Some((prefix, sep, token)) = split_trailing_token(base) {
         let incremented = if let Ok(n) = token.parse::<u64>() {
@@ -151,10 +122,8 @@ fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     make_unique_name(base, &taken).unwrap_or_else(|| format!("{base} (copy)"))
 }
 
-/// The first instance of `clip_id` found scanning tracks top to bottom
-/// (matching their displayed order) — within a track, the earliest one
-/// by `start_beat` if it's placed there more than once. `None` if the
-/// clip isn't placed on any track at all.
+/// The first instance of `clip_id` scanning tracks top to bottom
+/// (earliest `start_beat` within a track).
 pub(crate) fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiClipInstance> {
     for track in tracks {
         let best = track
@@ -169,9 +138,7 @@ pub(crate) fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiC
     None
 }
 
-/// Every track (by id, display order, deduped) that currently places
-/// `clip_id` somewhere on its lane — feeds the piano roll's own
-/// instrument-picker dropdown (`draw_piano_roll_windows`).
+/// Every track (id, name, display order, deduped) placing `clip_id`.
 pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String)> {
     let mut seen = std::collections::HashSet::new();
     tracks
@@ -183,15 +150,10 @@ pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String
 }
 
 impl SlimphonyApp {
-    /// Creates a fresh, empty library clip, opens its piano roll
-    /// immediately, and returns its id — the only way a MIDI clip comes
-    /// into being. `source_track`, when given (the track whose lane
-    /// was clicked to start this), names it after that track's own
-    /// instrument — see `default_midi_clip_name`; `None` (the "+ New
-    /// MIDI" button, not tied to any one track) falls back to plain
-    /// "MIDI"/"MIDI N" naming. Either way the clip discards itself if its
-    /// piano roll closes while it's still empty — see
-    /// `close_piano_roll`.
+    /// Creates an empty library clip, opens its piano roll and returns its
+    /// id. `source_track` names it after that track (see
+    /// `default_midi_clip_name`). The clip discards itself if its piano
+    /// roll closes while still empty.
     pub(crate) fn create_midi_clip(&mut self, source_track: Option<usize>) -> u64 {
         self.push_app_undo();
         self.hide_all_instrument_editors();
@@ -207,14 +169,9 @@ impl SlimphonyApp {
         id
     }
 
-    /// Imports a `.mid`/`.midi` file from disk (the Midi tab's "Browse
-    /// for more") as a new library clip — same shape as `create_midi_clip`
-    /// (opens its piano roll immediately), except the name comes from the
-    /// file itself (deduped against the library the same way a rename
-    /// is) and the notes come from `midi_file::read_smf` instead of
-    /// starting empty. Unlike a freshly created empty clip, an imported
-    /// one already has real content, so it's never discarded just for
-    /// having its piano roll closed unread.
+    /// Imports a `.mid` file as a new library clip and opens its piano
+    /// roll; named after the file (deduped). Never discarded on close, since
+    /// it has content.
     pub(crate) fn import_midi_file(&mut self, path: &Path) -> Result<u64, String> {
         let (notes, _tempo) = midi_file::read_smf(path)
             .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
@@ -248,12 +205,8 @@ impl SlimphonyApp {
         Ok(id)
     }
 
-    /// Opens `id`'s piano roll — the Clips browser's own "activate" for
-    /// a MIDI library row (double-click, or Enter once keyboard-
-    /// selected). Only one piano roll open at a time, so every other one
-    /// gets closed first via `close_piano_roll` (not just `show_piano_
-    /// roll = false`), which also discards a still-empty, never-touched
-    /// freshly-created clip rather than leaving it stray in the library.
+    /// Opens `id`'s piano roll (the Clips browser's "activate"), closing
+    /// every other one via `close_piano_roll`.
     pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64) {
         self.hide_all_instrument_editors();
         let to_close: Vec<u64> = self
@@ -273,13 +226,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Closes a library clip's piano roll — every path that stops
-    /// showing it (its own window's close button, opening a different
-    /// clip's piano roll instead, clicking back on the main window) must
-    /// go through this rather than setting `show_piano_roll = false`
-    /// directly, so a freshly-created clip nobody ever added a note to
-    /// (see `create_midi_clip`) gets discarded instead of lingering as a
-    /// stray, empty, never-used clip in the library.
+    /// Closes a clip's piano roll. Every path must use this, not
+    /// `show_piano_roll = false`, so a never-touched empty clip is discarded.
     pub(crate) fn close_piano_roll(&mut self, midi_id: u64) {
         // A closed window can't keep auditioning through it — see
         // `ClipPreview`.
@@ -307,16 +255,10 @@ impl SlimphonyApp {
         }
     }
 
-    /// The actual rename logic, without pushing an app-undo entry — see
-    /// `rename_midi_clip` (one undo-able action, for gestures that commit
-    /// once) vs. `live_rename_midi_clip` (no undo entry, for the piano
-    /// roll toolbar's name field, which commits on every keystroke and
-    /// would otherwise flood the undo stack one entry per character
-    /// typed). Auto-suffixes on a collision (see `make_unique_name`).
-    /// Empty/whitespace-only input falls back to the clip's own current
-    /// name (a no-op) rather than failing. Returns `Err` (leaving the name
-    /// unchanged) only if even the auto-suffixed variants of a genuinely
-    /// different desired name are all taken.
+    /// The rename logic without an undo entry; see `rename_midi_clip`
+    /// (one undo entry) vs `live_rename_midi_clip` (per keystroke).
+    /// Auto-suffixes on collision; empty input falls back to the current
+    /// name. `Err` only if every suffixed variant is taken.
     pub(crate) fn set_midi_clip_name(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
         let desired = desired.trim();
         let desired = if desired.is_empty() {
@@ -339,11 +281,8 @@ impl SlimphonyApp {
         Ok(())
     }
 
-    /// Renames a library clip as one undo-able action — used by the MIDI
-    /// tab's own rename gesture (click/long-press, type, Enter: one
-    /// keystroke sequence really is one action). See `set_midi_clip_name`
-    /// for the rename logic itself and `live_rename_midi_clip` for the
-    /// piano roll toolbar's per-keystroke path.
+    /// Renames a library clip as one undo-able action (the Clips tab's
+    /// rename gesture).
     pub(crate) fn rename_midi_clip(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
         self.push_app_undo();
         let result = self.set_midi_clip_name(midi_id, desired);
@@ -355,12 +294,8 @@ impl SlimphonyApp {
         result
     }
 
-    /// Live-commits the piano roll toolbar's name field on every edit,
-    /// without an app-undo entry (see `set_midi_clip_name`'s doc comment).
-    /// On success, also resyncs the clip's `name_edit` buffer so the field
-    /// visibly reflects whatever actually got committed — relevant when a
-    /// collision got auto-suffixed, or an empty field fell back to the
-    /// clip's last real name.
+    /// Live-commits the piano roll's name field without an undo entry,
+    /// resyncing `name_edit` to what was actually committed.
     pub(crate) fn live_rename_midi_clip(&mut self, midi_id: u64, desired: &str) {
         if self.set_midi_clip_name(midi_id, desired).is_ok() {
             if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
@@ -369,10 +304,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Duplicates a library clip's notes under a new, unique name —
-    /// incrementing a trailing "N"/letter token if the source's name ends
-    /// with one (see `clone_midi_name`). The clone starts out placed
-    /// nowhere; drag it from the MIDI tab like any other clip.
+    /// Duplicates a clip's notes under a new name (`clone_midi_name`); the
+    /// clone starts unplaced.
     pub(crate) fn clone_midi_clip(&mut self, midi_id: u64) {
         let Some(source) = self.midi_library.iter().find(|c| c.id == midi_id) else {
             return;
@@ -382,9 +315,7 @@ impl SlimphonyApp {
         let default_length = source.default_length;
         let default_velocity = source.default_velocity;
         let grid_division = source.grid_division;
-        // Copied notes keep their original ids, so the new clip's own
-        // counter must start past them — otherwise the first fresh note
-        // added to the clone could collide with one it was copied with.
+        // Copied notes keep their ids, so the counter must start past them.
         let next_note_id = source.next_note_id;
 
         let new_name = clone_midi_name(&base_name, |n| {
@@ -403,9 +334,7 @@ impl SlimphonyApp {
         self.midi_library.push(clip);
     }
 
-    /// Deletes a library clip and every instance of it on every track —
-    /// an instance with no backing clip left would be meaningless, so
-    /// this cascades rather than leaving orphans.
+    /// Deletes a library clip and every instance of it.
     pub(crate) fn delete_midi_clip(&mut self, midi_id: u64) {
         self.push_app_undo();
         self.midi_library.retain(|c| c.id != midi_id);
@@ -417,11 +346,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Display name for whatever MIDI clip a `DragPayload::MidiInstance`
-    /// or `DragPayload::MidiFromLibrary` refers to, for the drag ghost and
-    /// feedback row — "MIDI clip" if it's somehow already gone. Panics if
-    /// called with any other payload variant; callers only do so from a
-    /// match arm already guarded to one of the two MIDI variants.
+    /// Display name for a dragged MIDI clip; "MIDI clip" if gone. Panics on
+    /// any other payload variant (callers are guarded).
     pub(crate) fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
             DragPayload::MidiInstance {
@@ -442,14 +368,9 @@ impl SlimphonyApp {
             .unwrap_or_else(|| "MIDI clip".to_string())
     }
 
-    /// Places a new instance of library clip `midi_id` on `track_idx`'s
-    /// lane at `start_beat` — already whatever snap the caller wants
-    /// (fine grid for an existing clip being dropped, a bar floor for a
-    /// brand-new one — see `create_midi_clip`'s callers), just clamped to
-    /// non-negative here. Its length is left unpinned (`None`) so it
-    /// tracks the clip's own current length — see
-    /// `MidiClipInstance::effective_length`. Does nothing if `midi_id` no
-    /// longer exists.
+    /// Places a new instance of `midi_id` on `track_idx` at `start_beat`
+    /// (already snapped; clamped non-negative), length unpinned so it
+    /// tracks the clip. No-op if `midi_id` is gone.
     pub(crate) fn create_midi_instance(&mut self, track_idx: usize, midi_id: u64, start_beat: f32) {
         if !self.midi_library.iter().any(|c| c.id == midi_id) {
             return;
@@ -469,12 +390,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Repositions an instance (snapped to the grid unless `snap` is
-    /// `false` — Alt held down), moving it to a different track's
-    /// `midi_instances` list if dropped there — an instance isn't bound
-    /// to any particular track by identity, so moving it to another
-    /// track simply means that track's instrument plays the referenced
-    /// clip from now on.
+    /// Repositions an instance (snapped unless `snap` is false), moving it
+    /// to another track's list if dropped there.
     pub(crate) fn move_midi_instance(
         &mut self,
         source_idx: usize,
@@ -518,11 +435,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Removes one *placement* of a library clip from a track's lane —
-    /// the clip itself (and any other placement of it, on this track or
-    /// any other) is completely untouched. The right-click counterpart to
-    /// `create_midi_instance`: adding one is a single click, so removing
-    /// one should be too.
+    /// Removes one placement; the clip and other placements are untouched.
     pub(crate) fn remove_midi_instance(&mut self, track_idx: usize, instance_id: u64) {
         self.push_app_undo();
         if let Some(track) = self.tracks.get_mut(track_idx) {
@@ -530,14 +443,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Finishes a Ctrl+drag duplicate started in `tracks.rs`'s row
-    /// loop: `dup` is a full clone of the original instance (same clip,
-    /// position, trim, length) with `new_id` already predicted — via a
-    /// plain read of `next_midi_instance_id` — *before* the loop that
-    /// borrows `self.tracks` even started, so `self.dragging` could
-    /// reference it from the very first frame of the drag. This just
-    /// makes that id real: bumps the counter past it and actually inserts
-    /// the clone.
+    /// Finishes a Ctrl+drag duplicate: `dup` is a clone with `new_id`
+    /// predicted before the row loop borrowed `self.tracks`; this bumps the
+    /// counter past it and inserts it.
     pub(crate) fn finish_duplicate_midi_instance(
         &mut self,
         track_idx: usize,
@@ -725,10 +633,8 @@ mod midi_instance_placement_tests {
         );
     }
 
-    /// Regression guard for the fixed `TIMELINE_BARS` cap this
-    /// replaced: a track's real length is no longer capped there —
-    /// `song_length_bars` must grow to fit content placed well past
-    /// it, rather than silently truncating the song.
+    /// `song_length_bars` must grow past the old fixed `TIMELINE_BARS`
+    /// cap.
     #[test]
     pub(crate) fn song_length_bars_grows_past_the_old_fixed_span_when_content_needs_it() {
         let ctx = egui::Context::default();
@@ -757,12 +663,8 @@ mod midi_instance_placement_tests {
         assert!(app.song_length_bars() > audio::TIMELINE_BARS as f32, "expected the song's length to grow past the old fixed span to fit the placed note, got {} bars", app.song_length_bars());
     }
 
-    /// `loop_length_bars` must track the actual last-placed content, not
-    /// `song_length_bars`'s `TIMELINE_BARS` floor — a short clip should
-    /// loop right back to `0` after its own last bar, not sit through
-    /// several bars of silence first (reported live: the transport
-    /// "rarely" looked like it looped at all on a short project, because
-    /// it was actually waiting out the rest of an 8-bar floor each time).
+    /// `loop_length_bars` tracks the last content, not the `TIMELINE_BARS`
+    /// floor: a short project looked like it never looped.
     #[test]
     pub(crate) fn loop_length_bars_tracks_real_content_not_the_timeline_bars_floor() {
         let ctx = egui::Context::default();
@@ -775,10 +677,8 @@ mod midi_instance_placement_tests {
         );
 
         let midi_id = app.create_midi_clip(Some(idx));
-        // A single one-beat note at the very start of bar 2 (4/4: beat
-        // 4.0) — its own bar ends at beat 8.0, well short of the 8-bar
-        // (32-beat) `TIMELINE_BARS` floor `song_length_bars` would
-        // otherwise impose.
+        // A one-beat note at bar 2; its bar ends at beat 8, short of the
+        // 32-beat floor.
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.notes.push(piano_roll::MidiNote {
                 id: 1,
@@ -817,9 +717,7 @@ mod midi_default_naming_tests {
 
     #[test]
     pub(crate) fn suffix_ordering_sorts_digits_before_letters_as_plain_strings() {
-        // The whole point of this scheme (per the user's own request) is
-        // that a plain lexicographic sort already puts these in the
-        // right order — no natural/numeric-aware comparator needed.
+        // A plain lexicographic sort must already order these.
         let mut names: Vec<String> = (1..=40).map(midi_default_suffix).collect();
         let sorted = {
             let mut s = names.clone();
@@ -962,18 +860,12 @@ mod midi_orphan_cleanup_tests {
             .unwrap_or(0)
     }
 
-    /// Regression test for the "rename-orphan bug" named in
-    /// `plans/E.Collaboration.md`: `save_project` names each `.mid` file
-    /// after the clip's *current* name, so renaming a clip used to leave
-    /// its previous save's file behind forever. `save_project` now
-    /// sweeps `midi/` (via `project::cleanup_unused_midi`) against the
-    /// filenames it just wrote, so the stale one should be gone after
-    /// the very next save.
+    /// The "rename-orphan bug": `.mid` files are named after the current
+    /// clip name, so a rename left the old file behind until
+    /// `cleanup_unused_midi` swept it on the next save.
     #[test]
     pub(crate) fn renaming_a_midi_clip_removes_its_old_mid_file_on_next_save() {
-        // `save_project` calls `settings::remember_recent_project` on
-        // success, which writes the *real* settings file unless
-        // sandboxed — see `with_temp_config_home`'s own doc comment.
+        // `save_project` writes the real settings file unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
             let mut app = SlimphonyApp::new(ctx, None, None);
@@ -999,12 +891,8 @@ mod midi_orphan_cleanup_tests {
         });
     }
 
-    /// Companion regression: `delete_midi_clip` never touched the
-    /// filesystem at all, so a deleted clip's `.mid` file lingered
-    /// forever even though nothing in the project referenced it any
-    /// more — the same `cleanup_unused_midi` sweep in `save_project`
-    /// fixes this half of the bug too, since a deleted clip's filename
-    /// is simply never in the "just wrote this" keep set.
+    /// A deleted clip's `.mid` file lingered forever; the same sweep
+    /// fixes this half.
     #[test]
     pub(crate) fn deleting_a_midi_clip_removes_its_mid_file_on_next_save() {
         crate::settings::with_temp_config_home(|| {

@@ -1,55 +1,25 @@
-//! Shared DSP core for the Wummsgeber ducker/shaper (`plans/
-//! Q.EnvelopeShaper.md`) — the same "one implementation, shared
-//! byte-for-byte between the plugin's own `process()` and the GUI's
-//! own live curve/meter rendering" role `crates/dynamics_core` plays
-//! for the Gate/Compressor/Limiter. v1 scope: a single band, one
-//! repeating envelope shape, host-tempo-synced ("Sync" trigger mode
-//! only — see the plan doc's own build order for why Audio/MIDI
-//! trigger and multiband are later, separately-scoped phases).
-//!
-//! The envelope shape itself is a 4-point curve (`curve::CurvePoint`,
-//! `crates/curve`) built programmatically from Attack/Hold/Release/
-//! Curve knobs, not manually drawn — the exact model Kickstart 2's own
-//! "slope" control uses (fast attack down to full duck, a hold, then a
-//! shaped recovery back to unity) rather than VolumeShaper's free-node
-//! editing, which is deliberately deferred to a later "Advanced view"
-//! phase per the plan (the underlying representation is already the
-//! same shared `curve::CurvePoint` list either way, so that phase adds
-//! a UI, not a new DSP model).
+//! Shared DSP core for the Wummsgeber ducker/shaper, used by both the
+//! plugin's `process()` and the GUI's live curve/meter rendering. v1: a
+//! single band, one repeating 4-point envelope (`curve::CurvePoint`)
+//! built from Attack/Hold/Release/Curve knobs (Kickstart-style), host
+//! tempo synced or audio triggered; free-node editing and multiband are
+//! later phases.
 
-/// Which of the 6 sync divisions this engine's own cycle currently
-/// locks to — `1/1` down to `1/32`, addressing Kickstart 2's own named
-/// "missing 16th/32nd sync resolutions" complaint (`plans/
-/// Q.EnvelopeShaper.md`'s research section). A bare index (not an
-/// `enum`) so it round-trips through a plain `clap.params` stepped
-/// value the same way every other bundled plugin's own stepped
-/// parameters do.
+/// The cycle length for one of the 6 sync divisions (`1/1` to `1/32`), a
+/// bare index so it round-trips through a stepped `clap.params` value.
 pub fn cycle_beats_for_rate_index(rate_index: u32) -> f32 {
-    // Index 0 = 1/1 (a 4-beat "bar", the same time-signature-agnostic
-    // convention every reference plugin's own note-length grid uses —
-    // not tied to the host's actual time signature), halving per step
-    // down to index 5 = 1/32.
+    // Index 0 = 1/1 (a 4-beat bar, time-signature-agnostic), halving per
+    // step down to 1/32.
     4.0 / (1u32 << rate_index.min(5)) as f32
 }
 
-/// This engine's own envelope shape: builds the 4-point `curve::
-/// CurvePoint` list `WummsgeberEngine::set_shape` stores, from plain
-/// `0.0..=1.0` fractions-of-cycle plus one bow. Point values are
-/// `0.0..=100.0` "how much reduction" percentages (`0` = unity gain,
-/// `100` = this engine's own full `depth_db`) — same convention
-/// `automation::AutomationPoint` already uses for its own points, not
-/// a coincidence: both are built on the same shared `crates/curve`.
-///
-/// Shape: instantly at full reduction at the cycle's own start (`time
-/// 0.0`, `value 100.0` — the trigger moment, e.g. the kick hitting),
-/// held there through `attack_frac` (attack is deliberately *not* a
-/// ramp *up* to reduction the way a compressor's attack is — a
-/// sidechain duck wants to be already-ducked the instant the trigger
-/// lands, matching every reference plugin researched), then
-/// `hold_frac` more at full reduction, then a `tension`-bowed recovery
-/// back to `0.0` (unity gain) over `release_frac`, which then holds at
-/// unity for whatever fraction of the cycle remains until it wraps
-/// back to `0.0` and the next trigger snaps it down again.
+/// The envelope shape as 4 `curve::CurvePoint`s from fractions of a
+/// cycle plus one bow. Values are `0.0..=100.0` reduction percentages
+/// (`100` = full `depth_db`). Instantly at full reduction at the cycle
+/// start (a sidechain duck wants to be already ducked when the trigger
+/// lands), held through `attack_frac` and `hold_frac`, then a
+/// `tension`-bowed recovery to unity over `release_frac`, held until the
+/// cycle wraps.
 pub fn build_shape_points(
     attack_frac: f32,
     hold_frac: f32,
@@ -59,9 +29,7 @@ pub fn build_shape_points(
     let attack_frac = attack_frac.clamp(0.0, 0.9);
     let hold_end = (attack_frac + hold_frac.max(0.0)).min(0.95);
     let release_end = (hold_end + release_frac.max(0.001)).clamp(hold_end + 0.001, 0.99);
-    // No corner-point concept here (yet) — every point stays `Smooth`,
-    // preserving the exact envelope shape this always produced before
-    // `curve::PointKind` existed.
+    // Every point stays `Smooth`; no corner points here yet.
     [
         curve::CurvePoint {
             id: 0,
@@ -94,22 +62,11 @@ pub fn build_shape_points(
     ]
 }
 
-/// A simple rising-edge transient detector on a smoothed level
-/// follower — what drives "Audio" trigger mode (`plans/
-/// Q.EnvelopeShaper.md`'s own step 6): a real sidechain input (or,
-/// absent one, the main signal itself — see `WummsgeberEngine::
-/// feed_trigger_sample`'s own doc comment) retriggers the envelope
-/// each time its smoothed level crosses above `threshold_linear`
-/// having been below it, with a minimum gap (`retrigger_guard_samples`)
-/// so one transient's own decay ripple can't double-fire.
-///
-/// `smoothing_coeff` is deliberately a *user*-facing knob (`Smooth`,
-/// `plugins/slimphony_wummsgeber`'s own param), not a fixed internal
-/// constant — Cableguys VolumeShaper's own named complaint (`plans/
-/// Q.EnvelopeShaper.md`'s research section) was that its detector felt
-/// slow on fast material with no way to tune it; here a short `Smooth`
-/// reacts almost immediately, a longer one deliberately ignores brief
-/// spikes/noise.
+/// A rising-edge transient detector on a smoothed level follower, for
+/// "Audio" trigger mode: retriggers each time the smoothed level crosses
+/// `threshold_linear` from below, with `retrigger_guard_samples` so one
+/// transient's ripple can't double-fire. `smoothing_coeff` is a user
+/// knob (`Smooth`), since a fixed detector feels slow on fast material.
 #[derive(Clone)]
 pub struct TransientTrigger {
     envelope: f32,
@@ -138,11 +95,9 @@ impl TransientTrigger {
         }
     }
 
-    /// `sensitivity_db`: the level (dBFS) the smoothed envelope must
-    /// cross to trigger. `smooth_ms`: the level follower's own one-pole
-    /// time constant — see this struct's own doc comment on why this is
-    /// exposed as a knob rather than fixed. `retrigger_guard_ms`: the
-    /// minimum gap between two triggers.
+    /// `sensitivity_db`: the level the smoothed envelope must cross.
+    /// `smooth_ms`: the follower's time constant. `retrigger_guard_ms`:
+    /// the minimum gap between triggers.
     pub fn set_params(
         &mut self,
         sensitivity_db: f32,
@@ -182,38 +137,25 @@ impl TransientTrigger {
     }
 }
 
-/// One instance's own live state: the current shape/rate/depth, plus
-/// the free-running phase clock (see `advance_free_running`'s own doc
-/// comment) — everything the plugin's own `process()` needs each
-/// block, and everything the GUI needs to draw the identical curve.
+/// One instance's live state: shape/rate/depth plus the free-running
+/// phase clock; everything `process()` and the GUI need.
 #[derive(Clone)]
 pub struct WummsgeberEngine {
     pub cycle_beats: f32,
     pub points: [curve::CurvePoint; 4],
-    /// This engine's own maximum reduction, in dB — always `<= 0.0`.
-    /// The curve's own `0..100` point values scale linearly into
+    /// Maximum reduction in dB, always `<= 0.0`; point values scale into
     /// `0..depth_db`.
     pub depth_db: f32,
-    /// Final output trim, in dB — a real, automatable param so
-    /// stacking never silently loses level the way Cableguys
-    /// VolumeShaper's own named complaint describes (`plans/
-    /// Q.EnvelopeShaper.md`'s research section).
+    /// Final output trim in dB, an automatable param so stacking never
+    /// silently loses level.
     pub output_gain_db: f32,
-    /// A continuously-advancing virtual song position (beats), kept
-    /// warm while the transport isn't playing — see
-    /// `advance_free_running`'s own doc comment for why a stopped
-    /// preview still pumps instead of freezing.
+    /// A virtual song position (beats) kept advancing while stopped; see
+    /// `advance_free_running`.
     free_song_pos_beats: f64,
-    /// "Audio" trigger mode's own detector (`plans/Q.EnvelopeShaper.md`
-    /// step 6) — unused (but harmless to keep configured/updated) while
-    /// `Sync` mode is active.
+    /// "Audio" trigger mode's detector; unused while `Sync` is active.
     pub trigger: TransientTrigger,
-    /// Beats elapsed since `trigger` last fired — **not** wrapped via
-    /// `rem_euclid` the way `free_song_pos_beats` is: Audio mode plays
-    /// one envelope cycle per detected transient and then *holds* at
-    /// full recovery (`gain_linear_at_phase` already holds the curve's
-    /// last point past its own end) until the next one, rather than
-    /// auto-looping regardless of new hits the way Sync mode does.
+    /// Beats since `trigger` last fired, not wrapped: Audio mode plays one
+    /// cycle per transient and holds at full recovery until the next.
     audio_triggered_elapsed_beats: f64,
 }
 
@@ -236,34 +178,24 @@ impl WummsgeberEngine {
         }
     }
 
-    /// Feeds one sample of whatever this instance is currently
-    /// detecting off — the real sidechain input when one's connected,
-    /// or the plugin's own main signal otherwise (a real, connected-
-    /// but-not-yet-routed "Audio" mode should still do *something*
-    /// useful rather than never triggering at all, the same "an
-    /// unconnected sidechain reflects 'no sidechain connected,' not
-    /// silent misbehavior" contract `plugins/slimphony_gate` already
-    /// established). Resets the audio-triggered phase clock to `0.0`
-    /// on exactly the sample a new transient fires.
+    /// Feeds one sample of what this instance detects off (the sidechain
+    /// input when connected, else the main signal, so an unrouted Audio
+    /// mode still does something useful). Resets the audio-triggered
+    /// clock on the sample a transient fires.
     pub fn feed_trigger_sample(&mut self, sample: f32) {
         if self.trigger.process(sample) {
             self.audio_triggered_elapsed_beats = 0.0;
         }
     }
 
-    /// This engine's own phase (`0.0..=1.0+`, clamped to `1.0` — see
-    /// `audio_triggered_elapsed_beats`'s own doc comment on why this
-    /// doesn't wrap) since the last detected transient.
+    /// The phase since the last transient, clamped to `1.0`.
     pub fn audio_triggered_phase(&self) -> f32 {
         let cycle = self.cycle_beats.max(0.001) as f64;
         (self.audio_triggered_elapsed_beats / cycle).min(1.0) as f32
     }
 
-    /// Advances the audio-triggered phase clock by one sample's worth
-    /// of beats — call once per sample, *after* `gain_linear_at_phase`
-    /// has already read this sample's own phase (see `feed_trigger_
-    /// sample`/`audio_triggered_phase`'s own doc comments for the
-    /// exact per-sample ordering this is built around).
+    /// Advances the audio-triggered clock by one sample's beats; call
+    /// after `gain_linear_at_phase` has read this sample's phase.
     pub fn advance_audio_triggered(&mut self, beats: f64) {
         self.audio_triggered_elapsed_beats += beats;
     }
@@ -272,19 +204,15 @@ impl WummsgeberEngine {
         self.points = build_shape_points(attack_frac, hold_frac, release_frac, tension);
     }
 
-    /// Phase (`0.0..1.0`) within this engine's own cycle at an
-    /// absolute song position (beats) — `rem_euclid` so a negative
-    /// `song_pos_beats` (a host seeking before the timeline's own
-    /// zero, which real hosts do allow) still wraps correctly instead
-    /// of producing a negative phase.
+    /// Phase (`0.0..1.0`) within the cycle at `song_pos_beats`;
+    /// `rem_euclid` so a negative position still wraps correctly.
     pub fn phase_at(&self, song_pos_beats: f64) -> f32 {
         let cycle = self.cycle_beats.max(0.001) as f64;
         (song_pos_beats.rem_euclid(cycle) / cycle) as f32
     }
 
-    /// This engine's own linear output gain at `phase` — the curve's
-    /// reduction (`0..100`) scaled into `0..depth_db`, plus the final
-    /// output trim, converted to linear.
+    /// The linear output gain at `phase`: the curve's reduction scaled into
+    /// `depth_db`, plus the output trim.
     pub fn gain_linear_at_phase(&self, phase: f32) -> f32 {
         let reduction_frac =
             (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
@@ -292,11 +220,8 @@ impl WummsgeberEngine {
         10f32.powf(gain_db / 20.0)
     }
 
-    /// This engine's own current reduction, in dB (always `<= 0.0`,
-    /// and excluding `output_gain_db`) — what a `com.slimphony.
-    /// dynamics.meter`-style readout should actually display, same
-    /// "the meter reports the real computed value, never a display-
-    /// side approximation" contract `plans/O.Dynamics.md` established.
+    /// The current reduction in dB (`<= 0.0`, excluding the trim): the
+    /// real computed value a meter should show.
     pub fn reduction_db_at_phase(&self, phase: f32) -> f32 {
         let reduction_frac =
             (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
@@ -308,15 +233,9 @@ impl WummsgeberEngine {
         self.gain_linear_at_phase(self.phase_at(song_pos_beats))
     }
 
-    /// Advances the free-running phase clock by `frames` worth of
-    /// beats at `beats_per_sample` — call once per block while the
-    /// transport isn't playing, so auditioning the plugin on a stopped
-    /// (or loop-preview) project still pumps smoothly instead of
-    /// holding at phase `0.0` the whole time, which would make the
-    /// Simple view's own live curve/waveform display look frozen/dead
-    /// the moment playback stops. `sync_free_running_to` re-syncs this
-    /// back to the real transport the instant it starts, so there's no
-    /// audible jump on play.
+    /// Advances the free-running clock by `frames` while the transport is
+    /// stopped, so auditioning still pumps instead of freezing;
+    /// `sync_free_running_to` re-syncs on play with no jump.
     pub fn advance_free_running(&mut self, frames: usize, beats_per_sample: f64) {
         self.free_song_pos_beats += frames as f64 * beats_per_sample;
     }
@@ -422,11 +341,8 @@ mod tests {
         );
     }
 
-    /// Feeds `sample` repeatedly until `process` fires (or panics after
-    /// a generous cap) — the smoothed envelope takes a handful of
-    /// samples to cross threshold even at a fast `Smooth` setting, so
-    /// tests drive it this way rather than assuming a single call
-    /// always fires.
+    /// Feeds `sample` until `process` fires (or panics past a cap): the
+    /// smoothed envelope takes a few samples to cross the threshold.
     fn feed_until_triggered(trigger: &mut TransientTrigger, sample: f32) {
         for _ in 0..2000 {
             if trigger.process(sample) {

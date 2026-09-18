@@ -1,21 +1,7 @@
-//! Slimphony Gate's own dedicated editor panel — reached via
-//! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, the
-//! same pattern `delay_ui`/`reverb_ui`/`parametric_eq_ui` already use
-//! for their own bundled plugins. All 12 params (`plugins/
-//! slimphony_gate/src/lib.rs`'s own `PARAM_*` constants) looked up by
-//! name, same reasoning `delay_ui`'s own top-of-file doc comment gives
-//! for why that beats mirroring a positional index here.
-//!
-//! `plans/O.Dynamics.md` section 2's own "Shared UI widgets" — the
-//! transfer-curve graph, gain-reduction meter, and waveform overlay —
-//! all come from `ui/widgets.rs`, not reimplemented per plugin; this
-//! file's own job is just laying its particular 12 params and those
-//! three widgets out.
-//!
-//! Visual language reused wholesale from `triadic_synth_ui`/`delay_ui`, not
-//! reinvented: `widgets::styled_pane`'s gradient box, `widgets::
-//! pill_row`/`pill_button` for every stepped on/off control, and
-//! `widgets::labeled_knob_control_sized` for every continuous one.
+//! The Gate's dedicated editor panel; params are looked up by name. The
+//! transfer-curve graph, gain-reduction meter and waveform overlay come
+//! from `ui/widgets.rs`; this file lays out its 12 params and those
+//! three widgets with the house `styled_pane`/pill/knob language.
 
 use std::sync::Arc;
 
@@ -32,10 +18,7 @@ const ROW_GAP: f32 = 3.0;
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
 const METER_SIZE: egui::Vec2 = egui::vec2(28.0, 150.0);
 const WAVEFORM_HEIGHT: f32 = 150.0;
-/// The Gate's own reasonable dB span for the transfer-curve graph's x/y
-/// axes — Threshold's own range is -80..0, Range's own max is 80, so
-/// this comfortably shows the whole expansion curve without wasted
-/// margin.
+/// The graph's dB span, covering Threshold (-80..0) and Range (max 80).
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -80.0..=0.0;
 /// How much reduction reads as "full" on the gain-reduction meter —
 /// Range's own max (80dB).
@@ -80,12 +63,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     .size()
 }
 
-/// The transfer-curve graph + gain-reduction meter, side by side — the
-/// graph mutates a scratch `GainComputer` built fresh from the current
-/// Threshold/Ratio/Knee params each frame (the same "rebuild derived
-/// state from the live atomics every frame" convention the plugin's own
-/// `apply_derived_state` uses), and pushes a drag-changed threshold or
-/// ratio straight back into the real controls.
+/// The transfer-curve graph plus the gain-reduction meter; the graph
+/// mutates a scratch `GainComputer` rebuilt from the live params each
+/// frame and pushes a drag-changed threshold/ratio back.
 fn draw_graph_and_meter(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -327,9 +307,7 @@ fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     });
 }
 
-/// This panel's real content size, same "measured, not hand-typed"
-/// technique `delay_ui::measure_panel_size`/`reverb_ui::measure_panel_
-/// size` already use for their own wrapper windows.
+/// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     *MEASURED.get_or_init(|| {
@@ -377,14 +355,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
     .collect()
 }
 
-/// A throwaway `EffectSlot` wrapping `controls`, purely so `measure_
-/// panel_size`'s probe pass can call the real `draw_panel` (which needs
-/// `&Arc<EffectSlot>` for its meter/waveform-tap calls) — a `None`
-/// `spectrum_tap` just means the probe pass skips the waveform overlay,
-/// and a slot with no real processor is fine since `with_clap_effect_
-/// mut` also just returns `None` for it, same "layout only depends on
-/// which named params exist" reasoning `delay_ui::probe_controls`'s own
-/// doc comment gives.
+/// A throwaway `EffectSlot` so the probe can call the real `draw_panel`;
+/// no tap and no processor just means the overlay and meter are skipped.
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         "Gate".to_string(),

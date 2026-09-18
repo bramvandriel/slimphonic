@@ -1,37 +1,20 @@
-//! A generic, format-agnostic insert-effect chain: up to `MAX_CHAIN_LEN`
-//! plugins in series, audio flowing left (first) to right (last). Each
-//! channel and the master bus owns one. The chain itself doesn't know or
-//! care whether a slot is backed by LADSPA, CLAP, or anything else — it
-//! only calls `Effect::process` — so a future CLAP host (`clap_host.rs`)
-//! plugs into the exact same `EffectSlot`/`EffectChain` shape LADSPA uses
-//! today, no rework needed here.
+//! A format-agnostic insert-effect chain: up to `MAX_CHAIN_LEN` plugins
+//! in series. The chain only calls `Effect::process`, so LADSPA, CLAP and
+//! VST3 slots share one shape.
 
 use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Sentinel `EffectSlot::sidechain_source` value for "no sidechain
-/// track connected" — a plain `AtomicU64`, not a `Mutex<Option<u64>>`,
-/// because (unlike `wrapper_tab`/`embedded_gui` below) this one *is*
-/// read every block by the audio thread (`audio::mix_callback`, to
-/// build the sidechain dependency edge and resolve the tap), so
-/// CLAUDE.md's own "every value the audio thread reads live is a plain
-/// atomic" rule applies here — real track ids are assigned from a
-/// monotonic counter starting at 0, so `u64::MAX` is safe as "none".
+/// `EffectSlot::sidechain_source` sentinel for "none". An atomic (read
+/// every block by the audio thread); real ids start at 0.
 pub const NO_SIDECHAIN_SOURCE: u64 = u64::MAX;
 
 use crate::atomic_value::AtomicF32;
 
-/// Where a loaded effect slot's plugin actually came from — enough to
-/// both dispatch a bundled plugin to its own dedicated editor panel
-/// (the `Clap` variant's `plugin_id`, the same role a bare
-/// `plugin_id: Option<String>` field used to play here) and to
-/// reconstruct the exact same plugin on a project reload
-/// (`project::EffectSlotData`). Neither LADSPA's per-file `index` nor
-/// a third-party CLAP plugin's own file path were retained anywhere
-/// before this existed, so there was nothing for a project save to
-/// persist even once the schema gained a field for it.
+/// Where a slot's plugin came from: dispatches a bundled plugin to its
+/// own panel and reconstructs the plugin on project reload.
 #[derive(Clone)]
 pub enum EffectSource {
     Ladspa {
@@ -42,9 +25,7 @@ pub enum EffectSource {
         path: PathBuf,
         plugin_id: String,
     },
-    /// `vst3_host`'s own first pass — see that module's own doc
-    /// comment for scope. `class_id` is the plugin's own raw 16-byte
-    /// VST3 `TUID`, the same identity `createInstance` itself needs.
+    /// The raw 16-byte VST3 `TUID`.
     Vst3 {
         so_path: PathBuf,
         class_id: [u8; 16],
@@ -52,13 +33,7 @@ pub enum EffectSource {
 }
 
 impl EffectSource {
-    /// The CLAP plugin id, if this is a CLAP effect — `None` for
-    /// LADSPA/VST3, neither of which have an equivalent "bundled
-    /// plugin gets its own dedicated editor panel" dispatch concept
-    /// yet (VST3 currently only ever renders through the generic
-    /// slider fallback panel — see `vst3_host.rs`'s own doc comment).
-    /// Same role the old bare `Option<String>` field played for UI
-    /// dispatch.
+    /// The CLAP plugin id (`None` for LADSPA/VST3), for panel dispatch.
     pub fn plugin_id(&self) -> Option<&str> {
         match self {
             EffectSource::Ladspa { .. } => None,
@@ -68,38 +43,20 @@ impl EffectSource {
     }
 }
 
-/// Capped at 12, not unbounded — a long chain of real plugins in series
-/// adds up in per-block CPU/latency, and 12 is generous headroom over
-/// what a track realistically needs while keeping that bounded.
+/// Bounded: a long chain adds up in CPU/latency; 12 is generous.
 pub const MAX_CHAIN_LEN: usize = 12;
 
-/// Upper bound on how many frames a single audio-callback block can ever
-/// contain — plugin scratch buffers are allocated once at this size (their
-/// addresses must never move once connected), so this needs to comfortably
-/// exceed whatever block size the audio backend actually settles on.
+/// Upper bound on frames per callback; plugin scratch buffers are
+/// allocated once at this size.
 pub const MAX_BLOCK_FRAMES: usize = 8192;
 
-/// One plugin instance's audio-thread side: processes an interleaved
-/// buffer in place. Implementations own whatever native handle/library
-/// they need; the chain only ever calls `set_transport` then `process`,
-/// once each per block.
+/// One plugin's audio-thread side: processes an interleaved buffer in
+/// place. The chain calls `set_transport` then `process` once per block.
 pub trait Effect: Send {
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32);
-    /// Same as `process`, plus a second, independently-sourced signal —
-    /// another track's own output, resolved by `audio::mix_callback`
-    /// from `EffectSlot::sidechain_source` (`plans/P.Sidechain.md`) —
-    /// for a plugin whose own detector wants to key off something other
-    /// than the buffer it's actually processing (the bundled Gate/
-    /// Compressor's own "External Sidechain" param). `sidechain` is
-    /// `None` whenever no source is connected, the connected track was
-    /// deleted, or this is the very first block before ordering
-    /// settles — a plugin that declares no sidechain input of its own
-    /// just never looks at it. Default: ignore it, call the existing
-    /// single-buffer `process` — only a format capable of a real second
-    /// input (`ClapEffect`, today; a sidechain-aware `Vst3Effect` once
-    /// that lands) overrides this, so LADSPA and any CLAP/VST3 plugin
-    /// with no declared second port keep paying nothing for this
-    /// existing, same reasoning as `set_transport`'s own default.
+    /// `process` plus a sidechain signal (another track's output, resolved
+    /// by `mix_callback` from `EffectSlot::sidechain_source`); `None` when
+    /// nothing is connected. The default ignores it.
     fn process_with_sidechain(
         &mut self,
         buffer: &mut [f32],
@@ -110,88 +67,41 @@ pub trait Effect: Send {
         let _ = sidechain;
         self.process(buffer, channels, sample_rate);
     }
-    /// Called once per audio-callback block, immediately before
-    /// `process`, with the engine's own transport state for that block
-    /// and the absolute sample position `buffer` starts at. Default is a
-    /// no-op — only an effect that genuinely needs transport sync (the
-    /// bundled Recorder, arming itself to start capturing exactly when
-    /// playback starts) overrides it; an ordinary LADSPA/CLAP effect
-    /// with no notion of transport pays nothing for this existing.
-    /// `ClapEffect` (`src/clap_host.rs`) is the one implementation that
-    /// forwards this on as a real CLAP transport event, so any hosted
-    /// CLAP effect — not just first-party ones — can use the standard
-    /// `clap.process`'s own `transport` field for this, the same way
-    /// `ClapInstrument::render` already does.
+    /// Called once per block before `process` with the transport state and
+    /// absolute sample position. Default no-op; `ClapEffect` forwards it as
+    /// the CLAP transport event.
     fn set_transport(
         &mut self,
         _transport: &crate::instrument::TransportInfo,
         _playhead_samples: u64,
     ) {
     }
-    /// Lets a caller downcast back to the concrete type behind this
-    /// trait object — same pattern `instrument::Instrument::as_any_mut`
-    /// already establishes, for the same reason: the bundled Recorder
-    /// (`ClapEffect`) exposes custom, Recorder-specific extension calls
-    /// (arm status, output directory) that have no meaning for the
-    /// generic `Effect` interface every other slot (LADSPA, a
-    /// third-party CLAP effect) also implements.
+    /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
-    /// This effect's own currently-reported `clap.latency`, in samples —
-    /// `0` (the default) for LADSPA (no such concept in that spec) and
-    /// any CLAP effect that doesn't implement the extension. Feeds
-    /// `EffectChain::total_latency_samples`, which in turn feeds `audio::
-    /// mix_callback`'s own plugin-delay-compensation pass — see that
-    /// function's own doc comment. `clap_host::ClapEffect` is the one
-    /// real implementor that overrides this, and it's a *cached* read
-    /// (a plain atomic) — never calls into the plugin directly, since
-    /// this is called from the audio thread every block. See
-    /// `refresh_latency_cache` for the only place the real value is
-    /// ever fetched.
+    /// Reported latency in samples (0 by default). A cached read — called
+    /// on the audio thread every block; see `refresh_latency_cache`.
     fn latency_samples(&self) -> u32 {
         0
     }
-    /// Refreshes whatever `latency_samples` reads, by actually calling
-    /// the plugin's own `clap.latency.get()` — default no-op (LADSPA has
-    /// no such concept). **Main-thread-only**: `clap.latency.get()` is
-    /// spec'd `[main-thread]`, unlike almost every other CLAP call this
-    /// host makes from the audio thread — calling it there was a real,
-    /// observed bug (some hosts, and at least one real plugin, assert on
-    /// this and print/abort). `SlimphonyApp` calls this once per GUI
-    /// frame (main thread) for every loaded effect slot; the audio
-    /// thread only ever reads the cache `latency_samples` exposes,
-    /// never triggers a fresh query itself.
+    /// Refreshes the latency cache by calling the plugin. Main thread only
+    /// (`clap.latency.get()` is `[main-thread]`; calling it on the audio
+    /// thread made a real plugin assert). Once per GUI frame.
     fn refresh_latency_cache(&self) {}
 }
 
-/// One editable parameter on a loaded effect, shared lock-free between the
-/// GUI (which writes new values from a knob) and the plugin's own
-/// processor (which reads the latest one every block) — same pattern as
-/// every instrument module's params. `Clone` is cheap and meaningful
-/// (the same live `value`/`user_controlled` cells, not a detached copy)
-/// — every field here is either a plain `f32`/`String` or an `Arc`.
+/// One editable parameter, shared lock-free between the GUI and the
+/// plugin's processor. `Clone` shares the same live cells.
 #[derive(Clone)]
 pub struct EffectControl {
     pub name: String,
     pub value: Arc<AtomicF32>,
     pub min: f32,
     pub max: f32,
-    /// The plugin's own declared default for this param — what a knob
-    /// bound to it resets to on double-click.
+    /// The plugin's declared default (double-click reset).
     pub default: f32,
-    /// Set for as long as the user is actively dragging a widget bound
-    /// to this control (drag-start to drag-release — see `ui/widgets.rs`'s
-    /// shared knob widgets, `ui/effects_ui.rs`'s generic-panel sliders,
-    /// and `ui/mixer.rs`'s own Volume/Pan knobs, all three of which end
-    /// up writing here). Checked by `audio::mix_callback`'s automation-
-    /// evaluation pass, once a `parameters::ParameterId::PluginParam`
-    /// automation target resolves to this control, so a manual edit wins
-    /// for the duration of the drag instead of automation overwriting it
-    /// on the very next block (`plans/D.Automation.md` section 2) — the
-    /// one gate every `PluginParam` target uses uniformly now, including
-    /// this DAW's own built-in Volume/Pan (`audio::TrackHandle::volume_
-    /// control`/`pan_control`, themselves plain `EffectControl`s — see
-    /// `plans/Y.DawNativeControlsAsClapPlugins.md`), which used to carry
-    /// a pair of dedicated flags directly on `TrackHandle` instead.
+    /// Set while the user drags a widget bound to this control;
+    /// `mix_callback`'s automation pass skips the parameter while set, so a
+    /// manual edit wins for the duration of the drag.
     pub user_controlled: Arc<AtomicBool>,
 }
 
@@ -215,16 +125,8 @@ impl EffectControl {
         self.user_controlled.store(controlled, Ordering::Relaxed);
     }
 
-    /// Writes `value_percent` (`0.0..=100.0`, automation's own always-
-    /// percent unit — see `automation.rs`'s own doc comment) scaled into
-    /// this control's own native `min..=max` range, unless a manual edit
-    /// is currently in progress (`is_user_controlled`) — `audio::
-    /// mix_callback`'s own automation-evaluation pass is the one caller,
-    /// for a `ParameterId::PluginParam` target resolved to an effect-
-    /// chain slot's control directly. See `ParamCell::apply_automated_
-    /// percent` for the identical operation on a track's own *instrument*
-    /// parameters, which the audio thread can't reach as a plain
-    /// `&EffectControl` (see that type's own doc comment).
+    /// Writes `value_percent` (0..100) scaled into `min..=max`, unless a
+    /// manual edit is in progress.
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.is_user_controlled() {
             self.value
@@ -232,16 +134,8 @@ impl EffectControl {
         }
     }
 
-    /// This control's own live value + manual-override-gate cells, paired
-    /// with its native range — everything `audio::mix_callback`'s
-    /// automation pass needs to write an automated value in, without
-    /// needing a full `&EffectControl` reference. Exists specifically for
-    /// `instrument::Instrument::param_cells` — a track's own *instrument*
-    /// slot sits behind that trait's type erasure on the audio thread
-    /// (unlike an effect-chain slot, which the audio thread already
-    /// reaches directly via `EffectSlot::controls`), so this is the one
-    /// place `EffectControl` itself isn't reachable and a plain `Arc`-cell
-    /// bundle has to cross that boundary instead.
+    /// The live-value and manual-override cells with their range — what
+    /// the automation pass needs to write through `&dyn Instrument`.
     pub fn cell(&self) -> ParamCell {
         ParamCell {
             value: self.value.clone(),
@@ -252,8 +146,7 @@ impl EffectControl {
     }
 }
 
-/// See `EffectControl::cell`'s own doc comment for why this exists
-/// alongside `EffectControl` rather than instead of it.
+/// See `EffectControl::cell`.
 pub struct ParamCell {
     pub value: Arc<AtomicF32>,
     pub user_controlled: Arc<AtomicBool>,
@@ -262,9 +155,7 @@ pub struct ParamCell {
 }
 
 impl ParamCell {
-    /// See `EffectControl::apply_automated_percent`'s own doc comment —
-    /// identical operation, just on this type's own bare `Arc` cells
-    /// instead of a full `&EffectControl`.
+    /// See `EffectControl::apply_automated_percent`.
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.user_controlled.load(Ordering::Relaxed) {
             self.value
@@ -273,109 +164,48 @@ impl ParamCell {
     }
 }
 
-/// A single loaded plugin sitting in a chain slot. Shared via `Arc`
-/// between the GUI (which reads `display_name`/`controls` to draw the
-/// chain and the parameter editor, and flips `bypassed`/`show_editor`) and
-/// the audio thread (which `try_lock`s `processor` to run it) — never both
-/// touching the same field in a way that could block either side.
+/// One loaded plugin in a chain slot, shared by the GUI and the audio
+/// thread (which `try_lock`s `processor`).
 pub struct EffectSlot {
     pub id: u64,
     pub display_name: String,
-    /// Which plugin file (and, for LADSPA, which one inside it) this
-    /// slot was loaded from — see `EffectSource`'s own doc comment.
+    /// See `EffectSource`.
     pub source: EffectSource,
     pub bypassed: AtomicBool,
     /// Whether this slot's parameter-editor OS window is currently open.
     pub show_editor: AtomicBool,
-    /// GUI-thread-only (the audio thread never touches this, hence a
-    /// plain `Mutex` rather than an atomic): while `Some(deadline)`,
-    /// `ui/effects_ui.rs`'s `draw_effect_windows` keeps re-sending
-    /// `ViewportCommand::Focus` to this slot's editor window every
-    /// frame until `deadline` passes, instead of just once on the
-    /// frame it (re)opens — same "a single request can silently lose
-    /// the race against the window manager" reasoning as
-    /// `piano_roll::MidiClip::focus_until`, which this mirrors. Without
-    /// it, clicking an already-open effect's row (most easily
-    /// reproduced with the Parametric EQ, the heaviest of these
-    /// windows to render) could re-request the same window without
-    /// ever raising it to the foreground — indistinguishable, to the
-    /// user, from it not reopening at all.
+    /// GUI-thread only. While `Some(deadline)`, the editor window keeps
+    /// re-requesting focus until then (a single request can lose the race
+    /// against the window manager).
     pub focus_until: Mutex<Option<f64>>,
     pub controls: Vec<EffectControl>,
     pub processor: Mutex<Box<dyn Effect>>,
-    /// `Some` for a slot whose dedicated GUI panel wants a pre/post
-    /// spectrum analyzer (only the Parametric EQ, today) — see
-    /// `SpectrumTap`.
+    /// Pre/post spectrum taps for a panel that draws an analyzer (the
+    /// Parametric EQ).
     pub spectrum_tap: Option<Arc<SpectrumTap>>,
-    /// This slot's own Native/Generic tab selection (`crate::
-    /// WrapperTab`) — `None` means "whatever the default for this
-    /// plugin is" (Native if it has one, Generic otherwise), same
-    /// convention the instrument-editor wrapper's own `Track::
-    /// wrapper_tab` already uses. GUI-thread-only (the audio thread
-    /// never touches this), hence a plain `Mutex` rather than an
-    /// atomic — same reasoning as `focus_until` above.
+    /// This slot's Native/Generic tab (`None` = the plugin's default).
+    /// GUI-thread only.
     pub wrapper_tab: Mutex<Option<crate::WrapperTab>>,
-    /// The Native tab's own embedded companion window, if one is
-    /// currently open — see `ui/effects_ui.rs`'s `draw_native_gui_or_
-    /// fallback`, shared with the instrument-editor wrapper's own
-    /// identical field (`Track::embedded_gui`). GUI-thread-only, same
-    /// reasoning as `wrapper_tab`.
+    /// The Native tab's embedded companion window, if open. GUI-thread only.
     pub embedded_gui: Mutex<Option<crate::embedded_gui::EmbeddedPluginGui>>,
-    /// When this slot's native GUI was last hidden (not destroyed),
-    /// per `ctx.input(|i| i.time)` — drives the same "reclaim it after
-    /// a while unused" timer `Track::gui_hidden_since` does on the
-    /// instrument side. GUI-thread-only.
+    /// When the native GUI was last hidden, for the reclaim timer.
+    /// GUI-thread only.
     pub gui_hidden_since: Mutex<Option<f64>>,
-    /// The wrapper window's own screen position as of the last frame —
-    /// see `ui/effects_ui.rs::draw_native_gui_or_fallback`'s own doc
-    /// comment on its `last_wrapper_pos` parameter for why (detects an
-    /// active window drag so it isn't mistaken for "switched away from
-    /// the app entirely"). GUI-thread-only, same reasoning as
-    /// `wrapper_tab`.
+    /// The wrapper window's last position (tells a window drag from
+    /// switching away). GUI-thread only.
     pub last_wrapper_pos: Mutex<Option<(f32, f32)>>,
-    /// This slot's own most recent block's CPU load — the same "wall-
-    /// clock time this call actually took, against the block's own
-    /// real-time budget" percentage `audio::AudioEngine::cpu_load_
-    /// percent` computes for the *whole* callback, just scoped to this
-    /// one plugin's own `Effect::process` call (see `EffectChain::
-    /// process`'s own write site). Read by the CPU dropdown
-    /// (`ui/top_bar.rs::draw_cpu_button`), never smoothed here — that's
-    /// display-side, same as the existing single CPU light's own
-    /// `PeakHold`.
+    /// This slot's latest-block CPU load, percent of the block's budget;
+    /// smoothed display-side.
     pub cpu_load: AtomicF32,
-    /// Which other track's output this slot reads as its sidechain
-    /// detector input, if any (`plans/P.Sidechain.md`) — a track id, or
-    /// `NO_SIDECHAIN_SOURCE`. Written from the Routing tab
-    /// (`ui/effects_ui.rs`) and cleared when that track is deleted
-    /// (`SlimphonyApp::finish_remove_track`); read every block by
-    /// `audio::mix_callback` to resolve the actual tap and by
-    /// `EffectChain::process` to know which slot even wants one.
+    /// The track whose output feeds this slot's sidechain, or
+    /// `NO_SIDECHAIN_SOURCE`. Read every block.
     pub sidechain_source: AtomicU64,
-    /// Flips to `true` the moment `sidechain_source` above gets cleared
-    /// because its connected track was deleted, rather than by the user
-    /// picking a new source themselves — drives the Routing tab's ⚠
-    /// badge (`ui/effects_ui.rs`). Cleared the moment the user opens
-    /// the Routing tab or picks a new source; GUI-thread-only (the
-    /// audio thread never reads this), but a plain `AtomicBool` rather
-    /// than requiring a lock anyway, same as `bypassed`.
+    /// Set when the sidechain source was cleared because its track was
+    /// deleted (drives the Routing tab's warning badge).
     pub sidechain_source_cleared: AtomicBool,
-    /// Whether this plugin implements `clap.gui`'s `x11` embedding API
-    /// — computed once, the first time it's asked for, and cached here
-    /// forever after (a plugin's own declared API support never
-    /// changes for the life of the instance, so there's nothing to
-    /// ever invalidate). Read every single GUI frame (it decides the
-    /// wrapper's own tab strip and, critically, whether the Native tab
-    /// stays showing at all — see `ui/effects_ui.rs`'s `PluginGuiAccess::
-    /// gui_supported`), which is exactly why this needs to be a cheap,
-    /// lock-free read rather than a fresh `try_lock` into `processor`
-    /// every frame: a *transient* `try_lock` failure used to read as a
-    /// false "no, doesn't support a GUI" for that one frame, which fed
-    /// straight into hiding (and Vital's own JUCE toolkit then
-    /// rebuilding) an already-open, genuinely-supported native GUI —
-    /// reported directly as "Vital now oftentimes reverts to only the
-    /// wrapper and then rebuilds its interface." `OnceLock` rather than
-    /// a plain `Mutex`-guarded bool specifically so every read *after*
-    /// the first is lock-free.
+    /// Whether the plugin implements `clap.gui` x11 embedding, cached after
+    /// the first check: a transient `try_lock` miss used to read as "no
+    /// GUI" and hide a native window for a frame (Vital flickered).
     pub gui_supported_cache: std::sync::OnceLock<bool>,
     /// Meter/recorder values the audio thread publishes after each
     /// `process()` — the GUI reads these instead of locking `processor`
@@ -449,14 +279,8 @@ impl EffectSlot {
             .store(false, Ordering::Relaxed);
     }
 
-    /// Runs `f` against this slot's own processor if (and only if) it's
-    /// a real hosted CLAP effect — `Effect::as_any_mut`'s downcast, same
-    /// pattern `audio::TrackHandle::with_clap_instrument_mut` already
-    /// establishes on the instrument side. `[main-thread]` only (a
-    /// blocking `.lock()`, never the audio thread's own `try_lock()`) —
-    /// used by the GUI to reach the bundled Recorder's own custom
-    /// extensions (arm status, output directory), which have no meaning
-    /// for the generic `Effect` trait every other slot also implements.
+    /// Runs `f` on the CLAP effect, if it is one. Main thread only;
+    /// blocking.
     pub fn with_clap_effect_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R,
@@ -468,13 +292,8 @@ impl EffectSlot {
         Some(f(clap_effect))
     }
 
-    /// Same as `with_clap_effect_mut`, but `try_lock()` — see `audio::
-    /// TrackHandle::try_with_clap_instrument_mut`'s own doc comment for
-    /// why: the per-frame native-GUI-driving path (`ui/effects_ui.rs`'s
-    /// `PluginGuiAccess`) runs real, unbounded-duration third-party
-    /// plugin code under this call, and this is the exact same `Mutex`
-    /// the audio thread's own `try_lock()` needs every block to run
-    /// this slot's DSP.
+    /// Same as `with_clap_effect_mut` but `try_lock`, for per-frame GUI
+    /// paths that run plugin code under the mutex the audio thread needs.
     pub fn try_with_clap_effect_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R,
@@ -486,17 +305,9 @@ impl EffectSlot {
         Some(f(clap_effect))
     }
 
-    /// Tears down this slot's native GUI for real — own companion
-    /// window plus CLAP's own `gui.destroy()` — for whenever it
-    /// genuinely isn't coming back for this instance: the slot is being
-    /// removed from the chain, or app exit. Mirrors `main.rs`'s own
-    /// `Track::close_editor` exactly (see its own doc comment for the
-    /// "close vs. hide" distinction this is the "close" half of); the
-    /// caller is still responsible for updating the app-level `any_gui_
-    /// destroyed_at` cooldown timestamp afterward, same as every
-    /// instrument-side caller of `close_editor` already does — this
-    /// method has no way to reach that (`EffectSlot` doesn't know about
-    /// `SlimphonyApp`).
+    /// Destroys the native GUI for good (slot removal, exit); the caller
+    /// updates the app-level recreate cooldown. Mirrors
+    /// `Track::close_editor`.
     pub fn close_editor(&self) {
         if self.embedded_gui.lock_ignore_poison().is_some() {
             self.with_clap_effect_mut(|e| e.gui_destroy());
@@ -506,12 +317,8 @@ impl EffectSlot {
         *self.gui_hidden_since.lock_ignore_poison() = None;
     }
 
-    /// Closes this slot's editor *window* without destroying the
-    /// plugin's native GUI resources — reopening is then just a
-    /// re-show, not a rebuild. Mirrors `Track::hide_editor` exactly;
-    /// see its own doc comment for why this distinction matters (a
-    /// real, observed GPU-driver-teardown crash class, not just an
-    /// optimization).
+    /// Closes the editor window without destroying the native GUI (mirrors
+    /// `Track::hide_editor`).
     pub fn hide_editor(&self, now: f64) {
         if let Some(win) = self.embedded_gui.lock_ignore_poison().as_mut() {
             win.hide();
@@ -524,17 +331,12 @@ impl EffectSlot {
     }
 }
 
-/// How many mono samples of history `SpectrumRing` keeps — generous
-/// next to `ui::parametric_eq_ui`'s STFT window (2048–4096 samples per
-/// `plans/F.ParametricEq.md`), so the GUI thread always finds a full,
-/// fresh window available no matter how the audio backend's own block
-/// size happens to land.
+/// Mono samples of history `SpectrumRing` keeps — well over the
+/// analyzer's STFT window.
 pub const SPECTRUM_RING_CAPACITY: usize = 1 << 15;
 
-/// A fixed-capacity ring buffer of mono audio samples. Written from the
-/// audio thread (`try_lock`, appending one audio-callback block's worth
-/// at a time) and read from the GUI thread (`lock`, once per redraw) —
-/// see `SpectrumTap`.
+/// A fixed-capacity ring of mono samples: the audio thread pushes
+/// (`try_lock`), the GUI reads once per redraw.
 pub struct SpectrumRing {
     data: Vec<f32>,
     write_pos: usize,
@@ -556,10 +358,8 @@ impl SpectrumRing {
         self.filled = (self.filled + 1).min(SPECTRUM_RING_CAPACITY);
     }
 
-    /// Copies the most recently pushed `out.len()` samples into `out`,
-    /// oldest first, returning how many were actually available (fewer
-    /// than `out.len()` only in the first fraction of a second after
-    /// the tap is created, before the ring has ever filled that far).
+    /// Copies the latest `out.len()` samples, oldest first; returns how
+    /// many were available.
     pub fn copy_latest(&self, out: &mut [f32]) -> usize {
         let n = out.len().min(self.filled);
         let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
@@ -570,14 +370,8 @@ impl SpectrumRing {
     }
 }
 
-/// Mono-downmixed pre- and post-processing audio history for one effect
-/// slot's spectrum analyzer (`plans/F.ParametricEq.md` phase 4) —
-/// captured by `EffectChain::process`, around whichever single slot
-/// opted in, and consumed by that slot's own dedicated GUI panel
-/// (`ui::parametric_eq_ui::draw_panel`). Optional per slot: only the
-/// bundled Parametric EQ enables one today (any future first-party
-/// plugin's own dedicated panel could reuse the same mechanism), so an
-/// ordinary LADSPA/CLAP slot with no dedicated GUI pays nothing for it.
+/// Pre/post mono audio history for one slot's spectrum analyzer; only
+/// the Parametric EQ opts in.
 pub struct SpectrumTap {
     pub pre: Mutex<SpectrumRing>,
     pub post: Mutex<SpectrumRing>,
@@ -603,9 +397,8 @@ fn push_mono_downmix(ring: &Mutex<SpectrumRing>, buffer: &[f32], channels: usize
     }
 }
 
-/// An ordered list of up to `MAX_CHAIN_LEN` effect slots. `process` runs
-/// every non-bypassed slot in order via `try_lock` — never blocks the
-/// audio thread, same convention as everything else it touches.
+/// An ordered list of effect slots. `process` `try_lock`s everything; it
+/// never blocks the audio thread.
 pub struct EffectChain {
     pub slots: Mutex<Vec<Arc<EffectSlot>>>,
 }
@@ -617,17 +410,8 @@ impl EffectChain {
         }
     }
 
-    /// This chain's own total reported latency, in samples — the sum of
-    /// every non-bypassed slot's own `Effect::latency_samples` (a
-    /// bypassed slot contributes nothing, matching `process`'s own
-    /// skip-bypassed behavior: it genuinely isn't in the signal path
-    /// right now). `try_lock`s the same two levels `process` itself
-    /// does (the slot list, then each slot's own processor), so a
-    /// contended lock just reports whatever this chain's own latency
-    /// last resolved to rather than blocking the audio thread — called
-    /// from `audio::mix_callback`'s own pre-pass, which already accepts
-    /// that same staleness for the routing graph it rebuilds every
-    /// block.
+    /// Sum of every non-bypassed slot's latency; a contended lock reads as
+    /// 0 for the block (the same staleness the routing graph accepts).
     pub fn total_latency_samples(&self) -> u32 {
         let Ok(slots) = self.slots.try_lock_ignore_poison() else {
             return 0;
@@ -644,14 +428,8 @@ impl EffectChain {
             .sum()
     }
 
-    /// Every distinct track id currently configured as some slot's own
-    /// `sidechain_source` in this chain — used by `audio::mix_callback`
-    /// to add a "render before me" dependency edge into the topological
-    /// sort ahead of time, before this chain's own `process` ever runs
-    /// this block. `try_lock`s the same slot list `process` itself
-    /// does; a contended lock just contributes no edges for this block
-    /// rather than blocking the audio thread, same staleness the
-    /// routing graph itself already accepts.
+    /// Calls `f` with every track id some slot uses as its sidechain
+    /// source (audio thread, `try_lock`).
     pub fn for_each_sidechain_source(&self, mut f: impl FnMut(u64)) {
         let Ok(slots) = self.slots.try_lock_ignore_poison() else {
             return;
@@ -661,21 +439,9 @@ impl EffectChain {
         }
     }
 
-    /// `sidechain_lookup(source_track_id, scratch)` resolves a slot's
-    /// own `sidechain_source` to that track's most recent block of
-    /// audio, written into caller-owned `scratch` (resized in place,
-    /// never freshly allocated here) rather than returned as a new
-    /// `Vec` — see `audio::mix_callback`'s own closure for what
-    /// actually backs it, and its own doc comment for why a per-call
-    /// heap allocation on the audio thread was worth eliminating.
-    /// Returns `false` for a slot with no source connected, an
-    /// unresolvable one (deleted track, or the very first block before
-    /// ordering settles), or when the lookup itself declines (Master's
-    /// own effect chain currently has none wired up — see that call
-    /// site's own doc comment) — `scratch`'s own contents are left
-    /// untouched in that case, but the caller only ever reads it when
-    /// this returns `true`, so a stale leftover from a previous slot's
-    /// own lookup is never mistaken for real data.
+    /// `sidechain_lookup(source_track_id, scratch)` fills `scratch` with
+    /// that track's latest block and returns whether it did; `scratch` is
+    /// caller-owned and reused so nothing allocates here.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &self,
@@ -688,11 +454,7 @@ impl EffectChain {
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
     ) {
         if let Ok(slots) = self.slots.try_lock_ignore_poison() {
-            // This block's own real-time budget, shared by every slot's
-            // own CPU-load reading below — same "wall-clock used against
-            // wall-clock available" metric `audio::mix_callback`'s own
-            // whole-callback CPU meter computes, just measured per plugin
-            // instead of for the whole block.
+            // The block's real-time budget, for each slot's CPU-load reading.
             let budget_secs = buffer
                 .len()
                 .checked_div(channels)
@@ -700,8 +462,7 @@ impl EffectChain {
                 .unwrap_or(0.0);
             for slot in slots.iter() {
                 if slot.bypassed.load(Ordering::Relaxed) {
-                    // Not actually in the signal path right now — 0%,
-                    // not a stale reading from before it was bypassed.
+                    // Bypassed: 0%, not a stale reading.
                     slot.cpu_load.set(0.0);
                     continue;
                 }
@@ -734,12 +495,8 @@ mod sidechain_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    /// Records whatever `sidechain` slice it was handed, for the
-    /// functional-correctness test below — deliberately allocates on
-    /// every call (`.to_vec()`), so this mock is *only* used where
-    /// we're checking values, never in the allocation-counting test,
-    /// which needs a mock that's itself alloc-free so any measured
-    /// allocation is attributable to `EffectChain::process` alone.
+    /// Records the sidechain slice it was handed (allocates; not for the
+    /// allocation test).
     struct RecordingEffect {
         last_sidechain: Mutex<Option<Vec<f32>>>,
     }
@@ -759,10 +516,7 @@ mod sidechain_tests {
         }
     }
 
-    /// Alloc-free by construction: records only the *length* of
-    /// whatever `sidechain` slice it was handed (a plain atomic, no
-    /// heap touched), so it's safe to use inside the allocation-
-    /// counting test without polluting the count it's measuring.
+    /// Alloc-free: records only the sidechain length.
     struct LenRecordingEffect {
         last_sidechain_len: AtomicUsize,
     }
@@ -892,16 +646,9 @@ mod sidechain_tests {
         );
     }
 
-    /// The actual point of `plans/P.Sidechain.md`'s own follow-up fix:
-    /// once `sidechain_scratch` has grown to the block's own size on a
-    /// first call (a real, expected, one-time allocation, same as
-    /// `track_scratch`'s own resize-once-then-reuse pattern), every
-    /// *subsequent* call with the same block size must allocate
-    /// nothing at all — proving `EffectChain::process`'s own sidechain
-    /// resolution no longer `.clone()`s a fresh `Vec` per call, using a
-    /// real allocation-counting global allocator (`super::super::
-    /// alloc_tracking`, `#[cfg(test)]`-only) rather than trusting the
-    /// code by inspection alone.
+    /// After the first call grows `sidechain_scratch`, later calls with
+    /// the same block size must not allocate — proven with the counting
+    /// allocator.
     #[test]
     fn sidechain_scratch_reuse_allocates_nothing_after_the_first_call() {
         let effect = LenRecordingEffect {
@@ -928,10 +675,7 @@ mod sidechain_tests {
         };
         let mut scratch = Vec::new();
 
-        // Warm-up call: `scratch` grows from empty to the real size —
-        // allowed, expected, and deliberately excluded from the count
-        // below (this is the exact one-time cost `track_scratch`'s own
-        // resize-once pattern already accepts elsewhere).
+        // Warm-up: `scratch` grows once, deliberately excluded from the count.
         let mut buffer = vec![0.0f32; 1024];
         chain.process(
             &mut buffer,
@@ -945,11 +689,7 @@ mod sidechain_tests {
 
         let before = crate::alloc_tracking::thread_alloc_count();
         for _ in 0..50 {
-            // Reused, not reallocated each iteration — same "the caller
-            // owns a stable buffer across blocks" shape `track_scratch`
-            // has in the real callback; reallocating `buffer` itself
-            // here would contaminate the very count this test exists
-            // to check.
+            // Reused, not reallocated, so the count measures only `process`.
             buffer.fill(0.0);
             chain.process(
                 &mut buffer,

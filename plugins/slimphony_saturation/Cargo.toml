@@ -5,45 +5,20 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
 [lib]
-# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
-# `clap_entry` in — same shape as `plugins/slimphony_delay`/`plugins/
-# slimphony_parametric_eq`. See `src/lib.rs`'s own doc comment.
 crate-type = ["cdylib"]
 
 [dependencies]
-# The RBJ-cookbook biquad DSP core, `OnePoleSmoother`, and the Tone
-# tilt's two shelf filters — same reuse `plugins/slimphony_delay` makes
-# for its own tone-shaping knobs.
 biquad = { path = "../../crates/biquad" }
-# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
-# `src/clap_host.rs` and every other Rust-authored bundled plugin.
 clap_abi = { path = "../../crates/clap_abi" }
-# The five named waveshaping curves, ADAA, DC blocking, the custom-curve
-# lookup-table waveshaper, and the 2x/4x oversampling primitives — the
-# whole DSP core this plugin's own character models and custom curve
-# mode are built on (`plans/R.Saturation.md`).
 waveshaping = { path = "../../crates/waveshaping" }
-# The custom curve mode's own point representation — `curve::CurvePoint`/
-# `PointKind`, the same generic point+tension+kind curve `plugins/
-# slimphony_wummsgeber`'s own looping envelope already reuses.
 curve = { path = "../../crates/curve" }
-# The Mix knob's own dry/wet blend law — its own crate specifically so
-# every effect plugin's own Mix knob reuses this exact curve.
 mix_law = { path = "../../crates/mix_law" }
 
 [profile.release]
-# Matches the main `slimphony` binary's own choice and every other
-# bundled Rust plugin's — no reason for this one to pick a different
-# optimization tradeoff.
 opt-level = 2
 
-# Standalone workspace root — this project is intentionally *not* a
-# member of the main `slimphony` package's build (built and committed as
-# a prebuilt binary, the same way every other bundled plugin is, so
-# `cargo build`/`test` from the main project root never needs to touch
-# it). Declaring `[workspace]` here (rather than letting Cargo infer
-# one) is what lets this crate and the main `slimphony` package both
-# depend on `../../crates/biquad`/`waveshaping`/`curve`/`mix_law` by
-# path without fighting over which workspace owns them.
+# Standalone workspace root: not part of the main binary's build.
 [workspace]

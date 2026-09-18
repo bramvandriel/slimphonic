@@ -1,27 +1,12 @@
-//! Embeds a CLAP plugin's own native GUI (via `clap.gui`'s `x11` embedding
-//! API — see `clap_host.rs`'s `ClapInstrument::gui_*`, and
-//! `tools/clap_gui_probe` for where the technique was first proven) into a
-//! borderless companion window that tracks the instrument editor wrapper
-//! viewport's reserved content rect every frame.
+//! Embeds a CLAP plugin's native GUI (`clap.gui` x11 API) into a
+//! borderless companion window that tracks the wrapper viewport's
+//! reserved rect every frame. A true child window isn't possible:
+//! eframe doesn't expose a secondary viewport's raw window handle, so
+//! this owns an independent override-redirect X11 window on its own
+//! connection and repositions it each frame instead.
 //!
-//! Why a companion window rather than a true child of the wrapper's own
-//! OS window: eframe/egui-winit's raw window handle for a *secondary*
-//! viewport (as opposed to the root window) isn't part of either crate's
-//! public API — only `eframe::Frame::window_handle()` is, and `Frame`
-//! isn't reachable inside a `show_viewport_immediate` closure. Rather than
-//! depend on eframe internals that could change under us, this creates
-//! its own independent, undecorated (override-redirect) X11 window on its
-//! own connection, and repositions/resizes it every frame to sit exactly
-//! under the wrapper's reserved rect — visually indistinguishable from a
-//! true child window without needing eframe to expose one.
-//!
-//! Windows: not implemented — `clap.gui`'s `win32` API would need the
-//! equivalent technique via `SetParent`/`SetWindowPos` on an `HWND`
-//! instead of X11 calls. Gated out entirely at compile time (see
-//! Cargo.toml's `x11rb` dependency) rather than half-implemented, so the
-//! rest of the app stays buildable on a future Windows port — nothing
-//! outside `ui/effects_ui.rs` needs to know embedding exists at all, let
-//! alone how.
+//! Windows: not implemented (the `win32` API would need `SetParent`);
+//! gated out at compile time so the rest of the app stays buildable.
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -33,52 +18,31 @@ mod linux {
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
 
-    /// The X11 keysym for the space bar (same numeric value as ASCII
-    /// `' '`, per the X11 keysym table) — used to find which keycode on
-    /// this connection's own keyboard mapping actually produces it, so
-    /// `new` can grab the right physical key regardless of layout.
+    /// X11 keysym for the space bar, used to find its keycode in this
+    /// connection's mapping.
     const XK_SPACE: u32 = 0x0020;
 
     pub struct EmbeddedPluginGui {
         conn: RustConnection,
         win_id: u32,
-        /// Last position/size actually applied (screen-absolute, physical
-        /// pixels) — lets `sync_rect` skip the X round-trip on a frame
-        /// where nothing moved, which is most of them.
+        /// Last applied rect (screen-absolute, physical pixels); `sync_rect`
+        /// skips the round trip when unchanged.
         rect: Option<(i32, i32, u32, u32)>,
-        /// This connection's own keycode for the space bar, if it could
-        /// be looked up — see `new`'s own doc comment for why a real
-        /// plugin GUI's Space key can never be trusted to reach the main
-        /// transport on its own. `None` on some exotic layout or if the
-        /// query itself failed, in which case the grab below is simply
-        /// skipped rather than erroring out — that one machine just
-        /// keeps the old behavior (Space goes to the plugin) instead of
-        /// this fix applying.
+        /// This connection's keycode for Space, if found (else the grab is
+        /// skipped).
         space_keycode: Option<u8>,
-        /// Set by `pump()` when a `KeyPress` for the grabbed Space key
-        /// arrives — see `take_space_pressed`.
+        /// Set by `pump()` on a grabbed Space press; see `take_space_pressed`.
         space_pressed: bool,
-        /// Set by `hide_for_focus_loss` (never by the plain `hide`) —
-        /// tells the *next* `sync_rect` call not to steal X11 input
-        /// focus back onto this window even though `rect` being `None`
-        /// would otherwise look exactly like a fresh embed. Without
-        /// this, `hide_for_focus_loss`'s own reshow re-triggers
-        /// `sync_rect`'s focus-steal (added for a real, different bug —
-        /// see `sync_rect`'s own doc comment), which itself causes the
-        /// wrapper window to read as unfocused again next frame,
-        /// re-triggering `hide_for_focus_loss` — a self-sustaining
-        /// hide/refocus-steal/lose-focus loop, observed live as a
-        /// near-constant flicker between the plugin's own GUI and a
-        /// plain black wrapper. Consumed (reset to `false`) the moment
-        /// `sync_rect` reads it, so it only suppresses the one reshow
-        /// immediately following a focus-loss hide, not any later one.
+        /// Set by `hide_for_focus_loss`: the next `sync_rect` must not steal
+        /// focus back. Without this the reshow's focus-steal made the
+        /// wrapper read as unfocused again, which hid it again — a
+        /// self-sustaining flicker loop.
         suppress_next_focus_steal: bool,
     }
 
     impl EmbeddedPluginGui {
-        /// Creates the (initially unmapped, 1x1) companion window on its
-        /// own X11 connection. Actual placement happens on the first
-        /// `sync_rect` call.
+        /// Creates the (unmapped, 1x1) companion window; placement happens
+        /// on the first `sync_rect`.
         pub fn new() -> Result<Self, String> {
             let (conn, screen_num) = x11rb::connect(None).map_err(|e| e.to_string())?;
             let win_id = conn.generate_id().map_err(|e| e.to_string())?;
@@ -97,10 +61,8 @@ mod linux {
                 0,
                 WindowClass::INPUT_OUTPUT,
                 root_visual,
-                // override_redirect: the window manager should leave this
-                // window alone entirely (no decorations, no repositioning,
-                // no taskbar/alt-tab entry) — we drive its position/size
-                // ourselves every frame to track the wrapper viewport.
+                // override_redirect: the window manager leaves it alone; we
+                // drive its position every frame.
                 &CreateWindowAux::new()
                     .background_pixel(black_pixel)
                     .override_redirect(1)
@@ -108,37 +70,12 @@ mod linux {
             )
             .map_err(|e| e.to_string())?;
 
-            // Grab the space bar on this window, unconditionally, right
-            // away — not something toggled per-instrument or per-tab.
-            // Once a plugin's own reparented GUI has real X11 keyboard
-            // focus (see `sync_rect`'s `set_input_focus`), a Space press
-            // goes straight to it over raw X11, never through egui/
-            // winit's own event loop at all — no amount of checking
-            // `ctx.wants_keyboard_input()` on the *wrapper* viewport (see
-            // `ui/effects_ui.rs`'s own Space handling) can ever see it.
-            // Reported directly: "In all instances where an instrument
-            // is open (TriadicSynth, Vital, etc.), make sure that pressing
-            // spacebar is always passed through to the main window ...
-            // starting and stopping the song" — a plugin's own GUI
-            // toolkit is free to bind Space to whatever it wants
-            // internally (a preset browser's own preview, say), and
-            // there's no way to ask it not to.
-            //
-            // `XGrabKey` on *this* window intercepts a matching KeyPress
-            // for the whole X11 subtree rooted here — including the
-            // plugin's own child window nested inside it — and reports
-            // it to us instead (`owner_events: false`), before the
-            // plugin's own toolkit ever sees it. Four separate grabs,
-            // not one with `modifiers: 0`: X11 requires an *exact*
-            // modifier-mask match, and NumLock/CapsLock (conventionally
-            // `Mod2`/`Lock`) show up as extra bits in that mask whenever
-            // either happens to be on — a single `modifiers: 0` grab
-            // would silently stop matching the instant either is
-            // engaged. Deliberately *not* `ModMask::ANY`: that would
-            // also steal Shift/Ctrl/Alt+Space, which a plugin's own GUI
-            // may have a legitimate use for (typing a literal space into
-            // a preset-name field, say) — only a bare, unmodified Space
-            // press is meant to always reach the transport.
+            // Grab a bare Space press on this window's whole subtree so it
+            // reaches the transport instead of the plugin's own toolkit
+            // (which receives keys over raw X11, never through egui). Four
+            // grabs because X11 needs an exact modifier match and NumLock/
+            // CapsLock add bits; not `ModMask::ANY`, so Shift/Ctrl/Alt+Space
+            // still reach the plugin.
             let space_keycode = space_keycode(&conn).ok().flatten();
             if let Some(keycode) = space_keycode {
                 for extra in [
@@ -173,33 +110,11 @@ mod linux {
             self.win_id as u64
         }
 
-        /// Whether this companion window (or, more usually, one of the
-        /// plugin's own reparented descendants inside it — X11 input
-        /// focus normally lands on whichever window actually asked for
-        /// it, not the top of the subtree) currently has real X11
-        /// keyboard input focus.
-        ///
-        /// Reported directly: clicking *inside* a plugin's own embedded
-        /// GUI for the first time made the whole wrapper flicker/go
-        /// black. Root cause: `sync_rect`'s own `set_input_focus` (or
-        /// the plugin's own toolkit, once its content has focus) moves
-        /// real X11 focus onto this window's own subtree — a
-        /// *different* top-level X11 window from both the main app
-        /// window and this wrapper's own viewport — so `ui/effects_
-        /// ui.rs`'s own `own_app_focused` check had no way to tell
-        /// "the user is actively using the plugin's own GUI right now"
-        /// apart from "the user switched to a completely different
-        /// app," and unmapped this window in both cases. This is the
-        /// missing signal that distinguishes them.
-        ///
-        /// Walks up the ancestor chain from whichever window the X
-        /// server reports as focused, bounded to a shallow depth (a
-        /// corrupted/cyclic tree should never hang this, just report
-        /// "not ours" instead) — cheap enough to call every frame this
-        /// panel is shown (a couple of round trips on the same
-        /// dedicated connection this whole type already owns), same
-        /// spirit as `sync_rect`'s own "a few X11 calls per frame is
-        /// fine, thousands would not be" reasoning.
+        /// Whether real X11 keyboard focus is inside this window's subtree
+        /// (usually on the plugin's reparented child). Distinguishes "the
+        /// user is using the plugin GUI" from "the user switched to another
+        /// app", which otherwise both read as the wrapper losing focus and
+        /// unmapped this window. Walks up a bounded ancestor chain.
         pub fn has_input_focus(&self) -> bool {
             let Ok(focus_cookie) = self.conn.get_input_focus() else {
                 return false;
@@ -229,10 +144,8 @@ mod linux {
             false
         }
 
-        /// Moves/resizes/raises the companion window to `(x, y, width,
-        /// height)` — screen-absolute, physical pixels — and makes sure
-        /// it's mapped. Cheap to call every frame: a no-op once the rect
-        /// stops changing.
+        /// Moves/resizes the window and makes sure it's mapped. Cheap every
+        /// frame: a no-op once the rect stops changing.
         pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
             let width = width.max(1);
             let height = height.max(1);
@@ -240,30 +153,12 @@ mod linux {
             if self.rect == Some(target) {
                 return;
             }
-            // `rect` is only ever `None` right after `new()` (a fresh
-            // embed), `hide()` (unmapped), or `hide_for_focus_loss()`
-            // (also unmapped) — i.e. exactly the "this window just went
-            // from not-shown to shown" transition, not every ordinary
-            // per-frame resync.
+            // `rect` is `None` only right after a show transition.
             let just_shown = self.rect.is_none();
-            // `stack_mode(ABOVE)` and `map_window` only on a genuine
-            // show, not every ordinary per-frame resync — reported
-            // directly: dragging the wrapper window by its titlebar
-            // made the embedded synth GUI flicker/go black for the
-            // whole drag. Root cause: a drag changes `(x, y)` every
-            // single frame (that's what dragging *is*), so unconditionally
-            // reissuing "raise to top of the stack" on every one of
-            // those frames fights the window manager's own move
-            // handling for the entire drag — two separate things both
-            // trying to assert this window's stacking position at up
-            // to 60Hz. Neither call is actually needed on an ordinary
-            // resync: `override_redirect` windows already float above
-            // the WM's normal stack by X11's own definition (raising
-            // was only ever needed once, right after becoming visible,
-            // not to *stay* on top), and `map_window` on an
-            // already-mapped window is specified as a no-op, so
-            // skipping it here doesn't change anything except how much
-            // X11 protocol traffic gets sent during a drag.
+            // Raise and map only on a genuine show: doing it every frame
+            // fought the window manager during a titlebar drag (the GUI
+            // flickered black), and an override-redirect window already
+            // floats above the normal stack.
             let aux = ConfigureWindowAux::new()
                 .x(x)
                 .y(y)
@@ -279,19 +174,10 @@ mod linux {
                 let _ = self.conn.map_window(self.win_id);
             }
             if just_shown && !self.suppress_next_focus_steal {
-                // Being `override_redirect` (so the window manager
-                // leaves it alone entirely — see `new()`'s own doc
-                // comment) also means it never gets the WM's normal
-                // click-to-focus: nothing hands it input focus just
-                // because it became visible or got clicked. Without an
-                // explicit wake here, keyboard input (and anything a
-                // JUCE-toolkit plugin like Vital gates behind having
-                // focus) can silently go nowhere right after a
-                // hide/show cycle — this is what "Vital's GUI sometimes
-                // becomes non-responsive" actually was. Skipped when
-                // `suppress_next_focus_steal` is set — see that field's
-                // own doc comment for the flicker loop this would
-                // otherwise sustain right after a focus-loss hide.
+                // No window-manager click-to-focus for an override-redirect
+                // window, so wake keyboard focus explicitly on show (JUCE
+                // plugins went unresponsive without it) — unless a focus-loss
+                // hide just happened (see `suppress_next_focus_steal`).
                 let _ =
                     self.conn
                         .set_input_focus(InputFocus::PARENT, self.win_id, x11rb::CURRENT_TIME);
@@ -301,12 +187,8 @@ mod linux {
             self.rect = Some(target);
         }
 
-        /// Unmaps the companion window without destroying it — used when
-        /// switching away from the Native tab so the plugin's GUI resources
-        /// stay alive (cheap to show again) but nothing is drawn on screen.
-        /// The *next* reshow still steals focus back (`sync_rect`'s own
-        /// doc comment) — the right behavior for this heavier, user-
-        /// initiated hide, unlike `hide_for_focus_loss` below.
+        /// Unmaps without destroying, so a re-show is cheap. The next show
+        /// steals focus back.
         pub fn hide(&mut self) {
             let _ = self.conn.unmap_window(self.win_id);
             let _ = self.conn.flush();
@@ -314,13 +196,8 @@ mod linux {
             self.suppress_next_focus_steal = false;
         }
 
-        /// Same as `hide`, except the *next* `sync_rect` call won't steal
-        /// X11 input focus back onto this window when it reshows — for
-        /// the transient, expected-to-reverse-instantly "this app lost
-        /// OS focus entirely" unmap (`ui/effects_ui.rs`'s own `own_app_
-        /// focused` check), not the heavier tab-switch/editor-close
-        /// `hide` above. See `suppress_next_focus_steal`'s own doc
-        /// comment for the self-sustaining flicker loop this avoids.
+        /// Same as `hide`, but the next show won't steal focus — for the
+        /// transient "app lost focus" unmap.
         pub fn hide_for_focus_loss(&mut self) {
             let _ = self.conn.unmap_window(self.win_id);
             let _ = self.conn.flush();
@@ -328,12 +205,7 @@ mod linux {
             self.suppress_next_focus_steal = true;
         }
 
-        /// Drains any pending X11 events for our own window. The embedded
-        /// plugin manages its own reparented child window fully
-        /// independently once shown, so there's nothing else to act on
-        /// here besides the grabbed Space key (see `new`'s own doc
-        /// comment) — this also keeps the connection's incoming event
-        /// buffer from growing unbounded either way.
+        /// Drains our window's X11 events; only the grabbed Space key matters.
         pub fn pump(&mut self) {
             while let Ok(Some(event)) = self.conn.poll_for_event() {
                 if let Event::KeyPress(ev) = event {
@@ -344,14 +216,8 @@ mod linux {
             }
         }
 
-        /// Whether the grabbed Space key (see `new`'s own doc comment)
-        /// was pressed since this was last checked — cleared as a side
-        /// effect of reading it, same "swap and report once" shape as
-        /// `audio::AudioEngine::take_loop_wrapped`. Polled once per frame
-        /// by `SlimphonyApp::draw_instrument_windows`/`draw_effect_
-        /// windows` and folded into the same `space_toggled` path a
-        /// wrapper viewport's own (non-embedded) Space check already
-        /// feeds.
+        /// Whether the grabbed Space key was pressed since last asked
+        /// (cleared on read).
         pub fn take_space_pressed(&mut self) -> bool {
             std::mem::take(&mut self.space_pressed)
         }
@@ -364,11 +230,8 @@ mod linux {
         }
     }
 
-    /// Looks up which keycode this connection's own keyboard mapping
-    /// assigns to the space bar (`XK_SPACE`) — needed because `XGrabKey`
-    /// (see `new`'s own doc comment) takes a keycode, not a keysym, and
-    /// that mapping is per-connection/layout, never assumed to be a
-    /// fixed number.
+    /// The keycode this connection maps to the space bar (`XGrabKey` takes
+    /// a keycode, which is layout-dependent).
     fn space_keycode(conn: &RustConnection) -> Result<Option<u8>, x11rb::errors::ReplyError> {
         let (min_keycode, count) = {
             let setup = conn.setup();

@@ -13,10 +13,8 @@ use crate::{
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
 };
 
-/// One row of the CPU dropdown (`SlimphonyApp::draw_cpu_button`) — a
-/// stable id for that row's own `PeakHold` (see `SlimphonyApp::
-/// plugin_cpu_peak_holds`'s own doc comment), a human label, and this
-/// block's raw (unsmoothed) reading.
+/// One row of the CPU dropdown: a stable id for its `PeakHold`, a label,
+/// and the raw reading.
 struct PluginCpuReading {
     id: String,
     label: String,
@@ -29,11 +27,8 @@ enum PickerMode {
     Open,
 }
 
-/// A folder-navigation window used for both "New Project" (pick or create
-/// an empty folder) and "Open Project" (pick a folder containing
-/// `project.json`) — built on our own in-app directory browsing rather
-/// than a native OS dialog, keeping the project's zero-GTK/Qt dependency
-/// footprint intact.
+/// The folder-navigation window for New/Open Project, built in-app so
+/// there's no GTK/Qt dialog dependency.
 pub(crate) struct FolderPicker {
     mode: PickerMode,
     current_dir: PathBuf,
@@ -61,22 +56,10 @@ impl SlimphonyApp {
 
                     ui.separator();
 
-                    // App-level undo/redo (track/instrument/MIDI-clip
-                    // structural actions — see `AppSnapshot`). Ctrl+Z / Ctrl+Y
-                    // do the same thing; each open piano roll has its own,
-                    // separate undo history for note edits.
-                    //
-                    // Plain text labels, not the "↶"/"↷" glyphs this used to
-                    // reach for — those aren't in egui's bundled font and
-                    // rendered as blank tofu boxes no matter how the button
-                    // around them was sized, which was the actual, repeated
-                    // complaint (not the button's size/style). Text is
-                    // guaranteed to render in any font, so it's the real fix.
-                    // Same fixed-size-button trick `play_button_size` below
-                    // uses (so a glyph swap can't resize the button out from
-                    // under its neighbors) — here just to make the two read
-                    // as a matched pair rather than each auto-sizing to its
-                    // own label width.
+                    // App-level undo/redo (Ctrl+Z / Ctrl+Y); each piano roll has its
+                    // own history. Plain text, not "↶"/"↷": those glyphs aren't in
+                    // egui's font and rendered as tofu. Fixed size so the pair
+                    // matches.
                     let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
                     ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
                         if ui
@@ -99,21 +82,10 @@ impl SlimphonyApp {
 
                     ui.separator();
 
-                    // One play/stop toggle rather than separate play/pause and
-                    // stop buttons — there's no pause state, so showing both
-                    // never made sense. Space bar does the same thing,
-                    // everywhere in the app, except while some other widget (a
-                    // text field, a rename) wants the keyboard — the Samples
-                    // tab used to be a second exception (Space there used to
-                    // stop/restart the selected sample preview instead), which
-                    // read as "the spacebar sometimes doesn't control
-                    // playback" (reported directly, same complaint the
-                    // instrument-editor window's own Space handling already
-                    // had to fix once — see `effects_ui::draw_instrument_
-                    // windows`'s own comment). Browsing samples no longer
-                    // changes what Space does to the transport; a sample is
-                    // still previewed by clicking it or via Up/Down
-                    // (`file_browser.rs`).
+                    // One play/stop toggle (there's no pause state). Space does the
+                    // same everywhere unless a widget wants the keyboard; the Samples
+                    // tab used to be an exception, which read as "the spacebar
+                    // sometimes doesn't control playback".
                     let space_toggled = !ctx.wants_keyboard_input()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
                     let icon = if self.playing { "⏹" } else { "▶" };
@@ -122,10 +94,8 @@ impl SlimphonyApp {
                     } else {
                         "Play (Space)"
                     };
-                    // A fixed min width — "⏹" and "▶" aren't the same glyph
-                    // width, so a plain `ui.button(icon)` visibly resized the
-                    // button (and everything after it) every time playback
-                    // toggled.
+                    // A fixed width: "⏹" and "▶" differ, and the button resized on
+                    // every toggle.
                     let play_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
                     if ui
                         .add_sized(play_button_size, egui::Button::new(icon))
@@ -240,26 +210,14 @@ impl SlimphonyApp {
                 });
             });
 
-        // A slim row for transient feedback (load/connect failures, drag
-        // status) — kept separate from the bottom panel, which now holds
-        // only filters/routing for the selected track.
+        // A slim row for transient feedback, separate from the bottom panel.
         egui::TopBottomPanel::top("feedback_row")
             .exact_height(22.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    // Right-aligned so it never competes with the left-
-                    // aligned messages below for the same space — claimed
-                    // first (egui's `right_to_left` layouts allocate from
-                    // the row's own right edge inward) so the left-aligned
-                    // content afterward gets whatever's left over, same
-                    // "claim the fixed side first" order the CPU popup's
-                    // own per-row percentage uses just above. Temporary,
-                    // dev-facing surface for `parameters.rs`'s own last-
-                    // touched-parameter tracking (`plans/D.Automation.md`)
-                    // — exists so it can actually be exercised against
-                    // every panel (dedicated and the generic hosted-plugin
-                    // fallback alike) before anything real is built on top
-                    // of it, not a finished feature in its own right.
+                    // Right-aligned and claimed first so the left-aligned
+                    // messages get what's left. A temporary, dev-facing readout
+                    // of the last-touched parameter.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let text = match &self.last_touched_parameter {
                             Some(touch) => format!("Last touched: {}", touch.display_name),
@@ -329,13 +287,8 @@ impl SlimphonyApp {
             });
     }
 
-    /// The top bar's leftmost "File" dropdown — New/Open/Save/Export
-    /// (a placeholder for now — no bounce/render-to-file exists yet to
-    /// hook it up to), a separator, then the "Recent" list
-    /// (`settings::load_recent_projects`, already sorted newest-saved-
-    /// first). New/Open still hand off to `FolderPicker` — see that
-    /// struct's own doc comment for why this app has no native file-
-    /// dialog dependency to reach for here instead.
+    /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
+    /// the "Recent" list. New/Open use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("File", |ui| {
             if ui.button("New…").clicked() {
@@ -371,12 +324,8 @@ impl SlimphonyApp {
                 for entry in recent {
                     if ui.button(&entry.name).on_hover_text(entry.path.display().to_string()).clicked() {
                         ui.close_menu();
-                        // Stat fresh rather than trusting `entry.last_saved`
-                        // (already known to be `Some` for anything that
-                        // made it into this branch's list — see
-                        // `load_recent_projects`) — the file could just as
-                        // easily have been renamed/deleted in the moments
-                        // between opening this menu and clicking an entry.
+                        // Stat fresh: the file could have been renamed or
+                        // deleted since the menu opened.
                         if entry.path.join("project.json").is_file() {
                             self.status_message = match self.open_project(entry.path.clone()) {
                                 Ok(()) => Some("Project ready.".to_string()),
@@ -391,56 +340,15 @@ impl SlimphonyApp {
         });
     }
 
-    /// The top bar's "Audio" button and the settings popup it opens —
-    /// Sample Rate and Buffer size, previously two separate always-
-    /// visible controls crowding the top bar directly. (A third control
-    /// used to live here too — master-clip oversampling — removed once
-    /// it became clear that's not a setting worth exposing: it only
-    /// ever bears on the one place this app applies a hard nonlinearity
-    /// on its own terms, the master clip, not on general "DAW audio
-    /// quality" the way its old label implied; `audio::
-    /// default_oversampling_factor` alone now decides it, re-applied
-    /// automatically on every `set_sample_rate` — see that function's
-    /// own doc comment.)
-    ///
-    /// **Deliberately not `egui::popup::popup_below_widget`/`egui::
-    /// menu_button`** — both are built on `egui::Memory`'s own
-    /// `open_popup`/`toggle_popup`/`is_popup_open`, which share *one*
-    /// global slot for "the currently open popup" (`Memory::popup:
-    /// Option<Id>` — its own doc comment: "at most, only one popup can
-    /// be open at a time"). This panel nests two real `ComboBox`es
-    /// (Sample Rate, Buffer), and a `ComboBox`'s own dropdown is itself
-    /// built on that exact same mechanism — so the instant either one
-    /// is clicked, its own `toggle_popup` call silently evicts *this*
-    /// panel's id from that single shared slot, and `is_popup_open` for
-    /// this panel starts reading `false` immediately, not on the next
-    /// frame. No `PopupCloseBehavior` tuning on the outer popup can fix
-    /// this (an earlier attempt tried exactly that, toggling
-    /// `IgnoreClicks` based on whether a nested combo was open — it
-    /// didn't touch the actual cause, `Memory::popup` simply being
-    /// reassigned, so the panel still vanished the instant a dropdown
-    /// was clicked open). Confirmed directly with a standalone multi-
-    /// frame egui repro, not assumed — this was reported twice, in
-    /// near-identical words each time: *"I cannot click the dropdowns
-    /// and change either of them because the Audio Settings dialog is
-    /// removed before I can do anything"*, and later *"clicking on the
-    /// buffer dropdown immediately hides the entire dialog."*
-    ///
-    /// The actual fix: this panel's own open/closed state
-    /// (`SlimphonyApp::audio_settings_popup_open`) never touches
-    /// `egui::Memory::popup` at all — a plain bool we own and toggle
-    /// ourselves, immune to whatever any nested `ComboBox` does to that
-    /// shared slot. Drawn with a bare `egui::Area` (not `popup_below_
-    /// widget`) gated on that bool. Dismissal is reimplemented by hand
-    /// for the same reason: Escape, or a primary click this frame
-    /// landing outside both the "Audio" button's own rect and this
-    /// panel's own rect as of the *last* frame it was drawn
-    /// (`audio_settings_popup_rect` — the one-frame staleness is the
-    /// same trade-off `any_gui_destroyed_at` and friends already accept
-    /// elsewhere in this struct) — clicking a widget *inside* the
-    /// panel, including either nested combo's own button or its
-    /// dropdown's own options, never satisfies "outside," so it can
-    /// never trigger this.
+    /// The "Audio" button and its Sample Rate / Buffer popup. Not
+    /// `popup_below_widget`/`menu_button`: both share `Memory::popup`'s
+    /// single "open popup" slot, and the nested `ComboBox`es use the same
+    /// slot, so clicking either evicted this panel immediately (reported
+    /// twice, confirmed with a standalone repro; `PopupCloseBehavior`
+    /// can't fix it). This panel keeps its own bool
+    /// (`audio_settings_popup_open`), draws a bare `Area`, and dismisses
+    /// by hand: Escape, or a click outside both the button and last
+    /// frame's panel rect.
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
         let button = ui
             .button("Audio")
@@ -449,20 +357,10 @@ impl SlimphonyApp {
             self.audio_settings_popup_open = !self.audio_settings_popup_open;
         }
         if self.audio_settings_popup_open {
-            // Suppressed for as long as either nested `ComboBox` was
-            // open as of *last* frame (`audio_settings_child_combo_
-            // open`, read here then rewritten at the bottom of this
-            // function) — its own dropdown list is a separate `Area`,
-            // positioned below the combo and not contained within this
-            // panel's own `audio_settings_popup_rect`, so a click on
-            // one of its options would otherwise always read as
-            // "outside" and close this whole panel *before* the combo's
-            // own click handling ever got a chance to apply the new
-            // value — exactly the regression reported directly:
-            // "the dropdown for Audio works... but what I select does
-            // not matter... everything is back to its original
-            // settings." Escape still always closes it regardless, even
-            // mid-dropdown — a deliberate, stronger signal than a click.
+            // Suppressed while a nested combo was open last frame: its dropdown
+            // is a separate `Area` outside this panel's rect, so a click on an
+            // option read as "outside" and closed the panel before the combo
+            // applied the value. Escape still always closes.
             let clicked_outside = !self.audio_settings_child_combo_open
                 && ui.input(|i| {
                     i.pointer.any_click()
@@ -490,13 +388,8 @@ impl SlimphonyApp {
             ui.separator();
 
             egui::Grid::new("audio_settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                // The sample rate itself is otherwise auto-picked at
-                // startup — see `audio::pick_target_sample_rate`'s own
-                // doc comment for why it now prefers 48kHz rather than
-                // always maximizing — this is the one place it becomes
-                // a user-facing control, for the rarer case a
-                // different rate genuinely suits a specific interface
-                // or workflow better.
+                // The rate is auto-picked at startup (see
+                // `pick_target_sample_rate`); this is the one user override.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
                 let sr_combo = egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
@@ -521,18 +414,12 @@ impl SlimphonyApp {
                 child_combo_open |= egui::ComboBox::is_open(ui.ctx(), sr_combo.response.id);
                 ui.end_row();
 
-                // Lets a plugin-heavy chain (or just a slower machine)
-                // get more headroom per callback — cpal rebuilds the
-                // whole stream on change, but every track/effect/
-                // transport Arc carries straight over untouched, so
-                // nothing resets.
+                // Headroom per callback; cpal rebuilds the stream but every
+                // Arc carries over.
                 ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns");
                 let buffer_label = match self.buffer_size_frames {
                     Some(n) => format!("{n}"),
-                    // "Default" was requested — show the size it
-                    // actually resolved to (measured from the running
-                    // stream) once known, rather than the meaningless
-                    // word "Default".
+                    // Show the size "Default" actually resolved to.
                     None => match self.audio.as_ref().and_then(|a| a.observed_buffer_frames()) {
                         Some(n) => format!("{n} (Default)"),
                         None => "Default".to_string(),
@@ -567,11 +454,8 @@ impl SlimphonyApp {
         self.audio_settings_child_combo_open = child_combo_open;
     }
 
-    /// Every currently-loaded plugin's own most recent block's CPU-load
-    /// reading — every track's instrument (if any), every track's own
-    /// effect-chain slots, and Master's effect-chain slots — flattened
-    /// into one unsorted list; `draw_cpu_button` sorts it after applying
-    /// its own per-row smoothing.
+    /// Every loaded plugin's latest CPU reading (instruments, track chains,
+    /// Master's chain), unsorted.
     fn collect_plugin_cpu_readings(&self) -> Vec<PluginCpuReading> {
         let mut readings = Vec::new();
         for track in &self.tracks {
@@ -613,18 +497,10 @@ impl SlimphonyApp {
         readings
     }
 
-    /// The top bar's CPU light, now a button: clicking it opens a
-    /// dropdown breaking the single aggregate reading (still shown on
-    /// the light itself, unchanged) down by individual plugin, sorted
-    /// descending by load — so a heavy synth or effect is easy to spot
-    /// without a dedicated panel. Uses `popup_below_widget`, same
-    /// reasoning as `draw_audio_settings_button`'s own popup.
-    ///
-    /// Each row gets its own `PeakHold` (`SlimphonyApp::plugin_cpu_peak_
-    /// holds`), identical ballistics to the single light this replaces
-    /// — but that map is only ever touched while the popup is actually
-    /// open (cleared fresh on every open, so a since-removed plugin's
-    /// old row can never linger), so this costs nothing while closed.
+    /// The CPU light as a button: its dropdown breaks the aggregate down
+    /// per plugin, sorted by load. Each row has its own `PeakHold` in
+    /// `plugin_cpu_peak_holds`, only touched while the popup is open
+    /// (cleared on every open).
     fn draw_cpu_button(&mut self, ui: &mut egui::Ui) {
         let popup_id = ui.make_persistent_id("cpu_dropdown_popup");
         let cpu_dt = ui.input(|i| i.stable_dt);
@@ -705,18 +581,14 @@ impl SlimphonyApp {
                     });
             },
         );
-        // Keeps each row's own `PeakHold` decaying smoothly frame to
-        // frame while the popup is open, same as every other meter in
-        // this app that only updates while its own panel is visible.
+        // Keep each row's `PeakHold` decaying while the popup is open.
         if is_open {
             ui.ctx().request_repaint();
         }
     }
 
-    /// Draws the New/Open folder-picker window, if one is active. Unlike
-    /// the instrument/piano-roll windows, this one does *not* close when
-    /// the main window regains focus — it behaves like a modal dialog you
-    /// explicitly confirm or cancel, not a transient view.
+    /// The New/Open folder picker, if active; a modal you confirm or
+    /// cancel, not closed by the main window regaining focus.
     pub(crate) fn draw_folder_picker_window(&mut self, ctx: &egui::Context) {
         let Some(picker) = &mut self.folder_picker else {
             return;

@@ -1,17 +1,6 @@
-//! The `clap.gui` implementation — the actual experiment. See this
-//! crate's own top-of-file doc comment for why this exists at all
-//! (every other bundled plugin has none).
-//!
-//! Scope, deliberately kept minimal for a first "how far can we get"
-//! pass:
-//! - Linux/X11 embedding only (`CLAP_WINDOW_API_X11`), matching this
-//!   whole project's existing OS scope (`src/embedded_gui.rs`'s own
-//!   Linux-only doc comment).
-//! - Fixed size, not resizable — `can_resize` returns `false`, so a
-//!   real per-monitor-DPI-aware resize story is out of scope for this
-//!   pass.
-//! - No floating/standalone window support, only embedded
-//!   (`is_api_supported` rejects `is_floating == true`).
+//! The `clap.gui` implementation, the actual experiment. Scope: Linux/
+//! X11 embedding only, fixed size (`can_resize` is false), embedded
+//! only (no floating window).
 
 use crate::PluginInstance;
 use clap_abi::*;
@@ -25,12 +14,8 @@ use std::sync::Arc;
 const GUI_WIDTH: u32 = 260;
 const GUI_HEIGHT: u32 = 180;
 
-/// Wraps the raw X11 window id a CLAP host hands us via `set_parent`
-/// (`ClapWindow.handle`) so `baseview`/`egui-baseview` — which both
-/// only know how to embed into something implementing `raw_window_
-/// handle::HasWindowHandle` — can parent our own window into it. This
-/// is the plugin-side mirror of what `src/embedded_gui.rs` does when
-/// *we're* the host embedding a third-party plugin's own window.
+/// Wraps the raw X11 window id a host hands `set_parent`, so `baseview`
+/// (which needs `HasWindowHandle`) can parent our window into it.
 struct ClapParentWindow {
     window_id: u64,
 }
@@ -40,28 +25,21 @@ impl HasWindowHandle for ClapParentWindow {
         let raw = RawWindowHandle::Xlib(XlibWindowHandle::new(
             self.window_id as std::os::raw::c_ulong,
         ));
-        // Safety: `window_id` came straight from the host's own
-        // `ClapWindow.handle` for the whole lifetime `set_parent` is
-        // valid, which is exactly the guarantee `WindowHandle::
-        // borrow_raw` needs — same trust already placed in the host's
-        // own contract everywhere else this project talks to `clap.gui`.
+        // Safety: `window_id` came from the host's `ClapWindow.handle`,
+        // valid for as long as `set_parent` is, which is what `borrow_raw`
+        // needs.
         Ok(unsafe { WindowHandle::borrow_raw(raw) })
     }
 }
 
-/// Held on `PluginInstance` while the GUI is open — dropping the
-/// `baseview::Window` destroys the embedded window (per its own doc
-/// comment), so `destroy()`/`plugin_destroy` just need to drop this.
+/// Held while the GUI is open; dropping the `baseview::Window` destroys
+/// the embedded window.
 pub(crate) struct GuiState {
     window: Option<baseview::Window>,
 }
 
-/// The actual egui app — reads/writes the plugin's own live parameter
-/// atomics directly (an `Arc` clone of the exact same ones `Plugin
-/// Instance::process_block` reads every block), the same "plain
-/// atomic, no command queue, no locks" shape every other real-time-
-/// safe parameter in this project already uses, just with the GUI
-/// living inside this same process now instead of a separate host.
+/// The egui app, reading/writing the plugin's live parameter atomics
+/// directly.
 struct PortableGainApp {
     drive_db: Arc<AtomicF32>,
     output_db: Arc<AtomicF32>,
@@ -145,17 +123,12 @@ unsafe extern "C" fn create(
 }
 
 unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
-    // Dropping the `baseview::Window` (inside `GuiState`, dropped here
-    // via `take()`ing the whole `Option`) tears the embedded window
-    // down — see `GuiState`'s own doc comment.
+    // Dropping `GuiState` tears the embedded window down.
     instance_of(plugin).gui = None;
 }
 
 unsafe extern "C" fn set_scale(_plugin: *const ClapPlugin, _scale: f64) -> bool {
-    // Not implemented for this experimental pass — baseview handles
-    // OS-reported scaling on its own; returning `false` tells the host
-    // "this plugin doesn't need to be told explicitly," a valid
-    // response per the CLAP spec, not an error.
+    // baseview handles OS scaling itself; `false` is a valid response.
     false
 }
 
@@ -197,9 +170,7 @@ unsafe extern "C" fn adjust_size(
 }
 
 unsafe extern "C" fn set_size(_plugin: *const ClapPlugin, _width: u32, _height: u32) -> bool {
-    // Fixed size (`can_resize` is false) — a well-behaved host
-    // shouldn't call this meaningfully, but stay lenient rather than
-    // fail a host that calls it anyway with our own reported size.
+    // Fixed size; stay lenient if a host calls this anyway.
     true
 }
 
@@ -236,16 +207,12 @@ unsafe extern "C" fn set_parent(plugin: *const ClapPlugin, window: *const ClapWi
 }
 
 unsafe extern "C" fn set_transient(_plugin: *const ClapPlugin, _window: *const ClapWindow) -> bool {
-    // Only meaningful for a floating GUI — this plugin only supports
-    // embedded (`is_api_supported` rejects `is_floating`), so there's
-    // nothing to do here.
+    // Only meaningful for a floating GUI.
     false
 }
 
 unsafe extern "C" fn suggest_title(_plugin: *const ClapPlugin, _title: *const std::ffi::c_char) {
-    // An embedded GUI has no title bar of its own to update — the
-    // host's own wrapper chrome owns that, same as every third-party
-    // embedded plugin this project already hosts.
+    // An embedded GUI has no title bar; the host's wrapper owns it.
 }
 
 unsafe extern "C" fn show(plugin: *const ClapPlugin) -> bool {

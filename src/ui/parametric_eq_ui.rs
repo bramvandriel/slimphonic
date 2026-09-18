@@ -1,30 +1,10 @@
-//! The Parametric EQ's own dedicated editor panel (`plans/F.ParametricEq.md`
-//! phase 3) — reached via `effects_ui::draw_effect_editor_window`'s
-//! plugin-id dispatch, the same pattern `triadic_synth_ui` uses on the
-//! instrument side. A frequency-response graph with one draggable token
-//! per band, a numeric readout for whichever band is selected, and the
-//! two global gain knobs.
-//!
-//! Deliberately drawn as an ordinary egui panel inside Slimphony's own
-//! process, not the plugin's own native window (`clap.gui`/
-//! `embedded_gui.rs`'s X11 embedding) — that machinery exists for
-//! hosting a *third-party* plugin's own rendering, which this app has no
-//! control over. For a bundled plugin we author ourselves, there's
-//! nothing to embed: this panel reads/writes the exact same
-//! `effects::EffectControl` atomics `draw_effect_editor_window`'s
-//! generic slider fallback already does, so it's really just a richer
-//! view over the same live state, no different in kind from
-//! `triadic_synth_ui`'s own dedicated instrument panel.
-//!
-//! Every band's own (type, freq, gain, Q, slope) lives at a fixed
-//! `slot.controls` index (`band * 5 + <0..5>`) — this mirrors, but
-//! deliberately doesn't import, the plugin's own `SLOT_*`/
-//! `FILTER_KIND_ORDER` layout (`plugins/slimphony_parametric_eq/src/
-//! lib.rs`): a cdylib isn't meant to be depended on as an `rlib`, so the
-//! two sides agree on this fixed layout by convention, the same way the
-//! plugin's own `clap.params` ids and this app's `clap_host.rs` already
-//! agree on the wider CLAP ABI without sharing source. Never reorder
-//! `FILTER_KIND_ORDER` here without reordering it there too.
+//! The Parametric EQ's dedicated editor panel: a frequency-response
+//! graph with a draggable token per band, a readout for the selected
+//! band, and the two global gain knobs. An ordinary egui panel over the
+//! same `EffectControl` atomics as the generic panel. Each band's (type,
+//! freq, gain, Q, slope) lives at `band * 5 + <0..5>`, mirroring the
+//! plugin's layout by convention (a cdylib can't be imported); never
+//! reorder `FILTER_KIND_ORDER` here without reordering it there.
 
 use crate::lock::LockIgnorePoison;
 use std::collections::VecDeque;
@@ -48,18 +28,11 @@ const SLOT_Q: usize = 3;
 const SLOT_SLOPE: usize = 4;
 const SLOTS_PER_BAND: usize = 5;
 
-/// `labeled_knob_control_sized`'s own `width_factor` for the selected
-/// band's Freq/Gain/Q row — reserves enough column width for the widest
-/// of those three labels ("Freq"/"Gain", ~28px measured at the default
-/// font) at `KnobSize::L` (28px), plus headroom, rather than the bare
-/// knob-width column a plain `labeled_knob_control` reserves (which
-/// doesn't leave room for a 4-letter word — see that function's own doc
-/// comment on the identical bug this fixes for the Sampler's cluster).
+/// Column width for the selected band's Freq/Gain/Q row ("Freq"/"Gain"
+/// at `KnobSize::L`, measured).
 const BAND_KNOB_WIDTH_FACTOR: f32 = 1.3;
-/// Same idea for Input Gain / Output Gain — sized to the wider of the
-/// two labels ("Output Gain", ~77px measured) at `KnobSize::L`, shared
-/// by both so their knobs line up at equal column widths rather than
-/// each hugging its own (different) label width.
+/// For Input/Output Gain ("Output Gain" measured), shared so both line
+/// up.
 const GLOBAL_KNOB_WIDTH_FACTOR: f32 = 3.0;
 
 const FREQ_MIN_HZ: f32 = 20.0;
@@ -69,27 +42,14 @@ const GAIN_MAX_DB: f32 = 24.0;
 const Q_MIN: f32 = 0.1;
 const Q_MAX: f32 = 18.0;
 
-/// FFT size for the spectrum analyzer (`plans/F.ParametricEq.md` phase
-/// 4) — inside the plan's own 2048–4096 range; the top of that range
-/// now, doubling the analyzer's own frequency resolution (half the Hz-
-/// per-bin of 2048) per the user's own "not fine-grained enough" call —
-/// still cheap enough on the GUI thread once per redraw, not a fixed
-/// STFT hop.
+/// Analyzer FFT size; the top of the 2048–4096 range for finer
+/// resolution, still cheap once per redraw.
 const SPECTRUM_FFT_SIZE: usize = 4096;
-/// A fixed visual gain applied only to the spectrum analyzer's own
-/// display, never to the underlying audio: broadband program material
-/// spreads its total energy across hundreds of bins, so its per-bin
-/// level reads tens of dB quieter than a single full-scale sine's own
-/// bin — which is what 0dB means on this axis, per `fft::
-/// magnitude_spectrum_db`'s own normalization. This just re-centers
-/// typical material within the same ±24dB axis the EQ curve already
-/// uses, rather than giving the analyzer a second, differently-scaled
-/// axis of its own.
+/// A display-only gain for the analyzer: broadband material's per-bin
+/// level reads tens of dB below a full-scale sine's, so this re-centers
+/// it within the EQ curve's ±24dB axis.
 const SPECTRUM_DISPLAY_GAIN_DB: f32 = 36.0;
-/// Bounded, asymmetric ballistics for the displayed spectrum — instant
-/// attack (a new peak shows immediately), timed release (this many dB
-/// per second) so the trace doesn't flicker frame to frame. Same order
-/// of magnitude as `metering::VU_DECAY_DB_PER_SECOND`.
+/// Instant attack, timed release for the displayed spectrum.
 const SPECTRUM_DECAY_DB_PER_SECOND: f32 = 20.0;
 
 const BAND_ZONE_NAMES: [&str; BAND_COUNT] = [
@@ -148,11 +108,8 @@ impl BandType {
             BandType::Filter(FilterKind::HighShelf) => "High Shelf",
         }
     }
-    /// Peaking/Low/High Shelf are the only types `biquad::FilterParams
-    /// ::gain_db` actually uses — every other type's own curve never
-    /// moves with gain at all, so a token of that type is drawn pinned
-    /// to the 0dB line rather than at whatever its (musically
-    /// meaningless) stored gain value happens to be.
+    /// Only Peaking/Low/High Shelf use gain; other tokens are pinned to
+    /// the 0dB line.
     fn uses_gain(self) -> bool {
         matches!(
             self,
@@ -169,10 +126,7 @@ impl BandType {
     }
 }
 
-/// One band's own current values, read fresh from `slot.controls` every
-/// frame — plain data, no `Arc`s of its own, so the drawing/interaction
-/// code below can freely compute with it without re-reading atomics
-/// mid-calculation.
+/// One band's current values, read fresh each frame; plain data.
 #[derive(Clone, Copy)]
 struct BandValues {
     kind: BandType,
@@ -224,12 +178,8 @@ fn y_to_db(y: f32, rect: egui::Rect) -> f32 {
     GAIN_MIN_DB + t * (GAIN_MAX_DB - GAIN_MIN_DB)
 }
 
-/// The combined (summed) response of every active band at `freq_hz`, in
-/// dB — bands are in series, and dB is already logarithmic, so summing
-/// each active band's own analytical response is equivalent to
-/// multiplying their linear gains together. `Off` bands contribute
-/// nothing, the same as the plugin's own `process()` simply skipping
-/// them.
+/// The summed response of every active band at `freq_hz`, in dB (series
+/// bands multiply, so dB sums); `Off` bands contribute nothing.
 fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_rate: f32) -> f32 {
     bands
         .iter()
@@ -245,12 +195,8 @@ fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_r
                     },
                     sample_rate,
                 );
-                // A cascaded Low/High Pass slope multiplies its own
-                // stopband attenuation by however many stages it has —
-                // see `biquad`'s own `cascaded_stages_multiply_
-                // attenuation_in_the_stopband` test — so the graph sums
-                // that many copies of one stage's response, the same
-                // total this band's own running `BiquadCascade` produces.
+                // A cascaded slope multiplies its stopband attenuation per
+                // stage, so sum that many copies.
                 let stages = if b.kind.uses_slope() {
                     b.slope_stages
                 } else {
@@ -262,20 +208,12 @@ fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_r
         .sum()
 }
 
-/// Which band (if any) this panel's own graph currently has selected —
-/// purely local UI state, persisted in `ui.memory()` keyed by the
-/// effect slot's own id, the same way any other transient, per-widget
-/// interaction state in this app is kept (see e.g. `ui/tracks.rs`'s own
-/// drag-state).
+/// The selected band, local UI state in `ui.memory()` keyed by slot id.
 fn selected_band_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_selected_band", slot_id))
 }
 
-/// The spectrum analyzer's I/O monitor selector (`plans/F.ParametricEq.md`
-/// phase 4) — two independent toggles rather than Parametric EQ 2's own
-/// mutually-exclusive off/pre/post radio, per the user's own "both can
-/// be shown at the same time" call. Both `false` reads exactly like the
-/// old `Off`.
+/// The analyzer's Pre/Post toggles, independent so both can show at once.
 #[derive(Clone, Copy, PartialEq, Default)]
 struct AnalyzerToggles {
     pre: bool,
@@ -291,20 +229,13 @@ impl AnalyzerToggles {
 fn analyzer_toggles_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_analyzer_toggles", slot_id))
 }
-/// `pre`: which tap's own smoothed-spectrum ballistics state this key
-/// names — Pre and Post animate independently (both can be on at once
-/// now), so each needs its own persisted `Vec<f32>` rather than sharing
-/// one slot.
+/// Pre and Post animate independently, so each has its own smoothed
+/// state.
 fn smoothed_spectrum_id(slot_id: u64, pre: bool) -> egui::Id {
     egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id, pre))
 }
 
-/// How the spectrum analyzer renders once it's on (`plans/
-/// F.ParametricEq.md` phase 7's own "heatmap/histogram analyzer display
-/// variants") — matches Parametric EQ 2's own display-mode menu.
-/// Defaults to `Histogram` per the user's own call — a fresh instance's
-/// analyzer (once turned on) should open showing bars, not the plain
-/// filled curve.
+/// How the analyzer renders; defaults to `Histogram`.
 #[derive(Clone, Copy, PartialEq, Default)]
 enum DisplayMode {
     Curve,
@@ -317,9 +248,7 @@ fn display_mode_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_display_mode", slot_id))
 }
 
-/// The Hann window used for every STFT frame, computed once rather than
-/// every redraw — cheap either way at this size, but there's no reason
-/// to redo it.
+/// The Hann window, computed once.
 fn spectrum_window() -> &'static [f32] {
     static WINDOW: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
     WINDOW
@@ -327,11 +256,9 @@ fn spectrum_window() -> &'static [f32] {
         .as_slice()
 }
 
-/// Pulls the latest `SPECTRUM_FFT_SIZE` samples out of `ring`, runs the
-/// FFT, and folds the result into `smoothed` with instant-attack/timed-
-/// release ballistics (`SPECTRUM_DECAY_DB_PER_SECOND`). Leaves
-/// `smoothed` untouched if the ring hasn't filled that far yet — only
-/// possible in the first fraction of a second after the tap is created.
+/// Pulls the latest `SPECTRUM_FFT_SIZE` samples from `ring`, runs the
+/// FFT and folds it into `smoothed` with the ballistics; untouched until
+/// the ring has filled.
 fn update_smoothed_spectrum(
     ring: &std::sync::Mutex<SpectrumRing>,
     smoothed: &mut Vec<f32>,
@@ -353,14 +280,8 @@ fn update_smoothed_spectrum(
     }
 }
 
-/// The pre/post spectrum analyzer overlay: a translucent filled area
-/// chart (each bin's magnitude down to the graph floor, same "quad per
-/// segment" mesh technique as the mixer's own Master loudness chart)
-/// plus a thin outline on top, drawn under the EQ curve so the curve
-/// stays readable over it. `base_color` is Pre's or Post's own tint
-/// (see `draw_graph`'s own `pre_color`/`post_color`) — both can be
-/// drawn at once now, so the color is the caller's to pick, not a
-/// fixed constant in here.
+/// The analyzer overlay: a translucent filled area plus an outline,
+/// drawn under the EQ curve. `base_color` is Pre's or Post's tint.
 fn draw_curve_spectrum(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -404,13 +325,8 @@ fn draw_curve_spectrum(
     ));
 }
 
-/// Reads `spectrum_db` (indexed by FFT bin, linear in Hz) at an
-/// arbitrary `freq_hz` via linear interpolation between its two nearest
-/// bins — the histogram and heatmap display modes both need to resample
-/// onto log-spaced frequency buckets rather than the FFT's own linear
-/// bin spacing, and interpolating (rather than picking the single
-/// nearest bin) keeps that resampling smooth even in the bass, where
-/// several buckets can fall inside one FFT bin's own width.
+/// `spectrum_db` at an arbitrary `freq_hz` by linear interpolation
+/// between bins, so log-spaced resampling stays smooth in the bass.
 fn spectrum_db_at(spectrum_db: &[f32], sample_rate: f32, freq_hz: f32) -> f32 {
     if spectrum_db.len() < 2 {
         return spectrum_db.first().copied().unwrap_or(f32::NEG_INFINITY);
@@ -423,16 +339,11 @@ fn spectrum_db_at(spectrum_db: &[f32], sample_rate: f32, freq_hz: f32) -> f32 {
     spectrum_db[lo] * (1.0 - frac) + spectrum_db[hi] * frac
 }
 
-/// How many log-spaced frequency buckets the Histogram and Heatmap
-/// display modes resample the spectrum into — few enough to read as
-/// distinct bars/columns rather than a blur, many enough to still trace
-/// the curve's own shape reasonably closely. Doubled from the original
-/// 72 per the user's own "not fine-grained enough" call.
+/// Log-spaced buckets for the Histogram and Heatmap modes.
 const DISPLAY_BUCKET_COUNT: usize = 144;
 
-/// Resamples `spectrum_db` onto `DISPLAY_BUCKET_COUNT` buckets, evenly
-/// spaced in x (equivalently, log-spaced in Hz — see `freq_to_x`),
-/// written into `out`.
+/// Resamples `spectrum_db` onto `DISPLAY_BUCKET_COUNT` buckets evenly
+/// spaced in x.
 fn bucket_spectrum_for_display(
     spectrum_db: &[f32],
     sample_rate: f32,
@@ -446,10 +357,7 @@ fn bucket_spectrum_for_display(
     }
 }
 
-/// The Histogram display mode: the spectrum resampled onto
-/// `DISPLAY_BUCKET_COUNT` log-spaced bars (Parametric EQ 2's own
-/// alternate analyzer display, alongside the default filled curve).
-/// `base_color` — see `draw_curve_spectrum`'s own doc comment.
+/// The Histogram mode: log-spaced bars.
 fn draw_histogram(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -472,18 +380,13 @@ fn draw_histogram(
     }
 }
 
-/// How many rows of magnitude history the Heatmap display mode keeps,
-/// and how often (in seconds) a fresh row is pushed — together, roughly
-/// how many seconds of scrolling history the heatmap spans
-/// (`HEATMAP_HISTORY_ROWS * HEATMAP_ROW_INTERVAL_SECONDS`).
+/// Heatmap history rows and the push interval; together the seconds of
+/// scrolling history.
 const HEATMAP_HISTORY_ROWS: usize = 64;
 const HEATMAP_ROW_INTERVAL_SECONDS: f32 = 0.05;
 
-/// The Heatmap display mode's own state: a scrolling history of
-/// already-bucketed magnitude rows, newest last. Wrapped in `Arc<Mutex<..>>`
-/// (rather than storing the `VecDeque` bare) so persisting it in
-/// `ui.memory` — which always `Clone`s on read — only ever bumps a
-/// refcount instead of copying the whole history every frame.
+/// The Heatmap mode's scrolling history, newest last; `Arc<Mutex>` so
+/// `ui.memory`'s clone-on-read only bumps a refcount.
 #[derive(Clone)]
 struct HeatmapHistory(Arc<Mutex<HeatmapHistoryInner>>);
 
@@ -500,10 +403,7 @@ impl HeatmapHistory {
         })))
     }
 
-    /// Pushes `buckets` as a new row if enough time has passed since
-    /// the last one, dropping the oldest row past `HEATMAP_HISTORY_
-    /// ROWS`. Called once per redraw; harmless (just does nothing) on
-    /// the frames in between two actual pushes.
+    /// Pushes a row if enough time has passed, dropping the oldest.
     fn maybe_push_row(&self, buckets: [f32; DISPLAY_BUCKET_COUNT], dt: f32) {
         let mut inner = self.0.lock_ignore_poison();
         inner.seconds_since_last_row += dt;
@@ -522,12 +422,7 @@ fn heatmap_history_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_heatmap_history", slot_id))
 }
 
-/// The Heatmap display mode: a scrolling spectrogram-style waterfall —
-/// each history row (oldest at the top, newest at the bottom, matching
-/// how time reads top-to-bottom in a waterfall) drawn as one strip of
-/// `DISPLAY_BUCKET_COUNT` colored cells, one quad per cell via the same
-/// mesh technique `draw_curve_spectrum`/the mixer's own loudness chart
-/// use.
+/// The Heatmap mode: a waterfall, oldest at the top, one quad per cell.
 fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHistoryInner) {
     if history.rows.is_empty() {
         return;
@@ -535,10 +430,8 @@ fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHist
     let row_h = rect.height() / HEATMAP_HISTORY_ROWS as f32;
     let col_w = rect.width() / DISPLAY_BUCKET_COUNT as f32;
     let mut mesh = egui::epaint::Mesh::default();
-    // Newest row anchored at the bottom; older rows stack upward — a
-    // fixed per-slot height (not `rect.height() / rows.len()`) so
-    // existing rows don't visually stretch as the history fills up from
-    // empty.
+    // Newest row at the bottom, a fixed per-row height so rows don't
+    // stretch as the history fills.
     for (age, row) in history.rows.iter().rev().enumerate() {
         let row_from_bottom = age as f32;
         if row_from_bottom >= HEATMAP_HISTORY_ROWS as f32 {
@@ -564,9 +457,8 @@ fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHist
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// `controls` indices past the 7 bands' own — Input Gain, Output Gain,
-/// then phase 6's Mode/Precision, matching `lib.rs`'s own
-/// `GLOBAL_PARAM_IDS` order.
+/// `controls` indices past the bands: Input Gain, Output Gain, Mode,
+/// Precision, in the plugin's `GLOBAL_PARAM_IDS` order.
 const PARAM_INPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND;
 const PARAM_OUTPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 1;
 const PARAM_MODE_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND + 2;
@@ -581,11 +473,8 @@ pub(crate) fn draw_panel(
     spectrum_tap: Option<&Arc<SpectrumTap>>,
 ) {
     if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 4 {
-        // A generic slider window's own fallback would look
-        // ungracefully empty here too — this only happens if the
-        // hosted plugin's own param list ever drifts from what this
-        // panel assumes, which `clap_host.rs`'s own tests already guard
-        // against for the real, shipped plugin.
+        // Only if the plugin's param list drifts from this panel; the host
+        // tests guard the shipped plugin.
         ui.weak("This plugin's parameter list doesn't match what this panel expects.");
         return;
     }
@@ -610,9 +499,8 @@ pub(crate) fn draw_panel(
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.label("Analyzer:");
-            // Independent toggles, not a radio group — both can be on
-            // at once (Pre drawn as a grey background layer, Post kept
-            // in its existing blue on top — see `draw_graph`).
+            // Independent toggles: Pre as a grey background layer, Post in
+            // blue on top.
             if ui.selectable_label(toggles.pre, "Pre").clicked() {
                 toggles.pre = !toggles.pre;
             }
@@ -662,10 +550,7 @@ pub(crate) fn draw_panel(
                 });
                 spectrum_post = Some(smoothed);
             }
-            // Keep repainting continuously while the analyzer is on, so
-            // its ballistics animate even with no other input driving a
-            // redraw — same pattern as a hosted native GUI's own
-            // `clap.timer-support` heartbeat (`ui/effects_ui.rs`).
+            // Keep repainting while the analyzer is on so it animates.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
 
@@ -716,9 +601,7 @@ pub(crate) fn draw_panel(
         ui.separator();
         ui.add_space(8.0);
 
-        // Standard/Linear Phase (`plans/F.ParametricEq.md` phase 6) —
-        // deliberately deferred here rather than added alongside phases
-        // 2/3's own global controls, per the plan's own scope note.
+        // Standard/Linear Phase.
         let mode_control = &controls[PARAM_MODE_INDEX];
         let is_linear_phase = mode_control.value.get() >= 0.5;
         ui.vertical(|ui| {
@@ -733,10 +616,7 @@ pub(crate) fn draw_panel(
             });
         });
 
-        // The precision/window-size sub-setting only means anything
-        // once Linear Phase is actually selected — hidden otherwise
-        // rather than shown disabled, since Standard mode has no
-        // concept of it at all.
+        // Precision only means anything in Linear Phase mode.
         if is_linear_phase {
             ui.add_space(16.0);
             let precision_control = &controls[PARAM_PRECISION_INDEX];
@@ -773,20 +653,13 @@ fn draw_graph(
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    // Post keeps its existing shade of blue ("don't change"); Pre reuses
-    // the exact grey `sampler_ui`'s own waveform view already uses for
-    // its "original file, dimmed in the background" layer
-    // (`name_color::lighten_toward_white(panel_fill, 0.2)`) — the same
-    // "a dim background reference behind the live/prominent trace" role
-    // in both places, so the same color reads consistently across the
-    // app rather than inventing a second grey.
+    // Post keeps its blue; Pre reuses the Sampler's dim-background grey,
+    // the same "reference behind the live trace" role.
     let post_color = theme::palette().waveform_selected;
     let pre_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
 
-    // Log-frequency gridlines + zone labels along the top, purely
-    // cosmetic reference points — bands stay freely draggable to any
-    // frequency regardless of which zone they start closest to (see
-    // `plans/F.ParametricEq.md`'s own "don't lock a band to its zone").
+    // Log-frequency gridlines and zone labels, cosmetic only; bands drag
+    // freely across zones.
     for &f in &[
         20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
     ] {
@@ -831,10 +704,7 @@ fn draw_graph(
     }
 
     match display_mode {
-        // Pre drawn first (the background layer) so Post — the
-        // existing, more prominent blue — sits on top of it when both
-        // are showing, same "dim reference behind the live trace"
-        // z-order the color choice itself already implies.
+        // Pre first (background), Post on top.
         DisplayMode::Curve => {
             if let Some(spectrum_db) = spectrum_pre {
                 draw_curve_spectrum(&painter, rect, spectrum_db, sample_rate, pre_color);
@@ -856,11 +726,8 @@ fn draw_graph(
             }
         }
         DisplayMode::Heatmap => {
-            // Overlaying two independently-colored heatmaps would just
-            // read as visual noise (unlike Curve/Histogram, a heatmap's
-            // own cell color *is* its data) — Heatmap stays a single-
-            // stream display, Post winning when both are on (the more
-            // commonly useful "what's actually leaving the EQ" view).
+            // Two overlaid heatmaps would be noise: Post wins when both are
+            // on.
             if let (Some(spectrum_db), Some(history)) = (spectrum_post.or(spectrum_pre), heatmap) {
                 let mut buckets = [0.0_f32; DISPLAY_BUCKET_COUNT];
                 bucket_spectrum_for_display(spectrum_db, sample_rate, rect, &mut buckets);
@@ -873,15 +740,8 @@ fn draw_graph(
         }
     }
 
-    // The combined response curve, one polyline sampled evenly across
-    // the graph's own pixel width (log-frequency spacing, not linear —
-    // sampling in x directly is what makes the curve's own screen-space
-    // resolution roughly constant everywhere, unlike sampling evenly in
-    // Hz, which would waste most of its points above a few kHz). Doubled
-    // from the original 240 per the user's own "Curve Display isn't
-    // fine-grained enough" call — a plain per-sample `combined_response_
-    // db` evaluation, cheap enough to double with no visible cost even
-    // at the panel's own widest (760px).
+    // The combined response, sampled evenly in x (log frequency) so the
+    // screen-space resolution is constant; cheap even at 480.
     const CURVE_SAMPLES: usize = 480;
     let points: Vec<egui::Pos2> = (0..CURVE_SAMPLES)
         .map(|i| {
@@ -993,12 +853,8 @@ fn draw_graph(
     }
 }
 
-/// Right-click (or double-click — dragging already owns plain
-/// click-and-hold) a token: type selection, plus a Slope submenu once
-/// Low/High Pass is picked. `egui::Response::context_menu` already only
-/// opens on a right-click/long-press by its own convention, matching
-/// every other right-click menu in this app (e.g. `ui/tracks.rs`'s own
-/// track menus).
+/// Right-click (or double-click) a token: type selection plus a Slope
+/// submenu for Low/High Pass.
 fn draw_type_menu(
     response: &egui::Response,
     band: usize,
@@ -1047,9 +903,8 @@ fn draw_type_menu(
     });
 }
 
-/// The selected band's own numeric readout — editable independent of
-/// dragging, per `plans/F.ParametricEq.md`'s own "shown/editable in a
-/// small readout ... not only via dragging".
+/// The selected band's numeric readout, editable independent of
+/// dragging.
 fn draw_band_readout(
     ui: &mut egui::Ui,
     controls: &[EffectControl],

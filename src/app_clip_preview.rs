@@ -1,8 +1,6 @@
-//! `SlimphonyApp`'s standalone clip-audition transport -- previewing a
-//! MIDI clip from the library/piano-roll independent of the song's own
-//! transport (see `ClipPreview`'s own doc comment in `main.rs`). Split
-//! out of `main.rs` (`plans/S.MainRsRefactor.md`) -- purely a file move,
-//! no behavior changed.
+//! The standalone clip-audition transport: previewing a MIDI clip from
+//! the library/piano roll independent of the song transport (see
+//! `ClipPreview`).
 
 use eframe::egui;
 
@@ -11,12 +9,9 @@ use crate::InstrumentKind;
 use crate::{ClipPreview, SlimphonyApp};
 
 impl SlimphonyApp {
-    /// Which track's instrument a piano roll's Space/Ctrl+Space preview
-    /// and note-entry "ring" resolve to — the clip's own explicit
-    /// dropdown override (`MidiClip::preview_track_id`) if it's still
-    /// valid (that track still exists and still actually places this
-    /// clip), else whichever track places it first, scanning top to
-    /// bottom. `None` only when the clip isn't placed anywhere yet.
+    /// Which track's instrument a piano roll's preview and note-entry ring
+    /// use: the clip's dropdown override if still valid, else the first
+    /// track placing it. `None` if unplaced.
     pub(crate) fn resolved_preview_track_id(&self, clip_id: u64) -> Option<u64> {
         let explicit = self
             .midi_library
@@ -38,18 +33,10 @@ impl SlimphonyApp {
             .map(|c| c.id)
     }
 
-    /// Starts (or restarts, if already previewing a different clip)
-    /// `ClipPreview` for `clip_id` — a no-op if it isn't placed on any
-    /// track yet (nothing to audition through). See `ClipPreview`.
-    ///
-    /// The real transport and a standalone clip preview must never run
-    /// at once on the same track (see `step_clip_preview`) —
-    /// `toggle_playback` already enforces this in one direction
-    /// (starting the main transport stops any active preview); this is
-    /// the other direction, so pressing Space in a piano roll while the
-    /// song is already playing gets a clean, isolated preview instead
-    /// of it overlapping the main transport's own instances of that
-    /// same track.
+    /// Starts (or restarts) `ClipPreview` for `clip_id`; a no-op if
+    /// unplaced. Stops the main transport first: the two must never run at
+    /// once on the same track (`toggle_playback` enforces the other
+    /// direction).
     pub(crate) fn start_clip_preview(&mut self, clip_id: u64) {
         self.stop_clip_preview();
         if self.playing {
@@ -83,9 +70,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Space, while a piano roll window has focus: start previewing this
-    /// clip alone if nothing (or a different clip) is currently
-    /// previewing, otherwise stop.
+    /// Space in a piano roll: preview this clip alone, or stop.
     pub(crate) fn toggle_clip_preview(&mut self, clip_id: u64) {
         if self
             .clip_preview
@@ -98,13 +83,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Ctrl+Space, while a piano roll window has focus: jump the *song*
-    /// transport to this clip's first placement on its resolved
-    /// instrument-track and make sure it's playing — same "instrument"
-    /// resolution as the dropdown/plain-Space preview, just seeking the
-    /// real transport instead of auditioning standalone. Falls back to
-    /// the plain-Space behavior (`start_clip_preview`) when that specific
-    /// combination isn't placed anywhere, per the user's own spec.
+    /// Ctrl+Space in a piano roll: seek the song transport to this clip's
+    /// first placement on its resolved track and play; falls back to
+    /// `start_clip_preview` if that combination isn't placed.
     pub(crate) fn ctrl_space_seek_to_clip(&mut self, clip_id: u64) {
         self.stop_clip_preview();
         let target = self
@@ -136,15 +117,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Steps `clip_preview` (if any) by however much wall-clock time has
-    /// passed since last frame, firing `note_on`/`note_off` on the
-    /// resolved track's track for whatever the clip's own notes cross
-    /// this frame, looping at the clip's length. Entirely independent of
-    /// the song transport (`audio::AudioEngine`) — it never touches the
-    /// real playhead or `set_midi_notes`, so it can never conflict with
-    /// normal playback of the very same track; `toggle_playback` and
-    /// `ctrl_space_seek_to_clip` both stop this first specifically so the
-    /// two mechanisms never run at once on the same notes.
+    /// Steps `clip_preview` by the wall-clock time since last frame, firing
+    /// notes on the resolved track and looping at the clip's length.
+    /// Independent of the song transport, which stops this first.
     pub(crate) fn step_clip_preview(&mut self, ctx: &egui::Context) {
         let Some(mut preview) = self.clip_preview.take() else {
             return;
@@ -157,10 +132,8 @@ impl SlimphonyApp {
             return;
         };
         let beats_per_bar = self.time_sig_num.max(1) as f32;
-        // Only actually loop if the clip has an explicit loop point set
-        // (the same marker used to repeat a motif when this clip's block
-        // is stretched on a track's lane) — otherwise this is a single
-        // play-through: reaching the end just stops, it doesn't repeat.
+        // Loop only with an explicit loop point; otherwise a single
+        // play-through.
         let looping = clip.loop_point > 0.0;
         let loop_len = if looping {
             clip.loop_point.max(0.05)
@@ -227,14 +200,8 @@ impl SlimphonyApp {
 mod clip_preview_transport_tests {
     use super::*;
 
-    /// The user's own explicit call: the real transport and a
-    /// standalone clip preview must never run at once on the same
-    /// track (see `step_clip_preview`'s own doc comment) —
-    /// `toggle_playback` already enforced this in one direction
-    /// (starting the main transport stops any active preview); Space in
-    /// a piano roll while the song is already playing must stop it in
-    /// the other direction too, rather than the two silently
-    /// overlapping.
+    /// Space in a piano roll while the song plays must stop the transport,
+    /// not overlap it.
     #[test]
     pub(crate) fn starting_a_clip_preview_stops_the_main_transport_if_it_was_playing() {
         let ctx = egui::Context::default();

@@ -1,33 +1,11 @@
-//! A minimal parser for the subset of the SFZ format
-//! (<https://sfzformat.com/>) a sample-based drum kit importer actually
-//! needs — not a general-purpose SFZ engine. SFZ is a plain-text,
-//! royalty-free, open instrument-definition format with a large amount
-//! of free content already available in it (drum kits especially), so
-//! importing it directly is what `plugins/slimphony_drumkit`'s own
-//! "Import SFZ Kit" button is built on, rather than inventing a new
-//! proprietary kit-sharing format from scratch.
-//!
-//! Opcodes covered: `sample`, `key`, `lokey`, `hikey`, `pitch_keycenter`,
-//! `lovel`, `hivel`, `group`, `off_by`, `tune`, `volume`, `pan` — enough
-//! to place a region on a key (or key range), pick a velocity layer,
-//! resolve a choke group, and carry basic tuning/level/pan. Every
-//! other real SFZ opcode (envelopes, filters, loop points, round-robin
-//! selection logic, ...) is deliberately out of scope; an unrecognized
-//! opcode is silently ignored rather than rejected, the same
-//! "loosely standardized, forward-compatible" spirit the format itself
-//! is designed around.
-//!
-//! `<region>` opcodes are layered on top of whatever the most recent
-//! `<group>` (or `<master>`/`<global>`, treated identically here) set —
-//! a real SFZ file commonly puts shared opcodes (like a choke `group`)
-//! once on a `<group>` header rather than repeating them on every
-//! region underneath it.
+//! A minimal SFZ (<https://sfzformat.com/>) parser for what a drum-kit
+//! importer needs: `sample`, `key`, `lokey`, `hikey`, `pitch_keycenter`,
+//! `lovel`, `hivel`, `group`, `off_by`, `tune`, `volume`, `pan`. Other
+//! opcodes are silently ignored. `<region>` opcodes layer on top of the
+//! most recent `<group>` (or `<master>`/`<global>`, treated the same).
 
-/// One `<region>` block, fully resolved against its own `<group>`'s
-/// defaults (see this crate's own doc comment). `sample` is the raw,
-/// unresolved path exactly as written in the file — SFZ paths are
-/// relative to the `.sfz` file's own directory, which only a caller
-/// that knows where the file came from can resolve.
+/// One `<region>`, resolved against its `<group>`. `sample` is the raw
+/// path as written, relative to the `.sfz` file's directory.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SfzRegion {
     pub sample: String,
@@ -44,22 +22,10 @@ pub struct SfzRegion {
     pub pan: Option<f32>,
 }
 
-/// Reads and parses the `.sfz` file at `path`, first resolving `
-/// #include "relative/path.sfz"` directives (recursively, relative to
-/// each file's own directory) and `#define $NAME value` macro
-/// substitution — both confirmed real, common conventions by testing
-/// directly against the real Tchimera Drum Kit (<https://github.com/
-/// michaelwillis/tchimera-drum-kit>): its own `full_kit.sfz` is
-/// *nothing but* five `#include` lines, and its per-drum files use
-/// `#define` for both key numbers and sample-directory path fragments.
-/// `parse` itself stays a pure, file-I/O-free function (real unit
-/// tests build on it directly); this is the "load a real file from
-/// disk" entry point `ui/drumkit_ui.rs`'s own "Import SFZ Kit" button
-/// actually uses.
-///
-/// Best-effort, same as `parse` itself: an include that can't be read,
-/// or one nested deeper than `MAX_INCLUDE_DEPTH`, just contributes
-/// nothing rather than failing the whole import.
+/// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive,
+/// relative to each file's directory) and `#define` substitution first;
+/// the Tchimera Drum Kit uses both. `parse` stays file-I/O-free.
+/// Best-effort: an unreadable or too-deep include contributes nothing.
 pub fn parse_file(path: &std::path::Path) -> Vec<SfzRegion> {
     let text = resolve_includes(path, 0);
     parse(&substitute_defines(&text))
@@ -90,34 +56,19 @@ fn resolve_includes(path: &std::path::Path, depth: usize) -> String {
     out
 }
 
-/// Extracts a `"quoted string"`'s own contents from the start of `s`
-/// (ignoring leading whitespace) — `#include "sfz/kick.sfz"`'s own
-/// argument shape.
+/// The contents of a `"quoted string"` at the start of `s`.
 fn quoted(s: &str) -> Option<&str> {
     let s = s.trim_start().strip_prefix('"')?;
     let end = s.find('"')?;
     Some(&s[..end])
 }
 
-/// Walks `text` top to bottom, maintaining a *current* macro table
-/// (`$NAME -> value`) that only ever reflects `#define`s seen *so far*
-/// — each line is substituted against whatever's currently defined at
-/// that point, and a later `#define $NAME ...` for the same name
-/// replaces its value for every line *after* it, not before. This is
-/// the standard C-preprocessor-style scoping, and it's a real,
-/// necessary behavior here, not a nicety: the actual Tchimera Drum Kit
-/// redefines `$SAMPLE_DIR` once per drum-type file (`kick.sfz` sets it
-/// to `samples/kick`, `snare.sfz` later resets it to `samples/snare`,
-/// and so on) — an earlier version of this function collected every
-/// `#define` first and then blanket-replaced each name once across the
-/// *whole* document, so whichever definition was collected first (the
-/// first drum type `#include`d) silently won for every later drum
-/// type's own use of the same macro name too, resolving their sample
-/// paths into the wrong directory and making most of a real kit's own
-/// pads fail to load with no visible error (`ui/drumkit_ui.rs`'s own
-/// per-pad `load_pad` just returns `false` for a file that isn't
-/// there). `#define` lines themselves are dropped from the output
-/// (they're not a recognized SFZ opcode).
+/// Walks `text` with a macro table reflecting only the `#define`s seen so
+/// far: a later `#define` of the same name replaces it for later lines
+/// only (C-preprocessor scoping). Necessary, not a nicety: the Tchimera
+/// kit redefines `$SAMPLE_DIR` once per drum-type file, and collecting
+/// every `#define` first resolved most pads into the wrong directory
+/// with no visible error. `#define` lines are dropped from the output.
 fn substitute_defines(text: &str) -> String {
     let mut current: Vec<(String, String)> = Vec::new();
     let mut out = String::new();
@@ -143,11 +94,8 @@ fn substitute_defines(text: &str) -> String {
     out
 }
 
-/// Parses `text` (an already-read `.sfz` file's own contents) into its
-/// `<region>` list. Never fails outright — a malformed or empty file
-/// just produces an empty (or partial) `Vec`, same "best-effort, not a
-/// hard parser error" spirit real SFZ tooling uses, since a caller
-/// importing a kit would rather see *some* pads populated than none.
+/// Parses `text` into its `<region>` list; never fails outright, a
+/// malformed file just yields an empty or partial `Vec`.
 pub fn parse(text: &str) -> Vec<SfzRegion> {
     let cleaned = strip_line_comments(text);
     let tags = find_tags(&cleaned);
@@ -162,11 +110,8 @@ pub fn parse(text: &str) -> Vec<SfzRegion> {
         let content = &cleaned[tag.header_end..content_end];
         let opcodes = tokenize_opcodes(content);
         match tag.name.as_str() {
-            // A fresh `<group>` (or `<master>`/`<global>`, treated the
-            // same here — this crate doesn't model the real spec's own
-            // finer distinction between the three) replaces whatever
-            // the previous one set, matching real SFZ's own "opcodes
-            // apply until overridden" behavior.
+            // A fresh `<group>` (or `<master>`/`<global>`) replaces the
+            // previous one.
             "group" | "master" | "global" => group_opcodes = opcodes,
             "region" => {
                 let mut merged = group_opcodes.clone();
@@ -185,9 +130,8 @@ struct TagPos {
     header_end: usize,
 }
 
-/// Finds every `<...>` header in `text`, in order — `header_end` is the
-/// byte offset right after the closing `>`, so `text[header_end..next
-/// .header_start]` is exactly that tag's own content.
+/// Every `<...>` header in `text`, in order; `header_end` is the offset
+/// right after the closing `>`.
 fn find_tags(text: &str) -> Vec<TagPos> {
     let mut tags = Vec::new();
     let mut i = 0;
@@ -208,10 +152,8 @@ fn find_tags(text: &str) -> Vec<TagPos> {
     tags
 }
 
-/// SFZ line comments run from `//` to end of line — doesn't account for
-/// `//` inside a quoted value (this format's own opcode values are
-/// essentially never quoted in practice), an accepted simplification
-/// for this crate's own minimal scope.
+/// Strips `//` comments to end of line (not inside quoted values, an
+/// accepted simplification).
 fn strip_line_comments(text: &str) -> String {
     text.lines()
         .map(|line| line.find("//").map(|idx| &line[..idx]).unwrap_or(line))
@@ -219,12 +161,9 @@ fn strip_line_comments(text: &str) -> String {
         .join("\n")
 }
 
-/// Splits one tag's own content into `(opcode, value)` pairs.
-/// Whitespace-separated, but a value can itself contain spaces (a
-/// sample path with spaces in its filename, a common real-world case)
-/// — handled by only starting a *new* opcode at a token that looks
-/// like `identifier=...`, and folding every other whitespace-separated
-/// token into the *current* opcode's own value instead.
+/// Splits a tag's content into `(opcode, value)` pairs; a value can
+/// contain spaces (a sample path), so a new opcode starts only at an
+/// `identifier=...` token.
 fn tokenize_opcodes(block: &str) -> Vec<(String, String)> {
     let mut result = Vec::new();
     let mut current: Option<(String, String)> = None;
@@ -271,9 +210,7 @@ fn build_region(opcodes: &[(String, String)]) -> SfzRegion {
             _ => {}
         }
     }
-    // The `key` opcode is real SFZ's own shorthand for "lokey = hikey =
-    // pitch_keycenter = this value at once" — expand it if the region
-    // didn't separately override any of the three.
+    // `key` is shorthand for lokey = hikey = pitch_keycenter.
     if let Some(key) = r.key {
         r.lokey.get_or_insert(key);
         r.hikey.get_or_insert(key);
@@ -282,11 +219,8 @@ fn build_region(opcodes: &[(String, String)]) -> SfzRegion {
     r
 }
 
-/// A key/note opcode's value is either a plain MIDI number (`"60"`) or
-/// a note name (`"c4"`, `"C#3"`, `"Eb2"`) — both are valid per the real
-/// spec. Note names follow this app's own established `C4 = 60`
-/// convention (`piano_roll::note_name`'s own doc comment), which
-/// matches the SFZ spec's own default note-naming convention too.
+/// A key opcode is a MIDI number (`"60"`) or a note name (`"c4"`,
+/// `"C#3"`, `"Eb2"`), `C4 = 60`.
 fn parse_key(s: &str) -> Option<i32> {
     if let Ok(n) = s.parse::<i32>() {
         return Some(n);
@@ -460,12 +394,8 @@ mod tests {
 
     #[test]
     fn include_and_define_compose_the_way_the_real_tchimera_kit_uses_them() {
-        // A minimal reproduction of the real kit's own actual shape:
-        // #include inside a <group> block providing the rest of that
-        // group's own opcodes, plus a #define used both for a key
-        // number and a path fragment — this exact combination is what
-        // this crate's own `parse_file` was added for, after testing
-        // against the real kit surfaced it (see `plans/N.DrumKit.md`).
+        // A minimal reproduction of the real kit's shape: `#include` inside
+        // a `<group>`, plus a `#define` used for a key and a path fragment.
         let dir = std::env::temp_dir().join(format!("sfz_compose_test_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sfz")).unwrap();
         std::fs::write(dir.join("keymap.sfz"), "#define $KICK_KEY 36").unwrap();
@@ -490,17 +420,9 @@ mod tests {
 
     #[test]
     fn a_macro_redefined_partway_through_only_affects_lines_after_it() {
-        // A real, previously-missed bug: the actual Tchimera Drum Kit
-        // redefines `$SAMPLE_DIR` once per drum-type file (kick.sfz ->
-        // "samples/kick", then snare.sfz -> "samples/snare", included
-        // one after another into the same top-level file) — an earlier
-        // version of `substitute_defines` collected every `#define`
-        // first, then blanket-replaced each name once across the whole
-        // document, so whichever definition it saw *first* silently won
-        // everywhere, resolving every later drum's own sample path into
-        // the *first* drum's directory. `load_pad` then just failed to
-        // find the file — no crash, no visible error, just most of a
-        // real kit's own pads staying empty after import.
+        // The Tchimera kit redefines `$SAMPLE_DIR` per drum-type file; an
+        // earlier version let the first definition win everywhere, so most
+        // pads silently failed to load.
         let text = "\
 #define $SAMPLE_DIR samples/kick
 <region>

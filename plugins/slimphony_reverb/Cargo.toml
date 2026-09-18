@@ -5,41 +5,19 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
 [lib]
-# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
-# `clap_entry` in — same shape as `plugins/slimphony_delay`/`plugins/
-# slimphony_parametric_eq`. See `src/lib.rs`'s own doc comment.
 crate-type = ["cdylib"]
 
 [dependencies]
-# The RBJ-cookbook biquad DSP core and its `OnePoleSmoother` — the
-# tank's own HF/LF damping shelves and every click-prone parameter
-# glide (predelay, size, mix) reuse this rather than hand-rolling
-# either a second time.
 biquad = { path = "../../crates/biquad" }
-# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
-# `src/clap_host.rs` and every other bundled Rust plugin's own build.
 clap_abi = { path = "../../crates/clap_abi" }
-# The circular fractional-delay buffer and sine LFO the tank's 8 lines,
-# the predelay, and the early-reflection tap cluster are all built
-# from — shared with `plugins/slimphony_delay`'s own Time knobs.
 delay_line = { path = "../../crates/delay_line" }
-# The Mix knob's own dry/wet "spillover" blend law — the same curve
-# `slimphony_delay` already established, reused here rather than a
-# second hand-rolled crossfade, per that crate's own stated purpose.
 mix_law = { path = "../../crates/mix_law" }
 
 [profile.release]
-# Matches every other bundled plugin's own choice (see `slimphony_
-# delay/Cargo.toml`) — no reason for a plugin built from the same DSP
-# code to pick a different optimization tradeoff.
 opt-level = 2
 
-# Standalone workspace root — this project is intentionally *not* a
-# member of the main `slimphony` package's build (see `src/lib.rs`'s
-# own doc comment: built and committed as a prebuilt binary, the same
-# way the other bundled plugins are). Declaring `[workspace]` here
-# (rather than letting Cargo infer one) is what lets both this crate
-# and the main `slimphony` package depend on `../../crates/biquad` (and
-# friends) by path without fighting over which workspace owns it.
+# Standalone workspace root: not part of the main binary's build.
 [workspace]

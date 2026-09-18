@@ -1,9 +1,6 @@
-//! `SlimphonyApp`'s track and instrument/plugin lifecycle: adding,
-//! removing, and reordering tracks, loading a CLAP/VST3 instrument or
-//! effect onto one, changing an existing track's instrument, and the
-//! instrument-editor GUI lifecycle (exclusive-open, long-hidden-editor
-//! teardown, latency-cache refresh). Split out of `main.rs` (`plans/
-//! S.MainRsRefactor.md`) -- purely a file move, no behavior changed.
+//! Track and instrument/plugin lifecycle: add/remove/reorder tracks,
+//! load a CLAP/VST3 instrument or effect, change an instrument, and the
+//! instrument-editor GUI lifecycle.
 
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
@@ -28,38 +25,22 @@ impl SlimphonyApp {
         self.master_selected = false;
     }
 
-    /// Picks a name unique among current tracks: the instrument's plain
-    /// type name if free, else postfixed "N 1", "N 2", ... "N 9", "N A",
-    /// "N B", ... "N Z" — same scheme (and same `make_unique_name` helper)
-    /// as MIDI clip naming, so loading the same plugin twice reads the
-    /// same way as placing the same clip twice.
+    /// A track name unique among current tracks ("N", "N 1", "N 2", ...
+    /// — the same scheme as MIDI clip naming).
     pub(crate) fn unique_instrument_name(&self, base: &str) -> String {
         self.unique_name_excluding(base, None)
     }
 
-    /// Trims a leading "Slimphony " off a plugin's own declared name
-    /// before it becomes a track name or effect-chain slot label — every
-    /// bundled plugin's own descriptor name is "Slimphony <Thing>" (see
-    /// e.g. `plugins/slimphony_parametric_eq/src/lib.rs`'s own name
-    /// constant), and in the width available for a track name or an
-    /// effect row's label that reads as a truncated "Slimphony…"
-    /// everywhere, which is never more informative than the plugin's own
-    /// actual name. Left untouched for a third-party plugin, whose name
-    /// never carries this prefix to begin with — and left untouched
-    /// wherever a plugin's *raw* name is still wanted verbatim (the
-    /// plugin browser's own listing, an error message naming which
-    /// plugin failed to load), so this is applied only at the specific
-    /// call sites that turn a plugin name into a track/effect label, not
-    /// inside `AnyPluginInfo::name` itself.
+    /// Trims a leading "Slimphony " off a bundled plugin's declared name
+    /// before it becomes a track or slot label (it only ever truncated to
+    /// "Slimphony…"). Applied at those call sites only; the raw name is
+    /// kept everywhere else.
     pub(crate) fn strip_slimphony_prefix(name: &str) -> &str {
         name.strip_prefix("Slimphony ").unwrap_or(name)
     }
 
-    /// Same as `unique_instrument_name`, but a specific track's own
-    /// current name is never treated as a collision — for renaming a
-    /// track in place (e.g. after loading a new sample into it),
-    /// where checking against every OTHER track is what's wanted, not
-    /// including the one about to receive this exact name itself.
+    /// `unique_instrument_name`, but track `exclude_idx`'s current name
+    /// never counts as a collision (renaming in place).
     pub(crate) fn unique_name_excluding(&self, base: &str, exclude_idx: Option<usize>) -> String {
         let taken = |candidate: &str| {
             self.tracks
@@ -70,24 +51,12 @@ impl SlimphonyApp {
         make_unique_name(base, taken).unwrap_or_else(|| format!("{base} {}", self.tracks.len()))
     }
 
-    /// Loads the CLAP plugin at `plugin_path`/`plugin_id` into track
-    /// `idx`'s instrument slot, applies `params` by name, and (if
-    /// `sample_path` is set) loads that `.wav` into it via `clap.state` —
-    /// the one place that actually instantiates a plugin and installs it
-    /// on a track, shared by the "+Add"/"Change Instrument" menus
-    /// (empty `params`, no `sample_path`), project-open, and undo/redo
-    /// restore (both of which have real `params`/`sample_path` to
-    /// reapply). A failure surfaces as the usual status message and
-    /// leaves the track's previous slot untouched.
-    /// `force_instrument_kind`: whether loading this plugin should also
-    /// stamp the track as `TrackKind::Instrument` — true for every
-    /// ordinary case (dropping/picking a real instrument plugin onto a
-    /// track, repurposing a Bus/Sample track along the way), but `false`
-    /// for the one case that isn't repurposing anything: a `TrackKind::
-    /// Sample` track's own hidden Sampler instance (see
-    /// `SlimphonyApp::add_track`'s Sample branch and `change_instrument`'s),
-    /// which must stay a Sample track despite genuinely hosting a Clap
-    /// instrument under the hood.
+    /// The one place a CLAP instrument is instantiated and installed on a
+    /// track: applies `params` by name and loads `sample_path` via
+    /// `clap.state`. Shared by the add/change menus, project-open and undo
+    /// restore. `force_instrument_kind` stamps the track
+    /// `TrackKind::Instrument`; `false` only for a Sample track's hidden
+    /// Sampler, which must stay a Sample track.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_clap_instrument_onto_track(
         &mut self,
@@ -137,40 +106,15 @@ impl SlimphonyApp {
                     sample_path: Mutex::new(sample_path.clone()),
                 });
                 if let Some(track) = self.tracks.get_mut(idx) {
-                    // Whatever instrument used to live here (if any) is
-                    // about to be dropped by `set_instrument` below.
-                    // Left to its own `Drop` safety net, that tears the
-                    // plugin's own GUI down (`gui_destroy`, if it had
-                    // one open) *after* `embedded_gui` (our own
-                    // companion window wrapping it) below — backwards:
-                    // a plugin with a real embedded native GUI (Vital,
-                    // say) reparents its own window as a *child* of our
-                    // companion window (`gui_embed`/`set_parent`), and
-                    // X11 destroys a window's children right along with
-                    // it. Destroying our companion window first quietly
-                    // invalidates the plugin's own child window out from
-                    // under it *before* it ever gets a chance to clean
-                    // up after itself the normal way — the plugin's own
-                    // subsequent X11 calls on that now-dead window then
-                    // draw a `BadWindow` protocol error, which crashed
-                    // the whole process outright (Vital swapped for
-                    // TriadicSynth/Sampler, `winit`'s own next window-title
-                    // update the one to actually trip over it). Calling
-                    // `gui_destroy` explicitly here — before touching
-                    // `embedded_gui` at all — lets the *plugin* unparent/
-                    // tear down its own window on its own terms first;
-                    // the Drop safety net below still fires afterward,
-                    // now just a guaranteed no-op (`gui_destroy` itself
-                    // already guards `!gui_created`).
+                    // Destroy the outgoing instrument's native GUI explicitly,
+                    // before its companion window: X11 destroys a window's
+                    // children with it, and a plugin (Vital) whose child
+                    // window vanished underneath it crashed the process with
+                    // `BadWindow` on its next call.
                     track.track.with_clap_gui_mut(|gui| gui.gui_destroy());
-                    // ...*then* our own companion window (wrapping the
-                    // GUI just destroyed above) — nothing above ever
-                    // clears it when the instrument being replaced is
-                    // the reason it's going away, only when the editor
-                    // itself is closed first. Left stale, the new
-                    // instrument's own first-ever embed would wrongly
-                    // skip straight to reusing it instead of creating
-                    // its own from scratch.
+                    // Then the companion window, so the new instrument's
+                    // first embed creates its own instead of reusing a stale
+                    // one.
                     if track.embedded_gui.is_some() {
                         self.any_gui_destroyed_at = Some(self.ui_time);
                     }
@@ -178,33 +122,16 @@ impl SlimphonyApp {
                     track.gui_hidden_since = None;
                     track.track.set_instrument(Some(instrument));
                     track.slot = InstrumentSlot::Clap(handle);
-                    // Loading a real instrument here means this track
-                    // is no longer deliberately empty, wherever the call
-                    // came from (add, "Change Instrument", a WAV/plugin
-                    // drop) — same rule uniformly instead of every
-                    // caller having to remember to clear it themselves.
-                    // Skipped for a Sample track's own hidden Sampler —
-                    // see `force_instrument_kind`'s own doc comment; that
-                    // one is internal plumbing the user never asked to
-                    // see, so it also shouldn't pop its editor open.
+                    // A real instrument load makes this an Instrument track
+                    // (skipped for a Sample track's hidden Sampler).
                     if force_instrument_kind {
                         track.kind = TrackKind::Instrument;
                     }
                 }
-                // Opening the editor right away — rather than requiring
-                // a separate click after the drop — is the user's own
-                // explicit call: they just picked this instrument, so
-                // its editor is almost certainly what they want to see
-                // next. Skipped for the same `force_instrument_kind ==
-                // false` case as the `TrackKind::Instrument` line above
-                // (a Sample track's own hidden Sampler, internal
-                // plumbing the user never asked to see) — and for the
-                // bundled Sampler specifically, even when it *is* the
-                // track's own real instrument: dropping a sample (onto
-                // an empty track, a fresh + slot, or an already-loaded
-                // Sampler) is about placing a sound, not tweaking the
-                // Sampler's own knobs, so there's nothing there the
-                // user needs to see right away.
+                // Open the editor straight away: the user just picked this
+                // instrument. Not for the hidden Sampler, and not for the
+                // bundled Sampler at all — dropping a sample is about placing
+                // a sound, not tweaking knobs.
                 if force_instrument_kind && plugin_id != BUNDLED_SAMPLER_ID {
                     self.open_editor_exclusively(idx);
                 }
@@ -213,17 +140,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Same role as `load_clap_instrument_onto_track`, for a discovered
-    /// VST3 instrument class (`vst3_host::instantiate_instrument`) — no
-    /// `sample_path`/`clap.state` counterpart (see `Vst3InstrumentHandle`
-    /// 's own doc comment), so this is a shorter, VST3-only parallel
-    /// rather than a generalization of the CLAP version: same "two
-    /// separate implementations" shape `vst3_host.rs`'s own `instantiate`
-    /// /`instantiate_instrument` split already uses, for the same reason.
-    /// Still tears down any *previous* CLAP instrument's own embedded GUI
-    /// first (`with_clap_gui_mut`/`embedded_gui`) — see that block's own
-    /// comment in `load_clap_instrument_onto_track` for why the ordering
-    /// matters; a harmless no-op when there wasn't one.
+    /// `load_clap_instrument_onto_track` for a discovered VST3 instrument
+    /// class; no `clap.state`/`sample_path` counterpart. Tears down a
+    /// previous CLAP instrument's GUI in the same order.
     pub(crate) fn load_vst3_instrument_onto_track(
         &mut self,
         idx: usize,
@@ -269,13 +188,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Opens `idx`'s instrument editor and closes every other track's
-    /// own (soft-closed via `hide_editor`, not destroyed — see its own
-    /// doc comment) — this app's "only one instrument editor open at a
-    /// time" rule, pulled out so a freshly loaded instrument opening
-    /// its own editor (see `load_clap_instrument_onto_track`) follows
-    /// the exact same rule as a manual click already does (see
-    /// `ui/tracks.rs`'s `open_and_focus` handling).
+    /// Opens `idx`'s instrument editor and hides every other track's (the
+    /// "one instrument editor open at a time" rule).
     pub(crate) fn open_editor_exclusively(&mut self, idx: usize) {
         let now = self.ui_time;
         for (j, track) in self.tracks.iter_mut().enumerate() {
@@ -285,21 +199,13 @@ impl SlimphonyApp {
                 track.hide_editor(now);
             }
         }
-        // Opening an instrument editor ("opens a synth") is one of the
-        // user's own explicit examples of leaving the Tracks pane —
-        // unload whatever clip was in the cursor. See `loaded_clip`.
+        // Opening a synth leaves the Tracks pane: drop the clip cursor.
         self.loaded_clip = None;
     }
 
-    /// Hides every currently-open instrument editor (soft-close via
-    /// `Track::hide_editor`, not destroy) without opening a replacement.
-    /// Per the user's own spec, an instrument editor must stay open
-    /// across an ordinary click back to the main window — it should only
-    /// ever get hidden by opening a *different* instrument's editor
-    /// (`open_editor_exclusively`, above) or by leaving the Tracks pane
-    /// for an edit screen (the piano roll or an automation clip editor),
-    /// which is what this is for: called from every place that opens one
-    /// of those two screens.
+    /// Hides every open instrument editor. An editor stays open across a
+    /// click back to the main window; only opening another editor or
+    /// leaving the Tracks pane for an edit screen hides it.
     pub(crate) fn hide_all_instrument_editors(&mut self) {
         let now = self.ui_time;
         for track in &mut self.tracks {
@@ -309,11 +215,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Loads `plugin` for real and appends it to `chain` (a track's or
-    /// Master's effect chain — the chain itself doesn't care which),
-    /// up to `effects::MAX_CHAIN_LEN` slots. A plugin that fails to
-    /// instantiate (a broken third-party `.so`, say) surfaces as the
-    /// usual status message instead of taking the app down.
+    /// Instantiates `plugin` and appends it to `chain` (a track's or
+    /// Master's), up to `MAX_CHAIN_LEN`. A failure becomes a status
+    /// message.
     pub(crate) fn add_effect_to_chain(
         &mut self,
         chain: &effects::EffectChain,
@@ -359,17 +263,8 @@ impl SlimphonyApp {
                         class_id: info.class_id,
                     },
                 };
-                // The Parametric EQ's own dedicated panel overlays a
-                // spectrum analyzer on its response graph, and each
-                // Dynamics plugin's own dedicated panel overlays a dim
-                // "original" + accent-color "gain-reduced" waveform pair
-                // (`plans/O.Dynamics.md` section 2's own "waveform-with-
-                // processing overlay") plus, for the Limiter, a LUFS
-                // reading computed from the tapped *post* audio (see that
-                // section's own reuse note on `metering::KWeighting`) —
-                // every other slot (LADSPA, third-party CLAP, no
-                // dedicated panel) has nothing to draw one on, so skip
-                // the (cheap but non-zero) tap for those.
+                // Only the bundled panels that draw an analyzer or waveform
+                // overlay pay for a spectrum tap.
                 let wants_spectrum_tap = matches!(
                     source.plugin_id(),
                     Some(
@@ -401,11 +296,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Same as `add_effect_to_chain`, but resolves "the chain" itself from
-    /// current selection (Master if selected, else the selected track)
-    /// — used by a plain click on an Effects-tab row, where (unlike a
-    /// drag-and-drop onto a specific chain widget) there's no chain
-    /// already at hand.
+    /// `add_effect_to_chain` on the current selection (Master or the
+    /// selected track).
     pub(crate) fn add_effect_to_current_chain(&mut self, plugin: &AnyPluginInfo) {
         if self.master_selected {
             match self.audio.as_ref().map(|a| a.master_effects.clone()) {
@@ -425,17 +317,10 @@ impl SlimphonyApp {
         }
     }
 
-    /// Reconstructs one effect-chain slot from a saved project
-    /// (`project::EffectSlotData`) — same "construct a synthetic info
-    /// struct with only the fields `instantiate` actually reads,
-    /// matching exactly what was saved" approach `load_clap_instrument_
-    /// onto_track` already uses for instruments, reused here via
-    /// `add_effect_to_chain` so both paths share the same MAX_CHAIN_LEN
-    /// guard, EQ spectrum-tap opt-in, and `EffectSource` tagging rather
-    /// than a second, parallel loading path. A plugin that's since been
-    /// moved/uninstalled fails the same way it would from the Effects
-    /// tab (a status message, chain left as-is) rather than aborting
-    /// the whole project load.
+    /// Reconstructs one saved effect slot via `add_effect_to_chain`, so
+    /// both paths share the chain-length guard, tap opt-in and
+    /// `EffectSource` tagging. A missing plugin is a status message, not a
+    /// failed project load.
     pub(crate) fn load_effect_onto_chain(
         &mut self,
         chain: &effects::EffectChain,
@@ -505,9 +390,8 @@ impl SlimphonyApp {
         slot
     }
 
-    /// Creates a new track with `kind`'s bundled instrument loaded,
-    /// named after it (see `unique_instrument_name`), and selects it.
-    /// This is the only way tracks come into being from the UI.
+    /// Creates a track with `kind`'s bundled instrument loaded and selects
+    /// it; the only way the UI creates tracks.
     pub(crate) fn add_track(&mut self, kind: InstrumentKind) -> usize {
         self.push_app_undo();
         let name = self.unique_instrument_name(kind.track_name());
@@ -520,11 +404,8 @@ impl SlimphonyApp {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.kind = TrackKind::Sample;
             }
-            // A Sample track's own hidden Sampler — see `SampleClipInstance`'s
-            // own doc comment and `force_instrument_kind`'s. Loaded up
-            // front (not lazily on first clip drop) so a freshly-created
-            // Sample track is always immediately ready to play whatever
-            // gets placed on it.
+            // A Sample track's hidden Sampler, loaded up front so the track
+            // plays whatever gets placed on it.
             let (sampler_path, sampler_id) = InstrumentKind::Sampler.bundled_path_and_id();
             self.load_clap_instrument_onto_track(
                 idx,
@@ -551,14 +432,8 @@ impl SlimphonyApp {
         idx
     }
 
-    /// Creates a bare Instrument track with no plugin loaded, named
-    /// literally "(empty)" — not run through `unique_instrument_name`,
-    /// since it isn't standing in for any real instrument's identity the
-    /// way an auto-generated "Vital 2" would be. Used by the add-track
-    /// slot's "Add instrument track" option; the user then picks a
-    /// specific plugin from the new track's own name button, which opens
-    /// the instrument list one level deeper (see the name-click handling
-    /// in `ui/tracks.rs`).
+    /// A bare Instrument track named "(empty)"; the user picks a plugin
+    /// from its name button.
     pub(crate) fn add_empty_instrument_track(&mut self) -> usize {
         self.push_app_undo();
         let idx = self.add_track_with_name("(empty)".to_string());
@@ -566,11 +441,7 @@ impl SlimphonyApp {
         idx
     }
 
-    /// Creates a new `TrackKind::Automation` track — the "+ Add" slot's
-    /// "Automation" option. Built on the same `add_track_with_name` every
-    /// other kind uses, just switching `kind` afterward and skipping any
-    /// instrument load, the same shape `add_track`'s own `Bus`/`Sample`
-    /// branches already use.
+    /// A new `TrackKind::Automation` track.
     pub(crate) fn add_automation_track(&mut self) -> usize {
         self.push_app_undo();
         let name = self.unique_instrument_name("Automation");
@@ -582,10 +453,8 @@ impl SlimphonyApp {
         idx
     }
 
-    /// Creates a new, empty track named exactly `name` (no auto-
-    /// uniquifying) and returns its index — the low-level piece
-    /// `add_track`, project-open, and undo/redo restore all build on,
-    /// loading a real instrument into it (or not) as a separate step.
+    /// A new empty track named exactly `name`; the primitive `add_track`,
+    /// project-open and undo restore build on.
     pub(crate) fn add_track_with_name(&mut self, name: String) -> usize {
         let idx = self.tracks.len();
         let id = self.next_track_id;
@@ -598,16 +467,13 @@ impl SlimphonyApp {
         idx
     }
 
-    /// Swaps a track's instrument and renames it to match the new one
-    /// (an old custom name likely doesn't make sense for a different
-    /// module) — used by the right-click "Change Instrument" menu.
+    /// Swaps a track's instrument and renames it to match ("Change
+    /// Instrument").
     pub(crate) fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
         self.push_app_undo();
         let name = self.unique_instrument_name(kind.track_name());
         if kind == InstrumentKind::Bus {
-            // A bus holds no generator at all — clear whatever instrument
-            // was there rather than leaving it running silently underneath
-            // the new label.
+            // A bus holds no generator.
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.track.set_instrument(None);
                 track.slot = InstrumentSlot::Empty;
@@ -620,11 +486,8 @@ impl SlimphonyApp {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.kind = TrackKind::Sample;
             }
-            // See `add_track`'s own Sample branch — every Sample track
-            // gets its own hidden Sampler, whatever instrument (if any)
-            // used to be here. Clearing first isn't needed: `load_clap_
-            // instrument_onto_track` already replaces `track.slot`
-            // wholesale, dropping the old instrument along with it.
+            // Every Sample track gets a hidden Sampler; the load replaces the
+            // old slot wholesale.
             let (sampler_path, sampler_id) = InstrumentKind::Sampler.bundled_path_and_id();
             self.load_clap_instrument_onto_track(
                 idx,
@@ -655,9 +518,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Same as `add_track`, but for a CLAP instrument plugin discovered
-    /// on disk (the Insts tab) rather than one of the two bundled kinds —
-    /// used by drag-onto-the-+-slot and click-to-add for those rows.
+    /// `add_track` for a discovered CLAP instrument plugin.
     pub(crate) fn add_track_with_clap_plugin(
         &mut self,
         plugin_path: &Path,
@@ -681,8 +542,7 @@ impl SlimphonyApp {
         idx
     }
 
-    /// Same as `change_instrument`, but for a discovered CLAP instrument
-    /// plugin rather than one of the two bundled kinds.
+    /// `change_instrument` for a discovered CLAP instrument plugin.
     pub(crate) fn change_instrument_to_clap_plugin(
         &mut self,
         idx: usize,
@@ -742,22 +602,10 @@ impl SlimphonyApp {
         }
     }
 
-    /// Removes a track entirely — both its instrument and its audio
-    /// track — used by the right-click "Remove Instrument and Track" menu.
-    ///
-    /// If that track's own instrument editor window is currently open,
-    /// the removal is deferred by one frame (see `pending_track_removal`,
-    /// processed at the top of `update`): this frame just closes the
-    /// editor (`Track::close_editor`), which lets its OS viewport tear
-    /// down on its own, uneventful "no longer requested" pass while the
-    /// `Track` — and the live `track.name` its window title is
-    /// rebuilt from every frame in `draw_instrument_windows` — is still
-    /// intact. Only once that's resolved does the track struct itself,
-    /// and the viewport id tied to it, actually disappear. Removing both
-    /// in the same tick was observed to trigger a `BadWindow` panic deep
-    /// in `winit`'s X11 backend (a viewport command queued against that
-    /// window replayed after it was already destroyed) — see
-    /// `ClaudeMakesMusic.md`, "Session 2" for the original repro.
+    /// Removes a track. With its editor open the removal is deferred one
+    /// frame (`pending_track_removal`): closing the viewport and removing
+    /// the `Track` in the same tick replayed a queued viewport command
+    /// against a destroyed window, a `BadWindow` panic inside winit.
     pub(crate) fn remove_track(&mut self, idx: usize) {
         if idx >= self.tracks.len() {
             return;
@@ -773,57 +621,29 @@ impl SlimphonyApp {
         self.finish_remove_track(idx);
     }
 
-    /// The actual track/track teardown — see `remove_track` for why
-    /// this can run either immediately or one frame later.
+    /// The actual teardown; see `remove_track` for why it may run a frame
+    /// late.
     pub(crate) fn finish_remove_track(&mut self, idx: usize) {
         if idx >= self.tracks.len() {
             return;
         }
         let mut track = self.tracks.remove(idx);
-        // `remove_track` only routes through `close_editor` (which tears
-        // down the plugin's native GUI via `gui_destroy` before dropping
-        // our own companion window) when the editor is *open*
-        // (`show_editor`) at the moment of removal. A track whose editor
-        // was merely hidden (`hide_editor` — the common case: closing
-        // the wrapper window, or just switching focus away, leaves
-        // `embedded_gui` alive on purpose, see `hide_editor`'s own doc
-        // comment) skipped that path entirely and reached here with a
-        // live, un-torn-down `embedded_gui` still attached — dropping
-        // `track` below would then destroy our companion window
-        // directly (`EmbeddedPluginGui::drop`) with the plugin never
-        // told its GUI was going away, the exact ordering mismatch that
-        // produces a `BadWindow` X11 crash. `close_editor` is a no-op if
-        // there's nothing embedded, so calling it unconditionally here
-        // is always safe.
+        // A merely hidden editor still has a live `embedded_gui`; dropping
+        // that before the plugin's `gui_destroy` is the `BadWindow`
+        // ordering. `close_editor` is a no-op without one.
         track.close_editor();
         if let Some(audio) = &self.audio {
             audio.remove_track(&track.track);
         }
-        // Anything routed into the deleted track drops that one entry
-        // (any other destinations it also had stay untouched) rather than
-        // pointing at a track that no longer exists — the per-frame
-        // sync below would otherwise just never find it and silently
-        // drop that audio instead. Deliberately does *not* fall back to
-        // Master when that leaves a track with nowhere at all to go: a
-        // track routed only into a Bus that just got deleted (or into
-        // any other track that just got deleted) ends up silent, same
-        // as `clear_incoming_connections`'s own "removing a connection
-        // must never create a different one" rule — the user has to
-        // deliberately route it somewhere again, not have this deletion
-        // guess Master on their behalf.
+        // Routes into the deleted track are dropped, never rerouted to
+        // Master (same rule as `clear_incoming_connections`).
         for other in &mut self.tracks {
             other
                 .route_targets
                 .retain(|e| e.target != RouteTarget::Track(track.id));
         }
-        // Any effect slot's own sidechain tap (`plans/P.Sidechain.md`)
-        // pointed at the deleted track also gets cleared — same "leave
-        // it disconnected, don't silently reroute" rule as the route-
-        // targets cleanup just above. Unlike a route, there's no
-        // visible cable in the main window to notice this by, so each
-        // cleared slot also flags itself (`sidechain_source_cleared`)
-        // for the Routing tab's own ⚠ badge and gets a status-bar
-        // message, rather than clearing silently.
+        // Sidechain taps on the deleted track are cleared the same way, but
+        // flagged: there's no cable to notice this by.
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for other in &self.tracks {
             for slot in other.track.effects.slots.lock_ignore_poison().iter() {
@@ -856,12 +676,8 @@ impl SlimphonyApp {
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
             ));
         }
-        // Any automation track bound to this one's volume/pan/plugin
-        // params goes back to "unbound" rather than pointing at a track
-        // that no longer exists — per the plan's own explicit edge case
-        // ("Plugin swapped out on a track that has automation pointing
-        // at one of its parameters") — the clip placements themselves
-        // are left untouched so re-connecting later doesn't lose them.
+        // Automation bound to this track's parameters goes back to unbound;
+        // placements are kept.
         for auto_track in self
             .tracks
             .iter_mut()
@@ -884,15 +700,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// A Bus track's own "Clear incoming connections" context-menu
-    /// action: unbinds every *other* track currently routed into
-    /// `track_id`, full stop — deliberately does *not* fall back to
-    /// routing those tracks to Master the way `finish_remove_track` does
-    /// when a track disappears entirely. Removing a connection here must
-    /// never create a different one in the same action: a track left
-    /// with nowhere to go afterward is just silent until the user
-    /// deliberately routes it somewhere else, which is the whole point
-    /// of asking to clear connections in the first place.
+    /// A Bus's "Clear incoming connections": unroutes every track feeding
+    /// `track_id`, never rerouting them to Master.
     pub(crate) fn clear_incoming_connections(&mut self, track_id: u64) {
         self.push_app_undo();
         for other in &mut self.tracks {
@@ -902,62 +711,22 @@ impl SlimphonyApp {
         }
     }
 
-    /// Winds down every loaded instrument in three distinct, paced
-    /// phases — stop making sound, stop running, terminate — rather than
-    /// letting every plugin instance tear itself down back-to-back in
-    /// the very same instant, which is what ordinary `Drop` (dropping
-    /// `self.tracks` all at once, as part of the app itself going
-    /// away) would otherwise do. Called from `on_exit`, before that
-    /// happens.
-    ///
-    /// Prompted by a hard system freeze (GPU driver wedged, needed a
-    /// reboot) traced to a segfault inside a "Render Thread" — almost
-    /// certainly Vital's own internal GUI-rendering thread, not
-    /// anything in this crate — at the moment ten-ish open Vital
-    /// instances were all closed by exiting the app at once. Auditing
-    /// the actual shutdown *ordering* (`ClapInstrument`'s `Drop`, the
-    /// `tracks`/`audio` field-drop order, `cpal::Stream::drop`'s own
-    /// join-before-return behavior) didn't turn up an actual thread-
-    /// safety bug — every `[main-thread]`-only CLAP call already lands
-    /// on the main thread, and the audio callback thread is always
-    /// fully joined before any instance's real teardown runs. What
-    /// ordinary `Drop` *doesn't* do is pace multiple instances' teardown
-    /// apart from each other at all — if a plugin's own GUI/audio
-    /// teardown isn't quite as synchronous as CLAP's spec asks for (very
-    /// plausible for a JUCE-based synth with its own internal render
-    /// thread and likely-shared static state across instances of the
-    /// same loaded library), tearing down ten of them in the same
-    /// instant is exactly the kind of thing that would stress that. This
-    /// is a cheap, safe hedge against that specific possibility — not a
-    /// confirmed fix, since Vital is closed-source and the crash itself
-    /// couldn't be pinned to an exact line.
+    /// Winds every plugin down in paced phases (silence, close GUIs,
+    /// terminate one at a time) instead of dropping everything at once. A
+    /// hedge against a hard system freeze seen when ~10 Vital instances
+    /// closed in the same instant; no ordering bug was found in this host,
+    /// but a JUCE synth's teardown may not be as synchronous as the spec
+    /// asks.
     pub(crate) fn graceful_shutdown_plugins(&mut self) {
-        // Phase 1 — stop making sound: release every voice on every
-        // track at once. Near-instant and low-risk regardless of
-        // ordering (no GUI/thread/library teardown involved), so there's
-        // no need to pace this part.
+        // Phase 1: release every voice.
         for track in &self.tracks {
             track.track.reset_instrument();
         }
-        // Phases 2 and 3 — stop running, then terminate: one instance at
-        // a time, with a short pause between each. `close_editor` first
-        // (own companion window + CLAP's own `gui.destroy()` — see its
-        // doc comment for why skipping it leaves a native GUI window
-        // running with nothing left to close it) so "stop running" (GUI
-        // teardown) is a clearly separate step from "terminate" (pulling
-        // the track out of the live audio graph and dropping it, which
-        // is what actually triggers `ClapInstrument`'s own
-        // stop_processing/deactivate/destroy/dlclose sequence, right
-        // then, on this — the main — thread).
+        // Phases 2 and 3: close each GUI, then pull the track out of the
+        // graph and drop it, one at a time.
         while let Some(mut track) = self.tracks.pop() {
             track.close_editor();
-            // This track's own effect-chain editors too, before
-            // `audio.remove_track` below drops the `TrackHandle` (and
-            // its `EffectChain`) out from under them — same "explicit
-            // destroy, not just an implicit one from something else's
-            // drop" reasoning as `close_editor` right above. A hosted
-            // effect's own native GUI is exactly as real a `clap.gui`
-            // to close cleanly here as the track's own instrument.
+            // Effect editors too, before `remove_track` drops the chain.
             for slot in track.track.effects.slots.lock_ignore_poison().iter() {
                 slot.close_editor();
             }
@@ -967,11 +736,7 @@ impl SlimphonyApp {
             drop(track);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        // Master's own effect chain isn't tied to any one track, so it
-        // needs its own explicit pass — same one-at-a-time pacing as
-        // the loop above, for the same reason (several native-GUI
-        // teardowns landing in the very same instant is exactly the
-        // race `any_gui_destroyed_at`'s own doc comment describes).
+        // Master's chain, same pacing.
         if let Some(audio) = &self.audio {
             let slots: Vec<Arc<effects::EffectSlot>> =
                 audio.master_effects.slots.lock_ignore_poison().clone();
@@ -982,32 +747,10 @@ impl SlimphonyApp {
         }
     }
 
-    /// Checked once a frame from `update`: actually destroys any
-    /// track's instrument GUI that's been merely *hidden* (via
-    /// `Track::hide_editor`, not destroyed) for at least
-    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` — reclaiming its resources once
-    /// it's been long enough that the user probably isn't coming right
-    /// back to it, without paying the destroy-then-recreate crash risk
-    /// `hide_editor` exists to avoid on every single close.
-    ///
-    /// Set to 5 minutes — long enough that a user briefly closing an
-    /// editor to glance at another track almost never pays the
-    /// destroy-then-recreate cost, while a genuinely long-abandoned
-    /// editor still eventually gives its resources back.
-    ///
-    /// Destroys at most *one* track's editor per call — with several
-    /// instruments closed around the same time (opening/closing a
-    /// handful of Vital instances in a row, say), their hidden-since
-    /// timers can easily all cross the threshold within the same frame;
-    /// destroying every one of them right then, back to back with no
-    /// gap at all, is exactly the "closing several plugins in one go"
-    /// pattern `graceful_shutdown_plugins` (used at actual app exit)
-    /// already paces deliberately for the same reason. This path can't
-    /// use a blocking sleep the way that one does — it runs on every
-    /// ordinary frame, not just on the way out — so it self-paces
-    /// instead: doing one and letting the rest wait for a later frame
-    /// costs at most a handful of milliseconds per instrument, which is
-    /// imperceptible next to a multi-second hidden timer anyway.
+    /// Once a frame: destroys any editor hidden for at least
+    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` (5 minutes), at most one per call
+    /// so several timers expiring together don't tear down back to back
+    /// (see `graceful_shutdown_plugins`).
     pub(crate) fn destroy_long_hidden_editors(&mut self, now: f64) {
         const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 5.0 * 60.0;
         if let Some(track) = self.tracks.iter_mut().find(|c| {
@@ -1018,23 +761,14 @@ impl SlimphonyApp {
             self.any_gui_destroyed_at = Some(now);
             return;
         }
-        // Same reclaim timer, extended to effect slots — a hosted
-        // effect's own `clap.gui` (Surge XT's filters, say) is exactly
-        // as real a native GUI to eventually reclaim as an
-        // instrument's. Still at most one per call, same self-pacing
-        // reasoning as above, now spanning both instrument and effect
-        // editors combined rather than just the former.
+        // Effect slots' GUIs, same timer and pacing.
         let is_overdue = |slot: &Arc<effects::EffectSlot>| {
             slot.gui_hidden_since
                 .lock_ignore_poison()
                 .is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)
         };
-        // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
-        // every frame, for every track, on the same `Mutex` `EffectChain::
-        // process` itself `try_lock()`s every audio block. A reclaim
-        // timer measured in minutes doesn't care about a one-frame-late
-        // check on contention, so there's no reason to risk blocking the
-        // audio thread out of its own read here.
+        // `try_lock`: this runs every frame on the mutex the audio thread
+        // needs, and a minutes-scale timer can wait a frame.
         for track in &self.tracks {
             let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() else {
                 continue;
@@ -1055,31 +789,10 @@ impl SlimphonyApp {
         }
     }
 
-    /// Refreshes every loaded plugin's cached `clap.latency` value —
-    /// every track's instrument, every track's effect chain, and
-    /// Master's — once per frame, from the main thread. This is the
-    /// *only* place the real `clap.latency.get()` ever gets called; see
-    /// `effects::Effect::refresh_latency_cache`'s own doc comment for
-    /// why it can't be the audio thread's own PDC pass doing this
-    /// instead (that's `latency_samples`, a plain cached read).
-    ///
-    /// `try_lock`, not a blocking `.lock()`, on every mutex here
-    /// (instrument, each chain's own slot list, each slot's own
-    /// processor) — this used to block, on the reasoning that "a brief
-    /// hold here just means one block, at worst, skips that one slot."
-    /// That reasoning held for this codebase's own fast Rust code, but
-    /// not once a loaded plugin's own native `clap.gui`/`clap.timer-
-    /// support` calls (driven from the very same main thread, in the
-    /// very same frame — `ui/effects_ui.rs`'s `PluginGuiAccess`) can run
-    /// for a real, third-party-controlled, unbounded duration: a
-    /// blocking `.lock()` here, across *every* track and slot, widened
-    /// the odds of colliding with the audio thread's own `try_lock()`
-    /// on any of them — confirmed, not assumed, as a real source of
-    /// audible stutter that got worse the more a hosted plugin's native
-    /// GUI (Vital, say) had to do in response to mouse movement. A
-    /// skipped refresh here is inaudible and self-heals next frame,
-    /// same staleness this codebase already accepts everywhere else a
-    /// GUI-side value is rebuilt from a `try_lock`'d read.
+    /// Refreshes every plugin's cached latency once per frame on the main
+    /// thread (the only place `clap.latency.get()` is called). Everything
+    /// is `try_lock`: a blocking lock here collided with the audio thread
+    /// often enough to cause audible stutter while a native GUI was busy.
     pub(crate) fn refresh_latency_caches(&self) {
         for track in &self.tracks {
             track.track.refresh_instrument_latency_cache();
@@ -1102,17 +815,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Moves the track at `from` to sit at `to` (dragged via the
-    /// reorder handle) — a no-op for an out-of-range index or a drop back
-    /// onto itself. Remaps `selected_track`/`renaming_track` through
-    /// the move so either keeps pointing at the same track, not
-    /// whatever now occupies its old index.
-    ///
-    /// Doesn't push an undo snapshot itself: the drag that calls this
-    /// applies it live, once per row crossed, so undo-ing the *whole*
-    /// drag as one step means the snapshot has to be taken once, up
-    /// front, by the caller (see the reorder handle's `drag_started`) —
-    /// not on every intermediate hop.
+    /// Moves the track at `from` to `to`, remapping the selection/rename
+    /// indices. No undo snapshot here: the drag takes one up front.
     pub(crate) fn move_track(&mut self, from: usize, to: usize) {
         if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
             return;
@@ -1140,34 +844,16 @@ impl SlimphonyApp {
     }
 }
 
-// Exercises the actual app-level plumbing (add_track ->
-// load_clap_instrument_onto_track -> note_on -> render), not just the
-// isolated plugin host — a regression test for the CLAP instrument
-// conversion, kept permanently since (unlike the LADSPA/CLAP effect host
-// tests) it only depends on the bundled plugins already committed to the
-// repo, not an external file supplied via an env var.
+// Exercises the real app plumbing (add_track -> load -> note_on ->
+// render) against the bundled plugins only.
 #[cfg(test)]
 mod app_instrument_flow_tests {
     use super::*;
 
-    /// Regression coverage for a user-reported "the Width knob doesn't
-    /// seem to do anything" investigation: it turned out to work
-    /// correctly at the DSP level all along, and the reason it's easy to
-    /// wrongly conclude otherwise (by ear, or with a naive per-channel-
-    /// energy measurement) is worth pinning down so it isn't
-    /// "re-discovered" as a bug later. TriadicSynth's unison voices always
-    /// come in symmetric L/R pairs (equal detune magnitude, mirrored
-    /// pan), so *aggregate* L energy equals aggregate R energy
-    /// regardless of Width — that's an inherent property of the
-    /// symmetry, not evidence Width does nothing. The side/difference
-    /// signal (L-R) is what actually reveals stereo spread: exactly zero
-    /// at Width=0 (every voice centered, so L==R every single sample),
-    /// clearly nonzero at Width=100 if panning is genuinely happening.
-    /// (Width also has no audible effect at all while Unison Voices is
-    /// at its default of 1 — a single voice always plays at the
-    /// oscillator's own Pan, by design, per `osc_unison_width`'s own doc
-    /// comment in `triadic_synth_clap.c` — this test raises Voices to 4 first
-    /// so Width has something to actually spread.)
+    /// Width was reported as doing nothing. Unison voices come in
+    /// symmetric L/R pairs, so per-channel energy never changes; the side
+    /// signal (L-R) is what reveals spread: zero at Width=0, clearly
+    /// nonzero at 100 (with Voices raised to 4 first).
     #[test]
     pub(crate) fn triadic_synth_unison_width_spreads_voices_across_the_stereo_field() {
         let ctx = egui::Context::default();
@@ -1192,9 +878,7 @@ mod app_instrument_flow_tests {
             set("Osc 1 Unison Width", width);
             let mut side_energy = 0.0f32;
             let mut block = vec![0.0f32; 512 * 2];
-            // 2 real seconds, proper block-sized calls (matches real
-            // cpal-callback usage — a single giant call would exceed the
-            // plugin's own declared max_block).
+            // Block-sized calls, matching real callback usage.
             for _ in 0..(48000 * 2 / 512) {
                 block.iter_mut().for_each(|s| *s = 0.0);
                 app.tracks[idx]
@@ -1223,10 +907,7 @@ mod app_instrument_flow_tests {
             "expected the Sampler to load into a Clap slot"
         );
 
-        // Feed it a one-cycle sine "sample" the same way a dropped .wav
-        // would, via load_wav_as_sampler's own downcast path — but since
-        // we have no real file here, call the lower-level track method
-        // directly with a synthesized buffer instead.
+        // A synthesized one-cycle sine in place of a dropped .wav.
         let frames = 480;
         let mut samples = Vec::with_capacity(frames * 2);
         for i in 0..frames {
@@ -1282,16 +963,10 @@ mod app_instrument_flow_tests {
         );
     }
 
-    /// The user's own explicit call: loading a real instrument onto a
-    /// track (a fresh drop, "Change Instrument", the Basic quick-add
-    /// buttons — anything that reaches `load_clap_instrument_onto_
-    /// track` with `force_instrument_kind: true`) should open its
-    /// editor right away rather than leaving the user to find and click
-    /// it separately.
+    /// Loading a real instrument opens its editor right away.
     #[test]
     pub(crate) fn loading_a_real_instrument_opens_its_editor() {
-        // TriadicSynth, not Sampler — see `sampler_never_auto_opens_its_
-        // editor` below for why Sampler is its own exception.
+        // Not Sampler: see `sampler_never_auto_opens_its_editor`.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
@@ -1301,11 +976,8 @@ mod app_instrument_flow_tests {
         );
     }
 
-    /// Loading a second real instrument must close the first one's
-    /// editor (soft, via `hide_editor` — not destroy it), preserving
-    /// the app's "only one instrument editor open at a time" rule the
-    /// same way a manual click already does (see `ui/tracks.rs`'s
-    /// `open_and_focus` handling).
+    /// A second instrument closes the first one's editor (the one-open
+    /// rule).
     #[test]
     pub(crate) fn loading_a_second_instrument_closes_the_first_editor() {
         let ctx = egui::Context::default();
@@ -1324,12 +996,8 @@ mod app_instrument_flow_tests {
         );
     }
 
-    /// The user's own explicit call: the Sampler holds a sample, not a
-    /// synthesized sound to dial in from scratch, so there's nothing
-    /// its editor offers right after a fresh load that the user
-    /// actually needs to see — unlike every other instrument, loading
-    /// it (a quick-add, a WAV dropped on an empty track or the + slot,
-    /// "Change Instrument") must never auto-open its editor.
+    /// The Sampler never auto-opens its editor: there's nothing to dial in
+    /// after a fresh load.
     #[test]
     pub(crate) fn sampler_never_auto_opens_its_editor() {
         let ctx = egui::Context::default();
@@ -1341,10 +1009,7 @@ mod app_instrument_flow_tests {
         );
     }
 
-    /// A Sample track's own hidden Sampler (`force_instrument_kind:
-    /// false` — see `load_clap_instrument_onto_track`'s own doc
-    /// comment) is internal plumbing the user never asked to see, so
-    /// creating a Sample track must not pop its editor open.
+    /// A Sample track's hidden Sampler must not pop its editor open.
     #[test]
     pub(crate) fn creating_a_sample_track_does_not_open_its_hidden_samplers_editor() {
         let ctx = egui::Context::default();
@@ -1356,10 +1021,7 @@ mod app_instrument_flow_tests {
         );
     }
 
-    /// "Opens a synth" is one of the user's own explicit examples of
-    /// leaving the Tracks pane for something else — a clip "loaded into
-    /// the mouse cursor" (`loaded_clip`) should be unloaded the instant
-    /// that happens, not sit there stale (see `open_editor_exclusively`).
+    /// Opening a synth unloads the clip cursor.
     #[test]
     pub(crate) fn opening_an_instrument_editor_unloads_the_clip_cursor() {
         let ctx = egui::Context::default();
@@ -1373,12 +1035,7 @@ mod app_instrument_flow_tests {
         assert_eq!(app.loaded_clip, None);
     }
 
-    /// Per the user's own spec: an instrument editor should stay open
-    /// across an ordinary click back to the main window (that logic now
-    /// lives entirely in `main.rs`'s `update`), but leaving the Tracks
-    /// pane for an edit screen — the piano roll — must still hide it.
-    /// `create_midi_clip` is one of the several sites that open a piano
-    /// roll; they all funnel through `hide_all_instrument_editors`.
+    /// Opening a piano roll hides an open instrument editor.
     #[test]
     pub(crate) fn opening_a_piano_roll_hides_an_open_instrument_editor() {
         let ctx = egui::Context::default();
@@ -1416,8 +1073,7 @@ mod app_instrument_flow_tests {
         );
         assert!(app.tracks[c].daw_muted && app.tracks[c].effective_muted());
 
-        // Toggling the same track's Solo back off must un-silence
-        // everyone else again — the reported spec's own example.
+        // Unsoloing must un-silence everyone.
         app.tracks[b].solo = false;
         app.recompute_daw_mutes();
         assert!(!app.tracks[a].daw_muted);
@@ -1505,11 +1161,8 @@ mod track_kind_tests {
 
     #[test]
     pub(crate) fn selecting_any_track_never_changes_the_browser_tab() {
-        // Regression test for a removed behavior: track selection (of
-        // any kind) used to jump the Browser to a "relevant" tab (Sample
-        // -> Samples, an Instrument track's empty-lane click -> Clips).
-        // The user's own correction: nothing done in the Tracks pane
-        // should ever change which Browser tab is showing.
+        // Track selection used to jump the Browser to a "relevant" tab;
+        // nothing in the Tracks pane may change the Browser tab.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let instrument_idx = app.add_track(InstrumentKind::Sampler);
@@ -1626,10 +1279,7 @@ mod track_kind_tests {
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
-        // Sample-clip playback goes through a real Sampler CLAP instance
-        // under the hood (see `add_track`'s Sample branch) — same
-        // `InstrumentSlot::Clap` shape an Instrument track's own plugin
-        // uses, just not user-swappable through the instrument picker.
+        // Sample playback uses a real hidden Sampler instance.
         assert!(
             matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)),
             "expected a Sample track to have its own hidden Sampler loaded"
@@ -1685,12 +1335,9 @@ mod track_kind_tests {
             SlimphonyApp::strip_slimphony_prefix("Slimphony Delay"),
             "Delay"
         );
-        // A third-party plugin's own name never carries the prefix —
-        // left completely untouched.
+        // Third-party names are untouched.
         assert_eq!(SlimphonyApp::strip_slimphony_prefix("Surge XT"), "Surge XT");
-        // Not a prefix *match* unless followed by the separating space —
-        // a hypothetical "SlimphonySomething" (no space) is left alone
-        // rather than mangled.
+        // Only with the separating space.
         assert_eq!(
             SlimphonyApp::strip_slimphony_prefix("SlimphonySomething"),
             "SlimphonySomething"
@@ -1737,18 +1384,10 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx].name, "Drum Kit", "a track named after a discovered bundled instrument should have the redundant 'Slimphony' prefix trimmed off");
     }
 
-    /// Regression guard for a real, reported bug: manually renaming a
-    /// track (shift-click/right-click Rename/long-press, type, Enter)
-    /// used to assign `candidate` straight to `track.name` with no
-    /// uniqueness check at all — renaming a track into a name that
-    /// collides with another track's own left two rows reading the same
-    /// name, which at a glance reads exactly like "renaming a track
-    /// spawned an extra track" (reported verbatim). Drives the real
-    /// `draw_central_panel` UI across two real frames (egui's own
-    /// singleline `TextEdit` only surrenders focus, and hence fires
-    /// `lost_focus()`, on the frame *after* it was requested) rather
-    /// than calling the rename-commit logic directly, so this exercises
-    /// the exact code path a real click-type-Enter gesture does.
+    /// Renaming a track into another track's name used to leave two
+    /// identical names (reported as "renaming spawned an extra track").
+    /// Drives the real UI across two frames, since a `TextEdit` surrenders
+    /// focus the frame after it's requested.
     #[test]
     pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplicated() {
         let ctx = egui::Context::default();
@@ -1758,11 +1397,7 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_a].name, "Triadic Synth");
         assert_eq!(app.tracks[idx_b].name, "Triadic Synth 1");
 
-        // Frame 1: start renaming track A — the same state a shift-
-        // click/right-click Rename/long-press gesture leaves behind.
-        // `request_focus()` (called inside `draw_central_panel` because
-        // `rename_needs_focus` is set) only takes effect for the *next*
-        // frame's own interaction, not this one.
+        // Frame 1: start renaming; focus lands next frame.
         app.renaming_track = Some(idx_a);
         app.rename_buffer = "Triadic Synth".to_string();
         app.rename_needs_focus = true;
@@ -1770,11 +1405,7 @@ mod track_kind_tests {
             app.draw_central_panel(ctx);
         });
 
-        // Frame 2: the rename `TextEdit` now genuinely has focus. Set
-        // the buffer to a name that collides with track B's own — same
-        // end state real typing would leave — then feed a real Enter
-        // keypress so the `TextEdit` itself surrenders focus and
-        // `response.lost_focus() && enter` actually fires.
+        // Frame 2: set a colliding name and press Enter for real.
         app.rename_buffer = "Triadic Synth 1".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
@@ -1804,20 +1435,9 @@ mod track_kind_tests {
         );
     }
 
-    /// Regression guard for the real, reported bug that actually led to
-    /// `browser_active` existing: renaming a track (or a MIDI clip) and
-    /// pressing Enter to confirm it *also* activated whatever the
-    /// Browser's Samples tab still had selected from earlier browsing
-    /// — since that Enter press reaches `ctx.input()` everywhere, not
-    /// just the rename `TextEdit`. Read verbatim as "pressing Enter
-    /// sometimes generates a new track," with no obvious connection to
-    /// the Browser at all until the user worked out the actual trigger
-    /// themselves. `browser_active` is set `false` here directly (the
-    /// same end state a prior frame's click outside the Browser leaves
-    /// — that click-detection itself is a two-line, low-risk check in
-    /// `draw_file_browser`, not worth re-deriving via a simulated
-    /// pointer click here) rather than left at its `true` default,
-    /// which is what actually exercises the fix.
+    /// Confirming a rename with Enter also activated the Browser's stale
+    /// sample selection ("pressing Enter sometimes generates a new
+    /// track"); `browser_active` gates that now.
     #[test]
     pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_browser_selection(
     ) {
@@ -1826,8 +1446,7 @@ mod track_kind_tests {
         let idx_a = app.add_track(InstrumentKind::TriadicSynth);
         assert_eq!(app.tracks.len(), 1);
 
-        // The Browser's own precondition for the bug: a sample selected
-        // (from earlier browsing) while the Browser is no longer active.
+        // A stale sample selection with the Browser inactive.
         app.sample_libraries.push(ui::SampleLibrary::new(
             "Test".to_string(),
             std::path::PathBuf::from("/nonexistent-test-library"),
@@ -1837,8 +1456,7 @@ mod track_kind_tests {
         ));
         app.browser_active = false;
 
-        // Frame 1: start renaming track A, same as the collision test
-        // above.
+        // Frame 1: start renaming.
         app.renaming_track = Some(idx_a);
         app.rename_buffer = "Triadic Synth".to_string();
         app.rename_needs_focus = true;
@@ -1847,9 +1465,7 @@ mod track_kind_tests {
             app.draw_central_panel(ctx);
         });
 
-        // Frame 2: confirm the rename with a real Enter keypress —
-        // drawing the Browser too, same as a real frame does, so its
-        // own (now correctly gated) Enter handling actually runs.
+        // Frame 2: confirm with Enter, drawing the Browser too.
         app.rename_buffer = "Lead".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
@@ -1880,16 +1496,8 @@ mod track_kind_tests {
         );
     }
 
-    /// Same regression guard as `renaming_a_track_to_a_colliding_name_is_
-    /// uniquified_not_left_duplicated`, for a Bus track — reported
-    /// directly: the earlier fix was thought to only cover Instrument
-    /// tracks, with Bus/Automation suspected of still spawning an extra
-    /// track on rename. `rename_commit`'s own handling in `ui/tracks.rs`
-    /// is index-based and kind-agnostic (every `TrackKind` funnels
-    /// through the identical deferred `rename_commit`/`unique_name_
-    /// excluding` path — confirmed by reading it, not assumed), so this
-    /// exercises that claim directly rather than just trusting the code
-    /// reading.
+    /// The collision test for a Bus track (suspected of still spawning an
+    /// extra track).
     #[test]
     pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplicated() {
         let ctx = egui::Context::default();
@@ -2024,10 +1632,8 @@ mod instrument_editor_lifecycle_tests {
 
     #[test]
     pub(crate) fn destroy_long_hidden_editors_only_destroys_one_per_call() {
-        // Several instruments crossing the hidden-timer threshold in the
-        // very same frame (closing a handful of editors around the same
-        // time) must not all get torn down back to back in one go — see
-        // the method's own doc for why.
+        // Several timers expiring in one frame must not all tear down at
+        // once.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx_a = app.add_track(InstrumentKind::Sampler);
@@ -2059,10 +1665,8 @@ mod instrument_editor_lifecycle_tests {
 
     #[test]
     pub(crate) fn hide_editor_is_a_no_op_when_there_was_never_a_native_gui_to_hide() {
-        // The bundled Sampler has no `clap.gui` extension at all — hiding
-        // its (nonexistent) editor must not panic or otherwise misbehave,
-        // and shouldn't start the destroy timer either (there being
-        // nothing there to destroy).
+        // The Sampler has no `clap.gui`: hiding must not panic or start the
+        // timer.
         let ctx = egui::Context::default();
         let mut app = SlimphonyApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);

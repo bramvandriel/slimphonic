@@ -1,84 +1,31 @@
-//! Automation data model + real-time evaluation — `plans/D.Automation.md`,
-//! reworked after phase 4's first attempt turned out to have the wrong
-//! shape (see the user's own correction: automation needed to work like
-//! MIDI — a reusable *library* clip, placed onto a track as an instance,
-//! not a parameter-specific curve baked straight into the track).
-//!
-//! Three layers, mirroring the MIDI clip/instance split exactly
-//! (`piano_roll::MidiClip` / `main.rs`'s `MidiClipInstance` /
-//! `audio::PlacedMidiNote`):
-//! - `AutomationLibraryClip` — a reusable curve living in the project's
-//!   shared library (`SlimphonyApp::automation_library`), independent of
-//!   any specific parameter or track. Its own points are clip-relative
-//!   (`time_beats`: `0.0` = the clip's own start), same convention
-//!   `piano_roll::MidiNote` already uses.
-//! - `crate::AutomationClipInstance` (`main.rs`) — one placement of a
-//!   library clip on an `crate::AutomationTrack`'s lane, absolute
-//!   `start_beat`, referencing the library clip by id (several
-//!   instances, on several tracks, can share one clip — placing the same
-//!   clip on a different track changes what it automates, since the clip
-//!   itself carries no parameter reference at all).
-//! - `PlacedAutomationClip`/`PlacedAutomationTrack` — the audio-engine-
-//!   facing, fully resolved shape: absolute-position points, mirrored
-//!   fresh from the GUI's own library+instances every frame
-//!   (`SlimphonyApp::resolve_automation_tracks`), same "flatten once on
-//!   the GUI side, audio thread never touches library/instance state
-//!   directly" pattern `audio::PlacedMidiNote` already established.
-//!
-//! A single `AutomationLibraryClip`'s own curve is always one continuous
-//! shape — no per-segment "Hold" step/break the way the first attempt at
-//! this had; every segment interpolates continuously via its left
-//! point's own `tension` (`-1.0..=1.0`, `0.0` = straight line — see
-//! `interpolate`). Between separate clip *instances* on a track's lane
-//! (a gap where nothing is placed), the target still holds its last
-//! automated value rather than snapping — that's a gap between distinct
-//! placements, not a break within one curve, so it's a different case.
-//!
-//! Deliberate deviation from the plan's own pseudocode: `time`/`start`/
-//! `length` are plain `f32` beats, not a wrapped `Beats` type — this app
-//! has no such type; every existing beat position (`MidiNote::start_beat`
-//! and friends) is already a bare `f32`, so this matches that convention
-//! instead of introducing a new one. Point values are a plain
-//! `0.0..=100.0` percentage, not the target parameter's own native
-//! range — a library clip isn't tied to any specific parameter (that's
-//! the whole point of this rework), so it has no native range of its own
-//! to store in; `resolve_automation_tracks` scales a `0..100` value into
-//! whichever parameter a track's `target` actually resolves to.
+//! Automation data model and evaluation. Three layers, mirroring MIDI:
+//! `AutomationLibraryClip` (a reusable curve in the project library, no
+//! parameter reference), `crate::AutomationClipInstance` (one placement
+//! on an Automation track's lane) and `PlacedAutomationClip`/
+//! `PlacedAutomationTrack` (the audio thread's flattened, absolute-time
+//! view, rebuilt every frame). A clip's curve is one continuous shape
+//! (per-segment `tension`); between instances the target holds its last
+//! value. Values are a plain 0..100 percentage, scaled into the target's
+//! range at write time.
 
-/// Uniquely identifies one automatable parameter — re-exported here at
-/// crate-module scope via `parameters::ParameterId` directly, no
-/// separate alias.
 use crate::parameters::ParameterId;
 
-/// One point on an `AutomationLibraryClip`'s curve — a thin, beats-
-/// flavored wrapper around the shared, unit-agnostic `curve::
-/// CurvePoint` (`crates/curve`, extracted from this exact struct — see
-/// that crate's own doc comment). Kept as its own type (not a bare
-/// type alias) so every existing `.time_beats` field access across
-/// `main.rs`/`ui/automation_ui.rs` keeps working unchanged; `to_curve`/
-/// `from_curve` below are the only two places that ever convert
-/// between the two shapes.
+/// One curve point — a beats-flavored wrapper over `curve::CurvePoint`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AutomationPoint {
-    /// Stable identity within its clip, independent of position in the
-    /// `points` `Vec` — same reason `piano_roll::MidiNote` has one.
+    /// Stable identity within its clip.
     pub id: u64,
     /// Clip-relative: `0.0` is this clip's own start.
     pub time_beats: f32,
-    /// `0.0..=100.0` — a plain percentage of this clip's own curve, not
-    /// any specific parameter's native range (see this module's own doc
-    /// comment).
+    /// 0..100 percent (see the module doc).
     pub value: f32,
-    /// This segment's own curve, from this point to the *next* one —
-    /// see `curve::CurvePoint::tension`'s own doc comment.
+    /// This segment's tension, to the next point.
     pub tension: f32,
 }
 
 impl AutomationPoint {
     fn to_curve(self) -> curve::CurvePoint {
-        // Automation has no corner-point concept of its own (yet) — every
-        // point stays `Smooth`, preserving the exact curve shape this
-        // always produced before `curve::PointKind` existed.
+        // No corner points in automation yet.
         curve::CurvePoint {
             id: self.id,
             time: self.time_beats,
@@ -89,52 +36,34 @@ impl AutomationPoint {
     }
 }
 
-/// This curve's own value at `time_beats` (clip-relative), clamped to
-/// its first/last point outside `[0, length_beats]`. `points` must have
-/// at least one entry — every `AutomationLibraryClip` is constructed
-/// with two and the editor never lets it drop below that (see
-/// `ui/automation_ui.rs`), but this degrades gracefully (holds the one
-/// point's own value) if it somehow ends up with just one anyway.
+/// The curve's value at `time_beats` (clip-relative), clamped outside
+/// its span; `None` only with no points.
 pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Option<f32> {
-    // `curve::evaluate_curve` needs a contiguous `&[CurvePoint]`, not a
-    // `&[AutomationPoint]` — a small stack-allocated conversion (never
-    // more than a handful of points for a real automation clip) rather
-    // than changing `AutomationPoint`'s own storage shape everywhere
-    // it's used.
+    // A small conversion into `curve`'s own point type.
     let converted: Vec<curve::CurvePoint> = points.iter().map(|p| p.to_curve()).collect();
     curve::evaluate_curve(&converted, time_beats)
 }
 
-/// A reusable automation curve in the project's shared library
-/// (`SlimphonyApp::automation_library`) — see this module's own doc
-/// comment for how it relates to `crate::AutomationClipInstance` (a
-/// placement of one of these on a `TrackKind::Automation` track's lane).
-/// `Clone` so the whole library can be captured into `AppSnapshot` for
-/// undo/redo, same as `piano_roll::MidiClip`.
+/// A reusable automation curve in the project library.
 #[derive(Clone)]
 pub(crate) struct AutomationLibraryClip {
     pub id: u64,
     pub name: String,
-    /// Sorted by `time_beats`, always at least two entries (the editor
-    /// never lets the last two points be deleted) spanning `[0.0,
-    /// length_beats]`.
+    /// Sorted by `time_beats`, at least two entries spanning
+    /// `[0, length_beats]`.
     pub points: Vec<AutomationPoint>,
     pub length_beats: f32,
     pub show_editor: bool,
     pub next_point_id: u64,
-    /// Mirrors `piano_roll::MidiClip::needs_scroll_reset` — set on
-    /// creation so the editor's first frame starts scrolled to `0.0`
-    /// rather than wherever an unrelated previous clip's view happened
-    /// to leave the shared default.
+    /// Start the editor scrolled to 0 (mirrors
+    /// `MidiClip::needs_scroll_reset`).
     pub needs_scroll_reset: bool,
     pub visible_bars: f32,
     pub scroll_beats: f32,
 }
 
 impl AutomationLibraryClip {
-    /// A freshly created clip: two points at `(0, 0%)` and
-    /// `(length_beats, 0%)` — a flat line at zero, per the user's own
-    /// spec, ready to be dragged into shape.
+    /// A fresh clip: a flat line at 0% from 0 to `length_beats`.
     pub fn new(id: u64, name: impl Into<String>, length_beats: f32) -> Self {
         Self {
             id,
@@ -163,18 +92,13 @@ impl AutomationLibraryClip {
     }
 }
 
-/// The audio-engine-facing, fully resolved shape of one placed
-/// automation clip instance — absolute session-time position, its
-/// library clip's own points already shifted from clip-relative into
-/// that same absolute space. Rebuilt fresh every frame
-/// (`SlimphonyApp::resolve_automation_tracks`), mirroring
-/// `audio::PlacedMidiNote`.
+/// One placed automation clip, resolved to absolute time; rebuilt every
+/// frame.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedAutomationClip {
     pub start_beats: f32,
     pub length_beats: f32,
-    /// Absolute session-time positions (already shifted by this
-    /// instance's own `start_beat`), sorted.
+    /// Absolute positions, sorted.
     pub points: Vec<AutomationPoint>,
 }
 
@@ -184,30 +108,16 @@ impl PlacedAutomationClip {
     }
 }
 
-/// The audio-engine-facing counterpart to `crate::AutomationTrack` — its
-/// own `target` plus every currently placed instance, already resolved
-/// to absolute time. `AudioEngine::set_automation_tracks` takes a
-/// `Vec` of these; `mix_callback` never sees the GUI's own library/
-/// instance model at all.
+/// One Automation track as the audio thread sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedAutomationTrack {
     pub target: Option<ParameterId>,
     pub clips: Vec<PlacedAutomationClip>,
 }
 
-/// One clip-bound automation lane (plans/D.Automation.md section 4.2),
-/// fully resolved to absolute session time — the audio thread's own
-/// eyes-only view, built fresh every frame by
-/// `SlimphonyApp::resolve_midi_automation` the same way
-/// `PlacedAutomationTrack` is for track-bound automation. Addressed by
-/// which track's *instrument* receives the resulting MIDI message
-/// (`track_id`) and which MIDI concept it drives (`target`) rather than
-/// a `ParameterId` — a clip-bound lane is deliberately never resolved
-/// through the `ParameterId`/`Parameter` machinery at all (see that
-/// section's own reasoning). `track`'s own `target` field is always
-/// `None` and ignored here: it's reused purely as the vehicle for
-/// `evaluate_track`'s curve/hold-last-value logic, which never actually
-/// reads that field itself.
+/// One clip-bound automation lane, resolved to absolute time: which
+/// track's instrument gets the MIDI message and which MIDI target.
+/// `track.target` is unused here.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedMidiAutomation {
     pub track_id: u64,
@@ -215,18 +125,9 @@ pub(crate) struct PlacedMidiAutomation {
     pub track: PlacedAutomationTrack,
 }
 
-/// This track's own value at `time_beats` (absolute session time), or
-/// `None` if nothing has happened yet (no clip has ever covered a
-/// position at or before `time_beats`) — in which case the caller should
-/// leave the target parameter exactly as it already is (its default, or
-/// whatever a manual edit last set it to), not force it to anything.
-///
-/// While `time_beats` falls inside one of `clips`, that clip's own
-/// (single, continuous) curve wins. Between clips (or after the last
-/// one), the parameter holds the most recently automated value rather
-/// than snapping back to a default — the plan's own explicit requirement
-/// (section 3: "Outside all clips on a lane, the parameter should hold
-/// its last automated value... rather than snapping").
+/// The track's value at `time_beats`, or `None` if no clip has covered
+/// any earlier position. Inside a clip its curve wins; between clips the
+/// last automated value holds.
 pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> Option<f32> {
     if let Some(clip) = track
         .clips
@@ -296,9 +197,7 @@ mod tests {
 
     #[test]
     fn positive_tension_holds_low_before_rising() {
-        // tension > 0 warps t' = t - tension*t*(1-t), which is *below*
-        // linear t in the middle of the span -- the value should sit
-        // below the linear midpoint at t=0.5.
+        // Positive tension warps below linear mid-span.
         let clip = placed(
             0.0,
             4.0,
@@ -401,10 +300,7 @@ mod tests {
 
     #[test]
     fn a_multi_point_curve_never_jumps_between_segments() {
-        // Sample densely across a 3-point clip and confirm the curve
-        // never has a discontinuity at the shared point -- this is the
-        // "always one curve, no breaks" requirement's own regression
-        // test.
+        // A 3-point curve must have no discontinuity at the shared point.
         let clip = placed(
             0.0,
             8.0,

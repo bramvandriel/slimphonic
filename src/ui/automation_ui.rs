@@ -1,22 +1,11 @@
-//! The automation clip editor window — phase 4 of `plans/D.Automation.md`.
-//! The *row* UI (the track's own "connect" picker, its lane, placed clip
-//! instances) is no longer here: `TrackKind::Automation` is a real track
-//! kind now, drawn by `ui/tracks.rs`'s own shared per-row loop alongside
-//! Instrument/Bus/Sample, so it inherits the same reorder handle, lane
-//! grid/bar lines, and drag/Ctrl+drag-duplicate machinery every other
-//! kind already has instead of a separate, parallel implementation. This
-//! file only owns what's genuinely automation-specific: `draw_automation_
-//! editor_windows` opens one native OS window per currently-open library
-//! clip (`AutomationLibraryClip::show_editor`), mirroring `ui/tracks.rs`'s
-//! own `draw_piano_roll_windows` — a horizontal beat ruler/grid (shared
-//! zoom/scroll machinery, same as the piano roll) and a fixed (never
-//! vertically scrolled) `0..100%` grid in place of piano keys. Click
-//! empty grid space to add a point; drag a point to move it (clamped
-//! between its neighbors — points can never pass each other — the
-//! first/last point stay pinned to the clip's own start/end in time,
-//! only their value moves); double-click an interior point to delete it;
-//! click-and-drag *on the curve itself*, away from any point, to bend
-//! that segment's tension.
+//! The automation clip editor window, one native OS window per open
+//! library clip (mirroring `draw_piano_roll_windows`): a beat ruler and
+//! grid with the shared zoom/scroll machinery, a fixed `0..100%` grid in
+//! place of piano keys. Click empty space to add a point; drag a point
+//! to move it (clamped between its neighbors; the first/last point only
+//! move in value); double-click an interior point to delete it; drag on
+//! the curve itself to bend that segment's tension. The row UI lives in
+//! `ui/tracks.rs` like every other track kind.
 
 use eframe::egui;
 
@@ -28,17 +17,12 @@ use crate::ui::{
 };
 use crate::{theme, SlimphonyApp};
 
-/// How close (screen pixels) a click/drag start has to be to an existing
-/// point to grab it rather than falling through to line/empty-space
-/// handling.
+/// Pixel radius within which a press grabs an existing point.
 const POINT_HIT_RADIUS: f32 = 9.0;
-/// How close (screen pixels, vertically at the click's own x) a click/
-/// drag start has to be to the curve itself to bend its tension rather
-/// than being read as "empty space" (add a point).
+/// Vertical pixel distance within which a press bends the curve rather
+/// than adding a point.
 const LINE_HIT_DISTANCE: f32 = 10.0;
-/// How many samples a segment's curve is drawn/hit-tested with — enough
-/// to read as smooth at any reasonable zoom without resampling every
-/// pixel.
+/// Samples per segment for drawing and hit-testing.
 const CURVE_SAMPLES_PER_SEGMENT: usize = 24;
 
 impl SlimphonyApp {
@@ -75,9 +59,8 @@ impl SlimphonyApp {
     }
 }
 
-/// One automation clip's own editor panel — the horizontal beat ruler/
-/// zoom/scroll (shared machinery with the piano roll), a fixed `0..100%`
-/// grid, the curve itself, and all of its point/tension editing.
+/// One clip's editor panel: ruler, grid, curve and point/tension
+/// editing.
 fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryClip) {
     ui.horizontal(|ui| {
         ui.label("Name:");
@@ -227,11 +210,8 @@ fn draw_automation_clip_editor(ui: &mut egui::Ui, clip: &mut AutomationLibraryCl
     });
 }
 
-/// All click/drag handling for the grid: moving a point, deleting one,
-/// bending a segment's tension, and adding a new point on empty space —
-/// see this module's own doc comment for exactly which gesture does
-/// which. Kept as its own function since `draw_automation_clip_editor`
-/// was already dense enough just laying the panel out.
+/// All click/drag handling for the grid: moving, deleting, bending a
+/// segment, adding a point.
 fn handle_point_and_curve_interaction(
     ui: &mut egui::Ui,
     grid_rect: egui::Rect,
@@ -243,10 +223,8 @@ fn handle_point_and_curve_interaction(
     let id = ui.id().with("automation_grid");
     let response = ui.interact(grid_rect, id, egui::Sense::click_and_drag());
 
-    // Which point (if any) this press grabbed — resolved once and
-    // remembered for the whole press by the shared `drag_point_2d`
-    // primitive (`ui/widgets.rs`), the same "resolve once, remember it"
-    // idiom this function used to hand-roll itself.
+    // Which point this press grabbed, resolved once and remembered by
+    // `drag_point_2d`.
     let grabbed_point = drag_point_2d(
         ui,
         id,
@@ -264,13 +242,9 @@ fn handle_point_and_curve_interaction(
         .input(|i| i.pointer.press_origin())
         .filter(|p| grid_rect.contains(*p))
     else {
-        // No button is currently down at all -- nothing should still
-        // count as "grabbed" (this also covers the release frame itself:
-        // `press_origin()` already reports `None` by the time a release
-        // is visible here, one frame ahead of where a `drag_stopped()`
-        // check inside the branch below would ever fire). `drag_point_2d`
-        // already cleared its own memory for this case; only the
-        // segment memory below is this function's own to clear.
+        // No button down: nothing is grabbed (this covers the release frame
+        // too; `press_origin()` is already `None` there). Only the segment
+        // memory is this function's own to clear.
         ui.memory_mut(|m| m.data.remove::<u64>(id.with("grabbed_segment")));
         // Still handle a plain click (no drag at all) for "add a point"
         // below, via `response.clicked()`'s own interact_pointer_pos.
@@ -305,13 +279,9 @@ fn handle_point_and_curve_interaction(
         return;
     }
 
-    // Not a point — bending a segment's own tension instead. Still
-    // needs its own "resolve once, remember it" memory (separate from
-    // `drag_point_2d`'s own): a diagonal drag could otherwise wander
-    // into a neighboring segment's x range partway through, same
-    // "drift" reasoning as points, just re-derived locally since
-    // segments (unlike points) aren't currently a case the shared
-    // primitive covers.
+    // Not a point: bending a segment's tension. Needs its own
+    // "resolve once, remember" memory so a diagonal drag can't wander
+    // into a neighboring segment.
     let segment_key = id.with("grabbed_segment");
     let left_id: u64 = ui
         .memory(|m| m.data.get_temp(segment_key))
@@ -328,11 +298,8 @@ fn handle_point_and_curve_interaction(
 
     if response.dragged() {
         if let Some(left) = clip.points.iter_mut().find(|p| p.id == left_id) {
-            // Vertical drag bends the curve: dragging up (screen-y)
-            // should bow it up early (negative tension per
-            // `interpolate`'s own convention), down bows it up late
-            // (positive) -- see `interpolate`'s own doc comment for the
-            // sign convention.
+            // Dragging up bows the curve up early (negative tension), down
+            // bows it late; see `interpolate`.
             let delta_y = ui.input(|i| i.pointer.delta().y);
             left.tension =
                 (left.tension + delta_y / grid_rect.height().max(1.0) * 3.0).clamp(-1.0, 1.0);
@@ -393,10 +360,8 @@ fn insert_point(clip: &mut AutomationLibraryClip, time_beats: f32, value: f32) {
         .sort_by(|a, b| a.time_beats.total_cmp(&b.time_beats));
 }
 
-/// Moves the point with id `point_id` to `(x, value)` — clamped so it
-/// can never cross its own neighbors in time (points can't pass each
-/// other), and the clip's first/last point never move in time at all,
-/// only in value (they anchor the clip's own start/end).
+/// Moves point `point_id` to `(x, value)`, clamped so it can't cross its
+/// neighbors; the first/last point only move in value.
 fn move_point(
     clip: &mut AutomationLibraryClip,
     view: &TimelineView,
@@ -423,9 +388,7 @@ fn move_point(
     let point = &mut clip.points[index];
     point.value = value;
     if !is_first && !is_last {
-        // A small epsilon gap keeps this point from ever landing exactly
-        // on a neighbor's own time (which would make `evaluate_curve`'s
-        // segment lookup ambiguous).
+        // An epsilon gap so it never lands exactly on a neighbor's time.
         let min_time = prev_time + 0.01;
         let max_time = next_time - 0.01;
         if max_time > min_time {
@@ -434,9 +397,8 @@ fn move_point(
     }
 }
 
-/// Deletes whichever *interior* point (never the first or last — they
-/// anchor the clip's own start/end and always stay) is within
-/// `POINT_HIT_RADIUS` of `pos`, if any.
+/// Deletes the interior point within `POINT_HIT_RADIUS` of `pos`, if
+/// any; the first and last stay.
 fn delete_point_near(
     clip: &mut AutomationLibraryClip,
     view: &TimelineView,

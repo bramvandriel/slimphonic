@@ -1,40 +1,11 @@
-//! TriadicSynth's own dedicated instrument-editor panel — reached via
-//! `effects_ui::draw_instrument_panel`'s plugin-id dispatch. Its ~50
-//! params (3 oscillators × 10, 2 cross-mod slots × 2, a filter × 5, a
-//! filter envelope × 8, an LFO × 4, plus the original amp envelope's 8)
-//! stopped fitting `effects_ui::draw_generic_instrument_panel`'s
-//! name-matching assumptions, which were built for 2 params per
-//! oscillator and fall through to a flat, unordered pile of sliders for
-//! everything else — unworkable at this size. Every other CLAP
-//! instrument, including the bundled Sampler, still uses that generic
-//! panel unchanged.
-//!
-//! Layout follows the user's own sketch
-//! (`plans/sketches/TriadicSynth-layout-sketch.png`), refined through several
-//! rounds of their own follow-up feedback rather than the flatter stack
-//! this module started with: 3 rows, one per oscillator, each row =
-//! [osc card] + [a second box specific to that row] + [a third box
-//! specific to that row] side by side, every box in a row height-matched
-//! to that row's own osc card:
-//!
-//! - Row 1 (Osc 1): osc card, "Mod -> Osc 2" box, Amp Envelope.
-//! - Row 2 (Osc 2): osc card, "Mod -> Osc 3" box, Filter (+ LFO tucked
-//!   into its own bottom row, small-knobbed and unlabeled).
-//! - Row 3 (Osc 3): osc card, Unison (Voices/Detune/Width — Osc 3's own
-//!   only; Osc 1/2 keep working unison underneath, just with no GUI for
-//!   it any more, the user's own explicit simplification), Filter
-//!   Envelope.
-//!
-//! Each osc card: two invisible columns — a tight 2-wide/3-tall grid of
-//! all 6 waveform shapes on the left, and Lvl/Pan/Step/Fine (mid-sized
-//! knobs) bottom-aligned against the card's own floor on the right.
-//!
-//! Every box in this panel shares one look (`widgets::styled_pane`): a
-//! light-grey fill with a barely-visible top-left-lit gradient, in
-//! place of egui's own flat `Frame::group` — extracted to `widgets.rs`
-//! (along with the pill button and the other small layout helpers
-//! below) once `delay_ui` wanted the exact same look rather than a
-//! second hand-rolled copy of it.
+//! TriadicSynth's dedicated editor panel: its ~50 params outgrew the
+//! generic panel. Three rows, one per oscillator, each an osc card plus
+//! two row-specific boxes height-matched to the card: Osc 1 with
+//! "Mod -> Osc 2" and Amp Envelope; Osc 2 with "Mod -> Osc 3" and Filter
+//! (LFO tucked into its bottom row); Osc 3 with Unison (Osc 3 only, by
+//! design) and Filter Envelope. Each osc card: a 2x3 waveform grid on
+//! the left, Lvl/Pan/Step/Fine knobs bottom-aligned on the right. Every
+//! box uses `widgets::styled_pane`.
 
 use std::sync::Arc;
 
@@ -48,10 +19,8 @@ use super::widgets::{
 };
 use crate::{effects, ClapInstrumentHandle};
 
-/// Same idea as `widgets::ADSR_PARAM_NAMES`, for the filter envelope's
-/// own 8-param cluster — identical shape, just "Filter " prefixed, so
-/// `draw_adsr_knob_cluster` (which only cares about *order*, not names)
-/// works on it unmodified.
+/// `ADSR_PARAM_NAMES` with a "Filter " prefix; `draw_adsr_knob_cluster`
+/// only cares about order.
 const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
     "Attack",
     "Attack Tension",
@@ -75,40 +44,20 @@ const FILTER_ADSR_PARAM_NAMES: [&str; 8] = [
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
-/// The Mod/Unison column's own fixed width — sized to exactly fit one
-/// row of 4 `PILL_WIDTH` buttons plus their spacing and the pane's own
-/// inner margin, since that button row is the widest thing that ever
-/// lands in this column (a knob or "Voices"/"Detune"/"Width" label never
-/// comes close).
+/// The Mod/Unison column's width: one row of 4 pills plus spacing and
+/// the pane margin, the widest thing in it.
 const MOD_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0 + PILL_SPACING * 3.0 + PANE_MARGIN * 2.0;
 const ROW_GAP: f32 = 3.0;
-/// The extra breathing room between the waveform-icon grid and the
-/// Lvl/Pan/Step/Fine knob grid inside an Osc card — the user's own
-/// explicit call once `KNOB_SPACING` alone (4px) made the panel read as
-/// too cramped there specifically.
+/// Extra room between the waveform grid and the knob grid in an Osc
+/// card; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
-/// The AHDSR cluster's own natural height (label line, `KNOB_SPACING`,
-/// and a `KnobSize::L` knob, stacked), measured with a headless probe
-/// against the real `draw_adsr_knob_cluster` rather than assumed —
-/// unlike the Mod box's `right_aligned_knob` (label beside the knob, so
-/// its own natural height is just the knob's diameter), this cluster
-/// stacks its label above the knob, so `KnobSize::L.px()` alone
-/// undershot by ~17px and `push_to_floor` quietly ate the difference
-/// as overshoot, exactly the "Amp/Filter Envelope panes are still
-/// taller than Osc" the user reported. The probe's first measurement
-/// (45.0) still undershot the real cluster by 1px — `push_to_floor`
-/// reserves a gap sized to *this* constant, so any shortfall here
-/// reappears one-for-one as the pane growing past its target height —
-/// which is exactly the follow-up "1px taller than the other panes"
-/// the user reported next. Re-measured at 46.0, which the regression
-/// probe below now holds to exactly (no more `+1`/`+2` slack).
+/// The AHDSR cluster's natural height (label, spacing, an `L` knob),
+/// measured with a headless probe: `KnobSize::L.px()` alone undershot
+/// by ~17px and `push_to_floor` turned that into the Envelope panes
+/// growing taller than Osc. Held exactly by the regression probe.
 const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
-/// Two salts well outside the `Arc::as_ptr` address space's low bits
-/// that any real salt/osc-number combination could produce, used only
-/// to keep the invisible measurement passes' widget ids (see
-/// `draw_triadic_synth_panel`) from colliding with the real, visible draws of
-/// the exact same content they're measuring — egui's duplicate-id
-/// detection doesn't care that one side never paints anything.
+/// Salts for the invisible measurement passes, so their widget ids never
+/// collide with the real draws of the same content.
 const HEIGHT_PROBE_SALT: usize = 0x9E37_79B9;
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
 
@@ -119,10 +68,8 @@ fn find<'a>(
     controls.iter().find(|c| c.name == name)
 }
 
-/// `ADSR_PARAM_NAMES`-style lookup: all 8 names must resolve, in order,
-/// or this returns `None` (falls back to nothing being drawn rather
-/// than a partial/misaligned cluster) — same all-or-nothing rule
-/// `draw_generic_instrument_panel` already applies for the amp envelope.
+/// All 8 names must resolve, in order, or `None` (nothing drawn rather
+/// than a partial cluster).
 fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Option<Vec<usize>> {
     names
         .iter()
@@ -130,16 +77,9 @@ fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Optio
         .collect()
 }
 
-/// Draws the panel's full content (the 3 osc/mod/envelope rows) and
-/// returns its real, measured size — the union of everything actually
-/// drawn, not `ui`'s own available space (which is usually larger: the
-/// wrapper window's `CentralPanel` hands this whatever room the window
-/// itself was given, not the panel's own natural footprint). Returning
-/// this rather than discarding it is what lets `measure_panel_size`
-/// size the wrapper window itself from the exact same layout pass this
-/// draws with, instead of a hand-typed guess that drifted from the real
-/// thing (not wide enough, too tall — the window sat loose around the
-/// panes it was supposed to fit tightly).
+/// Draws the panel's three rows and returns the real measured size (the
+/// union of what was drawn, not `ui`'s available space), which
+/// `measure_panel_size` uses to size the wrapper window.
 pub(crate) fn draw_triadic_synth_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -151,15 +91,10 @@ pub(crate) fn draw_triadic_synth_panel(
 
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
 
-    // Every pane in the whole panel is forced to one shared height and
-    // one shared "narrow box" width, measured up front from the two
-    // panes that turned out to need the most room for their own content
-    // (Unison for height, an envelope cluster for width) rather than
-    // picking an arbitrary reference and hoping everything else fits
-    // under it — that's what silently let Unison grow 1-2px past
-    // whatever height an osc card happened to need. Both measurements
-    // run through an `invisible()` child `Ui`: real layout, zero paint,
-    // so there's nothing on screen to show for this pass.
+    // Every pane is forced to one shared height and one shared narrow
+    // width, measured up front (invisible layout, zero paint) from the
+    // panes that need the most room: Unison for height, an envelope
+    // cluster for width.
     let pane_height = {
         let mut probe = ui.new_child(
             egui::UiBuilder::new()
@@ -214,27 +149,12 @@ pub(crate) fn draw_triadic_synth_panel(
         .content_size
 }
 
-/// A small pad added to [`measure_panel_size`]'s result on each axis —
-/// egui's own layout has a little float-rounding slack from one pass to
-/// the next, and without this a wrapper window sized to the *exact*
-/// measured content could occasionally come up a fraction of a pixel
-/// short on a later real frame and trigger `ScrollArea::both()`'s own
-/// scrollbars, which is both visually wrong and would themselves eat
-/// into the content space, needing more room, not less. Small enough
-/// that the window still reads as "tight around the panes", the actual
-/// ask this exists to satisfy.
+/// A small pad on the measured size: egui's float slack could otherwise
+/// leave the window a fraction short and trigger scrollbars.
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
-/// This panel's real content size — the wrapper window's own default
-/// size (`effects_ui.rs`) is derived from this instead of a hand-typed
-/// pixel estimate, which had drifted from what's actually drawn (not
-/// wide enough, too tall), leaving the window sized loosely around the
-/// panes rather than tightly. Laid out once inside a throwaway headless
-/// `egui::Context` — the same technique this module's own tests already
-/// use — and cached: the panel's layout only depends on which named
-/// controls exist, not their values, so this is the same regardless of
-/// which real TriadicSynth instance asks for it, and never needs
-/// recomputing.
+/// This panel's real content size, laid out once headlessly and cached;
+/// the layout depends only on which named controls exist.
 pub(crate) fn measure_panel_size(
     handle: &Arc<ClapInstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
@@ -253,11 +173,8 @@ pub(crate) fn measure_panel_size(
     })
 }
 
-/// One oscillator's card: two invisible columns — a tight 2-wide/3-tall
-/// waveform-icon grid on the left, and a 2x2 grid of mid-sized knobs on
-/// the right (Lvl/Pan on the first row, Step/Fine — this panel's own
-/// display names for what the plugin itself still calls Coarse/Fine —
-/// on the second), bottom-aligned against the card's own floor.
+/// One oscillator's card: the 2x3 waveform-icon grid and a 2x2 grid of
+/// mid-sized knobs (Lvl/Pan, Step/Fine) bottom-aligned.
 fn draw_osc_card(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -271,15 +188,8 @@ fn draw_osc_card(
             ui.horizontal(|ui| {
                 if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
                     let current = wf.value.get().round() as u8;
-                    // `Grid` defaults `min_col_width` to
-                    // `ui.spacing().interact_size.x` (~40px in this
-                    // app's style) rather than its cells' own content
-                    // width — with a 24px-wide icon button that silently
-                    // padded every column out well past the 1px gap
-                    // `spacing()` below actually asks for, which is what
-                    // was keeping the two columns apart despite that
-                    // value. Pinning it to the icon button's own width
-                    // removes that hidden padding.
+                    // `Grid` defaults `min_col_width` to `interact_size.x`
+                    // (~40px), which padded the 24px icon columns apart.
                     egui::Grid::new((salt, "wfgrid", osc_num))
                         .min_col_width(24.0)
                         .spacing(egui::vec2(1.0, 2.0))
@@ -301,18 +211,11 @@ fn draw_osc_card(
                             }
                         });
                 }
-                // `content_ui`'s own global spacing (`KNOB_SPACING`,
-                // 4px) already sits between the grid and this column;
-                // topping it up to `OSC_COLUMN_GAP` (10px total) — the
-                // user's own call once the panel's overall tightness
-                // made this particular seam read as too cramped.
+                // Top the ambient 4px spacing up to `OSC_COLUMN_GAP`.
                 ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    // Bottom-up stacking flips add order: the *second*
-                    // row added here ends up visually on top, so
-                    // Step/Fine (wanted second, i.e. lower) is added
-                    // first and Level/Pan (wanted first, i.e. upper) is
-                    // added after it.
+                    // Bottom-up stacking flips add order: Step/Fine (lower)
+                    // is added first, Level/Pan (upper) after.
                     ui.horizontal(|ui| {
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
                             labeled_knob(
@@ -365,24 +268,11 @@ fn draw_osc_card(
     });
 }
 
-/// Bottom-aligned mid-sized labeled knob — `widgets::labeled_knob_
-/// control` always stacks label-above-knob top-down starting from
-/// wherever the cursor already is; this instead is only ever called
-/// inside a `Layout::bottom_up` `Ui` (see `draw_osc_card`), which
-/// flips the stacking order so the *last* thing added ends up lowest —
-/// meaning the knob must be added before its label for the label to
-/// still land above it once the whole row is flush against the card's
-/// own floor. Cross-axis `Align::Center` (not `Min`) so the label — its
-/// width varying row to row ("Lvl" vs "Step" vs "Fine") — sits centered
-/// under the knob rather than left-edge-aligned with it, which is what
-/// made the 2x2 grid read as unevenly stacked. Bounded to the knob's own
-/// width via `allocate_ui_with_layout` rather than a bare
-/// `ui.with_layout` — `Align::Center` "pretends" to use the whole
-/// cross-axis frame it's given (egui's own centering mechanism), and an
-/// unbounded frame (this card's own width is content-sized, not fixed)
-/// is exactly what let that pretend-frame balloon out to the full
-/// window — see `widgets::labeled_knob_control`'s own doc comment,
-/// which hit the same bug in the generic ADSR cluster.
+/// A bottom-aligned mid-sized labeled knob for a `Layout::bottom_up`
+/// `Ui`: the knob is added before its label so the label lands above
+/// it. Cross-axis `Align::Center` so a varying-width label sits centered,
+/// bounded via `allocate_ui_with_layout` since an unbounded centering
+/// frame ballooned to the full window (see `labeled_knob_control`).
 fn labeled_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -390,14 +280,8 @@ fn labeled_knob(
     control: &effects::EffectControl,
     format: KnobFormat,
 ) {
-    // The knob's own diameter alone was too tight a bound: `ui.label`
-    // wraps by default, and "Step"/"Fine" both render wider than
-    // `KnobSize::M`'s 20px, so they wrapped onto two lines instead of
-    // overflowing past the knob — the user's own report, with a screen-
-    // shot showing "Step"/"Fine" split as "Ste"/"p" and "Fin"/"e". 1.5x
-    // the knob width comfortably fits every label this card uses
-    // ("Step" is the widest, ~27px, under the resulting 30px) with a
-    // few px to spare.
+    // The knob's diameter alone wrapped "Step"/"Fine" onto two lines;
+    // 1.5x fits every label here.
     let desired = egui::vec2(KnobSize::M.px() * 1.5, ui.available_height());
     ui.allocate_ui_with_layout(
         desired,
@@ -420,12 +304,9 @@ fn labeled_knob(
     );
 }
 
-/// The "Mod `source` -> Osc `target`" box: an Off/FM/AM/RM pill row plus
-/// a right-aligned Amount knob — one per row, for oscillators 1 and 2
-/// only (the only possible cross-mod *sources* in the confirmed Osc 1
-/// -> Osc 2 -> Osc 3 chain; Osc 3 gets `draw_unison_box` in this slot
-/// instead). Plain ASCII `->` in the title, not a unicode arrow glyph —
-/// the arrow glyph silently failed to render for the user.
+/// The "Mod `source` -> Osc `target`" box: an Off/FM/AM/RM pill row and
+/// a right-aligned Amount knob, for oscillators 1 and 2. Plain ASCII
+/// `->`: the arrow glyph didn't render.
 fn draw_mod_box(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -443,11 +324,7 @@ fn draw_mod_box(
         ui.vertical(|ui| {
             ui.strong(format!("Mod -> Osc {target}"));
             pill_row(ui, ty, &MOD_TYPE_LABELS);
-            // Pushed to the pane's own floor (leaving whatever gap
-            // the pill row above doesn't use), rather than stacking
-            // directly under the pills — the user's own call, paired
-            // with sizing Amount up to a full-size knob now that it's
-            // the one thing anchoring the bottom of the pane.
+            // Pushed to the pane's floor, a full-size knob anchoring the bottom.
             push_to_floor(ui, KnobSize::L.px(), |ui| {
                 right_aligned_knob(
                     ui,
@@ -462,12 +339,8 @@ fn draw_mod_box(
     });
 }
 
-/// Osc 3's own Unison (Voices/Detune/Width) — the *only* place unison is
-/// user-adjustable any more (Osc 1/2 keep working unison underneath at
-/// whatever value it's left at, just with no GUI for it — the user's own
-/// explicit simplification when this layout was sketched). Same
-/// fixed-width column as `draw_mod_box`, so the column reads as one
-/// consistent width down all 3 rows.
+/// Osc 3's Unison (Voices/Detune/Width), the only place unison is
+/// user-adjustable; same fixed-width column as `draw_mod_box`.
 fn draw_unison_box(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -480,11 +353,8 @@ fn draw_unison_box(
     });
 }
 
-/// Osc 3's Unison contents, split out from `draw_unison_box` so
-/// `draw_triadic_synth_panel`'s up-front height probe (see its own doc
-/// comment) can measure this exact content — the panel's tallest
-/// pane, and so the one every other pane's height gets matched to —
-/// without duplicating it out of sync with what actually gets drawn.
+/// Split out so the height probe measures this exact content, the
+/// panel's tallest pane.
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
         ui.strong("Unison");
@@ -547,10 +417,8 @@ fn draw_filter_envelope_box(
     fixed_width: f32,
 ) {
     styled_pane(ui, min_height, Some(fixed_width), |ui| {
-        // A distinct salt from the amp envelope's own — both clusters
-        // use the exact same internal tags ("atk", "dec", ...), which
-        // would otherwise collide onto the same egui ids and have
-        // dragging one silently move both.
+        // A distinct salt from the amp envelope's: both clusters use the
+        // same internal tags, and dragging one moved both.
         envelope_contents(
             ui,
             handle,
@@ -561,11 +429,8 @@ fn draw_filter_envelope_box(
     });
 }
 
-/// One AHDSR envelope cluster's contents (title + its 5-knob strip),
-/// split out so both the real Amp/Filter Envelope boxes and
-/// `draw_triadic_synth_panel`'s up-front width probe (see its own doc
-/// comment) draw the exact same thing rather than two copies that
-/// could quietly drift apart.
+/// One AHDSR cluster's contents, shared by the real boxes and the width
+/// probe.
 fn envelope_contents(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -576,12 +441,8 @@ fn envelope_contents(
     ui.vertical(|ui| {
         ui.strong(title);
         if let Some(indices) = adsr_indices(&handle.controls, names) {
-            // Pushed to the pane's own floor, leaving whatever gap
-            // the title above doesn't use — the user's own call, same
-            // idea as the Mod box's Amount knob. Unlike that knob (label
-            // beside it), this cluster's label sits above the knob, so
-            // it needs `ADSR_CLUSTER_HEIGHT`, not just the knob's own
-            // diameter — see that constant's own doc comment.
+            // Pushed to the pane's floor; the label sits above the knob, so
+            // `ADSR_CLUSTER_HEIGHT`, not the knob's diameter.
             push_to_floor(ui, ADSR_CLUSTER_HEIGHT, |ui| {
                 draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
             });
@@ -589,11 +450,8 @@ fn envelope_contents(
     });
 }
 
-/// Filter controls — title and the Off/LP/HP/BP pill row share one
-/// line — with the LFO's own Rate + 3 depth knobs (mid-sized, no
-/// per-knob labels, just the "LFO:" word ahead of them) tucked into the
-/// box's own bottom, since the LFO modulates the filter and the user's
-/// sketch had no separate box for it.
+/// Filter controls (title and Off/LP/HP/BP pills on one line) with the
+/// LFO's Rate and 3 depth knobs tucked into the bottom.
 fn draw_filter_box(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -683,10 +541,7 @@ fn labeled_knob_m(
     });
 }
 
-/// A knob with no label at all — the LFO row shares one "LFO:" word for
-/// all 4 instead of labeling each individually (Rate/Pitch/Filter/Amp),
-/// per the user's own explicit call once the Filter box turned out to
-/// have enough room to fit the LFO in at all.
+/// A knob with no label; the LFO row shares one "LFO:" word.
 fn bare_knob(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash,
@@ -732,12 +587,9 @@ mod osc_card_width_regression_probe {
         .collect()
     }
 
-    /// Same regression as `widgets::width_ballooning_regression_probe`,
-    /// at the actual call site the user hit it on: an Osc card sizes
-    /// itself to content (`styled_pane(..., None, ...)`, no fixed
-    /// width), which used to hand `labeled_knob`'s `Align::Center` an
-    /// unbounded frame to "pretend" to fill — see that other probe's own
-    /// doc comment for the underlying mechanism.
+    /// `widgets::width_ballooning_regression_probe` at the call site
+    /// that hit it: a content-sized Osc card handed `Align::Center` an
+    /// unbounded frame.
     #[test]
     fn osc_card_does_not_balloon_in_an_ultra_wide_row() {
         let controls = osc1_controls();
@@ -759,13 +611,8 @@ mod osc_card_width_regression_probe {
         );
     }
 
-    /// Regression guard for the fix's own follow-on bug: bounding each
-    /// knob+label column to exactly the knob's own diameter (20px) was
-    /// too tight for "Step"/"Fine" to render on — `ui.label` wraps by
-    /// default, so they split onto two lines ("Ste"/"p", "Fin"/"e") per
-    /// the user's own screenshot. Reserving 1.5x the knob width fixed
-    /// it; this checks a single knob+label column renders at roughly
-    /// one text line's height, not two.
+    /// Bounding the column to the knob's diameter wrapped "Step"/"Fine";
+    /// a single knob+label column must render one text line high.
     #[test]
     fn step_label_does_not_wrap_onto_two_lines() {
         let controls = osc1_controls();
@@ -819,19 +666,9 @@ mod pane_height_regression_probe {
         .collect()
     }
 
-    /// Regression guard for a real bug: `draw_mod_box` and
-    /// `envelope_contents` used to push their bottom row down with
-    /// `ui.with_layout(Layout::bottom_up(Align::Min), ...)` wrapping a
-    /// single child. A headless probe wrapping just that pattern found
-    /// it reports a *constant* ~10px more than whatever height budget
-    /// it was actually given, regardless of the budget itself (a 20px
-    /// budget came back as 30px; a 48px budget came back as 58px) — so
-    /// once the Mod box's Amount knob grew to `KnobSize::L` (and the
-    /// Envelope panes' own AHDSR row got the same bottom_up wrap), that
-    /// fixed overshoot pushed both panes taller than the Osc card
-    /// they're supposed to match, exactly as the user reported. Fixed
-    /// by `push_to_floor`'s plain `add_space` gap instead of
-    /// `bottom_up`, which only ever reports actually-used space.
+    /// `Layout::bottom_up` wrapping a single child reports ~10px more
+    /// than its budget, which made the Mod and Envelope panes taller
+    /// than the Osc card; `push_to_floor` reports only used space.
     #[test]
     fn mod_box_height_never_exceeds_its_target_min_height() {
         let controls = mod_controls();
@@ -881,16 +718,9 @@ mod envelope_height_regression_probe {
         })
     }
 
-    /// Regression guard for a real bug: `push_to_floor`'s `content_
-    /// height` argument for the Envelope panes was `KnobSize::L.px()`
-    /// (28px, just the knob) — correct for the Mod box's own
-    /// `right_aligned_knob`, whose label sits *beside* its knob, but
-    /// the AHDSR cluster stacks its label *above* the knob, needing
-    /// ~45px. Underestimating it meant the label silently overflowed
-    /// past the reserved gap, growing the whole pane past its target —
-    /// exactly what made the Envelope panes taller than Osc/Mod/Unison.
-    /// `ADSR_CLUSTER_HEIGHT` (45.0) was measured directly from this
-    /// cluster with a headless probe rather than assumed.
+    /// `push_to_floor`'s `content_height` for the Envelope panes was the
+    /// knob's 28px, but the cluster stacks its label above and needs
+    /// `ADSR_CLUSTER_HEIGHT`, measured here.
     #[test]
     fn amp_envelope_box_height_never_exceeds_its_target_min_height() {
         let handle = synthetic_handle(amp_env_controls());

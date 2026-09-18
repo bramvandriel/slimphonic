@@ -1,34 +1,13 @@
-//! A minimal iterative radix-2 Cooley-Tukey FFT. Hand-rolled rather than
-//! pulling in a dependency (e.g. `rustfft`) for the same "minimal
-//! dependency" reason the CLAP/LADSPA hosts and the `biquad` DSP core
-//! are hand-rolled — a power-of-two, bounded-size real-signal FFT is a
-//! small, well-understood, self-contained piece of math, not something
-//! worth a new dependency for.
-//!
-//! A standalone crate (not just a module), same reasoning as `biquad`'s
-//! own extraction: it's used both by `ui::parametric_eq_ui`'s spectrum
-//! analyzer (`plans/F.ParametricEq.md` phase 4, GUI thread only, once
-//! per redraw) and by `plugins/slimphony_parametric_eq`'s own Linear
-//! Phase mode (phase 6, its block-convolution engine — real-time audio
-//! thread, so callers there must pre-size every buffer and never call
-//! this from inside an allocation).
+//! A minimal iterative radix-2 Cooley-Tukey FFT, hand-rolled for the
+//! same minimal-dependency reason as the plugin hosts. Used by the EQ's
+//! spectrum analyzer (GUI thread) and by the EQ's Linear Phase
+//! block-convolution engine (audio thread: pre-size every buffer).
 
-/// One entry per `k` in `0..n/2`: `(cos(-TAU*k/n), sin(-TAU*k/n))` — the
-/// full-resolution twiddle table for an FFT of size `n`. Every smaller
-/// butterfly stage inside `fft_in_place_with_twiddles` reads this same
-/// table at a stride (`n / size`), rather than each stage carrying its
-/// own — the standard iterative-FFT twiddle layout.
-///
-/// Build once, at whatever fixed size a caller repeatedly transforms at
-/// (`OverlapAddConvolver::new`, for `plugins/slimphony_parametric_eq`'s
-/// Linear Phase mode, is the motivating case — see that struct's own
-/// `twiddles` field), and reuse it across every subsequent call via
-/// `fft_in_place_with_twiddles`/`ifft_real_in_place_with_twiddles`,
-/// instead of recomputing `cos`/`sin` from scratch on every single call
-/// the plain `fft_in_place`/`ifft_real_in_place` below do (fine for an
-/// occasional caller like the GUI spectrum analyzer, a real, avoidable
-/// per-call cost for a real-time caller running the same size every
-/// block).
+/// The twiddle table for an FFT of size `n`, `(cos, sin)` of
+/// `-TAU*k/n` for `k in 0..n/2`; every smaller stage reads it at a
+/// stride. Build once at a fixed size and reuse via the
+/// `*_with_twiddles` variants, instead of recomputing `cos`/`sin` per
+/// call as the plain variants do.
 pub fn precompute_twiddles(n: usize) -> Vec<(f32, f32)> {
     (0..n / 2)
         .map(|k| {
@@ -38,12 +17,10 @@ pub fn precompute_twiddles(n: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// In-place iterative radix-2 FFT (decimation in time), classic
-/// Cooley-Tukey with a bit-reversal permutation up front. `re`/`im` must
-/// have equal, power-of-two length; on return they hold the complex
-/// spectrum (bin 0 = DC). Builds its own twiddle table fresh every call
-/// — fine for an occasional caller; see `fft_in_place_with_twiddles` for
-/// a caller that runs the same size repeatedly.
+/// In-place iterative radix-2 FFT (decimation in time) with a
+/// bit-reversal permutation. `re`/`im` must have equal power-of-two
+/// length; on return they hold the spectrum (bin 0 = DC). Builds its
+/// twiddles fresh; see `fft_in_place_with_twiddles`.
 pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     assert_eq!(n, im.len(), "fft_in_place: re/im length mismatch");
@@ -58,9 +35,8 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     fft_butterflies(re, im, &twiddles);
 }
 
-/// Same transform as [`fft_in_place`], but reads twiddle factors from a
-/// table the caller precomputed once via [`precompute_twiddles`] (for
-/// this exact `re.len()`) instead of recomputing `cos`/`sin` every call.
+/// [`fft_in_place`] reading twiddles precomputed by
+/// [`precompute_twiddles`] for this exact length.
 pub fn fft_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
     let n = re.len();
     assert_eq!(
@@ -83,11 +59,8 @@ pub fn fft_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles: &[(f
 }
 
 /// The bit-reversal permutation plus every butterfly stage, shared by
-/// `fft_in_place` (which builds `twiddles` fresh) and `fft_in_place_
-/// with_twiddles` (which reuses a caller-owned one) — the one place
-/// that actually implements the transform. `twiddles` must have at
-/// least `re.len() / 2` entries, per [`precompute_twiddles`]'s own
-/// layout; both public callers above already guarantee that.
+/// both public entry points; `twiddles` needs at least `re.len() / 2`
+/// entries.
 fn fft_butterflies(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
     let n = re.len();
     let bits = n.trailing_zeros();
@@ -122,10 +95,8 @@ fn fft_butterflies(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)]) {
     }
 }
 
-/// A periodic Hann window of length `n` — the variant STFT analysis
-/// conventionally uses (the sinusoid completes over `n` samples, not
-/// `n - 1`), so consecutive overlapped windows sum back to a flat unity
-/// gain rather than dipping slightly at the seams.
+/// A periodic Hann window of length `n` (the STFT variant), so
+/// overlapped windows sum to flat unity gain.
 pub fn hann_window(n: usize) -> Vec<f32> {
     if n <= 1 {
         return vec![1.0; n];
@@ -135,13 +106,10 @@ pub fn hann_window(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Windows `samples` (must be the same length as `window`), runs an
-/// in-place FFT, and returns the amplitude-normalized magnitude in dB of
-/// each of the `n / 2 + 1` non-redundant bins (DC through Nyquist) of a
-/// real input signal. Normalized so a full-scale (amplitude 1.0)
-/// sinusoid lands at its bin at ~0 dB regardless of window choice — the
-/// window's own "coherent gain" (its mean value) otherwise attenuates
-/// every bin by a window-dependent, musically meaningless amount.
+/// Windows `samples`, runs an FFT and returns the magnitude in dB of the
+/// `n / 2 + 1` non-redundant bins, normalized so a full-scale sinusoid
+/// lands at ~0 dB regardless of window (its coherent gain otherwise
+/// attenuates every bin).
 pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
     assert_eq!(
         samples.len(),
@@ -154,9 +122,7 @@ pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
     fft_in_place(&mut re, &mut im);
 
     let coherent_gain = window.iter().sum::<f32>() / n as f32;
-    // A single-bin sinusoid's FFT magnitude peaks at `amplitude * n *
-    // coherent_gain / 2`; dividing by that turns "magnitude" back into
-    // "amplitude relative to full scale".
+    // A single-bin sinusoid peaks at `amplitude * n * coherent_gain / 2`.
     let normalization = (n as f32 * coherent_gain / 2.0).max(f32::EPSILON);
 
     (0..=n / 2)
@@ -167,16 +133,10 @@ pub fn magnitude_spectrum_db(samples: &[f32], window: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// The real part of the inverse FFT of the complex spectrum `(re, im)`,
-/// written into `re` in place (`im` is left in an unspecified,
-/// meaningless state — only ever useful here for a spectrum that's
-/// known to represent a real time-domain signal, which is the only
-/// case any caller of this needs). Built on top of `fft_in_place`
-/// rather than a second, separate transform: for a real signal,
-/// `ifft(X)[n] = conj(DFT(conj(X))[n]) / N`, and since only the real
-/// part is ever wanted here, that's just "negate the imaginary part,
-/// run the ordinary forward FFT, divide the real part by N" — no
-/// separate inverse-transform implementation needed.
+/// The real part of the inverse FFT of `(re, im)`, written into `re`
+/// (`im` is left meaningless); for spectra of real signals only. For a
+/// real signal `ifft(X) = conj(fft(conj(X))) / N`, so this negates the
+/// imaginary part, runs the forward FFT and divides the real part by N.
 pub fn ifft_real_in_place(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     assert_eq!(n, im.len(), "ifft_real_in_place: re/im length mismatch");
@@ -209,9 +169,8 @@ pub fn ifft_real_in_place_with_twiddles(re: &mut [f32], im: &mut [f32], twiddles
     }
 }
 
-/// The smallest power of two that is `>= n` (`n == 0` maps to `1`) —
-/// used to size an FFT buffer large enough for a given block-
-/// convolution's own combined length.
+/// The smallest power of two `>= n` (`0` maps to `1`), for sizing a
+/// block-convolution buffer.
 pub fn next_pow2(n: usize) -> usize {
     if n <= 1 {
         1
@@ -302,10 +261,8 @@ mod tests {
             .map(|(i, _)| i)
             .unwrap();
         assert_eq!(peak_bin, bin);
-        // Every bin outside the Hann window's own main lobe (which
-        // spreads energy into the immediate neighbors on either side of
-        // an exact-bin tone — expected leakage, not a bug) is well down
-        // from the peak.
+        // Every bin outside the Hann main lobe (expected leakage into the
+        // immediate neighbors) is well down from the peak.
         for (i, &db) in spectrum_db.iter().enumerate() {
             if i.abs_diff(bin) > 2 {
                 assert!(
@@ -427,10 +384,8 @@ mod tests {
 
     #[test]
     fn ifft_of_a_real_even_symmetric_spectrum_is_real_and_even() {
-        // A magnitude-only (zero-phase) spectrum design — exactly the
-        // shape `plugins/slimphony_parametric_eq`'s own Linear Phase
-        // mode builds an impulse response from: real, and mirrored
-        // around the Nyquist bin.
+        // A magnitude-only (zero-phase) spectrum, real and mirrored around
+        // Nyquist, as the EQ's Linear Phase mode builds.
         let n = 16;
         let mut re = vec![0.0_f32; n];
         for k in 0..=n / 2 {

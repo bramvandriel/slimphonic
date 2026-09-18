@@ -10,26 +10,17 @@ use crate::{
     SlimphonyApp, LONG_PRESS_SECONDS,
 };
 
-/// One row of a folder-plus-items browser's own flattened keyboard-nav
-/// `order` — either a folder (drilled into via Enter/Right, same as a
-/// click) or one of the real, actionable items underneath it (a plugin
-/// today; the Samples tab's own `PathBuf`-only `order` doesn't need this
-/// since a folder and a sample file are both already just `PathBuf`s).
-/// Generic over the item type so the Insts and Effects tabs (`AnyPluginInfo`)
-/// can share it.
+/// One row of a folder-plus-items browser's flattened keyboard-nav
+/// `order`: a folder or an actionable item. Generic so the Insts and
+/// Effects tabs share it.
 #[derive(Clone, PartialEq)]
 enum NavItem<T> {
     Dir(PathBuf),
     Item(T),
 }
 
-/// Same idea as `NavItem`, for the Clips tab specifically — its
-/// flattened keyboard-nav `order` spans three different row shapes (a
-/// MIDI library clip id, a `PathBuf` folder/file in MIDI's own "Browse
-/// for more", and an Automation library clip id), one plain generic
-/// enum not being enough since there are two distinct id spaces
-/// (`u64` MIDI ids and `u64` Automation ids happen to share a type, but
-/// mean different libraries) as well as the path-based browse rows.
+/// `NavItem` for the Clips tab, whose `order` spans MIDI clip ids,
+/// browse paths and Automation clip ids.
 #[derive(Clone, PartialEq)]
 enum ClipsNavItem {
     Midi(u64),
@@ -38,37 +29,13 @@ enum ClipsNavItem {
     Automation(u64),
 }
 
-/// Up/Down moves `*selected` to the previous/next item in `order` (a
-/// tab's own current, top-to-bottom, filtered/ranked navigation
-/// sequence, rebuilt fresh every frame) — clamped at each end, never
-/// wrapping around. No selection yet (or one that's fallen out of the
-/// current `order`, e.g. a filter query narrowed it away) picks the
-/// first item on either key. Returns `(enter_pressed, moved)`: `enter_
-/// pressed` is whether Enter was pressed this frame, since Enter always
-/// means "activate whatever's now selected" (the same action a double-
-/// click performs) regardless of whether that selection was just made
-/// by this very call — the caller checks this after moving the
-/// selection, before deciding what to draw as highlighted. `moved` is
-/// whether Up/Down actually changed `*selected` this frame — a row's
-/// own draw call happens *before* this function runs (`order` isn't
-/// known until every row has pushed onto it), so a caller wanting to
-/// scroll the new selection into view can't act on `moved` until the
-/// *next* frame; see `SlimphonyApp::browser_scroll_to_selection`'s own
-/// doc comment for that one-frame hand-off.
-///
-/// Generic over every kind of item a Browser tab's own navigable
-/// sequence is made of (`PathBuf` for Samples, `AnyPluginInfo` for
-/// Insts/Effects, `u64` for Clips' MIDI clip ids) — one keyboard-
-/// navigation rule for the whole Browser, not four hand-rolled copies.
-///
-/// `active` gates the whole thing (`SlimphonyApp::browser_active`'s own
-/// doc comment) — `false` returns `(false, false)` without touching
-/// `*selected` or even reading the keyboard, same as if this call
-/// wasn't made at all. This is what stops a stray Enter (confirming an
-/// unrelated rename elsewhere in the app, say) from also activating
-/// whatever the Browser still has selected from earlier browsing — this
-/// function's own raw `key_pressed` reads were never otherwise scoped
-/// to whether the Browser actually had focus.
+/// Up/Down moves `*selected` through `order` (rebuilt every frame),
+/// clamped at the ends; no valid selection picks the first item.
+/// Returns `(enter_pressed, moved)`: Enter means "activate the
+/// selection" (same as double-click); `moved` can only be acted on next
+/// frame, see `browser_scroll_to_selection`. `active == false` is a
+/// complete no-op, so a stray Enter (confirming a rename elsewhere) can
+/// never activate a stale Browser selection.
 fn handle_list_navigation<T: PartialEq + Clone>(
     ctx: &egui::Context,
     order: &[T],
@@ -101,15 +68,9 @@ fn handle_list_navigation<T: PartialEq + Clone>(
     (enter, moved)
 }
 
-/// The row-highlight fill for a Browser row that's currently selected —
-/// the normal theme "selection" tint while the Browser is active
-/// (`SlimphonyApp::browser_active`'s own doc comment), a plain neutral
-/// grey once the user has clicked/focused elsewhere. The selection
-/// itself never goes away either way — only how it reads visually
-/// changes, so it's still obvious at a glance where Up/Down will
-/// resume from once the user clicks back into the Browser, without it
-/// looking like "the thing Enter/a click would act on right now" while
-/// it isn't.
+/// The selected-row fill: the theme's selection tint while the Browser
+/// is active, neutral grey once the user clicked elsewhere. The
+/// selection itself stays.
 fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
     if active {
         ui.visuals().selection.bg_fill.gamma_multiply(0.5)
@@ -118,32 +79,19 @@ fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
     }
 }
 
-/// A query only starts actually filtering once it's at least this many
-/// characters — a single keystroke's worth of query matches so broadly
-/// (especially once a match is checked against every file name in a
-/// whole sample library, not just one folder) that showing its
-/// "results" reads as noise, not narrowing, and made every panel's
-/// first keystroke feel laggy for a filter that was about to be
-/// replaced by the very next one anyway.
+/// A query only filters from this many characters: a single character
+/// matches too broadly and made the first keystroke feel laggy.
 const MIN_SEARCH_CHARS: usize = 2;
 
-/// Whether `query` is long enough to actually filter anything — see
-/// `MIN_SEARCH_CHARS`. Shared by `filter_and_rank` and by the Samples
-/// tab's own recursive-search mode (`draw_sample_library_body`), so
-/// both agree on the exact same threshold.
+/// Whether `query` is long enough to filter (see `MIN_SEARCH_CHARS`).
 fn search_active(query: &str) -> bool {
     query.chars().count() >= MIN_SEARCH_CHARS
 }
 
-/// Filters `items` down to those whose `name_of` contains `query`
-/// (case-insensitive), ranked prefix matches first: everything matching
-/// `query*` (alphabetically among themselves), then everything else
-/// matching `*query*` (also alphabetically). A `query` shorter than
-/// `MIN_SEARCH_CHARS` returns every item, in its original order, same
-/// as an empty one. Shared by every list the Browser's search box
-/// filters — Samples, Insts/Effects "Discovered" and "Browse for more",
-/// the Midi library and its own "Browse for more" — so they all rank
-/// results identically.
+/// Filters `items` to those whose `name_of` contains `query`
+/// (case-insensitive), prefix matches first, each group alphabetical. A
+/// short query returns everything in original order. Shared by every
+/// Browser list.
 fn filter_and_rank<'a, T>(items: &'a [T], query: &str, name_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
     if !search_active(query) {
         return items.iter().collect();
@@ -170,10 +118,8 @@ mod filter_and_rank_tests {
 
     #[test]
     fn prefix_matches_come_first_alphabetically_then_substring_matches() {
-        // The exact example from the request: typing "Bram" should rank
-        // BramAaa/BramBbb/Bramsterdam (all start with "Bram") ahead of
-        // "Different than Bram"/"Similar to Bram" (contain it, but
-        // don't start with it) -- each group alphabetical on its own.
+        // "Bram" ranks BramAaa/BramBbb/Bramsterdam ahead of "Different
+        // than Bram"/"Similar to Bram", each group alphabetical.
         let items = [
             "Bramsterdam filter",
             "Different than Bram filter",
@@ -227,12 +173,7 @@ mod filter_and_rank_tests {
         assert!(filter_and_rank(&items, "xyz", |s| s).is_empty());
     }
 
-    /// A single-character query is too broad to be useful (it can match
-    /// almost anything) and was making the very first keystroke of a
-    /// search feel laggy for a result about to be replaced by the next
-    /// keystroke anyway — see `MIN_SEARCH_CHARS`. One character should
-    /// behave like an empty query: everything, unranked, no filtering
-    /// yet; two should start filtering as usual.
+    /// One character behaves like an empty query; two starts filtering.
     #[test]
     fn a_single_character_query_does_not_filter_yet() {
         let items = ["Kick", "Snare", "Hat"];
@@ -262,12 +203,8 @@ mod filter_and_rank_tests {
 mod handle_list_navigation_tests {
     use super::*;
 
-    /// Regression guard for a real, reported bug: `active: false` must
-    /// be a genuine no-op — not read the keyboard, not touch `selected`
-    /// at all — so a stray Enter meant for something else entirely (the
-    /// user's own report: confirming a track/MIDI rename) can never
-    /// also activate whatever the Browser still remembers as selected
-    /// from earlier browsing.
+    /// `active: false` must be a genuine no-op, so a stray Enter (e.g.
+    /// confirming a rename) never activates a stale selection.
     #[test]
     fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
         let ctx = egui::Context::default();
@@ -300,12 +237,7 @@ mod handle_list_navigation_tests {
         );
     }
 
-    /// Same input, `active: true` — the normal, still-supported case
-    /// (this is the exact same key event `inactive_ignores_enter_and_
-    /// arrows_and_leaves_selection_untouched` sends), confirming the
-    /// `active` gate only suppresses input, never changes what a real
-    /// Enter/Down does once the Browser is genuinely the thing being
-    /// used.
+    /// The same key event with `active: true` behaves normally.
     #[test]
     fn active_still_reports_enter_and_moves_the_selection() {
         let ctx = egui::Context::default();
@@ -335,12 +267,10 @@ mod handle_list_navigation_tests {
     }
 }
 
-/// Browses the real filesystem anywhere on disk, rooted wherever the app
-/// was launched from — used for the Insts/Effects tabs' own "find a
-/// plugin anywhere on disk" section (`plugin_entries`) and the Clips
-/// tab's MIDI-file import browser (`midi_entries`). The Samples tab
-/// doesn't use this any more: it only ever browses configured `ui::
-/// SampleLibrary` roots (`main.rs`'s own `sample_libraries`).
+/// Browses the real filesystem from the launch directory, for the
+/// Insts/Effects "find a plugin anywhere" section and the Clips tab's
+/// MIDI-file import browser. The Samples tab browses configured
+/// `SampleLibrary` roots instead.
 pub(crate) struct FileBrowser {
     current_dir: PathBuf,
 }
@@ -352,9 +282,7 @@ impl FileBrowser {
         }
     }
 
-    /// Returns (subdirectories, plugin files) in the current directory,
-    /// sorted — for browsing to a plugin anywhere on disk, filtered by
-    /// `is_supported_plugin_file`.
+    /// (subdirectories, plugin files) in the current directory, sorted.
     fn plugin_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut plugins = Vec::new();
@@ -373,9 +301,7 @@ impl FileBrowser {
         (dirs, plugins)
     }
 
-    /// Returns (subdirectories, MIDI files) in the current directory,
-    /// sorted — for browsing to a `.mid`/`.midi` file anywhere on disk to
-    /// import into the library, filtered by `is_supported_midi_file`.
+    /// (subdirectories, MIDI files) in the current directory, sorted.
     fn midi_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut midis = Vec::new();
@@ -395,16 +321,10 @@ impl FileBrowser {
     }
 }
 
-/// One configured sample-library root, shown on the Samples tab as its
-/// own collapsible folder/file tree once at least one exists (see
-/// `SlimphonyApp::sample_libraries`) — persisted via `settings::save_
-/// sample_libraries` (`name`/`root` only). `expanded` is transient,
-/// never persisted: the set of this library's own subfolders (by
-/// absolute path, any depth) currently expanded in place — the tree
-/// always shows every row from `root` downward; a folder not in this set
-/// just has its own children collapsed out of view, same idea as any
-/// ordinary file-tree widget. The root itself has no row of its own and
-/// is implicitly always "expanded".
+/// One configured sample-library root, shown on the Samples tab as a
+/// collapsible tree; `name`/`root` are persisted, `expanded` (the
+/// subfolders currently open, by absolute path) is transient. The root
+/// itself has no row and is always expanded.
 pub(crate) struct SampleLibrary {
     pub(crate) name: String,
     pub(crate) root: PathBuf,
@@ -421,10 +341,7 @@ impl SampleLibrary {
     }
 }
 
-/// (subdirectories, sample files) directly inside `dir`, sorted — one
-/// tree node's worth, not `dir`'s whole subtree. Shared by the Samples
-/// tab's own recursive tree renderer and by whatever needs to know a
-/// freshly-expanded/collapsed-into folder's own first row.
+/// (subdirectories, sample files) directly inside `dir`, sorted.
 fn dir_audio_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut dirs = Vec::new();
     let mut wavs = Vec::new();
@@ -443,11 +360,9 @@ fn dir_audio_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (dirs, wavs)
 }
 
-/// The "Manage sample libraries" dialog (right-click the Samples tab) —
-/// lists configured libraries (name editable in place, path shown
-/// read-only, a Remove button each), plus an "Add Library" flow that
-/// embeds a small folder browser directly in this same window rather
-/// than opening a second, nested one.
+/// The "Manage sample libraries" dialog: the configured list (rename in
+/// place, Remove) plus an "Add Library" flow with an embedded folder
+/// browser.
 pub(crate) struct SampleLibraryManager {
     /// `Some(dir)` while the "add a new library" sub-view is showing,
     /// currently browsing `dir`; `None` shows the plain list.
@@ -459,11 +374,7 @@ impl SampleLibraryManager {
         Self { adding_from: None }
     }
 
-    /// Opens straight into the "add a new library" sub-view, browsing
-    /// `start` — used by the Samples tab's own persistent "Add Sample
-    /// Libraries…" button, where the whole point of the click is to add
-    /// one, so there's no reason to make the user land on the plain
-    /// list first and click "+ Add Library…" a second time.
+    /// Opens straight into the add-a-library sub-view at `start`.
     pub(crate) fn new_adding(start: PathBuf) -> Self {
         Self {
             adding_from: Some(start),
@@ -471,14 +382,8 @@ impl SampleLibraryManager {
     }
 }
 
-/// Every supported audio file anywhere under `root`, recursed through
-/// every subfolder — unlike `entries()`/`SampleLibrary::entries()` (one
-/// directory only, for plain up/down navigation), the Samples tab's
-/// search box needs to reach a file regardless of which subfolder the
-/// browser currently happens to be showing (see `draw_sample_browser_
-/// body`'s own search-mode branch, the only caller). Sorted; not
-/// cached, same as every other directory read in this module — the
-/// filesystem itself is the cache.
+/// Every supported audio file anywhere under `root`, sorted; for the
+/// Samples tab's search mode. Not cached here (the caller caches).
 fn all_audio_files_under(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     collect_audio_files_under(root, &mut out);
@@ -500,12 +405,9 @@ fn collect_audio_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether `path`'s extension is an audio format `decode_audio_file`
-/// (via `symphonia`) can load — every extension here has a matching
-/// feature enabled in `Cargo.toml`, so this list and that one must be
-/// kept in sync. `pub(crate)`: also the filter `ui/drumkit_ui.rs`'s own
-/// "Load Sample…" dialog reuses, rather than a second, possibly-
-/// drifting extension list.
+/// Whether `path`'s extension is one `symphonia` can decode; this list
+/// and the features in `Cargo.toml` must stay in sync. Also the Drum
+/// Kit's "Load Sample…" filter.
 pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
@@ -546,24 +448,13 @@ pub(crate) enum LeftTab {
     Samples,
     Instruments,
     Effects,
-    /// "Clips" — anything that can be dropped on a track: MIDI clips
-    /// today, grouped under their own "MIDI" heading (see `draw_left_
-    /// panel`) since more clip kinds (automation, and later others) are
-    /// coming and will each get their own group in this same tab.
+    /// "Clips": anything droppable on a track, grouped by kind.
     Clips,
 }
 
-/// One draggable, selectable plugin row — shared by the Insts/Effects
-/// tabs' "Discovered" list and their own "Browse for more" on-disk
-/// browser, so both look and behave identically regardless of format or
-/// where it came from. Draws a highlight background when `selected`
-/// (`selected_row_fill`'s own doc comment on the `active`-gated color).
-/// A single click only ever selects (the caller updates its own
-/// selection state from `response.clicked()`); double-click is what
-/// performs each tab's own action (add a track for an instrument, add
-/// to the current chain for an effect) — the one thing that differs
-/// between them, so the caller checks `response.double_clicked()`
-/// itself rather than this function deciding.
+/// One draggable, selectable plugin row, shared by "Discovered" and
+/// "Browse for more". A click selects (the caller updates its state);
+/// the caller checks `double_clicked()` for the tab's own action.
 fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,
@@ -601,14 +492,9 @@ fn plugin_row_ui(
     response
 }
 
-/// Draws one plugin-list section (a weak header label, then a
-/// scrollable list of rows filtered/ranked by the live search box) —
-/// shared by the "Native"/"Discovered" sections on both the
-/// Instruments and Effects tabs, which were otherwise near-identical
-/// copies of the same loop. Every row drawn is appended to `order`,
-/// in the same top-to-bottom sequence the user sees, so Up/Down
-/// keyboard nav flows correctly across however many of these sections
-/// sit stacked above "Browse for more."
+/// One plugin-list section (a header and a filtered, ranked list),
+/// shared by the "Native"/"Discovered" sections of both tabs. Every row
+/// is appended to `order` in visual sequence for keyboard nav.
 #[allow(clippy::too_many_arguments)]
 fn draw_plugin_list_section(
     ui: &mut egui::Ui,
@@ -629,12 +515,8 @@ fn draw_plugin_list_section(
         .cloned()
         .collect();
     if filtered.is_empty() {
-        // `draw_empty` decides for itself whether to draw anything at
-        // all, header included — an empty "Native" heading sitting
-        // above a populated "Discovered" (e.g. on a dev checkout with
-        // no bundled plugins built yet) would read as a bug, not as
-        // "this section legitimately has zero entries right now," so
-        // that section's own closure draws nothing.
+        // `draw_empty` decides whether to draw anything, header included:
+        // an empty "Native" heading would read as a bug.
         draw_empty(ui);
         return;
     }
@@ -656,13 +538,9 @@ fn draw_plugin_list_section(
 }
 
 impl SlimphonyApp {
-    /// Which configured sample library `path` (a folder or file
-    /// currently shown in the Samples tab's tree) lives under — the
-    /// longest-matching root, in the unlikely case two libraries' roots
-    /// nest. The keyboard-driven expand/collapse actions fire *after*
-    /// the whole tree has been drawn, against the flattened cross-
-    /// library selection, so they need to look the owning library back
-    /// up by path instead of already having it in hand.
+    /// Which configured library `path` lives under (longest-matching
+    /// root); keyboard expand/collapse fires after the tree is drawn and
+    /// needs to look it up.
     fn sample_library_index_for(&self, path: &Path) -> Option<usize> {
         self.sample_libraries
             .iter()
@@ -672,17 +550,9 @@ impl SlimphonyApp {
             .map(|(i, _)| i)
     }
 
-    /// "Expands" a folder row in place (its children appear indented
-    /// right below it, every other row on screen staying put — see
-    /// `SampleLibrary::expanded`) and moves the keyboard selection onto
-    /// its own first row (a subfolder if it has one, else its first
-    /// sample file) — reached from the keyboard (Enter or Right-arrow on
-    /// a selected folder), same as a click. Already-expanded is fine
-    /// too: Right/Enter then just moves onto the first child, the same
-    /// place Down would also reach — the user's own explicit call, so
-    /// diving one level deeper never requires backtracking through
-    /// Down first. Leaves the selection untouched if the folder turns
-    /// out empty.
+    /// Expands a folder in place and moves the selection onto its first
+    /// row (Enter/Right); already expanded just moves onto the first child.
+    /// Untouched if the folder is empty.
     fn expand_sample_dir(&mut self, dir: &Path) {
         let Some(i) = self.sample_library_index_for(dir) else {
             return;
@@ -694,17 +564,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// "Collapses" one folder — reached from the keyboard (Left-arrow).
-    /// `path` is whatever's currently selected: if it's itself an
-    /// expanded folder, that folder collapses in place and the selection
-    /// stays put (its children just disappear from view). Otherwise
-    /// (a sample file, or an already-collapsed folder — neither has
-    /// anything of its own left to collapse) the folder it *lives in*
-    /// collapses instead, and the selection moves onto that enclosing
-    /// folder's own row — the user's own explicit call, so Left always
-    /// reads as "step back out to where I came from", never "reset to
-    /// the top of the list". A no-op once `path` is already a root-level
-    /// row (the library's own root has no row of its own to land on).
+    /// Collapses (Left): an expanded selected folder collapses in place;
+    /// otherwise the enclosing folder collapses and the selection lands on
+    /// it. No-op on a root-level row.
     fn collapse_sample_dir(&mut self, path: &Path) {
         let Some(i) = self.sample_library_index_for(path) else {
             return;
@@ -721,11 +583,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// A configured library's whole tree (search mode: a flat, ranked
-    /// list of every matching file anywhere under it instead — folders
-    /// are never search results, only the files under them are) or its
-    /// real folder/file tree, expand state persisted per library (see
-    /// `SampleLibrary::expanded`).
+    /// A library's tree, or in search mode a flat ranked list of every
+    /// matching file (folders are never results).
     fn draw_sample_library_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -739,16 +598,8 @@ impl SlimphonyApp {
             .id_salt(("sample_browser_body", library_index))
             .show(ui, |ui| {
                 if searching {
-                    // `all_audio_files_under` recurses the whole library
-                    // tree — cheap once, but this whole panel redraws every
-                    // frame egui repaints, and re-walking the filesystem on
-                    // every one of those frames (not just when the query
-                    // text actually changes) is what made typing in the
-                    // filter box feel sluggish. Cached the same way
-                    // `plugin_browser_cache` already caches its own
-                    // directory read, keyed on the root being searched —
-                    // recomputed only when that root changes, never per-
-                    // keystroke or per-frame.
+                    // Cached per root: re-walking the filesystem every frame made
+                    // typing in the filter feel sluggish.
                     if self.sample_search_cache.0 != root {
                         self.sample_search_cache = (root.clone(), all_audio_files_under(&root));
                     }
@@ -760,10 +611,7 @@ impl SlimphonyApp {
                         .cloned()
                         .collect();
                     for wav in &wavs {
-                        // Results can come from anywhere under the library
-                        // root, so show each one's own subfolder path (not
-                        // just the bare filename) to tell apart same-named
-                        // files living in different folders.
+                        // Show the subfolder path to tell same-named files apart.
                         let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
                         self.draw_sample_file_row(
                             ui,
@@ -776,10 +624,7 @@ impl SlimphonyApp {
                         );
                     }
                 } else {
-                    // Taken out of `self` for the duration of the (recursive,
-                    // `&mut self`) tree walk, then put back — same pattern
-                    // the per-library loop above already uses for `current_
-                    // dir`, just for a `HashSet` instead of a `PathBuf`.
+                    // Taken out of `self` for the recursive `&mut self` walk.
                     let mut expanded =
                         std::mem::take(&mut self.sample_libraries[library_index].expanded);
                     self.draw_sample_tree_node(
@@ -795,17 +640,9 @@ impl SlimphonyApp {
             });
     }
 
-    /// One level of a library's folder tree: `dir`'s own subfolders
-    /// (each indented `depth` steps, an expand/collapse arrow ahead of
-    /// its name, its own children drawn recursively right below it while
-    /// `expanded` — every sibling folder staying exactly where it is,
-    /// never replaced by drilling into one of them, unlike the old
-    /// single-current-directory drill-down this replaced) followed by
-    /// `dir`'s own sample files. Both push onto the same flattened,
-    /// top-to-bottom keyboard-nav `order` a folder or file's own row is
-    /// drawn in, so Up/Down walks the whole visible tree in one
-    /// continuous sequence regardless of how many folders happen to be
-    /// expanded right now.
+    /// One level of a library's tree: subfolders (with an arrow, children
+    /// drawn recursively while expanded) then files, all pushed onto the
+    /// flattened keyboard-nav `order`.
     fn draw_sample_tree_node(
         &mut self,
         ui: &mut egui::Ui,
@@ -854,9 +691,7 @@ impl SlimphonyApp {
                 }
                 response
             });
-            // Keyboard Up/Down (never a click — see `browser_scroll_to_
-            // selection`'s own doc comment) pulls the newly-selected row
-            // into view, however deep it's nested.
+            // Keyboard Up/Down pulls the new selection into view.
             if is_selected && scroll_to_selection {
                 row.inner.scroll_to_me(Some(egui::Align::Center));
             }
@@ -884,10 +719,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// One sample-file row — shared by the tree (`display`/`hover_text`
-    /// are the bare filename, `indent` its tree depth) and search mode
-    /// (`display`/`hover_text` are the path relative to the library
-    /// root, `indent` always `0.0` — search results aren't nested).
+    /// One sample-file row, shared by the tree (bare filename, indented)
+    /// and search mode (path relative to the root, flat).
     #[allow(clippy::too_many_arguments)]
     fn draw_sample_file_row(
         &mut self,
@@ -949,9 +782,7 @@ impl SlimphonyApp {
                         selected_row_fill(ui, self.browser_active),
                     ),
                 );
-                // Keyboard Up/Down (never a click — see `browser_scroll_
-                // to_selection`'s own doc comment) pulls the newly-
-                // selected row into view.
+                // Keyboard Up/Down pulls the new selection into view.
                 if scroll_to_selection {
                     response.scroll_to_me(Some(egui::Align::Center));
                 }
@@ -1002,12 +833,8 @@ impl SlimphonyApp {
         });
     }
 
-    /// Writes `self.sample_libraries` out to disk (see `settings.rs`) —
-    /// called after every add/rename/remove so a restart always sees
-    /// the current list. Best-effort: a failure just surfaces as a
-    /// status message rather than blocking whatever UI action triggered
-    /// it, since (unlike a project save) there's no user work at risk
-    /// of being lost.
+    /// Persists `sample_libraries` after every add/rename/remove.
+    /// Best-effort: a failure is a status message.
     fn persist_sample_libraries(&mut self) {
         let entries: Vec<settings::SampleLibraryEntry> = self
             .sample_libraries
@@ -1022,13 +849,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// After moving `self.plugin_browser.current_dir` to a freshly-
-    /// entered folder, picks what the keyboard selection should land on:
-    /// that folder's own first subfolder if it has one, else its first
-    /// plugin matching `want_instruments` — refreshing `plugin_browser_
-    /// cache` right away (rather than waiting for `draw_plugin_browser`'s
-    /// own lazy check next frame) so that plugin is actually known here.
-    /// `None` if the folder is empty (of the half this tab cares about).
+    /// After entering a folder, what the selection should land on: its
+    /// first subfolder, else its first matching plugin (refreshing the
+    /// cache now). `None` if empty.
     fn first_item_in_current_plugin_dir(
         &mut self,
         want_instruments: bool,
@@ -1051,17 +874,9 @@ impl SlimphonyApp {
             .map(NavItem::Item)
     }
 
-    /// The "browse anywhere on disk for a plugin" section shared by the
-    /// Insts and Effects tabs — same navigable directory, same cache,
-    /// just filtered by `want_instruments` so each tab only shows (and
-    /// acts on) the half of the discovered list it owns. Every plugin
-    /// row drawn is pushed onto `order` (the tab's own flattened, top-
-    /// to-bottom navigation sequence — continuing on from whatever the
-    /// "Discovered" section above already added), highlighted when it
-    /// matches `selected`; a plain click writes into `select`, a
-    /// double-click into `activate`, both left for the caller (which
-    /// alone knows what "activate" means for this tab) to actually act
-    /// on.
+    /// The "browse anywhere on disk" section shared by the Insts and
+    /// Effects tabs, filtered by `want_instruments`. Rows go onto `order`;
+    /// a click writes `select`, a double-click `activate`, for the caller.
     #[allow(clippy::too_many_arguments)]
     fn draw_plugin_browser(
         &mut self,
@@ -1165,18 +980,8 @@ impl SlimphonyApp {
             });
     }
 
-    /// The Midi tab's "browse anywhere on disk for a `.mid`/`.midi` file"
-    /// section — same navigable-directory shape as `draw_plugin_browser`,
-    /// but importing a file adds it to the shared MIDI library rather
-    /// than acting on it directly. Clicking a file imports it (and opens
-    /// its piano roll, matching "+ New MIDI"'s own behavior); dragging it
-    /// isn't supported here (unlike the library's own rows) since the
-    /// import has to happen before there's a `midi_id` to drag. Every
-    /// folder/file row drawn is pushed onto `order` (continuing on from
-    /// the MIDI library rows already added above) and highlighted
-    /// against `selected`, matching `draw_plugin_browser`'s own
-    /// contract — the caller reconciles the click into its own combined
-    /// selection state via `select`.
+    /// The Clips tab's on-disk `.mid` browser; clicking a file imports it
+    /// into the library and opens its piano roll. Rows go onto `order`.
     fn draw_midi_file_browser(
         &mut self,
         ui: &mut egui::Ui,
@@ -1272,12 +1077,7 @@ impl SlimphonyApp {
             });
     }
 
-    /// The left panel: Files/Insts/Effects/Midi tabs. A newly (re)opened
-    /// piano roll window's own focus is handled separately, via
-    /// `MidiClip::focus_until` and `draw_piano_roll_windows`'s own
-    /// multi-frame retry — see that field's doc comment for why a single
-    /// one-shot request (this function used to return one) isn't
-    /// reliable enough on its own.
+    /// The Browser: Samples/Insts/Effects/Clips tabs.
     pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) {
         let side_panel_frame =
             egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
@@ -1301,10 +1101,7 @@ impl SlimphonyApp {
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Clips, "Clips");
                 });
-                // One shared filter box for whichever tab is active (see
-                // `filter_and_rank`) — grabs keyboard focus the instant a
-                // tab is switched to, so the user can just start typing
-                // without clicking into it first.
+            // One shared filter box, focused the instant a tab is switched.
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
                 let filter_was_empty = self.browser_filter.is_empty();
@@ -1312,16 +1109,8 @@ impl SlimphonyApp {
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
-                // A Space as the very first character typed into an empty
-                // filter box is dropped rather than entered — nobody
-                // starts a search with a leading space — and falls through
-                // to the same global Play/Stop shortcut Space is
-                // everywhere else in the app (`top_bar.rs`), rather than
-                // silently vanishing. `filter_was_empty` (captured before
-                // this frame's own `TextEdit` ran) is what tells a
-                // deliberate " " search apart from this: only the box's
-                // very first keystroke is ever eaten this way, not a space
-                // typed into existing text.
+            // A leading Space in an empty filter box is dropped and falls
+            // through to the global Play/Stop; only the very first keystroke.
                 if filter_was_empty && self.browser_filter == " " {
                     self.browser_filter.clear();
                     self.toggle_playback();
@@ -1330,28 +1119,18 @@ impl SlimphonyApp {
 
                 match self.left_tab {
                     LeftTab::Samples => {
-                        // Consumed here, one frame after `handle_list_
-                        // navigation` (below) last set it — see
-                        // `browser_scroll_to_selection`'s own doc
-                        // comment for why this can't happen the same
-                        // frame Up/Down is actually pressed. Threaded
-                        // down through the tree walk so whichever row
-                        // turns out to be selected this frame can pull
-                        // itself into view.
+                    // Consumed one frame after `handle_list_navigation` set
+                    // it; see `browser_scroll_to_selection`.
                         let scroll_to_selection = std::mem::take(&mut self.browser_scroll_to_selection);
-                        // Always visible at the bottom of the tab,
-                        // whether or not any libraries are configured
-                        // yet — the one way (besides the "Samples" tab's
-                        // own right-click menu) to open the add flow.
+                    // Always visible: the one way besides the tab's right-click
+                    // menu to open the add flow.
                         egui::TopBottomPanel::bottom("sample_libraries_add_button")
                             .frame(egui::Frame::none())
                             .show_separator_line(false)
                             .show_inside(ui, |ui| {
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
-                                    // 1px nudge so the hover/focus outline
-                                    // doesn't get clipped against the
-                                    // pane's own left edge.
+                                // So the focus outline isn't clipped.
                                     ui.add_space(1.0);
                                     if ui.button("Add sample libraries").clicked() {
                                         let start = self.project_dir.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
@@ -1363,11 +1142,7 @@ impl SlimphonyApp {
 
                         egui::CentralPanel::default().frame(egui::Frame::none()).show_inside(ui, |ui| {
                             if self.sample_libraries.is_empty() {
-                                // Nothing else — an empty Samples tab
-                                // shows only the persistent "Add Sample
-                                // Libraries…" button above, not a
-                                // placeholder message or the old free-
-                                // roaming fallback browser.
+                        // An empty Samples tab shows only the button.
                                 return;
                             }
 
@@ -1390,40 +1165,16 @@ impl SlimphonyApp {
                                 }
                             });
 
-                            // Up/Down walk the flattened, top-to-bottom
-                            // order across every library section above —
-                            // folder rows and sample rows alike, any
-                            // number of them expanded at once — previewing
-                            // each newly-selected sample as it's landed
-                            // on. Enter/Right-arrow on a folder expands it
-                            // in place and moves onto its own first row;
-                            // Left-arrow collapses whichever folder is now
-                            // enclosing the selection (itself, if a folder
-                            // is what's selected) and lands on it.
-                            //
-                            // Space deliberately does **not** play/pause
-                            // the selected sample here (it used to) — that
-                            // collided with Space's own, more important
-                            // job as the main transport's Play/Stop
-                            // shortcut (reported directly: pressing Space
-                            // while browsing samples should never be
-                            // ambiguous with starting/stopping the song).
-                            // A sample can still be previewed by clicking
-                            // it, or via Up/Down as noted above; Space
-                            // here now falls through to `top_bar.rs`'s own
-                            // global handler like everywhere else in the
-                            // app.
+                        // Up/Down walk the flattened order across every
+                        // library, previewing each sample; Enter/Right expands
+                        // a folder, Left collapses. Space deliberately does not
+                        // preview: it's the transport's Play/Stop.
                             let had_selection = self.browser_selected_sample.clone();
                             let (enter_pressed, moved) = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample, self.browser_active);
                             if moved {
                                 self.browser_scroll_to_selection = true;
                             }
-                            // Gated on `browser_active` too — same reason
-                            // `handle_list_navigation` itself is (see its
-                            // own doc comment): a stray Left/Right meant
-                            // for something else must not silently expand/
-                            // collapse a folder the Browser only still
-                            // "remembers" as selected from earlier.
+                        // Gated on `browser_active` like `handle_list_navigation`.
                             let (left_pressed, right_pressed) = if self.browser_active {
                                 ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
                             } else {
@@ -1436,14 +1187,8 @@ impl SlimphonyApp {
                                     }
                                 } else if enter_pressed {
                                     self.add_instrument_track_with_sample(&path);
-                                    // Otherwise this same Enter press stays
-                                    // "pending" — the next Enter while the
-                                    // Browser is still active would
-                                    // silently re-add it — reported
-                                    // directly (this is also exactly what
-                                    // `browser_active` now guards against
-                                    // for an Enter that wasn't even meant
-                                    // for the Browser in the first place).
+                                // Otherwise the Enter stays pending and would
+                                // re-add on the next press.
                                     self.browser_selected_sample = None;
                                 } else if self.browser_selected_sample != had_selection {
                                     self.preview_sample(&path);
@@ -1456,41 +1201,17 @@ impl SlimphonyApp {
                     }
 
                     LeftTab::Instruments => {
-                        // Bus/Sample-track quick-adds don't belong here —
-                        // this tab is specifically for *instruments*
-                        // (things with sound to generate), and a Bus/
-                        // Sample track deliberately has none; both are
-                        // still reachable via the track row's own "+ Add"
-                        // menu and right-click "Change Instrument", which
-                        // aren't instrument-only in the same way.
-                        //
-                        // A single click only ever selects/highlights a
-                        // row; double-click (or Enter, once selected)
-                        // is what actually adds a track for it — Up/Down
-                        // walk the combined "Discovered" + "Browse for
-                        // more" sequence (folder rows included), in that
-                        // same top-to-bottom order. Enter/Right-arrow on
-                        // a folder expands it; Left-arrow collapses
-                        // whichever folder "Browse for more" currently
-                        // has open.
+                    // Instruments only (Bus/Sample quick-adds live in the
+                    // track menus). A click selects; double-click or Enter adds
+                    // a track. Up/Down walk "Discovered" + "Browse for more".
                         let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
                         let mut select: Option<AnyPluginInfo> = None;
                         let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
-                        // "Native" — every bundled Slimphony* plugin,
-                        // instrument or effect, ahead of everything else
-                        // discovered — split out of the plain alphabetical
-                        // "Discovered" list (where "Slimphony Delay" used
-                        // to sort in wherever "S" happened to land amongst
-                        // third-party plugins) since our own bundled
-                        // plugins are the ones a user reaches for first.
-                        // `AnyPluginInfo::name()` is the *raw* descriptor
-                        // name (`plugin_row_ui` doesn't strip the prefix
-                        // for this list, unlike an already-placed track's
-                        // own name), so every bundled plugin's own
-                        // `"Slimphony <Name>"` convention is exactly the
-                        // filter this needs, no extra bookkeeping.
+                    // "Native": every bundled "Slimphony <Name>" plugin ahead of
+                    // the alphabetical "Discovered" list; the raw descriptor
+                    // name is exactly the filter needed.
                         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
                             self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slimphony "));
                         draw_plugin_list_section(
@@ -1554,11 +1275,7 @@ impl SlimphonyApp {
                                 self.browser_selected_instrument = None;
                                 if enter_pressed || right_pressed {
                                     self.plugin_browser.current_dir = dir;
-                                    // Land on the freshly-entered folder's
-                                    // own first row (a subfolder, else its
-                                    // first instrument) rather than losing
-                                    // the selection outright — empty stays
-                                    // empty.
+                                // Land on the entered folder's first row.
                                     match self.first_item_in_current_plugin_dir(true) {
                                         Some(NavItem::Dir(d)) => {
                                             self.browser_selected_instrument_dir = Some(d);
@@ -1585,9 +1302,7 @@ impl SlimphonyApp {
                             None => {}
                         }
                         if left_pressed {
-                            // Step back out onto the folder just left —
-                            // it's one of the new (parent) listing's own
-                            // rows — rather than resetting to the top.
+                            // Step back out onto the folder just left.
                             let previous_dir = self.plugin_browser.current_dir.clone();
                             if let Some(parent) = previous_dir.parent() {
                                 self.plugin_browser.current_dir = parent.to_path_buf();
@@ -1605,12 +1320,8 @@ impl SlimphonyApp {
                             _ => {}
                         }
                         if activate.is_some() {
-                            // Otherwise this same Enter press stays
-                            // "pending" — the next Enter anywhere in the
-                            // app (this list's own key check isn't scoped
-                            // to whether the Browser actually has focus)
-                            // would silently re-add it — reported
-                            // directly.
+                            // Otherwise the Enter stays pending and would
+                            // re-add on the next press.
                             self.browser_selected_instrument = None;
                             self.browser_selected_instrument_dir = None;
                         }
@@ -1622,9 +1333,7 @@ impl SlimphonyApp {
                         let mut select_dir: Option<PathBuf> = None;
                         let mut activate: Option<AnyPluginInfo> = None;
 
-                        // "Native"/"Discovered" split — same reasoning as
-                        // the Instruments tab's own identical section
-                        // above.
+                    // "Native"/"Discovered" split, as on the Instruments tab.
                         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
                             self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slimphony "));
                         draw_plugin_list_section(
@@ -1728,29 +1437,20 @@ impl SlimphonyApp {
                         }
                         if let Some(plugin) = activate {
                             self.add_effect_to_current_chain(&plugin);
-                            // Otherwise this same Enter press stays
-                            // "pending" — the next Enter anywhere in the
-                            // app (this list's own key check isn't scoped
-                            // to whether the Browser actually has focus)
-                            // would silently re-add it — reported
-                            // directly.
+                            // Otherwise the Enter stays pending and would
+                            // re-add on the next press.
                             self.browser_selected_effect = None;
                             self.browser_selected_effect_dir = None;
                         }
                     }
 
                     LeftTab::Clips => {
-                        // Grouped by clip type — MIDI first, then
-                        // Automation, then a single "Browse for more"
-                        // section at the very bottom (MIDI only — there's
-                        // no on-disk automation format to browse into).
+                    // Grouped: MIDI, Automation, then "Browse for more" (MIDI
+                    // only).
                         ui.strong("MIDI");
 
-                        // No "+ New MIDI" button here on purpose — MIDI is
-                        // always created in the context of a track (double
-                        // -click an empty lane, see `tracks.rs`), never
-                        // floating with no instrument to belong to. This tab
-                        // is purely for browsing/reusing what already exists.
+                    // No "+ New MIDI" here: MIDI is created in the context of
+                    // a track.
                         let mut library_entries: Vec<(u64, String)> = self.midi_library.iter().map(|c| (c.id, c.name.clone())).collect();
                         library_entries.sort_by_key(|(_, name)| name.to_lowercase());
                         let library_empty = library_entries.is_empty();
@@ -1765,16 +1465,7 @@ impl SlimphonyApp {
                         let mut open_id: Option<u64> = None;
                         let mut clone_id: Option<u64> = None;
                         let mut delete_id: Option<u64> = None;
-                        // Flattened, top-to-bottom keyboard-nav order for
-                        // the *whole* Clips tab — MIDI library rows, then
-                        // Automation library rows, then MIDI's own
-                        // "Browse for more" folders/files at the very
-                        // bottom — so Up/Down (and Enter/Right/Left, see
-                        // the combined handling at the bottom of this
-                        // arm) walk across every separator in one
-                        // continuous sequence, the same way the Insts/
-                        // Effects tabs already do for "Discovered" +
-                        // "Browse for more".
+                    // The flattened keyboard-nav order for the whole tab.
                         let mut order: Vec<ClipsNavItem> = Vec::new();
 
                         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1850,9 +1541,7 @@ impl SlimphonyApp {
                                         }
                                     });
 
-                                    // Long-press (without dragging) to
-                                    // rename — a quicker path than the
-                                    // right-click menu for the same thing.
+                                // Long-press (without dragging) to rename.
                                     if response.is_pointer_button_down_on() && !response.dragged() {
                                         let now = ui.input(|i| i.time);
                                         match self.midi_long_press {
@@ -1887,11 +1576,7 @@ impl SlimphonyApp {
                         ui.separator();
                         ui.strong("Automation");
 
-                        // No "+ New" button here either, same reasoning
-                        // as MIDI above — an automation library clip is
-                        // always created in the context of a track
-                        // (clicking empty automation-lane space, see
-                        // `SlimphonyApp::add_automation_clip_at`).
+                    // No "+ New" here either; created from a track's lane.
                         let mut automation_entries: Vec<(u64, String)> = self.automation_library.iter().map(|c| (c.id, c.name.clone())).collect();
                         automation_entries.sort_by_key(|(_, name)| name.to_lowercase());
                         let automation_empty = automation_entries.is_empty();
@@ -2001,14 +1686,7 @@ impl SlimphonyApp {
                             self.browser_selected_automation_clip = None;
                         }
 
-                        // One combined Up/Down/Enter/Right/Left pass over
-                        // the whole flattened `order` built above — MIDI
-                        // library rows, then Automation library rows,
-                        // then MIDI's own "Browse for more" folders/files
-                        // at the very bottom — so the keyboard cursor
-                        // crosses every separator in this tab exactly the
-                        // way Insts/Effects' "Discovered" -> "Browse for
-                        // more" already does.
+                    // One combined key pass over the whole flattened order.
                         let mut combined: Option<ClipsNavItem> = self
                             .browser_selected_midi_clip
                             .map(ClipsNavItem::Midi)
@@ -2027,12 +1705,7 @@ impl SlimphonyApp {
                                 self.browser_selected_automation_clip = None;
                                 if enter_pressed {
                                     self.open_midi_clip_piano_roll(id);
-                                    // Otherwise this same Enter press stays
-                                    // "pending" — the next Enter anywhere
-                                    // in the app (this list's own key
-                                    // check isn't scoped to whether the
-                                    // Browser actually has focus) would
-                                    // silently reopen it again.
+                                    // Otherwise the Enter stays pending.
                                     self.browser_selected_midi_clip = None;
                                 }
                             }
@@ -2042,10 +1715,7 @@ impl SlimphonyApp {
                                 self.browser_selected_automation_clip = None;
                                 if enter_pressed || right_pressed {
                                     self.midi_browser.current_dir = dir;
-                                    // Land on the freshly-entered folder's
-                                    // own first row instead of losing the
-                                    // selection outright — empty stays
-                                    // empty.
+                                // Land on the entered folder's first row.
                                     let (dirs, files) = self.midi_browser.midi_entries();
                                     self.browser_selected_midi_browse = dirs.into_iter().next().or_else(|| files.into_iter().next());
                                 }
@@ -2058,10 +1728,7 @@ impl SlimphonyApp {
                                     if let Err(e) = self.import_midi_file(&file) {
                                         self.status_message = Some(e);
                                     }
-                                    // Otherwise this same Enter press stays
-                                    // "pending" — the next Enter anywhere
-                                    // in the app would silently re-import
-                                    // this same file again.
+                                // Otherwise the Enter stays pending.
                                     self.browser_selected_midi_browse = None;
                                 }
                             }
@@ -2071,23 +1738,15 @@ impl SlimphonyApp {
                                 self.browser_selected_midi_browse = None;
                                 if enter_pressed {
                                     open_automation_id = Some(id);
-                                    // Otherwise this same Enter press stays
-                                    // "pending" — the next Enter anywhere
-                                    // in the app would silently reopen it
-                                    // again.
+                                // Otherwise the Enter stays pending.
                                     self.browser_selected_automation_clip = None;
                                 }
                             }
                             None => {}
                         }
                         if left_pressed {
-                            // The only "folder" in this combined list is
-                            // MIDI's own "Browse for more" — collapse
-                            // whichever directory it currently has open,
-                            // same as clicking its own "⬆" button, and
-                            // land the selection on the folder just
-                            // stepped back out of rather than resetting
-                            // to the top.
+                        // The only folder here is MIDI's "Browse for more":
+                        // step back out and land on the folder just left.
                             let previous_dir = self.midi_browser.current_dir.clone();
                             if let Some(parent) = previous_dir.parent() {
                                 self.midi_browser.current_dir = parent.to_path_buf();
@@ -2107,41 +1766,24 @@ impl SlimphonyApp {
                 }
             });
 
-        // A click anywhere in the Browser "unloads" whatever clip the
-        // Tracks pane had loaded into the cursor (see the doc comment on
-        // `loaded_clip`) — touching the browser is one of the explicit
-        // examples the user gave for where that should happen. This
-        // never fights with *starting* a drag from a browser row (which
-        // is what actually loads a fresh clip on drop, over the Tracks
-        // pane): a drag that leaves the click-distance threshold behind
-        // doesn't register as a click here at all.
+        // A click in the Browser unloads the clip cursor (see
+        // `loaded_clip`); a drag past the click threshold isn't a click.
         if browser_panel_response.response.contains_pointer()
             && ctx.input(|i| i.pointer.any_click())
         {
             self.loaded_clip = None;
         }
 
-        // `browser_active`'s own doc comment: a click landing inside the
-        // Browser (re)activates it, a click anywhere else deactivates
-        // it — read by every tab's own row draw (this same frame's own
-        // reads reflect *last* frame's click, one frame behind, same as
-        // `browser_scroll_to_selection`'s own hand-off; the click that
-        // actually matters — e.g. double-clicking a track name to start
-        // renaming it — always happens several frames before the Enter
-        // that later confirms it, so this lag is never actually visible
-        // for the bug this exists to fix).
+        // A click inside the Browser activates it, elsewhere deactivates
+        // it; read one frame behind, which is never visible for the bug
+        // this fixes.
         if ctx.input(|i| i.pointer.any_click()) {
             self.browser_active = browser_panel_response.response.contains_pointer();
         }
     }
 
-    /// The "Manage sample libraries" dialog, if open (right-click the
-    /// Samples tab) — same "own OS window, explicitly confirmed/
-    /// cancelled rather than a transient view" behavior as `draw_folder_
-    /// picker_window`. Two sub-views in one window rather than a second
-    /// nested viewport: the plain list (rename in place, remove), or —
-    /// while `manager.adding_from` is `Some` — a small embedded folder
-    /// browser to pick a new library's root.
+    /// The "Manage sample libraries" dialog, if open: the plain list, or
+    /// an embedded folder browser while `adding_from` is `Some`.
     pub(crate) fn draw_sample_library_manager_window(&mut self, ctx: &egui::Context) {
         let Some(manager) = &mut self.sample_library_manager else {
             return;
@@ -2181,12 +1823,8 @@ impl SlimphonyApp {
                                         {
                                             renamed = true;
                                         }
-                                        // Before the path (not after) so it
-                                        // stays visible regardless of how
-                                        // long the path itself is — it used
-                                        // to sit at the end of the row,
-                                        // which could push it out of view
-                                        // for a deeply nested folder.
+                                        // Before the path so a long path can't push it out
+                                        // of view.
                                         if ui.button("Remove").clicked() {
                                             removed_idx = Some(i);
                                         }

@@ -5,20 +5,9 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Standalone workspace root, deliberately — same reasoning as
-# `crates/biquad`/`crates/fft`/`crates/resampling`'s own `[workspace]`
-# declarations: referenced by path from two otherwise-unrelated Cargo
-# projects (the main `slimphony` binary, once the future Recorder lands,
-# and `plugins/slimphony_sampler`'s own independent project — see
-# `plans/G.BetterSampler.md` sections 1 and 8). Without an explicit
-# `[workspace]` here, Cargo would try to fold this crate into whichever
-# of those two projects references it first, which breaks the moment
-# the *other* one also does.
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
 [workspace]
 
 [dependencies]
-# `SampleAsset`'s playback-side wrapper (`LoopedSampleSource`)
-# implements `resampling::PlaybackSource` directly, and the cubic
-# anti-aliasing pre-pass (`plans/G.BetterSampler.md` section 2) is
-# `resampling::band_limited_copy`, reused rather than duplicated.
 resampling = { path = "../resampling" }

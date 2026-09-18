@@ -1,77 +1,27 @@
-//! Hand-transcribed VST3 COM/vtable ABI — the minimal slice needed to
-//! host a **single-class** VST3 audio effect (one object implementing
-//! `IComponent` + `IAudioProcessor` + `IEditController` together, the
-//! common case most real-world plugins use — see `src/vst3_host.rs`'s
-//! own doc comment for why the general "processor and controller are
-//! two separate, possibly cross-process objects" case is out of scope
-//! for this first pass), one main stereo audio bus, 32-bit float only,
-//! no note/event input, no GUI embedding (`IPlugView`) yet.
+//! Hand-transcribed VST3 COM/vtable ABI: the slice needed to host one
+//! main stereo bus, 32-bit float, with note input and no GUI embedding.
+//! Transcribed field for field from `steinbergmedia/vst3_pluginterfaces`
+//! (MIT); a wrong method order in a vtable is a silent memory-safety
+//! bug, not a logic bug.
 //!
-//! Every struct/constant here was transcribed field-for-field from the
-//! authoritative headers at `github.com/steinbergmedia/vst3_pluginterfaces`
-//! (now MIT-licensed — see `plans/M.VST3Review.md` section 4), the same
-//! "read the real header, don't recall it" discipline `crates/clap_abi`'s
-//! own doc comment already states, doubly important here: unlike CLAP's
-//! plain C ABI, a wrong *method order* in one of these vtables is a
-//! silent, exploitable memory-safety bug (a call through the wrong
-//! function pointer), not just a logic bug.
+//! Unlike CLAP's flat structs, VST3 is COM-style: every object exposes
+//! `FUnknown` plus interfaces discovered by GUID. One plain `#[repr(C)]`
+//! struct per interface still works: for plugin-implemented interfaces
+//! we only call through a pointer `queryInterface` already adjusted,
+//! and for host-implemented ones we never give one Rust object more
+//! than one vtable. No interface has a virtual destructor, so every
+//! vtable is exactly `queryInterface`/`addRef`/`release` then the
+//! interface's methods in declaration order.
 //!
-//! # Why this looks so different from `crates/clap_abi`
-//!
-//! CLAP is a flat struct of function pointers with no inheritance —
-//! `crates/clap_abi` mirrors that directly. VST3 is COM-style: every
-//! object exposes `FUnknown` (`queryInterface`/`addRef`/`release`) plus
-//! whatever real interfaces it implements, discovered dynamically by
-//! GUID (`TUID`, 16 raw bytes) rather than assumed up front. This
-//! module still gets away with one plain `#[repr(C)]` struct per
-//! interface (rather than needing real multiple-inheritance/vtable-
-//! thunk machinery) for two different reasons depending on which side
-//! of the call we're on:
-//! - For interfaces the **plugin** implements (`IComponent`/
-//!   `IAudioProcessor`/`IEditController`/`IPluginFactory`) — we only
-//!   ever *call through* a pointer `queryInterface` handed back, and
-//!   that pointer is already correctly adjusted by the plugin's own
-//!   compiler to point at exactly that interface's own vtable. We never
-//!   need to know how the plugin's own class combined several
-//!   interfaces internally.
-//! - For interfaces **we** implement (`IBStream`/`IParameterChanges`/
-//!   `IParamValueQueue`, all host→plugin) — we author them fresh in
-//!   Rust, so we simply never give one Rust object more than one
-//!   vtable; nothing forces real multiple inheritance here.
-//!
-//! Also unlike CLAP: none of these interfaces declare a C++ virtual
-//! destructor (deliberate COM-style design, precisely so this doesn't
-//! need to be a concern) — every vtable here is *exactly*
-//! `queryInterface`/`addRef`/`release` followed by each interface's own
-//! methods in declaration order, with no hidden destructor slots to
-//! account for.
-//!
-//! # `TUID` byte layout — the single easiest thing to get wrong here
-//!
-//! A VST3 interface/class id is 16 raw bytes, built from 4 `uint32`
-//! "longs" via Steinberg's own `INLINE_UID` macro — which has **two
-//! entirely different byte layouts** depending on the `COM_COMPATIBLE`
-//! preprocessor flag: on Windows (`COM_COMPATIBLE == 1`) the first 8
-//! bytes are byte-swapped to match a Windows `GUID` struct's own
-//! in-memory layout; everywhere else (`COM_COMPATIBLE == 0`, verified
-//! directly from `pluginterfaces/base/fplatform.h`'s own `#elif
-//! __gnu_linux__` branch — this project only ever runs on Linux) all
-//! four longs are stored as plain big-endian bytes, back to back. Using
-//! the wrong one silently makes *every* `queryInterface` call in this
-//! host fail (not crash — `kNoInterface`, so it would look like "this
-//! plugin doesn't support the interface we need" rather than an
-//! obviously-wrong-ABI symptom). `tuid()` below implements the Linux
-//! layout only, on purpose.
+//! `TUID` layout: `INLINE_UID` byte-swaps the first 8 bytes on Windows
+//! (`COM_COMPATIBLE`); on Linux all four longs are plain big-endian.
+//! The wrong layout makes every `queryInterface` fail silently with
+//! `kNoInterface`. `tuid()` implements the Linux layout only.
 
 use std::ffi::c_void;
 
-// ============================================================
-// Core types and result codes — from `pluginterfaces/base/funknown.h`.
-// The result-code *values* differ from Windows too (Windows uses
-// HRESULT-style magic numbers under `COM_COMPATIBLE`; this is the
-// plain sequential-enum branch used everywhere else, confirmed from
-// the same header).
-// ============================================================
+// Core types and result codes (`funknown.h`); the plain sequential-enum
+// values, not Windows' HRESULT-style ones.
 
 pub type TResult = i32;
 pub type TBool = u8;
@@ -93,10 +43,8 @@ pub const K_NOT_INITIALIZED: TResult = 5;
 #[allow(dead_code)]
 pub const K_OUT_OF_MEMORY: TResult = 6;
 
-/// Builds a 16-byte `TUID` from 4 big-endian `uint32` "longs" the same
-/// way `INLINE_UID` does on Linux — see this module's own doc comment
-/// for why this is *not* the same layout Windows uses, and why getting
-/// it wrong is a silent, hard-to-diagnose failure rather than a crash.
+/// A 16-byte `TUID` from 4 big-endian longs, as `INLINE_UID` does on
+/// Linux (see the module doc).
 const fn tuid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUid {
     let a = l1.to_be_bytes();
     let b = l2.to_be_bytes();
@@ -115,12 +63,8 @@ pub const IID_ICOMPONENT: TUid = tuid(0xE831FF31, 0xF2D54301, 0x928EBBEE, 0x2569
 pub const IID_IAUDIO_PROCESSOR: TUid = tuid(0x42043F99, 0xB7DA453C, 0xA569E79D, 0x9AAEC33D);
 pub const IID_IEDIT_CONTROLLER: TUid = tuid(0xDCD7BBE3, 0x7742448D, 0xA874AACC, 0x979C759E);
 
-/// Every `FUnknown`-derived vtable starts with exactly these 3 methods,
-/// in this order — every `*Vtbl` struct below repeats them inline as
-/// its own first 3 fields (see this module's own doc comment for why
-/// that's correct here rather than needing real multiple-inheritance
-/// machinery). Kept as its own type purely for documentation; nothing
-/// ever constructs a bare `FUnknownVtbl` value.
+/// Every vtable starts with exactly these 3 methods; each `*Vtbl` below
+/// repeats them inline. Documentation only; never constructed.
 #[repr(C)]
 pub struct FUnknownVtbl {
     pub query_interface:
@@ -129,11 +73,7 @@ pub struct FUnknownVtbl {
     pub release: unsafe extern "C" fn(this: *mut c_void) -> u32,
 }
 
-// ============================================================
-// IPluginFactory — `pluginterfaces/base/ipluginbase.h`. Just the base
-// `IPluginFactory` (not `IPluginFactory2`/`3`, which add optional
-// richer class metadata this host doesn't need yet).
-// ============================================================
+// IPluginFactory (`ipluginbase.h`): just the base, not `2`/`3`.
 
 pub const PFACTORY_VENDOR_SIZE: usize = 64;
 pub const PFACTORY_URL_SIZE: usize = 256;
@@ -167,10 +107,8 @@ pub struct IPluginFactoryVtbl {
     pub get_factory_info: unsafe extern "C" fn(*mut c_void, *mut PFactoryInfo) -> TResult,
     pub count_classes: unsafe extern "C" fn(*mut c_void) -> i32,
     pub get_class_info: unsafe extern "C" fn(*mut c_void, i32, *mut PClassInfo) -> TResult,
-    /// Spec'd as `FIDString` (`const char*`) for both `cid`/`_iid`, but
-    /// the caller always passes a raw 16-byte `TUID` reinterpreted as
-    /// that pointer type — modeled directly as `*const TUid` here since
-    /// that's what it actually points at, not a NUL-terminated string.
+    /// Spec'd as `FIDString` for `cid`/`_iid`, but always a raw 16-byte
+    /// `TUID`; modeled as `*const TUid`.
     pub create_instance:
         unsafe extern "C" fn(*mut c_void, *const TUid, *const TUid, *mut *mut c_void) -> TResult,
 }
@@ -180,19 +118,12 @@ pub struct IPluginFactory {
     pub vtbl: *const IPluginFactoryVtbl,
 }
 
-// ============================================================
-// IComponent — `pluginterfaces/vst/ivstcomponent.h`. Inherits
-// `IPluginBase` (`initialize`/`terminate`), which inherits `FUnknown` —
-// both folded inline here as this vtable's own leading slots (see this
-// module's own doc comment).
-// ============================================================
+// IComponent (`ivstcomponent.h`): inherits `IPluginBase`
+// (`initialize`/`terminate`), folded inline.
 
 pub const MEDIA_TYPE_AUDIO: i32 = 0;
-/// `kEvent` — the event-bus media type an instrument's note input (and,
-/// for a very few effects, MIDI-CC-driven parameter control) shows up
-/// under, queried the same way as an audio bus via `get_bus_count`/
-/// `get_bus_info` — see `vst3_host.rs`'s own instrument-detection code
-/// (a class with a `kEvent`/input bus is treated as instrument-capable).
+/// `kEvent`: the event-bus media type an instrument's note input shows
+/// up under; a class with an event input bus is instrument-capable.
 pub const MEDIA_TYPE_EVENT: i32 = 1;
 pub const BUS_DIRECTION_INPUT: i32 = 0;
 pub const BUS_DIRECTION_OUTPUT: i32 = 1;
@@ -212,10 +143,8 @@ pub struct BusInfo {
 
 impl Default for BusInfo {
     fn default() -> Self {
-        // SAFETY: an all-zero `BusInfo` is a valid bit pattern for
-        // every field (`i32`/`u32`/`u16` all accept `0`) — cheaper and
-        // less error-prone than listing every field by hand for what's
-        // purely an out-parameter scratch buffer.
+        // SAFETY: all-zero is valid for every field; an out-parameter
+        // scratch buffer.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -244,11 +173,7 @@ pub struct IComponent {
     pub vtbl: *const IComponentVtbl,
 }
 
-// ============================================================
-// IAudioProcessor — `pluginterfaces/vst/ivstaudioprocessor.h`. Inherits
-// `FUnknown` directly (not `IPluginBase` — no `initialize`/`terminate`
-// slots here).
-// ============================================================
+// IAudioProcessor (`ivstaudioprocessor.h`): inherits `FUnknown` directly.
 
 pub const SAMPLE_SIZE_32: i32 = 0;
 #[allow(dead_code)]
@@ -266,10 +191,8 @@ pub struct ProcessSetup {
 pub struct AudioBusBuffers {
     pub num_channels: i32,
     pub silence_flags: u64,
-    /// The spec's own field is a C union (`channelBuffers32`/`
-    /// channelBuffers64`) — this host only ever requests/handles 32-bit
-    /// float (`SAMPLE_SIZE_32`), so this is typed directly as the
-    /// `Sample32**` variant rather than modeling the union generically.
+    /// The spec's field is a union; this host only handles 32-bit float,
+    /// so it's typed as the `Sample32**` variant.
     pub channel_buffers32: *mut *mut f32,
 }
 
@@ -288,10 +211,8 @@ pub struct ProcessContext {
     pub tempo: f64,
     pub time_sig_numerator: i32,
     pub time_sig_denominator: i32,
-    // `Chord` (3 bytes: key note, root note, chord mask) — never
-    // populated by this host, but its own space still needs to exist
-    // in the struct so every *following* field lands at the offset a
-    // real plugin expects.
+    // `Chord` (3 bytes): never populated, but the space must exist so
+    // later fields land at the right offsets.
     pub chord_key_note: u8,
     pub chord_root_note: u8,
     pub chord_mask: i16,
@@ -343,12 +264,8 @@ pub struct IAudioProcessor {
     pub vtbl: *const IAudioProcessorVtbl,
 }
 
-// ============================================================
-// IEditController — `pluginterfaces/vst/ivsteditcontroller.h`. Inherits
-// `IPluginBase` like `IComponent` does. `createView` is declared (so
-// later slots keep the right offsets) but this host never calls it —
-// no GUI embedding yet, see this module's own doc comment.
-// ============================================================
+// IEditController (`ivsteditcontroller.h`): inherits `IPluginBase`.
+// `createView` is declared for the offsets but never called.
 
 pub const PARAM_ID_INVALID: u32 = u32::MAX;
 
@@ -402,14 +319,8 @@ pub struct IEditController {
     pub vtbl: *const IEditControllerVtbl,
 }
 
-// ============================================================
-// IBStream — `pluginterfaces/base/ibstream.h`. Host-*implemented*
-// (handed to the plugin for `getState`/`setState`), not queried from
-// the plugin — see this module's own doc comment on why that means we
-// never need this interface's own `TUID` constant. `src/vst3_host.rs`
-// owns the real `read`/`write`/`seek`/`tell` function bodies and the
-// one `static IBSTREAM_VTBL` every instance points at.
-// ============================================================
+// IBStream (`ibstream.h`): host-implemented, handed to the plugin for
+// `getState`/`setState`; `src/vst3_host.rs` owns the function bodies.
 
 #[repr(C)]
 pub struct IBStreamVtbl {
@@ -423,15 +334,9 @@ pub struct IBStreamVtbl {
     pub tell: unsafe extern "C" fn(*mut c_void, *mut i64) -> TResult,
 }
 
-// ============================================================
-// IParameterChanges / IParamValueQueue —
-// `pluginterfaces/vst/ivstparameterchanges.h`. Also host-implemented —
-// this host builds one of each per `process()` call to deliver knob-
-// driven parameter changes into the plugin (the same job `clap_host.
-// rs`'s own flat `EventList` does for CLAP, just shaped as VST3's own
-// nested per-parameter-queue convention instead — see `plans/M.
-// VST3Review.md` section 2.5).
-// ============================================================
+// IParameterChanges / IParamValueQueue (`ivstparameterchanges.h`):
+// host-implemented, one of each per `process()` call to deliver
+// parameter changes.
 
 #[repr(C)]
 pub struct IParamValueQueueVtbl {
@@ -456,19 +361,11 @@ pub struct IParameterChangesVtbl {
     pub add_parameter_data: unsafe extern "C" fn(*mut c_void, *const u32, *mut i32) -> *mut c_void,
 }
 
-// ============================================================
-// Event / IEventList — `pluginterfaces/vst/ivstevents.h`. Also host-
-// implemented, same role `IParameterChanges` plays for knob-driven
-// params: this host builds one per `process()` call to deliver queued
-// note-on/note-off events into a hosted VST3 *instrument*'s event input
-// bus (`vst3_host.rs`'s own `Vst3Instrument`) — see that module's own
-// doc comment for the note-event build/drain loop this feeds.
-// ============================================================
+// Event / IEventList (`ivstevents.h`): host-implemented, one per
+// `process()` call to deliver note events to an instrument's event bus.
 
-/// `Event::type` values this host ever constructs — the spec's own
-/// `EventTypes` enum has several more (`kDataEvent`, `kPolyPressureEvent`,
-/// note-expression/chord/scale/legacy-MIDI-CC variants) that a first-pass
-/// "just get notes flowing" host has no need to emit.
+/// The `Event::type` values this host constructs; the spec has several
+/// more.
 pub const K_NOTE_ON_EVENT: u16 = 0;
 pub const K_NOTE_OFF_EVENT: u16 = 1;
 
@@ -493,22 +390,11 @@ pub struct NoteOffEvent {
     pub tuning: f32,
 }
 
-/// The real `Event::type` union has ten variants total (`NoteOnEvent`/
-/// `NoteOffEvent`/`DataEvent`/`PolyPressureEvent`/three note-expression
-/// variants/`ChordEvent`/`ScaleEvent`/`LegacyMIDICCOutEvent`) — several
-/// of which (`DataEvent`, `ChordEvent`, `ScaleEvent`) carry a raw
-/// pointer field, which is why the union's own real alignment is 8, not
-/// 4. This host only ever *writes* a `NoteOnEvent`/`NoteOffEvent` (20
-/// and 16 bytes respectively) into a plugin-owned `Event` — modeled here
-/// as a right-sized, correctly-*aligned* byte buffer rather than a full
-/// Rust `union` of every real variant: `#[repr(C, align(8))]` makes
-/// Rust's own struct-layout algorithm insert the same padding before
-/// this field inside `Event` that the real, fully-modeled union would
-/// (see `Event`'s own doc comment) — the two known variants this host
-/// constructs always fit inside `bytes`, and every write happens at
-/// offset 0 relative to the union's own start, so this is safe
-/// regardless of how much larger the real union's *other*, unmodeled
-/// variants might be.
+/// The real `Event::type` union has ten variants, some with pointer
+/// fields, so its alignment is 8. This host only writes `NoteOnEvent`
+/// (20 bytes) or `NoteOffEvent` (16) at offset 0, modeled as a
+/// right-sized `#[repr(C, align(8))]` byte buffer so `Event`'s layout
+/// gets the same padding the real union would.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct EventData {
@@ -518,10 +404,8 @@ pub struct EventData {
 impl EventData {
     pub fn note_on(e: NoteOnEvent) -> Self {
         let mut d = EventData { bytes: [0; 32] };
-        // SAFETY: `NoteOnEvent` is 20 bytes, well within the 32-byte
-        // buffer, and `EventData`'s own `align(8)` matches `NoteOnEvent`'s
-        // natural alignment (4) or exceeds it, so this write is in-bounds
-        // and correctly aligned.
+        // SAFETY: 20 bytes fit the 32-byte buffer and the alignment matches
+        // or exceeds `NoteOnEvent`'s.
         unsafe { std::ptr::write(d.bytes.as_mut_ptr() as *mut NoteOnEvent, e) };
         d
     }
@@ -532,11 +416,8 @@ impl EventData {
     }
 }
 
-/// `pluginterfaces/vst/ivstevents.h`'s own `Event` struct. `ppq_position`
-/// is `TQuarterNotes` (a plain `double`); never populated by this host
-/// (no `flags` bit ever marks it valid), kept only so every *following*
-/// field — `flags`/`type`/the union itself — lands at the real offset a
-/// plugin expects.
+/// `ivstevents.h`'s `Event`. `ppq_position` is never populated (no
+/// `flags` bit marks it valid); kept for the following fields' offsets.
 #[repr(C)]
 pub struct Event {
     pub bus_index: i32,
@@ -560,24 +441,15 @@ pub struct IEventListVtbl {
     pub add_event: unsafe extern "C" fn(*mut c_void, *mut Event) -> TResult,
 }
 
-// ============================================================
-// IMidiMapping — `pluginterfaces/vst/ivstmidicontrollers.h`/
-// `ivsteditcontroller.h`. Queried from the plugin (in practice,
-// implemented by the edit controller) at instantiate time — see
-// `vst3_host.rs`'s own doc comment on why pitch bend needs it: VST3 has
-// no raw-MIDI passthrough event the way CLAP's `CLAP_EVENT_MIDI` does,
-// so a host-side pitch-bend/CC message is delivered by translating it
-// into an ordinary parameter change on whatever `ParamID` the plugin
-// itself names for that "virtual" MIDI controller number, via the same
-// `IParamValueQueue` mechanism every other parameter change already
-// uses.
-// ============================================================
+// IMidiMapping (`ivstmidicontrollers.h`): queried from the controller at
+// instantiate time. VST3 has no raw-MIDI event, so pitch bend/CC is
+// delivered as a parameter change on whatever `ParamID` the plugin names
+// for that virtual controller number.
 
 pub const IID_IMIDI_MAPPING: TUid = tuid(0xDF0FF9F7, 0x49B74669, 0xB63AB732, 0x7ADBF5E5);
 
-/// `ControllerNumbers::kPitchBend` — one of a handful of "virtual"
-/// controller numbers (128 and up) `getMidiControllerAssignment` also
-/// accepts alongside a real `0..127` MIDI CC number.
+/// `ControllerNumbers::kPitchBend`, one of the virtual controller
+/// numbers (128 and up) `getMidiControllerAssignment` accepts.
 pub const CTRL_NUMBER_PITCH_BEND: i16 = 129;
 
 #[repr(C)]
@@ -587,22 +459,15 @@ pub struct IMidiMappingVtbl {
     pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
     pub release: unsafe extern "C" fn(*mut c_void) -> u32,
     /// `busIndex`/`channel`/`midiControllerNumber` in, the mapped
-    /// `ParamID` out (`kResultTrue` if this controller number is
-    /// actually mapped to something).
+    /// `ParamID` out (`kResultTrue` if mapped).
     pub get_midi_controller_assignment:
         unsafe extern "C" fn(*mut c_void, i32, i16, i16, *mut u32) -> TResult,
 }
 
-// ============================================================
-// Module entry points (Linux-specific) — a `.vst3` bundle's shared
-// object must export these two C symbols in addition to
-// `GetPluginFactory`; the host is required to call `ModuleEntry` right
-// after `dlopen` (before ever touching `GetPluginFactory`) and `
-// ModuleExit` right before `dlclose` — Linux has no standard module-
-// load/unload hook the way Windows DllMain or macOS bundle loading do,
-// so VST3's own Module Architecture spec mandates these explicitly for
-// that platform.
-// ============================================================
+// Module entry points (Linux-specific): a `.vst3` bundle's `.so` must
+// export these beside `GetPluginFactory`; the host calls `ModuleEntry`
+// right after `dlopen` and `ModuleExit` before `dlclose`, since Linux has
+// no DllMain-style hook.
 
 pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void) -> bool;
 pub type ModuleExitFn = unsafe extern "C" fn() -> bool;

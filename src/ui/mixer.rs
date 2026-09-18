@@ -12,13 +12,8 @@ use crate::{
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
 
-/// The "under automation" indicator plans/D.Automation.md section 5
-/// asks for on a Volume/Pan knob currently targeted by an Automation
-/// track — a plain ring just outside the knob's own circle (not
-/// overlapping its ring/indicator), rather than anything fancier, per
-/// that section's own "doesn't need to be fancy for v1" spec. Reuses
-/// the same green `active_note` already means "this is actively
-/// engaged" elsewhere (Solo's own lit state), rather than a new color.
+/// The "under automation" ring outside a Volume/Pan knob targeted by an
+/// Automation track, in the same green Solo uses.
 fn draw_under_automation_ring(ui: &egui::Ui, knob_rect: egui::Rect) {
     ui.painter().circle_stroke(
         knob_rect.center(),
@@ -27,23 +22,13 @@ fn draw_under_automation_ring(ui: &egui::Ui, knob_rect: egui::Rect) {
     );
 }
 
-/// How a mixer strip's routing endpoint paints itself — its interactive
-/// behavior (drag-to-adjust, cable-pull, drop target) never changes, only
-/// what it looks like at rest, so the mixer reads at a glance without
-/// needing to select anything:
-/// - `Knob`: this strip currently receives at least one connection (from
-///   anyone, not just the selected track) — shown as the usual
-///   ring-and-needle knob. Its value only reflects (and is only
-///   adjustable as) the *selected* track's own connection into this
-///   strip — see `editable` on `routing_endpoint_ui`.
-/// - `SendDot`: this is the *selected* track's own endpoint, and it
-///   currently has at least one outgoing connection — a solid dot filled
-///   with the sending track's own color (see `track_color`), the same
-///   color as the cable(s) leaving it, so the dot and the line it
-///   anchors read as one continuous thing rather than two independently-
-///   colored pieces.
-/// - `EmptyCircle`: nothing routes through here right now — a hollow
-///   ring, an open jack waiting for a cable.
+/// How a strip's routing endpoint paints at rest (the behavior never
+/// changes):
+/// - `Knob`: receives at least one connection; its value is the
+///   selected track's own edge into this strip.
+/// - `SendDot`: the selected track's endpoint with outgoing connections,
+///   filled in the sending track's color like its cables.
+/// - `EmptyCircle`: nothing routes here.
 #[derive(Clone, Copy, PartialEq)]
 enum EndpointVisual {
     Knob,
@@ -51,30 +36,12 @@ enum EndpointVisual {
     EmptyCircle,
 }
 
-/// A mixer strip's routing endpoint — see `EndpointVisual` for what it
-/// looks like; always the same widget underneath.
-///
-/// `value` is this *specific connection's* gain (the selected track's
-/// own edge into this strip) — meaningful, and adjustable by a small
-/// drag/scroll, only while `editable` is set; otherwise the knob still
-/// paints (if `visual` is `Knob`) but a drag/scroll on it does nothing,
-/// since there's no one specific connection at hand to change.
-///
-/// Doubles as where a routing "cable" is pulled from or dropped onto: a
-/// drag that stays within `CABLE_PULL_RADIUS` of the knob adjusts
-/// `value` (while `editable`); drag farther and (if `allow_cable_pull`)
-/// it's reinterpreted as pulling a cable out instead. `allow_cable_pull`
-/// is false for Master (never a drag source) and for any endpoint
-/// currently painting as `Knob` — a receiving connector is exclusively
-/// its connection's gain control, never a place to *start* a new cable
-/// (see the mixer's own connection-drawing rules). `already_pulling`
-/// makes the cable-vs-value decision *sticky* for the rest of one
-/// continuous drag — passed in by the caller, which tracks it via
-/// `self.dragging` — so it can't flicker back if the pointer drifts back
-/// within the radius. `send_color` only matters for `EndpointVisual::
-/// SendDot` (every other variant ignores it) — the sending track's own
-/// color, matching the cable(s) leaving this exact dot. Returns `(rect,
-/// pulling_cable)`.
+/// A strip's routing endpoint. `value` is the selected track's edge into
+/// this strip, adjustable only while `editable`. A drag within
+/// `CABLE_PULL_RADIUS` adjusts it; farther (if `allow_cable_pull`, never
+/// for Master or a `Knob`) pulls a cable out. `already_pulling` keeps
+/// that decision sticky for the drag. `send_color` only matters for
+/// `SendDot`. Returns `(rect, pulling_cable)`.
 #[allow(clippy::too_many_arguments)]
 fn routing_endpoint_ui(
     ui: &mut egui::Ui,
@@ -136,12 +103,7 @@ fn routing_endpoint_ui(
             );
         }
         EndpointVisual::SendDot => {
-            // Literally `EmptyCircle`'s own stroke (same radius, same
-            // 1.2px outline, same state-dependent `color`) — an unused
-            // and a connected connector must look like the exact same
-            // circle. The only difference is the fill: an unused one has
-            // none (the background shows through), a connected one is
-            // filled solid with the sending track's own color.
+            // The same circle as `EmptyCircle`, only filled.
             painter.circle_filled(center, radius, send_color);
             painter.circle_stroke(center, radius, egui::Stroke::new(1.2_f32, color));
         }
@@ -153,53 +115,30 @@ fn routing_endpoint_ui(
     (rect, pulling_cable)
 }
 
-/// The damped spring `SlimphonyApp::rope_pluck_offset`/`_velocity` relax
-/// through — shared by a manually-dragged pluck and a freshly-made
-/// connection's own auto-wobble (see `draw_mixer`'s handling of
-/// `new_connection`) so there's one feel, not two. Underdamped (damping
-/// ratio ≈0.5: `ROPE_SPRING_DAMPING / (2.0 * ROPE_SPRING_STIFFNESS.sqrt())`)
-/// so it overshoots once and settles in roughly half a second — chosen to
-/// match the plan's own spec for the connect-time wobble
-/// (`plans/C.AudioQual.md`, "Animation of routing lines").
+/// The damped spring a plucked or freshly connected rope relaxes
+/// through; underdamped (ratio ~0.5) so it overshoots once and settles
+/// in about half a second.
 const ROPE_SPRING_STIFFNESS: f32 = 256.0;
 const ROPE_SPRING_DAMPING: f32 = 16.0;
-/// Initial sideways displacement a freshly-made connection's rope starts
-/// its auto-wobble from — well inside the manual pluck's own `-70.0..90.0`
-/// clamp range, so it reads as "plucked a bit", not "yanked to the limit".
+/// A new connection's initial sideways displacement: "plucked a bit".
 const ROPE_CONNECT_WOBBLE_OFFSET: f32 = 30.0;
 
-/// The in-progress cable's own 2D chase spring (`SlimphonyApp::
-/// drag_cable_visual_pos`/`_velocity`) while a new connection is being
-/// dragged out — critically damped (`damping = 2 * sqrt(stiffness)`, no
-/// overshoot/wobble) so it reads as "stretching to keep up with the
-/// cursor" rather than "plucked". Reported directly as lagging behind
-/// the cursor noticeably at normal drag speed — raised sharply (was
-/// 90.0/14.0, itself under-damped for that stiffness) so the catch-up
-/// is barely perceptible instead of a visible trailing distance.
+/// The in-progress cable's chase spring: critically damped so it reads
+/// as stretching after the cursor, stiff enough that the lag is barely
+/// perceptible (it was reported as visibly trailing).
 const DRAG_CABLE_STIFFNESS: f32 = 900.0;
 const DRAG_CABLE_DAMPING: f32 = 60.0;
 
-/// The four control points of a routing "cable"'s sagging curve between
-/// two endpoints — shared by `draw_rope` (rendering) and
-/// `point_near_rope` (right-click hit-testing) so both always agree on
-/// exactly the same shape.
-///
-/// The sag is stylized rather than physical: instead of hanging straight
-/// down under gravity, it bulges sideways — positive pulls the belly to
-/// the right, matching the "gravity pulls it to the right" brief
-/// literally rather than simulating real gravity. `pluck_offset` (an
-/// extra, animated sideways displacement driven by `SlimphonyApp`'s
-/// spring state) adds on top of that static sag so grabbing the rope
-/// visibly deforms it.
+/// The four control points of a cable's sagging curve, shared by
+/// `draw_rope` and `point_near_rope`. The sag bulges sideways (right)
+/// rather than down; `pluck_offset` adds an animated displacement.
 fn rope_bezier(from: egui::Pos2, to: egui::Pos2, pluck_offset: f32) -> [egui::Pos2; 4] {
     let span = to.y - from.y;
     let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
     let belly_x = (from.x + to.x) * 0.5 + static_sag + pluck_offset;
     let belly_y = (from.y + to.y) * 0.5;
     let belly = egui::pos2(belly_x, belly_y);
-    // Control points pull the curve toward the belly near its middle
-    // while staying anchored (no sideways pull) at the ends, so the rope
-    // reads as slack in the middle, taut at the endpoints.
+    // Slack in the middle, taut at the ends.
     let c1 = egui::pos2(from.x + (belly.x - from.x) * 0.6, from.y + span * 0.33);
     let c2 = egui::pos2(to.x + (belly.x - to.x) * 0.6, from.y + span * 0.67);
     [from, c1, c2, to]
@@ -229,10 +168,8 @@ fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32
     (p - (a + ab * t)).length()
 }
 
-/// Whether `pos` (a click position) is close enough to the rope drawn
-/// between `from` and `to` to count as clicking the rope itself — used
-/// for right-click-to-remove. Samples the same curve `draw_rope` renders
-/// and checks distance to the nearest sampled segment.
+/// Whether `pos` is close enough to the rope to count as clicking it
+/// (right-click-to-remove); samples the same curve `draw_rope` renders.
 fn point_near_rope(pos: egui::Pos2, from: egui::Pos2, to: egui::Pos2, pluck_offset: f32) -> bool {
     const HIT_THRESHOLD: f32 = 8.0;
     let points = sample_cubic_bezier(rope_bezier(from, to, pluck_offset), 24);
@@ -241,19 +178,10 @@ fn point_near_rope(pos: egui::Pos2, from: egui::Pos2, to: egui::Pos2, pluck_offs
         .any(|w| distance_point_to_segment(pos, w[0], w[1]) <= HIT_THRESHOLD)
 }
 
-/// Builds a tapered "ribbon" mesh along a cubic Bezier — thick at `pts[0]`
-/// (`from`, the source end), narrowing to a single pixel right at
-/// `pts[3]` (`to`, the receiving connector) — so the cable itself reads
-/// as a stretched arrowhead pointing at whatever it feeds. `egui`'s own
-/// `Stroke` is always a constant width along a shape, so this walks the
-/// same sampled points `point_near_rope`'s hit-testing already uses
-/// (`sample_cubic_bezier`), offsetting each one left/right of the curve's
-/// local tangent by half of however wide the ribbon should be at that
-/// point, and fills the resulting strip as a plain triangle mesh — the
-/// standard technique for a variable-width stroke, and well within what
-/// `egui::epaint::Mesh` is for (it doesn't require convexity the way
-/// `Shape::convex_polygon` would, which a sagging, tapering ribbon isn't
-/// guaranteed to have).
+/// A tapered ribbon mesh along a cubic Bezier, thick at the source and a
+/// pixel wide at the receiver, so the cable reads as an arrowhead. egui's
+/// `Stroke` is constant-width, so this offsets sampled points along the
+/// local tangent and fills a triangle strip (no convexity needed).
 fn tapered_ribbon_mesh(pts: [egui::Pos2; 4], color: egui::Color32) -> egui::epaint::Mesh {
     const SEGMENTS: usize = 24;
     const START_WIDTH: f32 = 3.0;
@@ -264,10 +192,7 @@ fn tapered_ribbon_mesh(pts: [egui::Pos2; 4], color: egui::Color32) -> egui::epai
     let mut mesh = egui::epaint::Mesh::default();
     for (i, &p) in samples.iter().enumerate() {
         let t = i as f32 / (n - 1) as f32;
-        // Central difference for the tangent (forward/backward at the
-        // very ends, where there's only one neighbor) — plenty smooth at
-        // this sampling density without needing the curve's analytic
-        // derivative.
+        // Central-difference tangent (one-sided at the ends).
         let tangent = if i == 0 {
             samples[1] - p
         } else if i == n - 1 {
@@ -293,15 +218,10 @@ fn tapered_ribbon_mesh(pts: [egui::Pos2; 4], color: egui::Color32) -> egui::epai
     mesh
 }
 
-/// Draws a "cable" between two routing endpoints on an unclipped
-/// foreground layer (so it can cross the mixer's ScrollArea boundary and
-/// bulge past the panel's own edge), and returns the screen position of
-/// its belly (the point a click-and-drag "pluck" handle should sit at).
-/// Rendered as a tapered ribbon (`tapered_ribbon_mesh`) along the same
-/// cubic Bezier curve the rope has always sagged along — an earlier
-/// version added a small per-segment sine wobble on top of that curve for
-/// a "hand-drawn" look, but it read as jittery rather than rope-like, so
-/// the curve itself is left clean.
+/// Draws a cable on an unclipped foreground layer (it crosses the
+/// ScrollArea and can bulge past the panel) and returns its belly, where
+/// the pluck handle sits. A per-segment wobble was tried and read as
+/// jittery, so the curve stays clean.
 fn draw_rope(
     painter: &egui::Painter,
     from: egui::Pos2,
@@ -312,13 +232,8 @@ fn draw_rope(
     let pts = rope_bezier(from, to, pluck_offset);
     painter.add(egui::Shape::mesh(tapered_ribbon_mesh(pts, color)));
 
-    // A small "plug" nub at the receiving end so the rope reads as
-    // plugged into the knob rather than just stopping near it — small
-    // enough not to cover the knob's own ring/needle underneath. The
-    // sending end (`from`) doesn't get one: it's always a `SendDot`
-    // (see `EndpointVisual`), already a filled disc in the track's own
-    // color, so a second white dot on top of it just poked a stray hole
-    // in the middle rather than adding anything.
+    // A plug nub at the receiving end; the sending end is already a
+    // filled `SendDot`.
     painter.circle_filled(to, KNOB_SIZE * 0.12, egui::Color32::WHITE);
 
     let span = to.y - from.y;
@@ -331,24 +246,12 @@ fn draw_rope(
 
 impl SlimphonyApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
-        // Whether any VU meter still has something to show/animate this
-        // frame — checked as each one's drawn below, and used at the end
-        // to decide whether a continuous repaint is even worth asking
-        // for. Once the transport's stopped and every meter has decayed
-        // to fully dark, there's nothing left to animate, so this stops
-        // requesting repaints — no continuous redraw burning CPU/GPU for
-        // a mixer that's just sitting there silent.
+        // Whether any VU meter still has something to animate; once dark
+        // and stopped, stop requesting continuous repaints.
         let mut any_vu_signal = self.playing;
-        // Every track id currently targeted by at least one Automation
-        // track's own "connect" — computed once here (can't borrow
-        // `self.tracks` immutably from inside the per-row loop below,
-        // which already holds `self.tracks.iter_mut()`) and used to draw
-        // the "under automation" ring plans/D.Automation.md section 5
-        // asks for: "the user needs to be able to tell 'why is this knob
-        // moving on its own'". Shown whenever a target is connected at
-        // all, not just while an automation clip is actively covering
-        // the current playhead position — simpler, and still answers
-        // the same question even while paused or between clips.
+        // Every track targeted by an Automation track, computed before the
+        // row loop borrows `self.tracks`; shown whenever connected, not
+        // only while a clip covers the playhead.
         let automated_volume_tracks: std::collections::HashSet<u64> = self
             .tracks
             .iter()
@@ -378,27 +281,19 @@ impl SlimphonyApp {
         let side_panel_frame =
             egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
 
-        // Filled in while drawing the panel below: every track's own
-        // routing endpoint position, by id, plus Master's — the
-        // rope-drawing pass right after the panel needs both, in screen
-        // space, and can't be done from inside the panel closure since it
-        // has to paint on an unclipped layer that extends past the panel.
+        // Every endpoint's screen position, for the rope pass after the
+        // panel (which paints on an unclipped layer).
         let mut track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2> =
             std::collections::HashMap::new();
         let mut master_endpoint_pos: Option<egui::Pos2> = None;
-        // Which track (if any) is currently having a cable pulled out
-        // of its own endpoint — checked against every track's widget so
-        // exactly one can claim `already_pulling`, and read back
-        // afterward to draw the live, cursor-following cable.
+        // Which track is having a cable pulled out, so exactly one widget
+        // claims `already_pulling`.
         let dragging_source_id = match &self.dragging {
             Some(DragPayload::RouteConnection { source_track_id }) => Some(*source_track_id),
             _ => None,
         };
-        // The selected (non-Master) track's own outgoing edges,
-        // snapshotted once ahead of the per-row loop below so each row's
-        // endpoint can look up (and, via `new_edge_gains`, write back) its
-        // own specific connection's gain without a second borrow of
-        // `self.tracks` while that loop already holds one.
+        // The selected track's outgoing edges, snapshotted before the row
+        // loop.
         let selected_source_id = if self.master_selected {
             None
         } else {
@@ -414,31 +309,18 @@ impl SlimphonyApp {
                 .map(|c| c.route_targets.clone())
                 .unwrap_or_default()
         };
-        // Applied after the panel closes: a connection add (drag a cable
-        // out and drop it), removal (right-click on an existing rope), an
-        // edited connection gain, or a plain click activating a track.
-        // The `f32` is the new edge's own starting gain — `100.0` for an
-        // ordinary drag-and-drop or "Route to this track" connection,
-        // `0.0` for "Sidechain to this track" (the empty-connector
-        // context menu's own second option): a zero-gain route
-        // contributes no audible signal at all, which is exactly what a
-        // track feeding a sidechain-style detector through the routing
-        // graph rather than the audible mix looks like — the rope
-        // itself then dims to signal this (see `draw_rope`'s own call
-        // site).
+        // Applied after the panel: add/remove/edit a connection or select a
+        // track. The `f32` is the new edge's gain: `100.0` for a normal
+        // route, `0.0` for "Sidechain to this track" (inaudible; the rope
+        // dims).
         let mut new_connection: Option<(u64, RouteTarget, f32)> = None;
         let mut removed_connection: Option<(u64, RouteTarget)> = None;
-        // A `Vec`, not a single slot: a track row's own edit and
-        // Master's can both happen in the same frame (each is
-        // unconditionally re-asserted whenever editable, not just when
-        // actually changed), and sharing one slot let Master's silently
-        // clobber a track row's write every single frame.
+        // A `Vec`: a track row and Master can both write in one frame, and
+        // one slot let Master clobber the row's write.
         let mut new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
         let mut select_track_idx: Option<usize> = None;
         let mut select_master = false;
-        // A right-click this frame, and where — checked against every
-        // rope actually drawn (the selected track's own) once the
-        // panel closes.
+        // A right-click this frame, checked against the drawn ropes after.
         let secondary_click_pos = ctx.input(|i| {
             if i.pointer.button_clicked(egui::PointerButton::Secondary) {
                 i.pointer.interact_pos()
@@ -456,13 +338,8 @@ impl SlimphonyApp {
                 ui.strong("Mixer");
                 ui.separator();
 
-                // Master gets its own fixed box below the scrolling
-                // tracks — not part of the Filters & Effects panel,
-                // and not scrolling with the rest since it isn't a
-                // track — but otherwise laid out exactly like every
-                // other row, no separate bordered frame of its own. Room
-                // for the pan/vol/endpoint row, plus the loudness chart
-                // (`MASTER_CHART_HEIGHT`) below it.
+                // Master's fixed box below the scrolling tracks: the knob row
+                // plus the loudness chart.
                 const MASTER_BOX_HEIGHT: f32 = ROW_HEIGHT + 30.0 + MASTER_CHART_HEIGHT + 6.0;
                 let scroll_height = (ui.available_height() - MASTER_BOX_HEIGHT).max(0.0);
 
@@ -475,11 +352,8 @@ impl SlimphonyApp {
                         // pane's own — see `ROW_GAP`'s own doc comment.
                         ui.spacing_mut().item_spacing.y = ROW_GAP;
 
-                        // Spacer matching the ruler's height, via the same
-                        // `row_frame` wrapper the ruler itself uses, so row
-                        // 0 here lines up exactly with row 0 in the
-                        // track list — not just "the same height" but
-                        // the same layout call, so they can't drift.
+                        // The same `row_frame` call as the ruler, so row 0
+                        // lines up exactly with the track list.
                         row_frame(ui, RULER_HEIGHT, |ui| {
                             ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), RULER_HEIGHT),
@@ -488,16 +362,8 @@ impl SlimphonyApp {
                         });
 
                         for (i, track) in self.tracks.iter_mut().enumerate() {
-                            // An Automation track has no audio signal of
-                            // its own — no pan/volume, no routing
-                            // endpoint, no mixer strip at all (per the
-                            // user's own spec). Still draws an empty row
-                            // of the same height, though, rather than
-                            // just skipping it outright — otherwise every
-                            // track after the first automation one would
-                            // drift out of alignment with its own row in
-                            // the Tracks pane, which draws a real row for
-                            // every track kind including this one.
+                            // An Automation track has no strip, but still an
+                            // empty row so later rows stay aligned.
                             if track.kind == crate::TrackKind::Automation {
                                 row_frame(ui, ROW_HEIGHT, |_ui| {});
                                 continue;
@@ -506,27 +372,14 @@ impl SlimphonyApp {
                                 self.selected_track == Some(i) && !self.master_selected;
                             let is_selected_sender =
                                 already_selected && !track.route_targets.is_empty();
-                            // A receiving endpoint's visual, value, and
-                            // editability all reflect the *selected*
-                            // track's own edge into this one, and nothing
-                            // else — matching the fact that the only
-                            // ropes ever drawn are the selected track's
-                            // own outgoing cables (see the rope-painting
-                            // pass below). A track someone *else* routes
-                            // into, with no rope currently visible to it,
-                            // reads as an empty connector rather than a
-                            // gain knob for a connection this view isn't
-                            // showing.
+                            // A receiving endpoint reflects only the selected
+                            // track's edge into it; other connections have no
+                            // rope drawn and read as empty.
                             let edge_idx = selected_edges
                                 .iter()
                                 .position(|e| e.target == RouteTarget::Track(track.id));
-                            // The selected track's own row is *never*
-                            // shown as a receiving Knob, even if it
-                            // (invalidly) had an edge into itself —
-                            // otherwise there'd be no way left to ever
-                            // start a *new* cable out of it (a receiving
-                            // Knob never allows a cable pull — see
-                            // `allow_cable_pull` below).
+                            // The selected row is never a receiving Knob, or
+                            // a new cable could never start from it.
                             let visual = if !already_selected && edge_idx.is_some() {
                                 EndpointVisual::Knob
                             } else if is_selected_sender {
@@ -539,20 +392,11 @@ impl SlimphonyApp {
                             let mut endpoint_value = edge_idx
                                 .map(|idx| selected_edges[idx].gain)
                                 .unwrap_or(100.0);
-                            // Never a valid place to *start* a new cable
-                            // while it's showing someone's incoming
-                            // connection — that gesture is exclusively
-                            // this connection's own gain control there.
+                            // A receiving Knob is only its gain control.
                             let allow_cable_pull = !matches!(visual, EndpointVisual::Knob);
 
-                            // VU-meter-style fill for this row's volume
-                            // knob: the track's own color, stable hue,
-                            // brightness alone tracking loudness — fading
-                            // to black by -20dBFS — see `metering::VU_*`.
-                            // Never swapped out for a different color:
-                            // clipping is signaled by the separate white
-                            // flicker overlay `vu_knob_ui` paints on top,
-                            // not by changing this base fill.
+                            // VU fill: the track's hue, brightness tracking
+                            // loudness; clipping is the white flicker on top.
                             let dt = ui.input(|i| i.stable_dt);
                             let vu_db = track.track.level_dbfs();
                             let held_db = track.vu_peak_hold.update(vu_db, dt);
@@ -561,49 +405,26 @@ impl SlimphonyApp {
                                 metering::VU_DARK_AT_DBFS,
                                 metering::VU_FULL_AT_DBFS,
                             );
-                            // `scale_lightness` at `t=0.0` alone still
-                            // leaves a barely-visible tint (see `metering::
-                            // VU_SILENT_AT_DBFS`'s own doc comment) — snap
-                            // all the way to literal black once the level
-                            // is genuinely silent, not just quiet.
+                            // Snap to literal black when genuinely silent.
                             let vu_fill = if held_db <= metering::VU_SILENT_AT_DBFS {
                                 egui::Color32::BLACK
                             } else {
                                 name_color::scale_lightness(track_color(track), vu_t)
                             };
-                            // `>=`, not `>`: Master's own reading is hard-
-                            // clipped and can only ever reach exactly
-                            // `VU_FULL_AT_DBFS` at most, never exceed it
-                            // (see `master_vu_clipping` below) — a
-                            // track row can go either way, but using
-                            // the same `>=` here keeps both rows'
-                            // clipping threshold consistent.
+                            // `>=`, consistent with Master's hard-clipped
+                            // reading.
                             let vu_clipping = held_db >= metering::VU_FULL_AT_DBFS;
                             if vu_t > 0.0 {
                                 any_vu_signal = true;
                             }
 
-                            // Hoisted out of `row_frame`'s own closure
-                            // below (same "declare before, assign
-                            // inside" pattern Master's own row uses for
-                            // `master_endpoint_rect` and friends) so the
-                            // empty-connector context menu just after it
-                            // can attach to this exact rect.
+                            // Hoisted out of the row closure for the context
+                            // menu.
                             let mut endpoint_rect = egui::Rect::NOTHING;
                             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                                // Both knobs now read/write through
-                                // `parameters::Parameter` rather than a
-                                // separate `Track`-owned `f32` field — see
-                                // that module's own doc comment.
-                                // `knob_ui`/`vu_knob_ui` still need a
-                                // plain `&mut f32` lvalue to drag/scroll/
-                                // type into (egui's immediate-mode
-                                // widgets always do), so each one gets a
-                                // local copy of the `Parameter`'s current
-                                // value and writes it straight back
-                                // through the `Parameter` only if the
-                                // widget's own response says it actually
-                                // changed this frame.
+                                // Both knobs read/write through
+                                // `parameters::Parameter`; the widgets need a local
+                                // `&mut f32`, written back only on change.
                                 let pan_param = parameters::track_pan(track);
                                 let mut pan_value = pan_param.get();
                                 let pan_response = knob_ui(
@@ -623,11 +444,7 @@ impl SlimphonyApp {
                                     );
                                     pan_param.set(pan_value);
                                 }
-                                // A manual drag wins over automation for
-                                // as long as it lasts — see
-                                // `TrackHandle::pan_user_controlled`'s own
-                                // doc comment (plans/D.Automation.md
-                                // section 2).
+                                // A manual drag wins over automation.
                                 if pan_response.drag_started() {
                                     track.track.set_pan_user_controlled(true);
                                 } else if pan_response.drag_stopped() {
@@ -696,30 +513,12 @@ impl SlimphonyApp {
                                 ));
                             }
 
-                            // Any track is a valid drop target now —
-                            // hit-tested against the *whole row*, not
-                            // just the small knob (easy to miss with a
-                            // real mouse release), same as effects
-                            // already drop anywhere on a track's row
-                            // rather than needing a precise slot. A plain
-                            // click anywhere in the row (not a drag)
-                            // activates the track, same idea.
-                            //
-                            // Registered *before* the connector's own
-                            // right-click-to-connect interact just below
-                            // — egui resolves an overlapping pointer
-                            // position to whichever widget was added
-                            // last, so this whole-row catcher has to go
-                            // first, or it silently wins every click
-                            // inside its much bigger rect (including
-                            // ones landing on the small connector nested
-                            // within it) and the connector's own
-                            // `secondary_clicked()` never sees them —
-                            // confirmed via a standalone egui repro: with
-                            // this block ordered second, its own widget
-                            // shadowed the connector's, and no amount of
-                            // clicking precisely on the connector ever
-                            // opened its context menu.
+                            // The whole row is a drop target and a click
+                            // selects the track. Registered before the
+                            // connector's right-click interact: egui gives an
+                            // overlap to the widget added last, and ordered
+                            // second this catcher swallowed the connector's
+                            // clicks (confirmed with a standalone repro).
                             if let Some(DragPayload::RouteConnection { source_track_id }) =
                                 &self.dragging
                             {
@@ -746,19 +545,9 @@ impl SlimphonyApp {
                                 select_track_idx = Some(i);
                             }
 
-                            // Right-click an *empty* connector on a
-                            // *different* (not-currently-selected) track
-                            // to create a connection without dragging —
-                            // same underlying `new_connection` mechanism
-                            // a drag-and-drop uses, just with a menu
-                            // offering either a full-gain "Route" or a
-                            // zero-gain "Sidechain" connection (see
-                            // `new_connection`'s own doc comment on why
-                            // zero gain is what "sidechain" means here).
-                            // Gated on `selected_source_id` being real —
-                            // `None` exactly when Master is selected (or
-                            // nothing is), and Master must never gain an
-                            // outgoing cable.
+                            // Right-click an empty connector on another
+                            // track: "Route" (full gain) or "Sidechain"
+                            // (zero gain) without dragging. Never from Master.
                             if !already_selected && matches!(visual, EndpointVisual::EmptyCircle) {
                                 if let Some(source_id) = selected_source_id {
                                     ui.interact(
@@ -790,28 +579,14 @@ impl SlimphonyApp {
                     });
 
                 ui.separator();
-                // Top of the whole Master box (label, knob row, and the
-                // loudness chart below) — captured here so the click
-                // check below (`master_box_rect`) can cover the entire
-                // section, not just the narrow knob row, per the user's
-                // own report: clicking the surrounding grey background
-                // (the label line, the chart, the padding around either)
-                // used to do nothing.
+                // The top of the whole Master box, so a click anywhere in it
+                // (label, chart, padding) selects Master.
                 let master_box_top = ui.cursor().top();
-                // "Master" sits on its own line above the knob row — not
-                // inline to their left — so the knobs themselves still
-                // line up on the same x positions as every track row's
-                // pan/vol/endpoint above. Also clickable in its own
-                // right (`Sense::click()`, checked alongside the row's
-                // own click below) — a regular track's own name is
-                // always a clickable selector, and clicking this label
-                // is the natural first thing to try to select Master.
+                // "Master" on its own line so the knobs align with the rows
+                // above; clickable like a track name.
                 let master_label_response =
                     ui.add(egui::Label::new("Master").sense(egui::Sense::click()));
-                // Same VU-fill idea as each track row, but Master has
-                // no name to derive a hue from — its own fixed accent
-                // color instead, same fallback already used elsewhere in
-                // this file for "no specific track" cases.
+                // VU fill with Master's fixed accent color (no name hue).
                 let master_dt = ui.input(|i| i.stable_dt);
                 let master_db = self
                     .audio
@@ -841,12 +616,8 @@ impl SlimphonyApp {
                 } else {
                     name_color::scale_lightness(theme::palette().waveform_selected, master_vu_t)
                 };
-                // `>=`, not `>`: Master's own reading is taken after the
-                // final hard clip (`AudioEngine::master_level_dbfs`'s own
-                // doc comment), so it can only ever reach exactly
-                // `VU_FULL_AT_DBFS` at most, never strictly exceed it —
-                // with a strict `>` here, Master could clip its actual
-                // output all day and this would never once fire.
+                // `>=`: Master's reading is taken after the hard clip and can
+                // only ever equal `VU_FULL_AT_DBFS`.
                 let master_vu_clipping = master_held_db >= metering::VU_FULL_AT_DBFS;
                 if master_vu_t > 0.0 {
                     any_vu_signal = true;
@@ -881,12 +652,7 @@ impl SlimphonyApp {
                     )
                     .rect;
 
-                    // Master is always a valid destination, never a drag
-                    // source (nothing routes further downstream of it) —
-                    // so it's either the receiving knob (showing the
-                    // selected track's own edge into it, same as any
-                    // other strip) or an empty circle, never the
-                    // selected-sender dot.
+                    // Master is a destination only: a receiving Knob or empty.
                     let edge_idx = selected_edges
                         .iter()
                         .position(|e| e.target == RouteTarget::Master);
@@ -900,10 +666,7 @@ impl SlimphonyApp {
                     let mut endpoint_value = edge_idx
                         .map(|idx| selected_edges[idx].gain)
                         .unwrap_or(100.0);
-                    // `master_visual` is never `SendDot` (see the comment
-                    // above), so `send_color` is unused here — Master
-                    // never acts as a drag source, only ever a
-                    // destination.
+                    // Never `SendDot`, so `send_color` is unused.
                     let (endpoint_rect, _) = routing_endpoint_ui(
                         ui,
                         egui::Id::new("master_endpoint"),
@@ -954,16 +717,8 @@ impl SlimphonyApp {
                         }
                     }
                 }
-                // The full Master box — label line, knob row, and the
-                // loudness chart below, edge to edge across the panel's
-                // own width (not just `master_row_rect`'s narrower knob
-                // area) — so clicking anywhere in it, including the
-                // surrounding grey background and the chart itself,
-                // selects Master. Layered on top of the knobs/chart
-                // already drawn above the same way `master_row_rect`'s
-                // own interact already was — an overlapping `Sense::
-                // click()` check here doesn't steal their own drag/click
-                // handling, it just adds this one on top.
+                // The full Master box, edge to edge, as one more click
+                // target on top of the knobs/chart.
                 let master_box_rect = egui::Rect::from_min_max(
                     egui::pos2(ui.max_rect().left(), master_box_top),
                     egui::pos2(ui.max_rect().right(), ui.cursor().top()),
@@ -981,10 +736,7 @@ impl SlimphonyApp {
                 }
             });
 
-        // A click anywhere in the Mixer "unloads" whatever clip the
-        // Tracks pane had loaded into the cursor (see the doc comment on
-        // `loaded_clip` itself) — touching the mixer is one of the
-        // explicit examples the user gave for where that should happen.
+        // A click in the Mixer unloads the clip cursor (see `loaded_clip`).
         if mixer_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click())
         {
             self.loaded_clip = None;
@@ -1001,15 +753,8 @@ impl SlimphonyApp {
             if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
                 if !track.route_targets.iter().any(|e| e.target == target) {
                     track.route_targets.push(RouteEdge { target, gain });
-                    // Freshly plugged in — hand this rope the same spring
-                    // state a manual pluck uses (see the relax step
-                    // below), pre-loaded with a sideways displacement
-                    // instead of one dragged in by hand, so it wobbles
-                    // and settles on its own rather than appearing
-                    // already at rest. Only one rope's spring state is
-                    // ever tracked at a time (`rope_pluck_key`'s own doc
-                    // comment) — this simply claims that slot the same
-                    // way grabbing a rope's handle does.
+                    // Freshly plugged in: claim the one spring slot pre-loaded with a
+                    // displacement, so it wobbles and settles.
                     self.rope_pluck_key = Some((source_id, target));
                     self.rope_pluck_offset = ROPE_CONNECT_WOBBLE_OFFSET;
                     self.rope_pluck_velocity = 0.0;
@@ -1025,13 +770,8 @@ impl SlimphonyApp {
             }
         }
 
-        // Routing ropes: only ever shown while a real track (not
-        // Master) is selected, per the brief — everything stays hidden
-        // otherwise, except the live cable currently being pulled (drawn
-        // regardless of selection, since you're actively dragging it).
-        // Drawn on an unclipped foreground layer since a rope has to
-        // cross the mixer ScrollArea's clip boundary and can bulge past
-        // the panel's own right edge.
+        // Ropes only while a real track is selected, plus the live cable
+        // being pulled; on an unclipped layer.
         let rope_painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::new("mixer_ropes"),
@@ -1060,18 +800,8 @@ impl SlimphonyApp {
                     } else {
                         0.0
                     };
-                    // Dimmed to 30% brightness while this edge's own
-                    // receiving knob is pulled to zero — a zero-gain
-                    // connection contributes no audible signal at all
-                    // (see `RouteEdge::gain`'s own doc comment), so in
-                    // practice that's what a track's feeding a sidechain-
-                    // style detector through a route rather than the
-                    // audible mix looks like: dimming the rope reads as
-                    // "this cable is carrying signal but you won't hear
-                    // it," rather than looking identical to a normal,
-                    // fully-audible connection. Snaps straight back to
-                    // the sending track's own full color the moment the
-                    // knob is raised above zero again.
+                    // Dimmed to 30% at zero gain: carrying signal you won't
+                    // hear (a sidechain feed).
                     let color = if edge.gain <= 0.001 {
                         base_color.gamma_multiply(0.3)
                     } else {
@@ -1085,12 +815,8 @@ impl SlimphonyApp {
                         }
                     }
 
-                    // An invisible drag handle at the rope's belly so it
-                    // can be "plucked" — dragging it live-deforms the sag
-                    // sideways; letting go hands off to the spring
-                    // relaxation below. Only one rope's spring state is
-                    // ever tracked at a time (`rope_pluck_key` says
-                    // which); every other rope just draws flat.
+                    // An invisible drag handle at the belly to pluck it; only
+                    // one rope's spring is tracked at a time.
                     let handle_size = 22.0;
                     let handle_rect =
                         egui::Rect::from_center_size(belly, egui::vec2(handle_size, handle_size));
@@ -1114,10 +840,7 @@ impl SlimphonyApp {
                                 && (self.rope_pluck_offset.abs() > 0.02
                                     || self.rope_pluck_velocity.abs() > 0.02)
                             {
-                                // Damped spring relaxing the pluck back to
-                                // rest — stiff enough to feel taut,
-                                // underdamped enough to overshoot once or
-                                // twice like a plucked string.
+                                // Damped spring back to rest.
                                 let dt = ui.input(|i| i.stable_dt).min(0.05);
                                 let accel = -ROPE_SPRING_STIFFNESS * self.rope_pluck_offset
                                     - ROPE_SPRING_DAMPING * self.rope_pluck_velocity;
@@ -1134,24 +857,14 @@ impl SlimphonyApp {
             }
         }
         if !any_rope_drawn && self.rope_pluck_key.is_some() {
-            // Nothing to pluck any more (selection changed, or the
-            // plucked connection was just removed) — snap the spring
-            // state back to rest so it doesn't jump when a rope appears
-            // again later.
+            // Nothing to pluck any more: reset the spring.
             self.rope_pluck_key = None;
             self.rope_pluck_offset = 0.0;
             self.rope_pluck_velocity = 0.0;
         }
 
-        // The live cable actually being pulled — its own endpoint eased
-        // toward the cursor by a light chase spring (`drag_cable_visual_
-        // pos`/`_velocity`, `DRAG_CABLE_*`) rather than drawn straight to
-        // it, so a fast mouse move visibly stretches the cable before it
-        // catches back up — cheap (a couple of floats' worth of spring
-        // math, no allocation) and entirely a display concern: it never
-        // touches `self.dragging`/`new_connection` themselves, so it
-        // can't delay or otherwise affect the actual routing drop this
-        // drag ends in.
+        // The live cable, its end eased toward the cursor by a chase
+        // spring; display only, never touching the drop itself.
         if let Some(source_id) = dragging_source_id {
             if let (Some(&from), Some(cursor)) =
                 (track_endpoint_positions.get(&source_id), pointer_pos)
@@ -1172,9 +885,7 @@ impl SlimphonyApp {
                 ctx.request_repaint();
             }
         } else if self.drag_cable_visual_pos.is_some() {
-            // Drag ended (dropped or cancelled) — reset so the next one
-            // starts fresh from that drag's own cursor position, not
-            // wherever this one last left the spring.
+            // Drag ended: reset for the next one.
             self.drag_cable_visual_pos = None;
             self.drag_cable_velocity = egui::Vec2::ZERO;
         }
@@ -1186,14 +897,8 @@ impl SlimphonyApp {
             ctx.request_repaint();
         }
 
-        // Keep animating the VU meters' decay at a smooth cadence while
-        // anything's still lit up; once the transport's stopped and
-        // every meter has settled to fully dark, fall back to a much
-        // slower cadence — the Master loudness chart still needs *some*
-        // continuous repaint even then (it keeps scrolling its 20-second
-        // window forward regardless of whether anything's actually
-        // playing), just not at full VU-meter smoothness, since a slow-
-        // moving strip chart doesn't need 30fps to read as "live".
+        // Smooth repaints while any meter is lit; otherwise a slow cadence,
+        // since the Master chart keeps scrolling regardless.
         let repaint_after = if any_vu_signal {
             std::time::Duration::from_millis(33)
         } else {
@@ -1203,9 +908,7 @@ impl SlimphonyApp {
     }
 }
 
-/// The three loudness readings the Master chart can show, taken once per
-/// frame from the audio engine — which one's actually plotted/appended to
-/// history depends on `MasterChartMode`.
+/// The three readings the Master chart can show, taken once per frame.
 #[derive(Clone, Copy)]
 struct MasterChartReadings {
     lufs: f32,
@@ -1223,29 +926,17 @@ impl MasterChartReadings {
     }
 }
 
-/// How far back the Master chart's scrolling window reaches — the same
-/// chart width now spans a quarter of what it used to, so the trace
-/// scrolls across it four times as fast (the user's own explicit call).
+/// How far back the Master chart's window reaches.
 const MASTER_CHART_WINDOW_SECONDS: f64 = 5.0;
-/// The chart's own plotted height — shared between `draw_mixer` (which
-/// budgets vertical space for the whole Master box, this included) and
-/// `draw_master_loudness_chart` (which actually allocates and paints it),
-/// so the two can never quietly drift apart.
+/// The chart's height, shared by the Master box budget and the chart.
 const MASTER_CHART_HEIGHT: f32 = 40.0;
-/// The dB range the chart's vertical axis covers — anything quieter than
-/// the bottom just reads as a flat line at the floor, same as a real VU
-/// meter has a practical noise floor.
+/// The chart's vertical dB range; quieter reads as a flat floor.
 const MASTER_CHART_DB_FLOOR: f32 = -60.0;
 const MASTER_CHART_DB_CEIL: f32 = 6.0;
 
-/// Draws the Master strip's loudness-history chart directly below its
-/// pan/vol/endpoint row — exactly as wide as the two knobs together
-/// (`pan_rect`'s left edge to `vol_rect`'s right edge), with the current
-/// numeric reading right-aligned under the endpoint (`endpoint_rect`).
-/// Clicking anywhere in the chart cycles `*mode` (Lufs -> Db -> DbA ->
-/// Lufs) and clears `*history` — a mode switch starts a fresh trace
-/// rather than continuing the previous mode's own scale/reading. The
-/// line/fill color itself doesn't change with mode (see `color` below).
+/// The Master loudness-history chart under the knob row, as wide as the
+/// two knobs, reading right-aligned under the endpoint. A click cycles
+/// `*mode` and clears `*history`.
 #[allow(clippy::too_many_arguments)]
 fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
@@ -1274,22 +965,14 @@ fn draw_master_loudness_chart(
     let width = (vol_rect.max.x - pan_rect.min.x).max(1.0);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, MASTER_CHART_HEIGHT), egui::Sense::click());
-    // `allocate_exact_size` places the rect at the layout cursor, which
-    // is already `pan_rect.min.x` (this is drawn right after the row
-    // above, same horizontal starting point) — nudge it explicitly
-    // anyway so a future layout change upstream can't silently misalign
-    // the chart under the knobs.
+    // Pin the rect to `pan_rect.min.x` explicitly.
     let rect = egui::Rect::from_min_size(egui::pos2(pan_rect.min.x, rect.min.y), rect.size());
 
     if response.clicked() {
         *mode = mode.next();
         history.clear();
         history.push_back((now, current));
-        // A mode switch jumps to a different scale (LUFS/dB/dB(A) don't
-        // share a range) — start the held reading fresh at the new
-        // mode's own current value instead of decaying down (or holding)
-        // from the old mode's last number, which would misread as this
-        // mode's own reading.
+        // A new mode has a different scale: restart the held reading.
         *reading_hold = metering::PeakHold::new(
             metering::MASTER_CHART_READING_HOLD_SECONDS,
             metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
@@ -1297,12 +980,8 @@ fn draw_master_loudness_chart(
     }
     let held_reading = reading_hold.update(current, dt_seconds);
 
-    // One fixed color regardless of mode (Lufs/Db/DbA no longer get their
-    // own distinct accents — the user's own correction, having tried the
-    // per-mode-color version), matching the same highlight color every
-    // other "this is the active/selected one" widget already uses (the
-    // Snap button's own toggled-on state, the Browser's own selected
-    // tab), for both the line and its fill.
+    // One fixed color regardless of mode (per-mode colors were tried),
+    // the same highlight every active widget uses.
     let color = ui.visuals().selection.bg_fill;
 
     let painter = ui.painter();
@@ -1336,12 +1015,7 @@ fn draw_master_loudness_chart(
         })
         .collect();
     if points.len() >= 2 {
-        // A filled area chart, not a bare line: each segment between
-        // consecutive samples becomes a quad from the curve down to the
-        // chart floor, in one flat translucent fill (the same color as
-        // the line itself, just lower alpha) — no more height-keyed
-        // severity gradient; see this function's own `color` doc
-        // comment.
+        // A filled area chart in one translucent fill.
         let fill = color.gamma_multiply(0.35);
         let mut mesh = egui::Mesh::default();
         for pair in points.windows(2) {
@@ -1380,10 +1054,7 @@ fn draw_master_loudness_chart(
     } else {
         format!("{:.0}", held_reading)
     };
-    // Aligned under the endpoint connector above (not the chart's own
-    // right edge — the endpoint is narrower than the vol knob it sits
-    // next to), nudged a little further right of dead-center so it
-    // doesn't look glued to the connector.
+    // Under the endpoint connector, nudged right of center.
     painter.text(
         egui::pos2(endpoint_rect.center().x + 4.0, rect.min.y + 3.0),
         egui::Align2::CENTER_TOP,

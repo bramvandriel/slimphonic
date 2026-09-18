@@ -1,20 +1,9 @@
-//! Central color palette, loaded once from `config/palette.json` (a plain
-//! JSON file of `#RRGGBB` hex strings) so every hand-picked accent color in
-//! the GUI — the playhead, clip fills, mute/record highlights, the
-//! drag-and-drop highlight — lives in one editable place instead of
-//! scattered through draw calls. To re-theme the app, edit that file and
-//! rebuild.
-//!
-//! Also builds this app's two `egui::Visuals` — [`daw_visuals`] (applied
-//! once, globally, in `main`'s `app_creator`) and [`plugin_visuals`] (applied
-//! as a nested `ui.scope` override around just a host-drawn plugin panel's
-//! own content — see `ui/effects_ui.rs`'s effect/instrument editor viewports)
-//! — so every stock egui widget (buttons, panels, sliders, the plain
-//! `Frame`-based chrome) re-skins from these same `palette.json` tokens too,
-//! not just the hand-picked accent colors above. Hand-painted widgets that
-//! read colors directly (knobs, `ui/widgets.rs`'s other bespoke controls)
-//! are deliberately left alone — they're a different, more involved kind of
-//! "theme," out of scope here.
+//! The central color palette, loaded once from `config/palette.json`
+//! (`#RRGGBB` strings), so every accent color lives in one editable
+//! place. Also builds the two `egui::Visuals`: [`daw_visuals`] (global)
+//! and [`plugin_visuals`] (a nested scope around a host-drawn plugin
+//! panel), so stock egui widgets re-skin from the same tokens.
+//! Hand-painted widgets that read colors directly are left alone.
 
 use std::sync::OnceLock;
 
@@ -120,18 +109,10 @@ pub fn palette() -> &'static Palette {
     PALETTE.get_or_init(load)
 }
 
-// ============================================================
-// egui::Visuals — one for the DAW's own chrome, one for a host-drawn
-// plugin panel's own content. Both start from `egui::Visuals::dark()`
-// (so anything not explicitly overridden below keeps egui's own
-// sensible dark-theme default) and only retouch the handful of fields
-// this app's stock-widget chrome actually shows: panel/window
-// background, the "noninteractive" fill/stroke `ui/widgets.rs::
-// styled_pane` reads for its own box background (deliberately given a
-// different value than `panel_fill` here, so a pane still reads as a
-// raised box sitting on the panel behind it — stock `Visuals::dark()`
-// sets them equal), and the selection/hyperlink accent.
-// ============================================================
+// Both visuals start from `Visuals::dark()` and retouch only the panel/
+// window background, the "noninteractive" fill/stroke `styled_pane`
+// reads (deliberately different from `panel_fill`, so a pane reads as a
+// raised box), and the selection/hyperlink accent.
 
 fn build_visuals(
     panel_fill: Color32,
@@ -154,9 +135,7 @@ fn build_visuals(
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
 static PLUGIN_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
 
-/// The DAW's own chrome (top bar, browser, tracks, mixer, the bottom
-/// panel's wrapper bars) — set once, globally, via `ctx.set_visuals` in
-/// `main`'s `app_creator`.
+/// The DAW's own chrome, set once globally.
 pub fn daw_visuals() -> egui::Visuals {
     DAW_VISUALS
         .get_or_init(|| {
@@ -172,14 +151,8 @@ pub fn daw_visuals() -> egui::Visuals {
         .clone()
 }
 
-/// A host-drawn plugin panel's own content — a bundled effect/
-/// instrument's dedicated `*_ui.rs` panel, the generic param-slider
-/// fallback, or a third-party plugin's own "Generic" tab. Applied as a
-/// nested `ui.scope(|ui| ui.set_visuals(theme::plugin_visuals()))`
-/// around just that content (see `ui/effects_ui.rs`'s effect/instrument
-/// editor viewports) — never globally, so the DAW's own chrome and a
-/// third-party plugin's real embedded "Native" GUI (outside egui
-/// entirely — see `embedded_gui.rs`) are unaffected.
+/// A host-drawn plugin panel's content, applied as a nested `ui.scope`
+/// around just that content; a plugin's native GUI is unaffected.
 pub fn plugin_visuals() -> egui::Visuals {
     PLUGIN_VISUALS
         .get_or_init(|| {

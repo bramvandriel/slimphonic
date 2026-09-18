@@ -45,16 +45,10 @@ fn hit_test_sample_instance(instances: &[SampleClipInstance], beat: f32) -> Opti
         .map(|c| c.id)
 }
 
-/// Whether `track_kind` accepts a lane-drop of `payload` — a Sample
-/// clip only ever lands on a Sample track, a MIDI clip (placed or fresh
-/// from the library) only on an Instrument track, an Automation clip
-/// only on an Automation track. A Bus never reaches this check at all
-/// (it returns early with its own plain, lane-less row before this
-/// point), so it already can't accept any clip. Anything that isn't one
-/// of these three clip-drag kinds (a Wav/Plugin/RouteConnection/
-/// TrackReorder drag) is outside what this check is about at all, so it
-/// says yes and lets whatever *other* logic already governs that drag
-/// kind decide.
+/// Whether `track_kind` accepts a lane-drop of `payload`: Sample clips
+/// on Sample tracks, MIDI clips on Instrument tracks, Automation clips
+/// on Automation tracks. Any other drag kind is governed elsewhere and
+/// reads as accepted here.
 fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) -> bool {
     match payload {
         DragPayload::MidiInstance { .. } | DragPayload::MidiFromLibrary(_) => {
@@ -68,10 +62,9 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
     }
 }
 
-/// Same idea again, for an Automation track's lane — `automation_library`
-/// is needed (unlike `hit_test_sample_instance`) since an instance's own
-/// on-lane length is always its referenced library clip's `length_beats`,
-/// not something the instance carries directly.
+/// `hit_test_sample_instance` for an Automation track's lane; the
+/// library is needed because an instance's length is its library
+/// clip's.
 pub(crate) fn hit_test_automation_instance(
     instances: &[AutomationClipInstance],
     beat: f32,
@@ -88,13 +81,9 @@ pub(crate) fn hit_test_automation_instance(
         .map(|c| c.id)
 }
 
-/// Same idea as `hit_test_instance_edges`, for a Sample track's lane —
-/// no library lookup needed since a `SampleClipInstance` already carries
-/// its own current `length_beats` directly. Both funnel through
-/// `hit_test_edges_generic`, which is the one place the actual
-/// edge/body hit-testing math lives — a MIDI instance's "length" just
-/// costs an extra library lookup (`effective_length`) to arrive at
-/// before it gets there.
+/// `hit_test_instance_edges` for a Sample track's lane (no library
+/// lookup: a `SampleClipInstance` carries its own length). Both funnel
+/// into `hit_test_edges_generic`.
 fn hit_test_sample_instance_edges(
     instances: &[SampleClipInstance],
     view: TimelineView,
@@ -111,11 +100,8 @@ fn hit_test_sample_instance_edges(
     )
 }
 
-/// The shared edge/body hit-test core behind both
-/// `hit_test_instance_edges` (MIDI) and `hit_test_sample_instance_edges`
-/// (Sample) — each just adapts its own instance list into plain
-/// `(id, start_beat, length)` triples first, since that's genuinely all
-/// this math needs regardless of which kind of clip it's testing.
+/// The shared edge/body hit-test core: each caller adapts its instance
+/// list into `(id, start_beat, length)` triples first.
 fn hit_test_edges_generic(
     items: impl Iterator<Item = (u64, f32, f32)>,
     view: TimelineView,
@@ -124,12 +110,9 @@ fn hit_test_edges_generic(
 ) -> Option<InstanceHit> {
     const EDGE_PX: f32 = 6.0;
     let items: Vec<(u64, f32, f32)> = items.collect();
-    // Edges first, checked directly in pixel space across every instance
-    // — the exact right edge is precisely where "is `beat` inside
-    // `[start, start+length)`" (a half-open range) says *no*, so gating
-    // edge detection behind that containment check the way the body-hit
-    // fallback below does would make the edge itself the one place a
-    // resize drag could never actually start from.
+    // Edges first, in pixel space: the exact right edge is outside the
+    // half-open `[start, start+length)` range, so gating edges behind the
+    // containment check would make a resize impossible to start there.
     for &(id, start, length) in &items {
         let left_x = view.beat_to_x(rect, start);
         let right_x = view.beat_to_x(rect, start + length);
@@ -155,9 +138,8 @@ enum InstanceHit {
     RightEdge(u64),
 }
 
-/// Hit-tests `pos` against `instances`, including a small pixel tolerance
-/// around each instance's edges so a resize drag is easy to grab —
-/// mirrors the piano roll's own note-edge tolerance.
+/// Hit-tests `pos` against `instances` with a pixel tolerance around
+/// each edge so a resize drag is easy to grab.
 fn hit_test_instance_edges(
     instances: &[MidiClipInstance],
     view: TimelineView,
@@ -186,11 +168,9 @@ enum InstanceDragKind {
     ResizeRight,
 }
 
-/// Local (not `self.dragging`-based) drag state for trimming an
-/// instance's edges, stored in `ui.memory()` keyed per-lane — a resize
-/// never crosses tracks, so unlike a body-drag move it doesn't need the
-/// app-wide pick-up/ghost/drop-zone machinery, just live mutation of the
-/// instance for the duration of the drag.
+/// Local drag state for trimming an instance's edges, kept in
+/// `ui.memory()` per lane: a resize never crosses tracks, so it needs
+/// none of the app-wide drag machinery.
 #[derive(Clone, Copy)]
 struct InstanceDragState {
     instance_id: u64,
@@ -200,26 +180,18 @@ struct InstanceDragState {
     orig_length: f32,
 }
 
-/// Pure resize math for trimming an instance's left edge — the offset
-/// into the clip and the start move together (clamped so the offset
-/// can't go negative and the window can't shrink below the grid's
-/// minimum), while the end stays put. Returns the new
-/// `(start_beat, trim_start, length)`. Extracted out of the drag
-/// handler specifically so it's unit-testable without a live egui
-/// context/pointer — see `resize_tests` below.
+/// Pure resize math for trimming an instance's left edge: offset and
+/// start move together, the end stays put. Returns
+/// `(start_beat, trim_start, length)`. Extracted so it's testable
+/// without a live egui pointer.
 fn resize_left_result(
     state: &InstanceDragState,
     delta_beats: f32,
     grid_division: u32,
     snap_enabled: bool,
 ) -> (f32, f32, f32) {
-    // Capped at `orig_length`, not just floored at 0 — a clip shorter
-    // than one grid division (a sample trimmed down elsewhere, say)
-    // would otherwise make `orig_length - min_len` fall below
-    // `-orig_trim_start` and hand `clamp` a min greater than its max,
-    // which panics rather than clamping. Capping keeps the low/high
-    // pair correctly ordered while still shrinking as far as the clip
-    // actually allows.
+    // Capped at `orig_length`: a clip shorter than one grid division
+    // would otherwise hand `clamp` a min above its max, which panics.
     let min_len = (1.0 / grid_division.max(1) as f32).min(state.orig_length.max(0.0));
     let raw_start = state.orig_start_beat + delta_beats;
     let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
@@ -232,12 +204,9 @@ fn resize_left_result(
     )
 }
 
-/// Pure resize math for trimming/extending an instance's right edge.
-/// `max_length` is `f32::MAX` for a looped clip (or one whose backing
-/// clip wasn't found), otherwise the clip's own note-content length
-/// minus the trim offset — computing that is the caller's job since it
-/// needs the MIDI library lookup; this function only does the
-/// beat/snap/clamp arithmetic. Returns the new `length`.
+/// Pure resize math for an instance's right edge. `max_length` is
+/// `f32::MAX` for a looped clip, else the content length minus the
+/// trim offset (the caller's lookup). Returns the new `length`.
 fn resize_right_result(
     state: &InstanceDragState,
     delta_beats: f32,
@@ -245,39 +214,27 @@ fn resize_right_result(
     snap_enabled: bool,
     max_length: f32,
 ) -> f32 {
-    // Capped at `max_length`, not just at 0 — a sample clip trimmed
-    // deep enough from the left that its remaining natural content is
-    // shorter than one grid division (`max_length < min_len`) would
-    // otherwise hand `clamp` a min greater than its max and panic. This
-    // pins the length to exactly `max_length` in that case rather than
-    // padding the block out with silence just to hit the grid's minimum.
+    // Capped at `max_length`: a sample trimmed to less than one grid
+    // division would otherwise hand `clamp` a min above its max.
     let min_len = (1.0 / grid_division.max(1) as f32).min(max_length.max(0.0));
     let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
     let snapped_end = snap_beat(raw_end, grid_division, snap_enabled);
     (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
 }
 
-/// A track's name must be alphanumeric and at least 2 characters — the
-/// auto-generated defaults (which use ". " and spaces) bypass this since
-/// they're not user input, only a manual rename goes through it.
+/// A manual track name must be alphanumeric and at least 2 characters;
+/// auto-generated defaults bypass this.
 fn is_valid_track_name(s: &str) -> bool {
     s.chars().count() >= 2 && s.chars().all(|c| c.is_alphanumeric())
 }
 
-/// What `instrument_picker_ui` handed back — quick-add a Bus or a Sample
-/// track (neither takes an instrument), or a specific discovered CLAP
-/// instrument plugin (which the two bundled modules are just ordinary
-/// entries of, same as Vital or anything else found on disk).
+/// What `instrument_picker_ui` handed back.
 enum PickedInstrument {
     Bus,
     Sample,
     Automation,
-    /// A bare Instrument track with no plugin loaded, named "(empty)" —
-    /// the add-track slot's own way of adding an instrument now, instead
-    /// of flattening every discovered plugin into that first menu. The
-    /// user then picks a specific plugin from the empty track's own name
-    /// button, which opens the same instrument list one level deeper
-    /// (see the name-click handling in `draw_tracks_view`).
+    /// A bare Instrument track named "(empty)"; the user picks a plugin
+    /// from its name button afterwards.
     EmptyInstrument,
     Clap {
         path: std::path::PathBuf,
@@ -291,19 +248,11 @@ enum PickedInstrument {
     },
 }
 
-/// The one instrument-picker menu — Bus and Sample track quick-adds up
-/// top when `show_bus_and_sample` is true, then every discovered
-/// instrument plugin, in *exactly* the same order as the Insts tab's own
-/// "Discovered" list (both read `available_plugins` directly rather than
-/// keeping separate copies of what's addable, which is what keeps them
-/// from drifting apart). Shared, not reimplemented, by both call sites
-/// that need it: a track's right-click "Change Instrument" submenu
-/// (`show_bus_and_sample: true` — repurposing a track wholesale is a
-/// legitimate reason to reach for Bus/Sample from there) and an empty
-/// Instrument track's own name button (`false` — an Instrument track
-/// stays an Instrument track from that gesture; Bus/Sample tracks are
-/// added and removed through other routes, per the add-track slot's own
-/// "+ Add" menu below).
+/// The one instrument-picker menu: Bus/Sample quick-adds (when
+/// `show_bus_and_sample`), then every discovered instrument plugin in
+/// the Insts tab's order (both read `available_plugins` directly).
+/// Shared by a track's "Change Instrument" submenu (`true`) and an empty
+/// Instrument track's name button (`false`).
 fn instrument_picker_ui(
     ui: &mut egui::Ui,
     available_plugins: &[AnyPluginInfo],
@@ -349,37 +298,20 @@ fn instrument_picker_ui(
     }
 }
 
-/// The neutral, hue-less track color for anything that doesn't hold its
-/// own instrument to be colored by — a Bus, Samples, or Automation
-/// track (none of which ever have an instrument the way an Instrument
-/// track does), and an Instrument track that hasn't had one loaded into
-/// it yet. Matches egui's own dark-theme `widgets.inactive.bg_fill`
-/// exactly (`Color32::from_gray(60)`), so it reads as "not (yet) a real
-/// colored thing" the same way an inactive button already does
-/// elsewhere in the app.
+/// The neutral track color for anything without an instrument to be
+/// colored by (Bus, Sample, Automation, an empty Instrument track);
+/// matches egui's dark-theme `widgets.inactive.bg_fill`.
 const NEUTRAL_TRACK_COLOR: egui::Color32 = egui::Color32::from_gray(60);
 
-/// Whether `track` has its own real, name-derived color (`track_color`)
-/// rather than `NEUTRAL_TRACK_COLOR` — only ever true for an Instrument
-/// track that actually has an instrument loaded. Per the user's own
-/// color-coding spec: a Bus/Samples/Automation track never holds an
-/// audio source or instrument of its own, and an empty Instrument slot
-/// isn't "the active one" yet either — both read as grey until there's
-/// a real instrument backing the color.
+/// Whether `track` gets a real name-derived color: only an Instrument
+/// track with an instrument loaded.
 fn track_has_own_color(track: &Track) -> bool {
     track.kind == crate::TrackKind::Instrument && !matches!(track.slot, InstrumentSlot::Empty)
 }
 
-/// The track's own color — driven by its name (which, for an
-/// instrument track, reads as the instrument's name) via the same
-/// `color_for_name` hash a MIDI clip's color comes from, *only* once
-/// `track_has_own_color` is true; every other track (Bus/Samples/
-/// Automation, or an Instrument track still empty) gets
-/// `NEUTRAL_TRACK_COLOR` instead. Deliberately independent of what
-/// clips happen to be placed on the track: two instrument tracks both
-/// named "Vital" (or a track and a clip named alike) converge on the
-/// same color, but a track's color no longer drifts based on which
-/// clip it happens to play most.
+/// The track's color: name-derived via `color_for_name` once
+/// `track_has_own_color`, else `NEUTRAL_TRACK_COLOR`. Independent of
+/// which clips are placed on it.
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
     if track_has_own_color(track) {
         name_color::color_for_name(&track.name)
@@ -388,39 +320,24 @@ pub(crate) fn track_color(track: &Track) -> egui::Color32 {
     }
 }
 
-/// Whether this kind's row draws a real input-gain knob (an Instrument
-/// track's only — a Bus/Sample/Automation track has nothing of its own
-/// to trim the input of, see the knob-or-spacer call site's own comment)
-/// or just reserves the same width. One of the small, named
-/// capability toggles a specific `TrackKind` opts into on top of the
-/// shared row primitives below — see `draw_track_name_button`'s own doc
-/// comment for the bigger piece of that same idea.
+/// Whether this kind's row draws a real input-gain knob (Instrument
+/// only) or just reserves the width. One of the small capability
+/// toggles a `TrackKind` opts into on top of the shared row primitives.
 fn track_shows_input_knob(kind: crate::TrackKind) -> bool {
     kind == crate::TrackKind::Instrument
 }
 
-/// Whether this kind's row draws real Mute/Solo buttons or just reserves
-/// the same width — every kind except Automation, which makes no sound
-/// of its own to mute or solo.
+/// Whether this kind's row draws Mute/Solo or reserves the width;
+/// Automation makes no sound of its own.
 fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
     kind != crate::TrackKind::Automation
 }
 
-/// The generic track-row "name" primitive every `TrackKind` renders
-/// through, rather than each kind styling its own: a `[NAME_COL_WIDTH,
-/// KNOB_SIZE]` button whose text *is* the track's name, filled with
-/// `highlight` only while `selected`. Deliberately an
-/// `egui::SelectableLabel`, not a plain `egui::Button` — a `Button`
-/// always paints its own chrome regardless of selection state, which is
-/// exactly what an early Automation-track implementation used on its
-/// own and what made it stand out with a permanent grey box while every
-/// other kind's name only lit up on selection. What clicking it *does*
-/// (open an instrument editor, a connect picker, start a rename, ...)
-/// is still each kind's own concern, decided by the caller from the
-/// returned `Response` — this function only owns the shared look and
-/// the highlight-when-selected behavior itself, same spirit as
-/// `draw_lane` owning the shared timeline instead of each kind drawing
-/// its own.
+/// The shared track-row name button every `TrackKind` renders through:
+/// a `[NAME_COL_WIDTH, KNOB_SIZE]` `SelectableLabel` (not a `Button`,
+/// which always paints its own chrome and left an early Automation row
+/// in a permanent grey box), filled with `highlight` while `selected`.
+/// What a click does is the caller's concern.
 fn draw_track_name_button(
     ui: &mut egui::Ui,
     selected: bool,
@@ -438,14 +355,9 @@ fn draw_track_name_button(
     .inner
 }
 
-/// The generic right-click menu every `TrackKind` gets on its name
-/// button — Rename and Remove Track are identical everywhere; a kind
-/// with more to offer appends its own items via `extra` (which owns
-/// drawing its own leading separator, so a kind with nothing to add —
-/// Sample, Automation, today — contributes a plain no-op and the menu
-/// ends cleanly after Remove Track, no stray empty separator). Same
-/// spirit as `draw_track_name_button`: one shared primitive, instead of
-/// each kind wiring its own copy of Rename/Remove.
+/// The shared right-click menu on a track's name button: Rename and
+/// Remove Track everywhere, plus whatever `extra` adds (drawing its own
+/// leading separator).
 fn draw_track_context_menu(
     response: &egui::Response,
     on_rename: impl FnOnce(),
@@ -465,11 +377,8 @@ fn draw_track_context_menu(
     });
 }
 
-/// A track row's timeline lane: a beat/bar grid with finer snap-grid
-/// subdivisions, placed MIDI instances (colored and labeled by their
-/// referenced library clip's name), placed sample clips (a Sample track
-/// only ever has these, never MIDI instances — see `SampleClipInstance`),
-/// and the playhead.
+/// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
+/// automation instances, and the playhead.
 #[allow(clippy::too_many_arguments)]
 fn draw_lane(
     painter: &egui::Painter,
@@ -486,33 +395,17 @@ fn draw_lane(
     sample_library: &[SampleLibraryClip],
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
-    // The track's own hue (`track_color`) — used, dimmed, as a placed
-    // sample clip's background instead of the sample-name-based `fill`
-    // color a MIDI clip's box uses, so the box's *border* can carry that
-    // name color instead (see the sample-instance loop below).
+    // The track's hue, dimmed, as a placed sample clip's background so
+    // the border can carry the sample-name color.
     track_bg_color: egui::Color32,
-    // Whether this track currently has its own real color (`track_
-    // has_own_color`) — an Instrument track with an instrument loaded.
-    // Per the user's own color-coding spec: once that's true, the
-    // lane's own background is left fully transparent instead of the
-    // usual opaque `extreme_bg_color`, so the row's own background tint
-    // (painted behind the whole row when selected — see the `track_
-    // color`/`blend_color` call at this function's own call site) shows
-    // through the grid instead of being covered by a flat black box.
-    // Every other track (Bus/Samples/Automation, or an empty Instrument
-    // slot) keeps the solid black background exactly as before.
+    // An Instrument track with an instrument loaded leaves the lane
+    // background transparent so the selected row's tint shows through
+    // the grid; every other track keeps the solid background.
     lane_background_transparent: bool,
-    // `Some(prefix)` — the Instrument track's own name, trimmed to its
-    // first two characters — when this lane belongs to an Instrument
-    // track (loaded or not; per the user's own spec this is about the
-    // *kind*, not whether it's currently loaded). A placed MIDI clip's
-    // own fill color is then derived from `prefix` + the clip's own
-    // name (via `name_color::color_for_name`) instead of the clip's
-    // name alone, so it reads as "this instrument's own take on this
-    // melody" rather than carrying an unrelated, clip-only hue. `None`
-    // on every other track kind, where a MIDI clip (in practice only
-    // ever placed there via drag, not a normal flow) keeps its own
-    // plain name-derived color.
+    // `Some(prefix)` (the track name's first two characters) on an
+    // Instrument track: a placed MIDI clip's color is then derived from
+    // prefix + clip name, so it reads as this instrument's take on the
+    // melody. `None` elsewhere.
     midi_color_prefix: Option<&str>,
     visuals: &egui::Visuals,
 ) {
@@ -578,9 +471,8 @@ fn draw_lane(
             egui::pos2(x1, rect.bottom() - 1.0),
         );
         painter.rect_filled(clip_rect, 2.0, fill);
-        // A looping clip stretched past one cycle: mark each repeat
-        // boundary so it's visually obvious the block is a repeated
-        // motif, not one long hand-drawn pattern.
+        // Mark each loop repeat boundary so a stretched block reads as
+        // a repeated motif.
         if let Some(clip) = source_clip {
             if clip.loop_point > 0.0 {
                 let mut cycle_beat = inst.start_beat + clip.loop_point;
@@ -601,14 +493,9 @@ fn draw_lane(
                 }
             }
         }
-        // A miniature piano-roll silhouette: every note actually playing
-        // in this instance's window (already resolved to absolute song
-        // beats, loop-tiling included, by the same `instance_notes` the
-        // audio engine itself plays back), pitch mapped to *this clip's
-        // own* lowest..highest range rather than the full MIDI range —
-        // so the shape reads as "this melody's contour", not a speck near
-        // the bottom of a 0..127 scale. Skipped on slivers too thin for
-        // it to read as anything but noise.
+        // A miniature piano-roll silhouette: the notes actually playing
+        // in this window (loop-tiling included), pitch mapped to this
+        // clip's own range so the contour reads. Skipped on slivers.
         if clip_rect.width() > 10.0 {
             let notes = instance_notes(inst, midi_library, beats_per_bar as f32);
             if let (Some(min_note), Some(max_note)) = (
@@ -651,12 +538,8 @@ fn draw_lane(
         }
     }
 
-    // Placed sample clips: a transparent, track-hued background (unlike
-    // a MIDI clip's opaque box) with the sample-name color moved to the
-    // border instead, and that same color, lightened toward white, drawn
-    // as the overview waveform on top — see `draw_lane`'s own
-    // `track_bg_color` doc comment and `SampleLibraryClip::
-    // waveform_peaks`'s.
+    // Placed sample clips: track-hued background, sample-name border,
+    // and that color lightened as the overview waveform.
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(rect, inst.start_beat + inst.length_beats);
@@ -672,12 +555,9 @@ fn draw_lane(
         );
         painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
 
-        // The portion of the sample's own overview waveform this
-        // instance's `[trim_start, trim_start + length_beats)` window
-        // actually plays — cropped short of `natural_length_beats` if
-        // the instance has been stretched past the sample's own content,
-        // leaving that stretch visibly bare (just the dimmed background)
-        // rather than implying there's real audio there.
+        // The portion of the overview this instance's trim window plays,
+        // cropped at the sample's natural length so a stretch past the
+        // content stays visibly bare.
         if let Some(lib_clip) = lib_clip {
             let n = lib_clip.waveform_peaks.len();
             if n > 0 && lib_clip.natural_length_beats > 0.0 {
@@ -685,10 +565,7 @@ fn draw_lane(
                     .natural_length_beats
                     .min(inst.trim_start + inst.length_beats);
                 if content_end_beats > inst.trim_start {
-                    // The border's own hue, lightened partway toward
-                    // white — reads as "this clip's own color, brightened
-                    // to draw on top of it", not a flat, unrelated grey
-                    // or (too harsh) plain white.
+                    // The border hue lightened partway toward white.
                     let wave_color = name_color::lighten_toward_white(border, 0.55);
                     let mid_y = clip_rect.center().y;
                     let half_h = (clip_rect.height() * 0.5 - 2.0).max(1.0);
@@ -729,11 +606,8 @@ fn draw_lane(
         }
     }
 
-    // Placed automation clips: same opaque, name-colored box a MIDI
-    // instance uses (an automation clip is a named library item too, not
-    // track-hued content the way a sample clip is), with a small
-    // mini-preview of its own curve drawn on top instead of a piano-roll
-    // silhouette or waveform.
+    // Placed automation clips: an opaque name-colored box (a named
+    // library item, like a MIDI clip) with a mini-preview of the curve.
     for inst in automation_instances {
         let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else {
             continue;
@@ -783,14 +657,10 @@ fn draw_lane(
 }
 
 impl SlimphonyApp {
-    /// For every MIDI clip currently open in its own piano-roll window,
-    /// works out which *other* clips play in parallel with it — per the
-    /// user's own rule: find this clip's first instance scanning tracks
-    /// top to bottom, find every other clip's first instance the same
-    /// way, and keep the ones whose time window actually overlaps this
-    /// clip's — and how far in time those other clips' notes need to
-    /// shift to land in this clip's own local-beat coordinates. See
-    /// `piano_roll::GhostClip`.
+    /// For every open piano roll, which other clips play in parallel
+    /// with it (first instance of each, scanning tracks top to bottom,
+    /// overlapping windows) and the beat shift into this clip's local
+    /// coordinates. See `piano_roll::GhostClip`.
     fn compute_ghost_clips(&self) -> std::collections::HashMap<u64, Vec<piano_roll::GhostClip>> {
         let beats_per_bar = self.time_sig_num.max(1) as f32;
         let mut result = std::collections::HashMap::new();
@@ -837,22 +707,17 @@ impl SlimphonyApp {
         result
     }
 
-    /// Same pattern as `draw_instrument_windows`: every track with
-    /// `show_piano_roll` set gets its own OS window this frame. A clip
-    /// isn't bound to any one track any more, so its "active note"
-    /// highlighting lights up a note if *any* track currently placing
-    /// an instance of this clip has that note sounding.
+    /// Every clip with `show_piano_roll` gets its own OS window this
+    /// frame. A note lights up if any track placing this clip has it
+    /// sounding.
     pub(crate) fn draw_piano_roll_windows(&mut self, ctx: &egui::Context) {
         let time_sig_num = self.time_sig_num;
         let tracks = &self.tracks;
         let automation_library = &self.automation_library;
         let ghost_map = self.compute_ghost_clips();
-        // Precomputed per open clip (can't call `self.resolved_preview_
-        // track_id`/borrow `self.tracks` from inside the loop below,
-        // once it's holding `self.midi_library.iter_mut()`) — which
-        // track's instrument its note-entry "ring" and Space/Ctrl+Space
-        // preview resolve to, and every track that places it at all
-        // (for the dropdown).
+        // Precomputed per open clip (the loop below holds
+        // `self.midi_library.iter_mut()`): which track's instrument its
+        // preview resolves to, and every track that places it.
         let resolved_map: std::collections::HashMap<u64, Option<u64>> = self
             .midi_library
             .iter()
@@ -866,9 +731,7 @@ impl SlimphonyApp {
             .map(|c| (c.id, tracks_placing(tracks, c.id)))
             .collect();
 
-        // Which clip (if any) the standalone Space-preview is currently
-        // playing, and where — drives the moving playhead line below, the
-        // same visual as the track lanes' own (`draw_playhead`).
+        // Which clip the standalone preview is playing, for its playhead.
         let preview_beat_for = self
             .clip_preview
             .as_ref()
@@ -879,25 +742,18 @@ impl SlimphonyApp {
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
         let mut renames: Vec<(u64, String)> = Vec::new();
-        // Clip-bound automation's own deferred actions (plans/
-        // D.Automation.md section 4.2) — `piano_roll::draw_panel` only
-        // ever borrows one `MidiClip`, never `self` as a whole, so
-        // anything needing id counters or another field entirely (a
-        // fresh library clip, opening/removing a placed instance) is
-        // collected here and applied once this loop's `self.midi_
-        // library.iter_mut()` borrow ends, same reasoning as `renames`.
+        // Clip-bound automation's deferred actions: `piano_roll::draw_panel`
+        // borrows one `MidiClip`, so anything needing id counters or other
+        // fields is collected and applied after the loop.
         let mut place_new_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget, f32)> =
             Vec::new();
         let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
         let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
         let mut ensure_default_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget)> =
             Vec::new();
-        // Every clip whose piano roll (re)opened recently enough to still
-        // be in its focus-retry window — sent *after* the loop below, so
-        // each one's own `show_viewport_immediate` call has already run
-        // this frame (a `Focus` command sent before the viewport exists
-        // this frame is exactly the kind of race `focus_until` exists to
-        // route around). See `MidiClip::focus_until`'s own doc comment.
+        // Clips still in their focus-retry window; the focus command is
+        // sent after the loop, once each viewport exists this frame. See
+        // `MidiClip::focus_until`.
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
         for clip in self.midi_library.iter_mut() {
@@ -913,16 +769,9 @@ impl SlimphonyApp {
                     clip.focus_until = None;
                 }
             }
-            // `with_active(true)`: without it, a freshly opened piano
-            // roll window doesn't reliably start with real OS-level
-            // keyboard focus on Linux (mouse-wheel events reach it as
-            // soon as it's under the pointer regardless, but the Ctrl
-            // *key* state doesn't, since that's keyboard input) — so a
-            // Ctrl+scroll right after opening was silently landing
-            // without the Ctrl modifier attached, reading as a plain
-            // scroll (panning the view) instead of a zoom, until some
-            // other action (like placing a note, an ordinary click)
-            // happened to grant the window focus.
+            // `with_active(true)`: without it a fresh piano roll window
+            // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
+            // right after opening read as a plain scroll.
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("MIDI — {}", clip.name))
                 .with_inner_size([700.0, 560.0])
@@ -944,11 +793,8 @@ impl SlimphonyApp {
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    // Which track's instrument this clip's editor plays
-                    // through — see `resolved_preview_track_id`. Only
-                    // shown once the clip is actually placed somewhere;
-                    // an unplaced, just-created clip has nothing to pick
-                    // from yet.
+                    // Which track's instrument this editor plays through; only
+                    // once the clip is placed somewhere.
                     if !placements.is_empty() {
                         ui.horizontal(|ui| {
                             ui.label("Instrument:");
@@ -985,15 +831,9 @@ impl SlimphonyApp {
                     }
                     let preview_track_on = preview_track.clone();
                     let preview_track_off = preview_track.clone();
-                    // `clap.note-name` (a drum kit labeling its own keys,
-                    // e.g. "Kick"/"Snare") — resolved fresh every frame
-                    // from whichever track's instrument this clip
-                    // previews through, same "cheap enough to just re-
-                    // ask" reasoning `ClapInstrument::note_names` itself
-                    // documents. Empty (the common case: no CLAP
-                    // instrument here, or one with no note names) just
-                    // means the piano roll's own default pitch labels
-                    // (C4, D#3, ...) show unchanged.
+                    // `clap.note-name` labels (a drum kit's "Kick"/"Snare"),
+                    // from whichever track this clip previews through; empty
+                    // means the default pitch labels.
                     let note_name_overrides = preview_track
                         .as_ref()
                         .map(|t| t.note_names_cached())
@@ -1045,15 +885,10 @@ impl SlimphonyApp {
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }
-                // Its own OS window — the main window's own Space-bar
-                // check never sees a key press that landed here. Plain
-                // Space previews just this clip alone (see
-                // `SlimphonyApp::toggle_clip_preview`); Ctrl+Space seeks
-                // the real song transport to this clip's own placement
-                // instead (`ctrl_space_seek_to_clip`) — neither one is
-                // the main transport's own Play/Stop toggle anymore, so a
-                // piano roll's Space bar no longer starts/stops the whole
-                // song.
+                // Its own OS window, so the main window's Space check never
+                // sees this. Space previews the clip alone; Ctrl+Space seeks
+                // the song transport to its placement. Neither toggles the
+                // main transport.
                 if !ctx.wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {
@@ -1071,10 +906,7 @@ impl SlimphonyApp {
                 closed_ids.push(midi_id);
             }
         }
-        // Applied after the loop (can't borrow `self.midi_library` mutably
-        // from inside the closure above, which already holds an iterator
-        // over it) — one entry per frame a name field actually changed,
-        // via the no-undo-entry path (see `live_rename_midi_clip`).
+        // Applied after the loop, via the no-undo-entry path.
         for (id, name) in renames {
             self.live_rename_midi_clip(id, &name);
         }
@@ -1111,13 +943,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// The central panel: the track list. Returns the instrument
-    /// viewport (if any) that should be focused this frame — the caller
-    /// sends that focus command after giving the window a chance to
-    /// exist this frame (see `update`). A newly (re)opened piano roll
-    /// window's own focus is handled separately and more robustly, via
-    /// `MidiClip::focus_until` and `draw_piano_roll_windows`'s own
-    /// multi-frame retry — see that field's doc comment for why.
+    /// The Tracks pane. Returns the instrument viewport to focus this
+    /// frame, if any; the caller sends that after the window exists. A
+    /// piano roll's focus is handled by `MidiClip::focus_until` instead.
     pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) -> Option<egui::ViewportId> {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
@@ -1128,32 +956,18 @@ impl SlimphonyApp {
             ui.strong("Tracks");
             ui.separator();
 
-            // Alt disables grid snapping for the duration of a move/resize
-            // drag — read fresh every frame (not just once at drag-start)
-            // so pressing/releasing Alt mid-drag toggles snapping live, per
-            // the user's own spec. Deliberately *not* attempting to also
-            // suppress the Linux window manager's own Alt+LMB-drag-the-
-            // window gesture (GNOME/Mutter's `mouse-button-modifier`
-            // setting, default `<Alt>`): that grab happens at the X server/
-            // compositor level, before a normal client app's event loop
-            // ever sees the click, so there's no supported, portable way
-            // for this app to conditionally suppress it per-click. If it
-            // conflicts in practice, the standard fix is changing that
-            // desktop setting (e.g. `gsettings set
-            // org.gnome.desktop.wm.preferences mouse-button-modifier
-            // '<Super>'`), not something this app can do from userspace.
+            // Alt disables grid snapping, read every frame so it toggles
+            // live mid-drag. The window manager's own Alt+drag gesture can't
+            // be suppressed from userspace; the fix is the desktop setting
+            // (GNOME: `mouse-button-modifier`).
             let alt_held = ui.input(|inp| inp.modifiers.alt);
             let effective_snap = self.snap_enabled && !alt_held;
 
-            // Ctrl+scroll zooms the timeline (in/out around the beat under
-            // the cursor), middle-drag pans it — both scoped to hovering
-            // this panel so they don't fire while the mouse is elsewhere.
+            // Ctrl+scroll zooms around the cursor, middle-drag pans; both
+            // only while hovering this panel.
             let timeline_area = ui.available_rect_before_wrap();
             let beats_per_bar = self.time_sig_num as f32;
-            // No longer a fixed span: the song's own real content
-            // (`song_length_bars`) plus a bit of overscroll room to
-            // place something past its current end — see
-            // `OVERSCROLL_BARS`'s own doc comment.
+            // The song's content plus overscroll room past its end.
             let total_bars = self.song_length_bars() + OVERSCROLL_BARS;
             apply_timeline_zoom(
                 ctx,
@@ -1178,18 +992,9 @@ impl SlimphonyApp {
             let mut select_track_idx: Option<usize> = None;
             let mut open_piano_roll_for: Option<u64> = None;
             let mut place_new_midi_at: Option<(usize, f32)> = None;
-            // A single click landed on *empty* lane space while a clip
-            // was "loaded into the cursor" (`self.loaded_clip`) — stamp
-            // another instance of it down here instead of either the old
-            // create-a-brand-new-blank-clip fallback (MIDI) or a no-op
-            // (Sample). `(track_idx, beat, library id)`; deferred like
-            // `place_new_midi_at` since actually placing one needs
-            // `&mut self` as a whole. Loaded-clip-aware, unlike the
-            // Instance-hit branches right above these two: reading
-            // `self.loaded_clip` itself is fine live in the loop (a
-            // direct field read of a `Copy` value, not a method call),
-            // only the eventual `create_midi_instance`/`create_sample_
-            // instance` call has to wait.
+            // A click on empty lane space with a clip loaded into the cursor
+            // stamps another instance there: `(track_idx, beat, library id)`,
+            // deferred since placing needs `&mut self`.
             let mut place_loaded_midi_at: Option<(usize, f32, u64)> = None;
             let mut place_loaded_sample_at: Option<(usize, f32, u64)> = None;
             let mut place_loaded_automation_at: Option<(usize, f32, u64)> = None;
@@ -1198,65 +1003,35 @@ impl SlimphonyApp {
             let mut remove_sample_instance: Option<(usize, u64)> = None;
             let mut remove_automation_instance: Option<(usize, u64)> = None;
             let mut open_automation_editor_for: Option<u64> = None;
-            // A placed sample clip was clicked (not shift-clicked — that's
-            // `start_rename_clip` — and not a resize-edge drag): open that
-            // track's Sampler editor with this specific clip's sample
-            // forced current — see `SlimphonyApp::set_sample_editor_
-            // target`. `(track_idx, sample_id)`.
+            // A placed sample clip was clicked: open the Sampler editor with
+            // that clip forced current. `(track_idx, sample_id)`.
             let mut open_sampler_for: Option<(usize, u64)> = None;
-            // Shift-click a placed clip instance (MIDI or sample): start
-            // renaming its *library* entry, same gesture as shift-
-            // clicking a track's own name — see `SlimphonyApp::
-            // renaming_clip`. `(ClipRef, current name)` so the rename
-            // buffer can be seeded without a second lookup after the
-            // loop, once `self.midi_library`/`self.sample_library`
-            // aren't borrowed alongside `self.tracks` any more.
+            // Shift-click a placed instance: rename its library entry.
+            // `(ClipRef, current name)`.
             let mut start_rename_clip: Option<(ClipRef, String)> = None;
-            // Ctrl+drag off an instance's body: a duplicate is created
-            // (right where the original sits) and *that* copy is what
-            // actually gets dragged — the id is predicted here (a plain
-            // read of `self.next_midi_instance_id`, disjoint from the
-            // `self.tracks` borrow the row loop is already holding) so
-            // `self.dragging` can reference it starting this same frame;
-            // the instance itself is only actually inserted afterward,
-            // once the loop's `&mut Track` borrows are done with.
+            // Ctrl+drag off an instance: a duplicate is created in place and
+            // that copy is dragged. Its id is predicted here so `self.dragging`
+            // can reference it this frame; inserted after the loop.
             let mut duplicate_to_create: Option<(usize, u64, MidiClipInstance)> = None;
             let mut duplicate_sample_to_create: Option<(usize, u64, SampleClipInstance)> = None;
             let mut duplicate_automation_to_create: Option<(usize, u64, AutomationClipInstance)> = None;
             let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
             let mut remove_track_idx: Option<usize> = None;
-            // A track rename was just committed (Enter) — deferred like
-            // `remove_track_idx`: giving it a real, collision-free name
-            // needs `self.unique_name_excluding` (`&self` as a whole),
-            // which isn't available while this loop already holds a
-            // `&mut Track` borrow of the very row being renamed.
+            // A committed track rename, deferred: uniquifying needs `&self`.
             let mut rename_commit: Option<(usize, String)> = None;
-            // A Bus's own "Clear incoming connections" context-menu item
-            // — deferred like `remove_track_idx`, since it needs to walk
-            // and mutate every *other* track's `route_targets` while
-            // this loop already holds a `&mut Track` borrow of just the
-            // one row.
+            // A Bus's "Clear incoming connections", deferred: it mutates every
+            // other track's routes.
             let mut clear_incoming_connections_for: Option<u64> = None;
             let mut reorder_target: Option<(usize, usize)> = None;
-            // Set inside the row loop (which already holds a mutable
-            // borrow of `self.tracks` via `iter_mut()`) and applied
-            // after it closes, same reason `reorder_target` itself is
-            // deferred — `push_app_undo` needs `&mut self` as a whole,
-            // which isn't available while that borrow is live.
+            // Set inside the row loop, applied after it: `push_app_undo` needs
+            // `&mut self`.
             let mut push_undo_for_reorder = false;
-            // Same deferred-until-after-the-loop reason as `push_undo_
-            // for_reorder` above: a Solo toggle changes *other* tracks'
-            // `daw_muted` too (`SlimphonyApp::recompute_daw_mutes`),
-            // which needs `&mut self` as a whole while this loop still
-            // holds a `&mut Track` borrow of just the one row.
+            // Same deferral: Solo changes other tracks' `daw_muted`.
             let mut solo_toggled = false;
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
 
-            // The dragged instance's (or library clip's, if fresh from the
-            // MIDI tab) own length, looked up once before the per-row loop
-            // below (which mutably borrows `self.tracks`) — needed so
-            // every row can draw an accurate landing-position preview, not
-            // just a generic highlight, while dragging.
+            // The dragged instance's length, looked up before the row loop so
+            // every row can draw an accurate landing preview.
             let dragging_clip_len: Option<f32> = match &self.dragging {
                 Some(DragPayload::MidiInstance { source_track_idx, instance_id, .. }) => self
                     .tracks
@@ -1276,44 +1051,23 @@ impl SlimphonyApp {
                 Some(DragPayload::AutomationFromLibrary(clip_id)) => self.automation_library.iter().find(|c| c.id == *clip_id).map(|c| c.length_beats),
                 _ => None,
             };
-            // How far into the instance it was originally grabbed, so the
-            // landing preview below can keep that same point under the
-            // cursor — zero for a fresh library clip, which has no
-            // "inside" to have grabbed yet.
+            // Where inside the instance it was grabbed, so the preview keeps
+            // that point under the cursor.
             let dragging_grab_offset_beats: f32 = match &self.dragging {
                 Some(DragPayload::MidiInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 Some(DragPayload::SampleInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 Some(DragPayload::AutomationInstance { grab_offset_beats, .. }) => *grab_offset_beats,
                 _ => 0.0,
             };
-            // Every automatable parameter currently offered by an
-            // automation track's own "connect" picker — built-in Volume/
-            // Pan plus every hosted plugin's own parameters, instrument
-            // and effect-chain alike — computed once here (needs
-            // `&self.tracks`, which can't be borrowed once the per-row
-            // loop below takes `self.tracks.iter_mut()`) and referenced
-            // from inside it; a `Parameter`'s own accessor is independent
-            // of `self.tracks`'s lifetime once built, so this is safe to
-            // keep around past that point. `master_effects` is `None`
-            // only if the audio engine itself never came up (see `list_
-            // parameters`'s own doc comment) — Master's own effect
-            // params just don't show up in that degraded case, same as
-            // every other Master-dependent picker/panel in this app.
+            // Every automatable parameter for an automation track's "connect"
+            // picker, computed before the row loop borrows `self.tracks`.
+            // `master_effects` is `None` only without an audio engine.
             let automation_target_params: Vec<parameters::Parameter> =
                 parameters::list_parameters(&self.tracks, self.audio.as_ref().map(|a| a.master_effects.as_ref()));
 
-            // A visible, draggable indicator of where the current view
-            // sits within the song's own full length — before this,
-            // horizontal scrolling here was entirely gesture-driven
-            // (Ctrl+scroll to zoom, middle-drag to pan) with no visual
-            // trace of scroll position or range at all. Reserved as its
-            // own bottom panel *before* the track list's own scroll
-            // area below, rather than being placed right after it —
-            // placed after, it only ever sat immediately below the
-            // last track row (shrinking to whatever the list's own
-            // content height was), not at the pane's actual floor the
-            // way the user wanted; reserving it first pins it there
-            // and the scroll area then lays out into whatever's left.
+            // A draggable indicator of where the view sits in the song.
+            // Reserved as a bottom panel before the scroll area so it's pinned
+            // to the pane's floor rather than sitting under the last row.
             const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
             const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
             egui::TopBottomPanel::bottom("tracks_scrollbar_panel")
@@ -1321,11 +1075,8 @@ impl SlimphonyApp {
                 .frame(egui::Frame::none())
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {
-                    // A filled, bordered footer strip (not just bare
-                    // space) so the scrollbar reads as its own fixed
-                    // sub-pane that the track list scrolls up
-                    // underneath, rather than looking like it's just
-                    // another loose row.
+                    // A filled, bordered footer strip so it reads as a fixed
+                    // sub-pane the list scrolls under.
                     let footer_rect = ui.max_rect();
                     ui.painter().rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
                     ui.painter().hline(footer_rect.x_range(), footer_rect.top(), egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
@@ -1356,22 +1107,12 @@ impl SlimphonyApp {
 
                     let selected = self.selected_track;
                     for (i, track) in self.tracks.iter_mut().enumerate() {
-                        // Captured from inside the closure below (either
-                        // branch) so the whole-row drop check after it
-                        // closes can tell the lane apart from the
-                        // knob/name/mute prefix without redoing the
-                        // layout math.
+                    // Captured inside the closure so the whole-row drop check
+                    // can tell the lane apart from the prefix.
                         let mut lane_rect_for_row: Option<egui::Rect> = None;
-                        // The same full-row rect that gets a faded wash of
-                        // the track's own highlight color once selected
-                        // (below) is *always* a click target for selecting
-                        // it — registered before the row's real content, so
-                        // knobs/name/mute/lane (drawn after, inside the
-                        // closure below) still win hit-testing at their own
-                        // more specific position; this only ever catches
-                        // whatever's left over, e.g. the gaps between them,
-                        // so it no longer matters if a click lands just
-                        // outside the name button specifically.
+                    // The full row is always a click target for selecting the
+                    // track, registered before the row's content so the real
+                    // widgets still win hit-testing; this catches the gaps.
                         let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
                         let bg_response = ui.interact(bg_rect, ui.id().with(("track_row_bg", i)), egui::Sense::click());
                         if bg_response.clicked() {
@@ -1396,13 +1137,8 @@ impl SlimphonyApp {
                                 ui.visuals().weak_text_color(),
                             );
                             if handle_response.drag_started() {
-                                // Applied after the row loop closes (see
-                                // `push_undo_for_reorder`) — the drag
-                                // moves tracks live as rows are
-                                // crossed, but the whole gesture should
-                                // still undo as a single step back to
-                                // wherever it started, so the snapshot
-                                // has to be taken once, up front.
+                                    // Applied after the row loop: the drag
+                                    // moves tracks live but undoes as one step.
                                 push_undo_for_reorder = true;
                                 self.dragging = Some(DragPayload::TrackReorder { from_idx: i });
                             }
@@ -1417,15 +1153,8 @@ impl SlimphonyApp {
                                     select_track_idx = Some(i);
                                 }
                             } else {
-                                // Neither a Bus nor a Sample track has an
-                                // instrument to trim the input of (a
-                                // Sample track just plays its placed
-                                // clips at their own recorded level), and
-                                // an Automation track has no audio input
-                                // at all — reserve the same width so the
-                                // name/mute/lane columns still line up
-                                // with every other row, but there's no
-                                // knob to draw or interact with here.
+                                // No input to trim on a Bus/Sample/Automation
+                                // track: reserve the width so columns line up.
                                 let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
                                 if resp.clicked() {
                                     select_track_idx = Some(i);
@@ -1433,16 +1162,9 @@ impl SlimphonyApp {
                             }
 
                             if self.renaming_track == Some(i) {
-                                // `add_sized` alone only centers the
-                                // TextEdit's own *box* within the name
-                                // column — the text inside a TextEdit is
-                                // still left/top-aligned by default (it
-                                // has to justify to fill for cursor
-                                // placement/selection to make sense), so
-                                // without these the name visibly jumps
-                                // from centered (`SelectableLabel`/
-                                // `Label` below) to top-left the moment a
-                                // rename starts.
+                                // `add_sized` centers only the TextEdit's box;
+                                // the text inside stays top-left unless told
+                                // otherwise, so the name would jump on rename.
                                 let response = ui.add_sized(
                                     [NAME_COL_WIDTH, KNOB_SIZE],
                                     egui::TextEdit::singleline(&mut self.rename_buffer).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center),
@@ -1463,20 +1185,9 @@ impl SlimphonyApp {
                                     self.renaming_track = None;
                                 }
                             } else if track.kind == crate::TrackKind::Automation {
-                                // An Automation track has no instrument
-                                // name button at all — its own name *is*
-                                // the button, drawn through the same
-                                // generic `draw_track_name_button`
-                                // primitive every other kind uses (see
-                                // that function's own doc comment for why
-                                // it's a `SelectableLabel`, not a plain
-                                // `Button` — a `Button` always paints its
-                                // own chrome, which is what used to leave
-                                // this row's name in a permanent grey box
-                                // whether it was selected or not, unlike
-                                // every other kind). Clicking it opens the
-                                // "connect" picker directly — no separate
-                                // icon for now.
+                                // An Automation track's name is its button
+                                // (via `draw_track_name_button`); clicking it
+                                // opens the "connect" picker directly.
                                 let target_label = match track.automation_target.and_then(|id| automation_target_params.iter().find(|p| p.id == id)) {
                                     Some(p) => p.display_name.clone(),
                                     None if track.automation_target.is_some() => "(missing)".to_string(),
@@ -1493,16 +1204,9 @@ impl SlimphonyApp {
                                     ui.set_min_width(180.0);
                                     ui.weak(&target_label);
                                     ui.separator();
-                                    // Bounded, not `ui.button` per param
-                                    // laid out straight into the popup —
-                                    // once a hosted plugin's own dozens
-                                    // of parameters are offered here too
-                                    // (not just Volume/Pan, now that
-                                    // `list_parameters` lists every
-                                    // effect-chain/instrument control),
-                                    // an unbounded popup on a heavily-
-                                    // loaded track could otherwise run
-                                    // off the bottom of the screen.
+                                            // Bounded: a hosted plugin's dozens of
+                                            // parameters would otherwise run off the
+                                            // screen.
                                     egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                                         for param in &automation_target_params {
                                             if ui.button(format!("{} ({})", param.display_name, param.format.display(param.get()))).clicked() {
@@ -1530,27 +1234,13 @@ impl SlimphonyApp {
                                 );
                                 name_response.on_hover_text(format!("Connected to: {target_label}"));
                             } else {
-                                // Instrument, Bus, and Sample all draw
-                                // their name through the same generic
-                                // `draw_track_name_button` primitive
-                                // Automation uses above — only an
-                                // Instrument track's highlight color ever
-                                // falls back to neutral grey (an empty
-                                // slot has no instrument yet to be "the
-                                // active one lit up in its own color");
-                                // Bus and Sample always get their real
-                                // per-name hue, same as a loaded
-                                // Instrument track, once selected.
+                                // Instrument, Bus and Sample share the name
+                                // button; only an empty Instrument slot's
+                                // highlight falls back to neutral grey.
                                 let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
-                                // An Instrument track with nothing loaded
-                                // yet has no editor to open and nothing
-                                // to rename meaningfully — its name
-                                // button's whole job is picking a plugin,
-                                // via the same popup pattern a combo box
-                                // uses (`egui::popup::popup_below_widget`,
-                                // opened/closed with `Memory::toggle_
-                                // popup`/`open_popup`).
+                                // An empty Instrument track's name button picks a
+                                // plugin through a combo-box-style popup.
                                 let is_empty_instrument = track.kind == crate::TrackKind::Instrument && matches!(track.slot, InstrumentSlot::Empty);
                                 let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
                                 let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
@@ -1565,35 +1255,20 @@ impl SlimphonyApp {
                                         ui.memory_mut(|m| m.open_popup(instrument_popup_id));
                                     }
                                 } else if track.kind != crate::TrackKind::Instrument {
-                                    // Bus and Sample both draw through
-                                    // this same generic name-button path,
-                                    // but neither has a user-facing
-                                    // instrument editor to open: a Bus
-                                    // never has anything loaded, and a
-                                    // Sample track's own Sampler is pure
-                                    // internal plumbing that plays back
-                                    // whatever sample clips get placed on
-                                    // it (see `add_track`'s own Sample
-                                    // branch) — not something the user
-                                    // ever "loaded" and should be able to
-                                    // pop open from here. Click (single or
-                                    // double) just selects.
+                                        // Bus and Sample have no user-facing editor
+                                        // (a Sample track's Sampler is internal
+                                        // plumbing): a click just selects.
                                     if name_response.clicked() || name_response.double_clicked() {
                                         select_track_idx = Some(i);
                                     }
                                 } else if name_response.double_clicked() {
-                                    // Double-click is the shortcut to
-                                    // activate-and-open regardless of
-                                    // current selection.
+                                                // Double-click: activate and open.
                                     select_track_idx = Some(i);
                                     open_and_focus = Some(i);
                                 } else if name_response.clicked() {
-                                    // A single click only opens the
-                                    // instrument editor when this track
-                                    // is already the active (bright-color)
-                                    // one; otherwise it just activates it,
-                                    // matching every other click-to-select
-                                    // path in the row.
+                                                // A single click opens the editor only
+                                                // if this track is already active;
+                                                // otherwise it activates it.
                                     if selected == Some(i) {
                                         open_and_focus = Some(i);
                                     } else {
@@ -1614,13 +1289,8 @@ impl SlimphonyApp {
                                     },
                                     || remove_track_idx = Some(i),
                                     |ui| match track.kind {
-                                        // Bus and Sample can both be picked
-                                        // from here too (`show_bus_and_
-                                        // sample: true`) — repurposing an
-                                        // Instrument track wholesale is a
-                                        // legitimate reason to reach for
-                                        // them, per `instrument_picker_ui`'s
-                                        // own doc comment.
+                                                    // Bus and Sample are offered here
+                                                    // too: repurposing a track wholesale.
                                         crate::TrackKind::Instrument => {
                                             ui.separator();
                                             ui.menu_button("Change Instrument", |ui| {
@@ -1638,9 +1308,7 @@ impl SlimphonyApp {
                                         _ => {}
                                     },
                                 );
-                                // Long-press (without dragging) to rename
-                                // — same pattern as the MIDI tab's own
-                                // long-press.
+                                // Long-press (without dragging) to rename.
                                 if name_response.is_pointer_button_down_on() && !name_response.dragged() {
                                     let now = ui.input(|inp| inp.time);
                                     match self.track_long_press {
@@ -1659,66 +1327,29 @@ impl SlimphonyApp {
                                 }
                             }
 
-                            // Mute (top) and Solo (bottom), stacked into the
-                            // same [MUTE_COL_WIDTH, KNOB_SIZE] footprint the
-                            // single Mute button used to have to itself —
-                            // Mute shrunk ~45% in height (and its "M" ~40%
-                            // smaller) to make room for Solo underneath at
-                            // the same width/style. Mute lights dark red
-                            // (`mute_active`) whenever this track is
-                            // actually silent for *either* reason
-                            // (`Track::effective_muted` — the user muted it
-                            // directly, or some other track is soloed) so
-                            // it stays an honest indicator of "you won't
-                            // hear this" even when the user never touched
-                            // it; Solo lights a clip-like green
-                            // (`active_note`) only while this track's own
-                            // toggle is on.
+                        // Mute (top) and Solo (bottom) stacked into the footprint
+                        // the single Mute button used to have. Mute lights red
+                        // whenever the track is silent for either reason
+                        // (`Track::effective_muted`); Solo lights green only
+                        // while this track's own toggle is on.
                             const MUTE_BTN_HEIGHT: f32 = 15.0; // ~45% shorter than KNOB_SIZE (28px)
                             const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
                             const MUTE_SOLO_FONT_SIZE: f32 = 8.0; // ~40% smaller than the default button text
-                            // `allocate_ui_with_layout` (not `ui.scope`,
-                            // which used to sit here): the row's own
-                            // `horizontal_centered` can only vertically
-                            // center a child it *pre-computes* a target
-                            // rect for before that child paints anything
-                            // (exactly what `add_sized`, below, relies on
-                            // too) — `ui.scope` instead hands its content
-                            // the row's *full* height up front and lets
-                            // it paint top-anchored within that, so
-                            // however little of it the two buttons
-                            // actually used, there was nothing left to
-                            // retroactively re-center afterward. Passing
-                            // the exact `[MUTE_COL_WIDTH, KNOB_SIZE]`
-                            // footprint here is what lets the row center
-                            // it correctly, the same way it already
-                            // centers every knob.
-                            // An Automation track has nothing to mute or
-                            // solo (it makes no sound of its own) — same
-                            // "reserve the space, draw nothing interactive"
-                            // treatment as its input-gain knob above. Note
-                            // this is *not* an early return (unlike the
-                            // Bus check just below): an Automation track
-                            // still has a real lane to draw after this.
+                        // `allocate_ui_with_layout`, not `ui.scope`: the row's
+                        // `horizontal_centered` can only center a child whose rect
+                        // it pre-computes; `ui.scope` handed the full row height
+                        // and painted top-anchored. An Automation track reserves
+                        // the space and draws nothing (not an early return: it
+                        // still has a lane).
                             if !track_shows_mute_solo(track.kind) {
                                 ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
                             } else {
                                 ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.spacing_mut().item_spacing.y = 1.0;
-                                    // A plain `Button` floors its own size at
-                                    // `interact_size` and pads its text by
-                                    // `button_padding` — both untouched by
-                                    // `add_sized`'s explicit
-                                    // `[MUTE_COL_WIDTH, height]` below, which
-                                    // only sets the *requested* size, not a
-                                    // ceiling. With the defaults (interact_
-                                    // size.y = 18) each button silently grew
-                                    // back to 18px regardless of the 15/12px
-                                    // asked for, so the stacked pair (36px+)
-                                    // no longer fit `KNOB_SIZE` (28px) and
-                                    // threw the row out of alignment with the
-                                    // timeline lane beside it. Zeroing both
-                                    // lets the requested sizes actually win.
+                                // A plain `Button` floors its size at `interact_size`
+                                // and pads by `button_padding`, so the stacked pair
+                                // grew past `KNOB_SIZE` and broke row alignment.
+                                // Zeroing both lets the requested sizes win.
                                     ui.spacing_mut().interact_size = egui::Vec2::ZERO;
                                     ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                                     ui.vertical(|ui| {
@@ -1758,11 +1389,7 @@ impl SlimphonyApp {
                             }
 
                             if track.kind == crate::TrackKind::Bus {
-                                // A bus has no instrument to place MIDI
-                                // on — no grid, no drop target, just a
-                                // plain clickable placeholder so the row
-                                // still reads as "active" when clicked
-                                // anywhere in it.
+                            // A Bus has no lane: a plain clickable placeholder.
                                 let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
                                 let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click());
                                 lane_rect_for_row = Some(lane_rect);
@@ -1773,35 +1400,18 @@ impl SlimphonyApp {
                                 return;
                             }
 
-                            // The full `ROW_HEIGHT`, not `ROW_HEIGHT -
-                            // 8.0` (its old, shorter height) — a knob or
-                            // button sitting a few px short of the row's
-                            // own height is invisible (empty space
-                            // around a circle/pill), but a *filled
-                            // rectangle* a few px short leaves a strip
-                            // of the panel's own background exposed
-                            // above and below it, which read as a
-                            // visible seam between consecutive rows —
-                            // the user's own "lines between the tracks"
-                            // report, now that the Mixer's own per-row
-                            // separator (a real drawn line, unlike this)
-                            // is gone too.
+                            // The full `ROW_HEIGHT`: a filled rectangle a few px
+                            // short leaves a visible seam between rows.
                             let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
                             let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
                             lane_rect_for_row = Some(lane_rect);
                             let resize_id = lane_response.id.with("instance_resize");
 
-                            // Resize-arrow cursor whenever the pointer is
-                            // near an instance's edge — while just
-                            // hovering, or for the whole duration of an
-                            // active resize drag — same convention as the
-                            // piano roll's own note-edge cursor.
+                            // Resize cursor near an instance's edge, hovering or
+                            // mid-resize.
                             let is_sample_track = track.kind == crate::TrackKind::Sample;
-                            // An Automation instance has no edge-resize
-                            // gesture yet (see `AutomationClipInstance`'s
-                            // own doc comment) — always body-drag-only, so
-                            // it never claims the resize cursor/state
-                            // below.
+                            // An Automation instance has no edge-resize gesture yet:
+                            // body-drag only.
                             let is_automation_track = track.kind == crate::TrackKind::Automation;
                             let resizing_now = !is_automation_track && lane_response.dragged() && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
                             let near_edge = resizing_now
@@ -1821,50 +1431,22 @@ impl SlimphonyApp {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                             }
 
-                            // Double-click an instance: open its clip's
-                            // editor (piano roll / Sampler) and select
-                            // this track (but *not* its own instrument
-                            // editor — that's a separate, explicit action
-                            // via the track name). A single click on an
-                            // instance instead just selects it and
-                            // "loads" its clip into the mouse cursor
-                            // (`self.loaded_clip`) without opening
-                            // anything. Click empty lane space with a
-                            // clip loaded: stamp another instance of it
-                            // down right there — the loaded clip stays
-                            // loaded, so repeated clicks keep placing
-                            // more copies (e.g. one kick sample dropped
-                            // once, then click-click-click to lay down a
-                            // beat). Click empty lane space with *nothing*
-                            // loaded, on a track that actually has an
-                            // instrument: falls back to the older
-                            // gesture — start a brand-new MIDI clip,
-                            // place it right there, and open its piano
-                            // roll. An empty (no-instrument) track has
-                            // nothing to play a new or loaded clip with,
-                            // so it just falls back to the same "no other
-                            // action defined" rule as the Tracks box's
-                            // own background: surface the MIDI tab, don't
-                            // create anything.
-                            // A Sample track never places/opens a MIDI
-                            // clip — clicking it (empty space or an
-                            // existing sample clip) just selects the
-                            // track (plus the loaded-clip handling
-                            // above); right-click removes a sample clip
-                            // under the pointer, same one-gesture removal
-                            // as a MIDI instance's own right-click below.
+                            // Double-click an instance: open its clip's editor and
+                            // select the track. Single click: select and "load" the
+                            // clip into the cursor. Click empty space with a clip
+                            // loaded: stamp another instance (the clip stays
+                            // loaded). Click empty space with nothing loaded on a
+                            // track with an instrument: start a new MIDI clip and
+                            // open its piano roll; on an empty track, just surface
+                            // the MIDI tab. A Sample track never places MIDI:
+                            // clicks select, right-click removes a sample clip.
                             if track.kind == crate::TrackKind::Sample {
                                 if lane_response.double_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
                                         if let Some(instance_id) = hit_test_sample_instance(&track.sample_instances, beat) {
-                                            // Opens this track's Sampler
-                                            // editor, forced to show/play
-                                            // the clip actually
-                                            // double-clicked rather than
-                                            // whatever the playhead-driven
-                                            // auto-preload would otherwise
-                                            // have picked.
+                                        // Open the Sampler on the clip actually
+                                        // double-clicked.
                                             if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
                                                 open_sampler_for = Some((i, sample_id));
                                             }
@@ -1883,10 +1465,7 @@ impl SlimphonyApp {
                                             }
                                         }
                                         (false, Some(instance_id)) => {
-                                            // Select + "load the cursor"
-                                            // rather than opening anything
-                                            // — see this block's own doc
-                                            // comment above.
+                                        // Select and load the cursor.
                                             if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
                                                 self.loaded_clip = Some(ClipRef::Sample(sample_id));
                                             }
@@ -1911,13 +1490,7 @@ impl SlimphonyApp {
                                     }
                                 }
                             } else if track.kind == crate::TrackKind::Automation {
-                                // Same shape as the Sample branch above:
-                                // double-click an instance opens its
-                                // clip's editor; a plain click selects +
-                                // "loads" it into the cursor (or stamps a
-                                // loaded one down, or starts a brand-new
-                                // clip on empty space); right-click
-                                // removes just this placement.
+                            // Same shape as the Sample branch above.
                                 if lane_response.double_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
@@ -1987,10 +1560,7 @@ impl SlimphonyApp {
                                             }
                                         }
                                         Some(instance_id) => {
-                                            // Select + "load the cursor"
-                                            // rather than opening anything
-                                            // — see this block's own doc
-                                            // comment above.
+                                        // Select and load the cursor.
                                             if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
                                                 self.loaded_clip = Some(ClipRef::Midi(inst.midi_id));
                                             }
@@ -2010,13 +1580,8 @@ impl SlimphonyApp {
                                     }
                                 }
                             }
-                            // Right-click an instance: remove just this
-                            // *placement* from this track's lane — the
-                            // library clip itself (and any other
-                            // placement of it, here or on another
-                            // track) is completely untouched. Adding a
-                            // MIDI instance is a single click, so removing
-                            // one should be too.
+                            // Right-click an instance: remove just this placement;
+                            // the library clip and other placements are untouched.
                             if track.kind != crate::TrackKind::Sample && track.kind != crate::TrackKind::Automation && lane_response.secondary_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
@@ -2025,36 +1590,17 @@ impl SlimphonyApp {
                                     }
                                 }
                             }
-                            // Drag off an instance's body: pick it up for
-                            // a cross-track move (reuses the same
-                            // `self.dragging` machinery as file/instrument
-                            // drops). Drag off an edge: trim it in place —
-                            // a purely local interaction (never crosses
-                            // tracks), so it's tracked in `ui.memory()`
-                            // rather than `self.dragging`, and applied
-                            // live every frame rather than only on drop.
+                            // Drag off an instance's body: cross-track move via
+                            // `self.dragging`. Drag off an edge: trim in place, tracked
+                            // in `ui.memory()` and applied live.
                             if lane_response.drag_started() {
-                                // Classify the drag from where the pointer
-                                // was *pressed*, not `interact_pointer_pos()`
-                                // — by the frame `drag_started()` fires, the
-                                // pointer has already moved past egui's drag
-                                // threshold, so `interact_pointer_pos()` can
-                                // sit several pixels away from the actual
-                                // press point. That was enough to push an
-                                // edge grab outside `EDGE_PX`'s tolerance,
-                                // silently falling through to a body hit
-                                // (a move) instead of a resize. `press_origin`
-                                // is also what the resize-delta math below
-                                // already anchors to, so this keeps both
-                                // ends of the drag consistent with the same
-                                // reference point.
+                                // Classify the drag from the press point, not
+                                // `interact_pointer_pos()`: by the time `drag_started`
+                                // fires the pointer has moved past the drag threshold,
+                                // enough to push an edge grab outside `EDGE_PX`.
                                 let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
                                 let resize_state = if is_automation_track {
-                                    // Body-only — no edge-resize for an
-                                    // automation instance yet (see
-                                    // `AutomationClipInstance`'s own doc
-                                    // comment), so this never produces an
-                                    // `InstanceDragState`.
+                                    // Body-only: no edge-resize for automation yet.
                                     let hit = press_pos.and_then(|pos| hit_test_automation_instance(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), &self.automation_library));
                                     if let Some(id) = hit {
                                         let grab_offset_beats = press_pos
@@ -2082,10 +1628,7 @@ impl SlimphonyApp {
                                                 .zip(track.sample_instances.iter().find(|c| c.id == id))
                                                 .map(|(press_beat, inst)| press_beat - inst.start_beat)
                                                 .unwrap_or(0.0);
-                                            // Ctrl+drag duplicate — same
-                                            // idea as a MIDI instance's own,
-                                            // see the comment in that arm
-                                            // below.
+                                                // Ctrl+drag duplicate, as for MIDI below.
                                             if ui.input(|inp| inp.modifiers.command) {
                                                 if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
                                                     let new_id = self.next_sample_instance_id;
@@ -2110,26 +1653,15 @@ impl SlimphonyApp {
                                     let hit = press_pos.and_then(|pos| hit_test_instance_edges(&track.midi_instances, view, lane_rect, pos, &self.midi_library, beats_per_bar_val));
                                     match hit {
                                     Some(InstanceHit::Body(id)) => {
-                                        // Where within the instance it was
-                                        // actually grabbed, so the drag
-                                        // preview and eventual drop can
-                                        // keep that same point under the
-                                        // cursor instead of always
-                                        // snapping the instance's left
-                                        // edge there.
+                                            // Where inside the instance it was grabbed,
+                                            // so that point stays under the cursor.
                                         let grab_offset_beats = press_pos
                                             .map(|pos| view.x_to_beat(lane_rect, pos.x))
                                             .zip(track.midi_instances.iter().find(|c| c.id == id))
                                             .map(|(press_beat, inst)| press_beat - inst.start_beat)
                                             .unwrap_or(0.0);
-                                        // Ctrl+drag: leave the original
-                                        // exactly where it is and drag a
-                                        // fresh copy of it instead — the
-                                        // quick way to lay down several
-                                        // repeats of the same clip in a
-                                        // row. Same drag machinery either
-                                        // way; only *which* instance id
-                                        // ends up referenced differs.
+                                            // Ctrl+drag: leave the original and drag a
+                                            // fresh copy.
                                         if ui.input(|inp| inp.modifiers.command) {
                                             if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
                                                 let new_id = self.next_midi_instance_id;
@@ -2151,12 +1683,8 @@ impl SlimphonyApp {
                                     None => None,
                                     }
                                 };
-                                // Always write — `None` included — so a
-                                // drag that starts on empty space (or on a
-                                // body, which uses `self.dragging` instead)
-                                // can never inherit stale resize state left
-                                // behind by a previous resize on this same
-                                // lane.
+                                // Always written, `None` included, so a body drag
+                                // can't inherit stale resize state.
                                 ui.memory_mut(|m| m.data.insert_temp(resize_id, resize_state));
                             }
                             if lane_response.dragged() {
@@ -2174,16 +1702,8 @@ impl SlimphonyApp {
                                                     }
                                                 }
                                                 InstanceDragKind::ResizeRight => {
-                                                    // Free to stretch past the sample's own
-                                                    // recorded length, same as a MIDI
-                                                    // instance stretching past its clip's
-                                                    // note content — playback (see
-                                                    // `audio::mix_callback`'s sample-note
-                                                    // scan) just goes silent once it runs
-                                                    // out of frames, same as the Sampler's
-                                                    // own per-voice cutoff already does for
-                                                    // an ordinary one-shot, so there's
-                                                    // nothing left for this cap to protect.
+                                            // Free to stretch past the sample's length:
+                                            // playback just goes silent.
                                                     let new_length = resize_right_result(&state, delta_beats, self.grid_division, effective_snap, f32::MAX);
                                                     if let Some(inst) = track.sample_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                         inst.length_beats = new_length;
@@ -2197,26 +1717,16 @@ impl SlimphonyApp {
                                                     if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
                                                         inst.start_beat = new_start;
                                                         inst.trim_start = new_trim_start;
-                                                        // Trimming an edge is the explicit
-                                                        // resize that pins the length —
-                                                        // it stops auto-growing with the
-                                                        // clip's own notes from here on.
+                                                // Trimming pins the length: no more
+                                                // auto-growing with the notes.
                                                         inst.length = Some(new_length);
                                                     }
                                                 }
                                                 InstanceDragKind::ResizeRight => {
-                                                    // Always free to stretch further, loop
-                                                    // point or not — a block extending past
-                                                    // the clip's own note content just plays
-                                                    // silence for the extra space, which is
-                                                    // harmless, so capping it never actually
-                                                    // protected anything.
+                                            // Free to stretch: extra space plays silence.
                                                     let new_length = resize_right_result(&state, delta_beats, self.grid_division, effective_snap, f32::MAX);
                                                     if let Some(inst) = track.midi_instances.iter_mut().find(|c| c.id == state.instance_id) {
-                                                        // Pins the length (see the ResizeLeft
-                                                        // arm above) — dragging the right edge,
-                                                        // even to extend it, is an explicit
-                                                        // choice that overrides auto-growth.
+                                                // Pins the length (see ResizeLeft).
                                                         inst.length = Some(new_length);
                                                     }
                                                 }
@@ -2226,15 +1736,8 @@ impl SlimphonyApp {
                                 }
                             }
 
-                            // While an instance is being dragged (possibly
-                            // to another track entirely), hide it in its
-                            // old spot rather than leaving a stale copy
-                            // visible there for the whole drag — the
-                            // landing-position preview drawn below (over
-                            // whichever lane is currently hovered) is the
-                            // one "shadow" that should follow the cursor,
-                            // matching how the piano roll moves a note
-                            // live instead of leaving the original behind.
+                            // Hide a dragged instance in its old spot; the landing
+                            // preview under the cursor is the one shadow.
                             let dragging_this_instance = match &self.dragging {
                                 Some(DragPayload::MidiInstance { source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
                                 _ => None,
@@ -2259,12 +1762,8 @@ impl SlimphonyApp {
                                 Some(hide_id) => std::borrow::Cow::Owned(track.automation_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
                                 None => std::borrow::Cow::Borrowed(&track.automation_instances),
                             };
-                            // Per the user's own color-coding spec: a
-                            // MIDI clip placed on an Instrument track
-                            // (loaded or not — this is about the track's
-                            // *kind*) derives its own color from that
-                            // track's own name instead of carrying its
-                            // own plain name-derived hue.
+                            // A MIDI clip on an Instrument track derives its color
+                            // from the track's name.
                             let midi_color_prefix: Option<String> =
                                 (track.kind == crate::TrackKind::Instrument).then(|| track.name.chars().take(2).collect());
                             draw_lane(
@@ -2293,19 +1792,10 @@ impl SlimphonyApp {
                                 if let Some(pos) = pointer_pos {
                                     if lane_rect.contains(pos) {
                                         ui.painter().rect_stroke(lane_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                        // A MIDI clip being dragged shows
-                                        // exactly where it will land if
-                                        // dropped here right now: snapped to
-                                        // the grid and clamped to t=0, the
-                                        // same computation `move_midi_clip`
-                                        // will actually apply on release —
-                                        // so the preview never lies.
+                                    // The dragged clip's exact landing spot, computed
+                                    // as `move_midi_clip` will on release.
                                         if let Some(len) = dragging_clip_len {
-                                            // Offset back by however far into the
-                                            // instance it was originally grabbed,
-                                            // so that point stays under the
-                                            // cursor instead of the instance's
-                                            // left edge always snapping there.
+                                    // Keep the grab point under the cursor.
                                             let raw_beat = view.x_to_beat(lane_rect, pos.x) - dragging_grab_offset_beats;
                                             let snapped = snap_beat(raw_beat.max(0.0), self.grid_division, effective_snap);
                                             let x0 = view.beat_to_x(lane_rect, snapped);
@@ -2324,14 +1814,8 @@ impl SlimphonyApp {
                             }
                         });
 
-                        // A sample, instrument, or effect drop doesn't
-                        // need a beat position the way a MIDI drag does,
-                        // so it lands anywhere on the row — not just the
-                        // lane specifically, which is easy to miss when
-                        // the natural target is the track's own name.
-                        // Only the knob/name/mute prefix needs handling
-                        // here; a drop already inside the lane itself is
-                        // covered by the lane's own check above.
+                    // A sample/instrument/effect drop lands anywhere on the row,
+                    // not just the lane; the lane itself is handled above.
                         if let Some(payload) = &self.dragging {
                             let wants_whole_row = matches!(payload, DragPayload::Wav(_) | DragPayload::Plugin(_));
                             if wants_whole_row {
@@ -2347,12 +1831,7 @@ impl SlimphonyApp {
                             }
                         }
 
-                        // Track reordering: applied live, the instant
-                        // the drag crosses into another row, rather than
-                        // only on release — so the list already shows
-                        // exactly the order letting go right now would
-                        // produce, the same way the rest of the app
-                        // previews a drop before it happens.
+                    // Track reordering applies live as the drag crosses rows.
                         if let Some(DragPayload::TrackReorder { from_idx }) = &self.dragging {
                             if let Some(pos) = pointer_pos {
                                 if row_rect.contains(pos) {
@@ -2365,16 +1844,9 @@ impl SlimphonyApp {
                         }
                     }
 
-                    // The "add track" slot always sits right after the
-                    // last track, in the middle of where the next one
-                    // will appear. No border, no filled lane behind it —
-                    // reported directly as a "strange layout" — just the
-                    // button itself, floating, sized and aligned exactly
-                    // like a real track's own name button (`draw_track_
-                    // name_button`'s `[NAME_COL_WIDTH, KNOB_SIZE]`): the
-                    // same two invisible spacers a real row's reorder
-                    // handle and knob occupy put its left edge in exactly
-                    // the same column.
+            // The "add track" slot sits right after the last track: no
+            // border, no lane, just the button aligned with a real row's
+            // name column.
                     let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                         ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::hover());
                         ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
@@ -2386,14 +1858,8 @@ impl SlimphonyApp {
                         }
                         egui::popup_below_widget(ui, popup_id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                             ui.set_min_width(160.0);
-                            // A bare "+ Instrument track" here, not the
-                            // full discovered-plugin list — picking a
-                            // specific instrument is now the empty
-                            // track's own name button's job (see
-                            // `PickedInstrument::EmptyInstrument`'s doc
-                            // comment), which keeps this first menu the
-                            // same four-item shape regardless of how many
-                            // plugins are installed.
+                            // A bare "+ Instrument track"; picking a plugin is the
+                            // empty track's name button's job.
                             if ui.button("+ Instrument track").clicked() {
                                 new_track_slot = Some(PickedInstrument::EmptyInstrument);
                             }
@@ -2409,12 +1875,7 @@ impl SlimphonyApp {
                         });
                     });
 
-                    // Still a generous drop target for a dragged plugin/
-                    // sample (the same full row-width area as before) —
-                    // only the always-drawn static border was removed;
-                    // this highlight is dynamic, functional feedback
-                    // while a drag is actually in progress, not the
-                    // decorative outline that was reported.
+            // Still a full-row drop target; only the static border went.
                     if self.dragging.is_some() {
                         if let Some(pos) = pointer_pos {
                             if add_rect.contains(pos) {
@@ -2436,15 +1897,8 @@ impl SlimphonyApp {
             }
             if let Some((idx, drop_lane_rect)) = drop_target {
                 match self.dragging.take() {
-                    // A Sample track gets a new placed clip at the drop
-                    // position instead of an instrument load — see
-                    // `create_sample_instance`'s own doc comment — unless
-                    // it lands directly on an *existing* placed clip,
-                    // which instead replaces that clip's own content in
-                    // place (same position/length box, new sample
-                    // underneath) — see `replace_sample_instance_content`.
-                    // Any other track kind keeps the existing behavior
-                    // (`load_wav_as_sampler` itself refuses a Bus).
+                    // A Sample track gets a new placed clip at the drop position,
+                    // or replaces an existing clip's content if dropped on one.
                     Some(DragPayload::Wav(path)) => {
                         if let Some(track) = self.tracks.get(idx).filter(|t| t.kind == crate::TrackKind::Sample) {
                             let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
@@ -2452,12 +1906,7 @@ impl SlimphonyApp {
                                 self.replace_sample_instance_content(idx, instance_id, &path);
                             } else {
                                 let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                                // Dropping a fresh clip "loads the mouse
-                                // cursor" with it, same as single-clicking
-                                // an existing placement does — a further
-                                // plain click elsewhere on a Sample track
-                                // then keeps stamping down more instances
-                                // of it. See `loaded_clip`.
+                        // A dropped clip loads the cursor, same as clicking one.
                                 if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
                                     self.loaded_clip = Some(ClipRef::Sample(sample_id));
                                 }
@@ -2492,15 +1941,8 @@ impl SlimphonyApp {
                         self.create_automation_instance(idx, clip_id, snapped);
                         self.loaded_clip = Some(ClipRef::Automation(clip_id));
                     }
-                    // An instrument plugin drops onto a track row just
-                    // like the bundled Sampler/TriadicSynth. An effect
-                    // (LADSPA, or a non-instrument CLAP plugin) has no
-                    // audio input so it can't become a track's
-                    // instrument — dropped here instead of on the bottom
-                    // panel's own chain widget, it selects this track
-                    // (so its chain becomes visible) and appends straight
-                    // onto the end of its chain, combining what would
-                    // otherwise be a select-then-drag-again into one drag.
+                // An instrument plugin becomes the track's instrument; an
+                // effect selects the track and appends to its chain.
                     Some(DragPayload::Plugin(plugin)) => match &plugin {
                         AnyPluginInfo::Clap(info) if info.is_instrument => {
                             self.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
@@ -2515,10 +1957,7 @@ impl SlimphonyApp {
                             }
                         }
                     },
-                    // A routing connection only means anything dropped on
-                    // a mixer dot (handled separately, after the mixer
-                    // panel below) — dropped on a track's timeline lane
-                    // instead, it's just discarded.
+                // A routing connection only means anything on a mixer dot.
                     Some(DragPayload::RouteConnection { .. }) => {}
                     // Applied separately, right after each row is drawn
                     // (see `reorder_target`) — nothing left to do here.
@@ -2554,20 +1993,13 @@ impl SlimphonyApp {
                         let idx = self.add_track(InstrumentKind::Sampler);
                         self.load_wav_as_sampler(idx, &path);
                     }
-                    // Dropping a MIDI/sample instance or a fresh library
-                    // clip on the add-slot isn't a supported move —
-                    // there's no track there yet to receive it, so it
-                    // simply stays (or, for an instance, isn't removed
-                    // from its source until `move_midi_instance`/
-                    // `move_sample_instance` runs).
+                // No track here yet to receive a clip.
                     Some(DragPayload::MidiInstance { .. }) => {}
                     Some(DragPayload::SampleInstance { .. }) => {}
                     Some(DragPayload::AutomationInstance { .. }) => {}
                     Some(DragPayload::MidiFromLibrary(_)) => {}
                     Some(DragPayload::AutomationFromLibrary(_)) => {}
-                    // An instrument plugin creates a brand-new track,
-                    // same as dragging Sampler/TriadicSynth here; an
-                    // effect plugin still has nowhere to go on this slot.
+                // An instrument plugin creates a new track.
                     Some(DragPayload::Plugin(AnyPluginInfo::Clap(info))) if info.is_instrument => {
                         self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                     }
@@ -2588,20 +2020,8 @@ impl SlimphonyApp {
                     PickedInstrument::Sample => {
                         self.change_instrument(idx, InstrumentKind::Sample);
                     }
-                    // Never actually produced here — `instrument_picker_
-                    // ui` (what both the right-click "Change Instrument"
-                    // submenu and the empty-track-name popup feed into
-                    // `change_instrument_action` through) only ever emits
-                    // `Clap`/`Vst3`. Kept as a no-op arm rather than
-                    // `unreachable!()` purely so a future caller mis-
-                    // wiring this can't crash the app over it.
-                    // Same reasoning as `EmptyInstrument` above —
-                    // `instrument_picker_ui` never actually offers
-                    // `Automation` (only the "+ Add" slot's own separate
-                    // inline button does), so this never fires either;
-                    // kept as a no-op rather than `unreachable!()` for
-                    // the same "a future mis-wiring shouldn't crash"
-                    // reason.
+            // Never produced by `instrument_picker_ui`; a no-op rather than
+            // `unreachable!()` so a future mis-wiring can't crash the app.
                     PickedInstrument::EmptyInstrument | PickedInstrument::Automation => {}
                     PickedInstrument::Clap { path, plugin_id, name } => {
                         self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
@@ -2615,15 +2035,8 @@ impl SlimphonyApp {
                 self.remove_track(idx);
             }
             if let Some((idx, candidate)) = rename_commit {
-                // Never assigned directly — a manual rename must never
-                // silently produce a name that collides with another
-                // track's own (`unique_name_excluding` is exactly the
-                // "this track's own current name doesn't count as a
-                // collision" variant of the same uniquifying scheme
-                // `add_track` already uses for a freshly created track).
-                // Two rows both reading the same name after a rename
-                // reads, at a glance, exactly like "an extra track got
-                // created" — reported directly.
+            // Never assigned directly: two rows reading the same name after
+            // a rename looked exactly like "an extra track got created".
                 let unique = self.unique_name_excluding(&candidate, Some(idx));
                 if let Some(track) = self.tracks.get_mut(idx) {
                     track.name = unique;
@@ -2640,9 +2053,7 @@ impl SlimphonyApp {
             }
             if let Some((from, to)) = reorder_target {
                 self.move_track(from, to);
-                // The dragged track now sits at `to` — keep tracking
-                // it from there so the next row crossed is compared
-                // against its *current* spot, not where it started.
+            // Track the dragged row from its new spot.
                 self.dragging = Some(DragPayload::TrackReorder { from_idx: to });
                 ctx.request_repaint();
             }
@@ -2650,10 +2061,7 @@ impl SlimphonyApp {
                 self.set_sample_editor_target(idx, sample_id);
             }
             if let Some(idx) = open_and_focus {
-                // Opening an instrument editor ("opens a synth") is one
-                // of the user's own explicit examples of leaving the
-                // Tracks pane for something else — unload whatever clip
-                // was in the cursor. See `loaded_clip`.
+            // Opening a synth leaves the Tracks pane: drop the clip cursor.
                 self.loaded_clip = None;
                 self.select_track(idx);
                 let now = self.ui_time;
@@ -2662,16 +2070,8 @@ impl SlimphonyApp {
                     if want_open {
                         c.show_editor = true;
                     } else if c.show_editor {
-                        // Only one instrument editor open at a time —
-                        // closing every other one this way (not just
-                        // `show_editor = false`) hides its plugin's
-                        // native GUI companion window rather than tearing
-                        // it down — reopening it soon is a completely
-                        // ordinary thing to do here (switching back and
-                        // forth between two tracks' editors), so this
-                        // should be exactly as cheap/safe as any other
-                        // "close it for now" gesture; see
-                        // `Track::hide_editor`.
+                    // Only one instrument editor at a time; a hide, not a
+                    // destroy, since switching back is ordinary.
                         c.hide_editor(now);
                     }
                 }
@@ -2690,11 +2090,8 @@ impl SlimphonyApp {
                 self.create_midi_instance(idx, new_id, bar_start);
                 open_piano_roll_for = Some(new_id);
             }
-            // A click on empty lane space while a clip was loaded into
-            // the cursor: stamp another instance of it down, snapped to
-            // the grid the same way dragging one into place would be —
-            // `loaded_clip` is deliberately left untouched so the next
-            // plain click keeps placing more copies.
+        // Stamp another instance of the loaded clip, snapped; the clip
+        // stays loaded.
             if let Some((idx, beat, midi_id)) = place_loaded_midi_at {
                 let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
                 self.create_midi_instance(idx, midi_id, snapped);
@@ -2709,28 +2106,18 @@ impl SlimphonyApp {
                 let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
                 self.create_automation_instance(idx, clip_id, snapped);
             }
-            // Click on empty automation-lane space with nothing loaded:
-            // a brand-new clip, placed right there and opened — the
-            // Automation equivalent of `place_new_midi_at` above (bar-
-            // floored the same way, not fine-grid-snapped, since it's a
-            // freshly created clip rather than an existing one being
-            // stamped down).
+        // A new automation clip, placed and opened (bar-floored, like
+        // `place_new_midi_at`).
             if let Some((idx, beat)) = place_new_automation_at {
                 let bar_start = self.floor_to_bar(beat);
                 self.add_automation_clip_at(idx, bar_start);
             }
             if let Some(midi_id) = open_piano_roll_for {
-                // "Goes into piano roll" is one of the user's own
-                // explicit examples of leaving the Tracks pane for
-                // something else — unload whatever clip was in the
-                // cursor. See `loaded_clip`.
+            // Opening a piano roll leaves the Tracks pane.
                 self.loaded_clip = None;
                 self.hide_all_instrument_editors();
-                // Only one piano roll open at a time, same as the
-                // instrument editors — close every other clip's (which,
-                // if it was a freshly-created, never-touched empty clip,
-                // discards it rather than leaving it behind — see
-                // `close_piano_roll`).
+            // Only one piano roll at a time; a never-touched empty clip is
+            // discarded on close.
                 let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != midi_id).map(|c| c.id).collect();
                 for close_id in to_close {
                     self.close_piano_roll(close_id);
@@ -2761,12 +2148,8 @@ impl SlimphonyApp {
                 self.finish_duplicate_automation_instance(track_idx, new_id, dup);
             }
             if let Some(clip_id) = open_automation_editor_for {
-                // Same "only one editor auto-focused at a time" courtesy
-                // as `open_piano_roll_for` above, minus the discard-if-
-                // empty close (an automation clip is never meaningfully
-                // empty — see `close_automation_editor`'s own doc
-                // comment) — so every *other* open editor is just left
-                // exactly as it was.
+            // Only one auto-focused editor at a time; other editors are left
+            // as they were.
                 self.loaded_clip = None;
                 self.hide_all_instrument_editors();
                 if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
@@ -2786,19 +2169,9 @@ impl SlimphonyApp {
         focus_viewport
     }
 
-    /// The small floating dialog for `renaming_clip` — a shift-click on
-    /// any placed instance of a library clip (MIDI or sample) on a
-    /// track's lane. Same commit-on-Enter/cancel-on-Escape-or-click-away
-    /// shape as every other in-place rename here (`renaming_track`'s own
-    /// `TextEdit` above is the one to compare against); the only real
-    /// difference is that a lane instance has no fixed on-screen slot to
-    /// edit in place the way a track's own name row does — it can sit
-    /// anywhere along a scrollable, zoomable timeline, and the same
-    /// library clip can be placed more than once at once. A small
-    /// floating window sidesteps both: it doesn't need to track *which*
-    /// placement was clicked (the rename is a library-level operation
-    /// that shows up on every placement anyway — see `ClipRef`'s own doc
-    /// comment), and it isn't tied to any particular instance's rect.
+    /// The floating rename dialog for `renaming_clip` (shift-click on a
+    /// placed instance). A floating window because a lane instance has no
+    /// fixed on-screen slot and the rename is a library-level operation.
     fn draw_clip_rename_popup(&mut self, ctx: &egui::Context) {
         let Some(clip_ref) = self.renaming_clip else {
             return;
@@ -2816,10 +2189,7 @@ impl SlimphonyApp {
                 );
                 if self.clip_rename_needs_focus {
                     response.request_focus();
-                    // Select-all, same as the piano roll's own first-close
-                    // naming prompt — typing immediately replaces the
-                    // current name instead of the user having to clear it
-                    // first.
+                    // Select-all so typing replaces the current name.
                     if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
                         state
                             .cursor
@@ -2851,22 +2221,15 @@ impl SlimphonyApp {
     }
 }
 
-/// Regression coverage for the track-lane MIDI instance interactions
-/// (position/grow/shrink via drag) — added alongside the bugs they
-/// caught rather than after the fact, so this file is the record of
-/// "what already broke once" as the app grows. New drag/resize bugs
-/// should get a case here the same way; a case that would have caught a
-/// real interaction bug (not just restated the implementation) is worth
-/// more than one that merely mirrors the code.
+/// Regression coverage for lane instance interactions (position/grow/
+/// shrink via drag), added alongside the bugs they caught.
 #[cfg(test)]
 mod midi_instance_drag_tests {
     use super::*;
     use crate::MidiClipInstance;
 
     fn test_view_and_rect() -> (TimelineView, egui::Rect) {
-        // 100 beats visible across 1000px -> 1 beat == 10.0 px, scrolled
-        // to 0 — makes expected pixel math trivial to check by hand in
-        // each test below.
+        // 100 beats across 1000px: 1 beat == 10px, scrolled to 0.
         (
             TimelineView::new(100.0, 0.0, 1.0),
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0)),
@@ -2888,10 +2251,8 @@ mod midi_instance_drag_tests {
         }
     }
 
-    // --- hit_test_instance_edges: this exact tolerance/containment logic
-    // is what silently broke resize-from-the-right-edge earlier this
-    // session (an exclusive `beat < end` pre-filter made the precise
-    // right edge unreachable) — pin its behavior at the boundaries.
+    // hit_test_instance_edges: an exclusive `beat < end` pre-filter once
+    // made the exact right edge unreachable.
 
     #[test]
     fn hit_test_finds_right_edge_exactly_at_the_boundary_pixel() {
@@ -2967,9 +2328,8 @@ mod midi_instance_drag_tests {
         assert!(hit.is_none());
     }
 
-    // --- effective_length / auto-grow vs. pinned: the "grow while
-    // adding notes, then stop growing the instant a user shortens it"
-    // behavior the auto-grow bug fix implemented.
+    // effective_length: grow while adding notes, stop the instant the
+    // user shortens it.
 
     #[test]
     fn unpinned_instance_tracks_the_clips_current_length() {
@@ -3030,9 +2390,7 @@ mod midi_instance_drag_tests {
         );
     }
 
-    // --- resize_left_result / resize_right_result: the pure arithmetic
-    // behind dragging an instance's edges, extracted specifically so
-    // this suite doesn't need a live egui pointer to exercise it.
+    // resize_left_result / resize_right_result: the pure arithmetic.
 
     #[test]
     fn resize_right_extends_length_by_the_dragged_delta() {
@@ -3056,10 +2414,8 @@ mod midi_instance_drag_tests {
             orig_trim_start: 0.0,
             orig_length: 4.0,
         };
-        // Dragging far past what an un-looped clip's own content
-        // supports must clamp, not silently do nothing (the earlier
-        // "always moves instead of resizing" symptom looked exactly
-        // like this from the outside).
+        // Dragging past an un-looped clip's content must clamp, not
+        // silently do nothing.
         let new_length = resize_right_result(&state, 100.0, 2, true, 4.0);
         assert_eq!(new_length, 4.0);
     }
@@ -3100,12 +2456,8 @@ mod midi_instance_drag_tests {
 
     #[test]
     fn resize_right_does_not_panic_when_max_length_is_below_a_grid_division() {
-        // Reproduces a real crash: a sample clip trimmed from the left
-        // deep enough that its remaining natural content (`max_length`,
-        // computed by the caller from `natural_length_beats -
-        // orig_trim_start`) is shorter than one grid division's minimum
-        // length. `clamp(min_len, max_length)` with `min_len > max_length`
-        // panics ("min > max") rather than clamping.
+        // A real crash: a sample trimmed from the left until its remaining
+        // content was shorter than one grid division panicked in `clamp`.
         let state = InstanceDragState {
             instance_id: 1,
             kind: InstanceDragKind::ResizeRight,
@@ -3145,12 +2497,7 @@ mod midi_instance_drag_tests {
             orig_trim_start: 1.0,
             orig_length: 4.0,
         };
-        // Dragging left far enough to ask for more of the clip than
-        // exists before its own trim point must clamp at trim_start ==
-        // 0 (reading before the clip's beat 0 isn't possible), not go
-        // negative — start_beat is locked to the same delta, so it
-        // floors at orig_start_beat - orig_trim_start, not all the way
-        // to wherever the drag itself reached.
+        // Dragging left past the clip's beat 0 clamps trim_start at 0.
         let (new_start, new_trim_start, _) = resize_left_result(&state, -10.0, 2, true);
         assert_eq!(new_trim_start, 0.0);
         assert_eq!(new_start, 1.0);
@@ -3161,15 +2508,9 @@ mod midi_instance_drag_tests {
 mod mute_solo_vertical_centering_tests {
     use super::*;
 
-    /// Regression guard for a real bug: the Mute/Solo block used to sit
-    /// in `ui.scope(...)`, which hands its content the *row's full
-    /// height* up front and paints top-anchored within it — with
-    /// nothing left to retroactively re-center once the block turned
-    /// out shorter than the row. `allocate_ui_with_layout` (what
-    /// `add_sized` itself uses) pre-computes a centered target rect
-    /// *before* the content paints, which is what actually lets the
-    /// row's own `horizontal_centered` center it — this checks the
-    /// block ends up centered in a 38px row, not flush against its top.
+    /// The Mute/Solo block used to sit in `ui.scope`, which paints
+    /// top-anchored in the full row height; this checks it ends up
+    /// centered in a 38px row.
     #[test]
     fn mute_solo_block_is_vertically_centered_in_its_row() {
         const MUTE_BTN_HEIGHT: f32 = 15.0;
@@ -3214,11 +2555,7 @@ mod mute_solo_vertical_centering_tests {
         });
         let top_gap = block_top - row_top;
         let bottom_gap = (row_top + ROW_HEIGHT) - block_bottom;
-        // A couple of px of residual asymmetry (button text-row-height
-        // rounding at an 8pt font) is fine; what this actually guards
-        // against is the original bug, where the block sat flush
-        // against the row's *top* edge with all ~10px of slack pushed
-        // entirely below it (top_gap == 0).
+        // A couple of px of rounding is fine; the bug was top_gap == 0.
         assert!((top_gap - bottom_gap).abs() <= 3.0, "expected the Mute/Solo block roughly centered in the row, got top_gap={top_gap} bottom_gap={bottom_gap}");
         assert!(top_gap > 1.0, "expected some slack above the block in a 38px row for a ~28-30px block, got top_gap={top_gap} (block flush against the row's top edge — the original bug)");
     }
@@ -3229,11 +2566,8 @@ mod track_color_coding_tests {
     use super::*;
     use crate::InstrumentKind;
 
-    /// Regression guard for the user's own color-coding spec: only an
-    /// Instrument track with a real instrument loaded gets its own
-    /// name-derived hue — everything else (an empty Instrument slot, a
-    /// Bus, a Samples track, an Automation track) is the same neutral
-    /// grey, regardless of what it's named.
+    /// Only an Instrument track with an instrument loaded gets a
+    /// name-derived hue; everything else is neutral grey.
     #[test]
     fn only_a_loaded_instrument_track_gets_its_own_color() {
         let ctx = egui::Context::default();
@@ -3263,9 +2597,7 @@ mod track_color_coding_tests {
         }
     }
 
-    /// Two loaded Instrument tracks sharing a name still converge on the
-    /// same color (unaffected by this change — `track_color` was always
-    /// purely name-driven for the kinds that have one).
+    /// Two loaded Instrument tracks sharing a name share a color.
     #[test]
     fn two_loaded_instrument_tracks_with_the_same_name_share_a_color() {
         let ctx = egui::Context::default();

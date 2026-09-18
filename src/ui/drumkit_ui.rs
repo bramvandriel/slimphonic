@@ -1,48 +1,11 @@
-//! The bundled Drum Kit's own dedicated editor panel (`plans/
-//! N.DrumKit.md`) — reached via `effects_ui::draw_instrument_panel`'s
-//! plugin-id dispatch, same pattern `triadic_synth_ui`/`sampler_ui` use.
-//!
-//! A 4x4 pad grid (`plugins/slimphony_drumkit`'s own MIDI notes
-//! 36..=51, pad 1 = note 36), each colored by its own choke group via
-//! `name_color::choke_group_color` — pads sharing a group read as "the
-//! same color" at a glance, an ungrouped pad stays a quiet neutral
-//! gray, so the routing ("this pad chokes that pad") is visible without
-//! opening anything. Click-and-hold a pad to preview it; click once to
-//! select it and show its own settings in the middle pane (see below).
-//!
-//! Three columns, left to right (the user's own explicit redesign — the
-//! panel used to be a wide top knob row plus a grid-and-one-options-pane
-//! row, together far wider than any of this app's other panels): the
-//! 4x4 pad grid itself (untouched — dark per-group coloring, no frame of
-//! its own); a `styled_pane` box holding the *selected* pad's own
-//! settings (`draw_pad_settings_pane`); and a second, narrower
-//! `styled_pane` box holding the kit's own output-bus effects, **Glue**
-//! (a parallel bus compressor summing all 16 pads, `crates/compressor`)
-//! and **Warmth** (tape-style saturation, `crates/saturation`) —
-//! `draw_output_pane`, applied in that order inside the plugin's own
-//! `process()` (saturate first, then glue-compress the now-textured
-//! result — the order real drum-bus mixing guidance uses, see
-//! `plugins/slimphony_drumkit`'s own doc comment). Every knob in both
-//! side panes is the same size and the same "label left, knob right"
-//! row shape (`widgets::right_aligned_knob`) — no more Glue-gets-the-
-//! big-knob special-casing — reading as one consistent settings list
-//! down each pane rather than a mix of row/grid shapes.
-//!
-//! Click a pad to select it (and preview its sample) — its own settings
-//! (sample path, Volume/Pan/Tune, Choke Group, note-off behavior) show
-//! in the middle pane, not a right-click popup — the 4x4 grid's own
-//! look (size, dark per-group coloring) stays untouched by this.
-//!
-//! **Drag-and-drop** a sample file from your OS file manager directly
-//! onto a pad to load it there — *not* this app's own internal
-//! `DragPayload` system (Tracks-region-local state that isn't threaded
-//! through to a plugin editor window's own separate OS viewport), but
-//! egui/eframe's own native OS file-drop mechanism
-//! (`RawInput::hovered_files`/`dropped_files`), which is viewport-
-//! independent and needed no new plumbing to reach here. A pad
-//! brightens while a file is dragged over it, and drops the moment it
-//! lands. "Browse for a Drum Kit…" (below) covers importing a *whole*
-//! kit at once; this covers a single pad.
+//! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid (MIDI
+//! notes 36..=51), each pad colored by its choke group via
+//! `name_color::choke_group_color`; click-and-hold previews, click
+//! selects and shows the pad's settings in the middle pane; the third
+//! pane holds the kit's output-bus Glue and Warmth. A sample file can be
+//! dragged from the OS file manager straight onto a pad
+//! (`RawInput::hovered_files`/`dropped_files`, which reaches a plugin
+//! editor's separate viewport unlike the app's own `DragPayload`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,12 +21,8 @@ const PAD_COUNT: usize = 16;
 const FIRST_PAD_NOTE: u8 = 36;
 const PAD_SIZE: f32 = 56.0;
 const PAD_SPACING: f32 = 6.0;
-/// Mirrors the plugin's own `SLOTS_PER_PAD`/`GLUE_PARAM_ID`/
-/// `WARMTH_PARAM_ID`/`CHOKE_ON_RELEASE_BASE_ID` param-id layout
-/// (`plugins/slimphony_drumkit/src/lib.rs`) — `handle.controls` is
-/// indexed by param id directly (`params_get_info`'s own `index ==
-/// id`), so this host-side panel needs the same arithmetic to know
-/// which control is which.
+/// Mirrors the plugin's param-id layout; `handle.controls` is indexed
+/// by param id directly.
 const SLOTS_PER_PAD: usize = 4;
 const CHOKE_ON_RELEASE_BASE_ID: usize = PAD_COUNT * SLOTS_PER_PAD + 2;
 
@@ -103,11 +62,8 @@ fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) 
     ok
 }
 
-/// The default starting folder for "Browse for a Drum Kit…" — this
-/// project's own `assets/drumkits` (where this session's own real test
-/// kit, `assets/drumkits/tchimera-drum-kit`, was saved), if it exists;
-/// falls back to the user's home directory, then `.`, so the browser
-/// always opens somewhere real rather than an empty/missing folder.
+/// The default folder for "Browse for a Drum Kit…": `assets/drumkits`
+/// if it exists, else home, else `.`.
 fn default_drumkit_browse_dir() -> PathBuf {
     let project_default = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/drumkits"));
     if project_default.is_dir() {
@@ -141,15 +97,9 @@ fn drumkit_browse_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (dirs, files)
 }
 
-/// Imports a kit from whichever directory `picked` (an `.sfz` or
-/// `.idf` file the user just clicked in the browser) lives in: finds
-/// *some* `.sfz` file in that same directory for samples (preferring
-/// one whose name contains "full_kit", the common "the whole kit in
-/// one file" convention this session's own real test kit uses, else
-/// just the first found) and *some* `.idf` file for nicer names —
-/// independent of which of the two the user actually clicked, so
-/// clicking either one imports the same real kit. Returns a status
-/// message ready to show the user.
+/// Imports a kit from `picked`'s directory: an `.sfz` for samples
+/// (preferring one named "full_kit") and an `.idf` for names, whichever
+/// file was clicked. Returns a status message.
 fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
     let Some(dir) = picked.parent() else {
         return "Couldn't resolve that file's own folder.".to_string();
@@ -178,14 +128,10 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     };
     let names = idf_path.as_deref().map(idf::parse_file).unwrap_or_default();
 
-    // `parse_file`, not `parse` — resolves `#include`/`#define` first,
-    // both confirmed real, common conventions by testing against the
-    // real Tchimera Drum Kit (`crates/sfz`'s own doc comment).
+    // `parse_file` resolves `#include`/`#define` first.
     let regions = sfz::parse_file(&sfz_path);
 
-    // Group by key (falling back to lokey if `key` itself wasn't set) —
-    // one pad per distinct key, keeping only the highest-velocity
-    // region for that key.
+    // One pad per distinct key, keeping the highest-velocity region.
     let mut by_key: Vec<(i32, sfz::SfzRegion)> = Vec::new();
     for region in regions {
         if region.sample.is_empty() {
@@ -214,9 +160,7 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
             continue;
         }
         loaded += 1;
-        // A `.idf` name, if one exists for this exact note — overrides
-        // `load_pad`'s own filename-derived default (see `crates/
-        // clap_abi`'s own `set_pad_name` doc comment).
+        // A `.idf` name for this note overrides the filename default.
         if let Some(entry) = names.iter().find(|e| e.note == key) {
             if set_pad_name(track, pad, &entry.name) {
                 named += 1;
@@ -235,21 +179,15 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     )
 }
 
-/// This frame's own OS-level file drag-and-drop state, captured once
-/// (reading `egui::RawInput` is cheap, but there's no reason to repeat
-/// it 16 times) and handed to every pad so each can check whether *it
-/// specifically* is the one being hovered/dropped on.
+/// This frame's OS file drag-and-drop state, captured once and handed to
+/// every pad.
 struct DragState {
-    /// Where the pointer is right now, while a drag is in progress or a
-    /// drop just landed this frame — `None` means neither is
-    /// happening.
+    /// Pointer position while dragging or on the drop frame.
     pos: Option<egui::Pos2>,
     /// A file is currently hovering over the window (dragged, not yet
     /// released) — drives the "brighten while hovering" cue.
     hovering: bool,
-    /// The first dropped file's own real filesystem path, if a file
-    /// was actually released this frame. Native (non-web) builds
-    /// always have a real path for a dropped file.
+    /// The first dropped file's path, if a file was released this frame.
     dropped_path: Option<PathBuf>,
 }
 
@@ -263,13 +201,9 @@ impl DragState {
     }
 }
 
-/// Rebuilt from the ground up (bare skeleton, verified visually one
-/// piece at a time) after the previous version's Pad Settings pane hit
-/// a real, unresolved egui rendering bug. Current shape: a top row with
-/// just the "Browse for a Drum Kit…" button, then 3 columns — the pad
-/// grid (unchanged), a "Pad settings" pane (title + separator only, no
-/// content yet), and an "Output" pane (title + separator + Glue/Warmth
-/// as label-left/knob-right rows).
+/// Rebuilt from a bare skeleton after an unresolved egui rendering bug
+/// in the previous Pad Settings pane: a "Browse for a Drum Kit…" row,
+/// then the pad grid, the "Pad settings" pane and the "Output" pane.
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -279,16 +213,11 @@ pub(crate) fn draw_panel(
     ui.add_space(4.0);
 
     let drag = DragState::capture(ui.ctx());
-    // Fetched once for the whole grid (not once per pad) — a real
-    // `clap.note-name` FFI round trip, but cheap enough to call every
-    // frame (`ClapInstrument::note_names`'s own doc comment), and this
-    // is the same data every pad's own hover tooltip below reads.
+    // Fetched once for the whole grid; every pad's tooltip reads it.
     let names = track.note_names_cached();
 
-    // Which pad the middle pane shows — `ui.memory()` continuous state
-    // (`plans/J.StyleGuideAndTips.md` section 4), same as every other
-    // per-panel flag in this file. Defaults to pad 1 rather than "none"
-    // so the pane is never empty on first open.
+    // Which pad the middle pane shows, in `ui.memory()`; defaults to pad
+    // 1 so the pane is never empty.
     let selected_id = ui.id().with("drumkit_selected_pad");
     let mut selected_pad = ui
         .memory(|m| m.data.get_temp::<usize>(selected_id))
@@ -314,13 +243,9 @@ pub(crate) fn draw_panel(
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
 }
 
-/// One Choke Group picker option: a small rounded square, filled with
-/// that group's own color (`name_color::choke_group_color`) and
-/// centered on a single letter — same "colored box + centered label"
-/// language `draw_pad` already paints the 4x4 grid's own pads with, so
-/// a choke group reads consistently whether you're looking at the grid
-/// or this picker. `selected` draws a brighter border, same treatment
-/// `draw_pad`'s own selection ring uses.
+/// One Choke Group picker option: a small square in the group's color
+/// with a centered letter, the same language as the pad grid; `selected`
+/// draws a brighter border.
 const CHOKE_GROUP_BUTTON_SIZE: f32 = 22.0;
 
 fn choke_group_button(
@@ -351,12 +276,8 @@ fn choke_group_button(
     response
 }
 
-/// The middle pane: everything about whichever pad is currently
-/// selected — its sample path, Volume/Pan/Tune, Choke Group, and
-/// note-off behavior — one `right_aligned_knob` row per knob, all
-/// stacked top-to-bottom as a list. Replaces what used to be a per-pad
-/// right-click popup; the grid itself (`draw_pad`) no longer owns any
-/// of this.
+/// The middle pane: the selected pad's sample path, Volume/Pan/Tune,
+/// Choke Group and note-off behavior, one row per knob.
 fn draw_pad_settings_pane(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -369,11 +290,7 @@ fn draw_pad_settings_pane(
     });
 }
 
-/// This pane's actual content, split out from `draw_pad_settings_pane`
-/// so `measure_panel_size`'s own up-front height probe (see its own doc
-/// comment) can measure this exact function instead of a second,
-/// possibly-drifting copy — same shape `triadic_synth_ui.rs`'s own
-/// `unison_contents`/`envelope_contents` use for the identical reason.
+/// Split out so the height probe measures this exact content.
 fn pad_settings_contents(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -381,17 +298,9 @@ fn pad_settings_contents(
     pad: usize,
     names: &[crate::clap_host::ClapNoteNameEntry],
 ) {
-    // `ui.vertical` is load-bearing, not decorative: `styled_pane`'s
-    // content `Ui` inherits its *layout direction* from whichever `Ui`
-    // called it (`UiBuilder::layout`'s own doc comment — it's only ever
-    // overridden explicitly, otherwise inherited), and this pane is
-    // built from inside `draw_panel`'s `ui.horizontal(|ui| { grid;
-    // pane; pane })`. Without forcing it back to top-down here, every
-    // widget below stacks left-to-right instead of top-to-bottom — same
-    // convention `triadic_synth_ui.rs`'s own `styled_pane` calls all
-    // already follow (e.g. `unison_contents` wraps itself in `ui.
-    // vertical` for the identical reason), just missing here until now.
-    // See `StyleGuideAndTips.md` section 6 for the write-up.
+    // `ui.vertical` is load-bearing: `styled_pane`'s content `Ui` inherits
+    // the caller's layout direction, and this pane is built inside a
+    // `ui.horizontal`, so without it every row stacks left-to-right.
     ui.vertical(|ui| {
         ui.strong(format!("Pad {} settings", pad + 1));
         ui.separator();
@@ -403,15 +312,8 @@ fn pad_settings_contents(
 
         let choke_group = choke_group_of(handle, pad);
         ui.label("Choke Group");
-        // None first (always present), then existing groups in use
-        // (each its own small color+letter square, same visual
-        // language the pad grid itself already uses for these exact
-        // colors), then one more square for the next unused letter —
-        // clicking *that* one is what mints a new group; there's no
-        // separate "+ New" control. Not a flat 0..=N scan of every
-        // possible group: with `MAX_CHOKE_GROUPS` now 16, showing
-        // every slot regardless of use would be sixteen squares deep
-        // for a kit that's actually only using two.
+        // None, then the groups in use, then one square for the next unused
+        // letter (clicking it mints a new group); not all 16 slots.
         let mut used: Vec<u8> = (0..PAD_COUNT).map(|p| choke_group_of(handle, p)).filter(|&g| g > 0).collect();
         used.sort_unstable();
         used.dedup();
@@ -443,27 +345,12 @@ fn pad_settings_contents(
     });
 }
 
-/// "Load Sample…" and the file-browser dialog it opens — same "navigate
-/// real folders, no native OS dialog" shape and `styled_pane`-free
-/// "own separate window" technique `draw_kit_browser_button` already
-/// uses just above (see that function's own doc comment for why a
-/// same-window popup doesn't work here: it can only ever grow as tall
-/// as the small Drum Kit editor window itself has room for), filtered
-/// to actual sample files via `file_browser::is_supported_audio_file`
-/// — the exact same filter the main Browser's own Samples "Browse for
-/// more" uses, reused rather than a second extension list that could
-/// drift out of sync with it.
-/// The "Load Sample…" dialog's own starting folder — deliberately
-/// *not* `default_drumkit_browse_dir()` (the whole-kit-import dialog's
-/// own default, `assets/drumkits`, which is full of `.sfz`/`.idf` kit
-/// definitions rather than loose individual sample files — opening a
-/// single-sample browser there could show "No supported audio files
-/// here." depending on the kit folder's own layout, which reads as
-/// "loading doesn't work" even though it's really just an empty
-/// starting view). The user's own first configured sample-library root
-/// (`settings::load_sample_libraries`, the same list the main Browser's
-/// Samples tab uses) is the far more relevant default for *this*
-/// dialog; falls back to the home directory if none are configured.
+/// "Load Sample…" and its file-browser dialog, a separate window like
+/// `draw_kit_browser_button` (a same-window popup can't grow past this
+/// short editor window), filtered by `is_supported_audio_file`.
+/// Starts in the first configured sample-library root, not
+/// `assets/drumkits` (kit definitions, which could show as empty), else
+/// home.
 fn default_sample_browse_dir() -> PathBuf {
     crate::settings::load_sample_libraries()
         .into_iter()
@@ -505,11 +392,8 @@ fn draw_pad_sample_loader(
         return;
     }
 
-    // Salted with `track`'s own pointer *and* `pad` — every pad on
-    // every Drum Kit track that has this dialog open at once needs its
-    // own independent viewport, not one shared/colliding id (same
-    // reasoning as `draw_kit_browser_button`'s own viewport id, just
-    // one level more specific since this one is per-pad).
+    // Salted with `track`'s pointer and `pad`, so every open dialog has
+    // its own viewport.
     let viewport_id = egui::ViewportId::from_hash_of((
         "drumkit_pad_sample_browser",
         Arc::as_ptr(track) as usize,
@@ -606,11 +490,8 @@ fn draw_pad_sample_loader(
 
     ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
     if let Some(path) = picked {
-        // Surfaced next to the button (above) regardless of outcome —
-        // previously discarded entirely, so a real failure here (no
-        // `com.slimphony.drumkit.pad` extension, a file the plugin's
-        // own decoder rejects, ...) looked identical to nothing having
-        // happened at all.
+        // Surfaced regardless of outcome; a failure used to look like
+        // nothing happened.
         let status = if load_pad(track, pad, &path.display().to_string()) {
             format!(
                 "Loaded {}.",
@@ -630,14 +511,8 @@ fn draw_pad_sample_loader(
     }
 }
 
-/// The wrapper window's own default size (`effects_ui.rs`) — computed
-/// directly from this panel's own layout constants (see `draw_panel`'s
-/// own doc comment for why this isn't measured via a real layout pass
-/// the way `triadic_synth_ui::measure_panel_size` does it), plus a
-/// generous margin for the browse-kit row, item spacing between the 3
-/// columns, and `styled_pane`'s own border/margin — comfortably enough
-/// rather than pixel-tight, same spirit as the Sampler's own hand-typed
-/// entry in `effects_ui.rs`.
+/// The wrapper window's default size, from this panel's layout constants
+/// plus a generous margin.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     let grid_size = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
     let width = grid_size + OPTIONS_PANE_WIDTH + OUTPUT_PANE_WIDTH + 40.0;
@@ -645,22 +520,10 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     egui::vec2(width, height)
 }
 
-/// The "Browse for a Drum Kit…" button and the directory browser it
-/// opens — same "navigate real folders, no native OS dialog" shape and
-/// row content the main Browser's own "Browse for more"
-/// (`ui/file_browser.rs`) uses, but as its own separate dialog
-/// *window* (`ctx.show_viewport_immediate`, the same technique `top_
-/// bar.rs::draw_folder_picker_window` already uses for New/Open)
-/// rather than a same-window popup. A same-window popup used to be
-/// tried first — real bug hit live: `egui::popup::popup_below_widget`
-/// can only ever grow as tall as the *parent* viewport has room for,
-/// and the Drum Kit editor's own window is short, so the popup stayed
-/// visibly cramped (a handful of rows) no matter how generous a
-/// `ScrollArea` height it was given internally. A real, separate
-/// window has no such ceiling. State (open/closed, current directory,
-/// last status message) lives in `ui.memory()` rather than `&mut
-/// SlimphonyApp` fields, since this function has no app-level state to
-/// reach for the way `top_bar.rs`'s own picker does.
+/// The "Browse for a Drum Kit…" button and its directory browser, as a
+/// separate dialog window: a same-window `popup_below_widget` can only
+/// grow as tall as the short editor window, so it stayed cramped. State
+/// lives in `ui.memory()` since there's no app-level state here.
 fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>) {
     let open_id = ui.id().with("drumkit_browser_open");
     let dir_id = ui.id().with("drumkit_browser_dir");
@@ -682,9 +545,7 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
         return;
     }
 
-    // Salted with `track`'s own pointer — two different Drum Kit
-    // tracks' editors can each have this dialog open at once, and each
-    // needs its own independent viewport, not one shared/colliding id.
+    // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
         egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
     let builder = egui::ViewportBuilder::default()
@@ -745,10 +606,7 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .to_string();
-                            // Clicking either an .sfz or an .idf imports the
-                            // same kit — `import_kit_from_dir` resolves both
-                            // from whichever file's own directory was clicked,
-                            // see that function's own doc comment.
+                            // Either an .sfz or an .idf imports the same kit.
                             if ui
                                 .selectable_label(
                                     false,
@@ -777,18 +635,9 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     }
 }
 
-/// The grid tile's own centered label for `pad`: a plain number
-/// (`"7"`) while unconfigured, or the pad's real name, truncated hard
-/// (tiles are only `PAD_SIZE`, 56px, square) once one's actually set.
-/// `ClapInstrument::note_names` always returns *something* per pad —
-/// it defaults to the plain `"Pad N"` this tile used to show
-/// unconditionally — so this only swaps in the real name once it's
-/// actually something else: a loaded sample's own file stem, or (via
-/// "Browse for a Drum Kit…" importing a co-located `.idf`) a real,
-/// human-picked name. An unconfigured pad still reads as a plain
-/// number, not a redundant "Pad 7". A pure function (no `egui::Ui`
-/// needed) specifically so this choice has a direct, fast test instead
-/// of one that re-lays-out the whole grid to check a string.
+/// The grid tile's label for `pad`: a plain number while unconfigured
+/// (`note_names` defaults to "Pad N", which is redundant), else the real
+/// name truncated hard. Pure, for a direct test.
 fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> String {
     let default_name = format!("Pad {}", pad + 1);
     match names.get(pad).map(|e| e.name.as_str()) {
@@ -797,12 +646,8 @@ fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> 
     }
 }
 
-/// Draws pad `pad`'s own grid cell — returns `true` exactly the frame
-/// it's clicked, so `draw_panel` knows to switch the options pane on
-/// the right over to this pad. Settings themselves live entirely in
-/// `draw_pad_settings_pane` now; this function only draws the cell
-/// itself (color, press-preview, drag target, selection ring) and the
-/// hover tooltip.
+/// Draws pad `pad`'s grid cell (color, press-preview, drag target,
+/// selection ring, tooltip); returns `true` the frame it's clicked.
 fn draw_pad(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -819,33 +664,14 @@ fn draw_pad(
 
     let note = FIRST_PAD_NOTE + pad as u8;
 
-    // `mouse_down` alone drives note_on/note_off below — real bug hit
-    // live: folding `track.is_note_active(note)` into *that* condition
-    // (instead of just the fill color) created a self-latching loop.
-    // `mouse_down` presses -> `note_on` -> `is_note_active` goes true ->
-    // if the combined flag also gates the trigger, it now reads "still
-    // pressed" even after the real mouse button is released, so the
-    // `else if was_held { track.note_off(...) }` branch below (the only
-    // thing that ever clears `is_note_active` again) never runs —
-    // permanently stuck "pressed" until the pad is hit again some other
-    // way. Keeping `mouse_down` as the one and only trigger condition
-    // (matching the original mouse-only behavior exactly) breaks that
-    // cycle; `is_note_active` stays purely a *visual* addition below.
+    // `mouse_down` alone drives note_on/note_off: folding
+    // `is_note_active` into the trigger condition self-latched (the
+    // note-off branch never ran), leaving the pad stuck "pressed".
     let mouse_down = response.is_pointer_button_down_on();
 
-    // Darken while actually pressed — the same `gamma_multiply` dimming
-    // `piano_roll.rs` already uses for its own active-key highlight —
-    // so a hit reads as "the pad registered" at a glance, not just via
-    // the sound itself. Two independent sources, either enough on its
-    // own: `mouse_down` above, or `TrackHandle::is_note_active` — the
-    // same lock-free per-note flag `piano_roll.rs`'s own playing-key
-    // highlight and `ui/tracks.rs`'s MIDI-activity indicator read,
-    // already updated on *any* real trigger (a live MIDI controller,
-    // piano-roll playback, a sample-clip note) regardless of source —
-    // so a pad played from a real MIDI keyboard darkens here exactly
-    // like a mouse click does. Purely cosmetic: never feeds back into
-    // the trigger logic below (see `mouse_down`'s own comment for why
-    // that specifically must not happen).
+    // Darken while pressed, from either the mouse or `is_note_active` (a
+    // MIDI keyboard hit darkens the same way). Cosmetic only; never feeds
+    // back into the trigger.
     let is_pressed = mouse_down || track.is_note_active(note);
     let fill = if is_pressed {
         color.gamma_multiply(0.55)
@@ -853,17 +679,10 @@ fn draw_pad(
         color
     };
 
-    // Drag-and-drop: this pad is the *target* exactly when the pointer
-    // (mid-drag, or right at the moment of drop) sits inside its own
-    // rect — `DragState` is captured once for the whole grid, each pad
-    // just checks its own bounds against it, so at most one pad is ever
-    // highlighted/targeted in a given frame.
+    // This pad is the drop target exactly when the pointer is inside it.
     let is_drag_target = drag.pos.is_some_and(|p| rect.contains(p));
     let border = if is_drag_target && drag.hovering {
-        // Thicker, bright — a clear "drop here" cue, deliberately more
-        // visually distinct than the press-darkening above and the
-        // selection ring below so none of the three states are ever
-        // confused with each other.
+        // A thick bright "drop here" cue, distinct from the other states.
         egui::Stroke::new(3.0_f32, egui::Color32::WHITE)
     } else if is_selected {
         egui::Stroke::new(2.0_f32, egui::Color32::from_gray(220))
@@ -900,14 +719,8 @@ fn draw_pad(
         pad + 1
     ));
 
-    // Press-and-hold preview — same shape every other bundled
-    // instrument's own Test Note button already uses, just per-pad and
-    // keyed through `ui.memory()` (continuous per-widget UI state,
-    // this app's own established mechanism — `plans/J.
-    // StyleGuideAndTips.md` section 4) rather than a threaded-through
-    // `&mut bool`, since this panel needs 16 independent held flags,
-    // not the one `draw_instrument_panel`'s own callers pass everyone
-    // else.
+    // Press-and-hold preview, keyed through `ui.memory()` since this
+    // panel needs 16 independent held flags.
     let held_id = ui.id().with(("drumkit_pad_held", pad));
     let was_held = ui
         .memory(|m| m.data.get_temp::<bool>(held_id))
@@ -925,28 +738,17 @@ fn draw_pad(
     response.clicked() || response.secondary_clicked()
 }
 
-/// Shared by both side panes (`draw_pad_settings_pane`/`draw_output_pane`)
-/// so they read as one consistent-height row down the panel regardless
-/// of which is actually tallest — same "measure the grid, match every
-/// pane to it" reasoning `triadic_synth_ui`'s own panes use, just off a
-/// fixed constant here rather than a probed height, since the pad grid's
-/// own size never varies.
+/// Shared by both side panes so they read as one row alongside the grid,
+/// whose size never varies.
 const SIDE_PANE_HEIGHT: f32 = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
 const OPTIONS_PANE_WIDTH: f32 = 190.0;
 
 const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
-/// The third column: the kit's own output-bus effects, Glue and Warmth
-/// (see this file's own top doc comment for what each does and why
-/// that order) — a `right_aligned_knob` row each, label left, knob
-/// right, no size distinction between the two.
+/// The third column: Glue and Warmth, one `right_aligned_knob` row each.
 fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
     styled_pane(ui, SIDE_PANE_HEIGHT, Some(OUTPUT_PANE_WIDTH), |ui| {
-        // `ui.vertical` here is load-bearing — see `draw_pad_settings_
-        // pane`'s own doc comment for why (this pane's content `Ui`
-        // would otherwise inherit `draw_panel`'s ambient horizontal
-        // layout and lay Glue/Warmth out left-to-right on one line
-        // instead of stacking them as two rows).
+        // `ui.vertical` is load-bearing; see `pad_settings_contents`.
         ui.vertical(|ui| {
             ui.strong("Output");
             ui.separator();
@@ -981,15 +783,9 @@ mod pad_settings_height_check {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    /// Pad Settings and Output are both handed the same `SIDE_PANE_
-    /// HEIGHT` as their `min_height` (`draw_panel`) so they read as one
-    /// even row alongside the pad grid — that only actually holds if
-    /// Pad Settings' own *real* content never needs more room than
-    /// that (`styled_pane` grows a pane taller than `min_height` if its
-    /// content doesn't fit, which would make it taller than Output and
-    /// the grid next to it). This pins that headroom with a realistic
-    /// (not worst-case) amount of content: a couple of choke groups
-    /// already in use, not all 16.
+    /// Pad Settings must fit `SIDE_PANE_HEIGHT` with realistic content (a
+    /// couple of choke groups in use), or it grows past Output and the
+    /// grid.
     #[test]
     fn pad_settings_content_fits_within_side_pane_height() {
         let controls: Vec<effects::EffectControl> = (0..82)
@@ -1056,9 +852,7 @@ mod pad_grid_label_tests {
 
     #[test]
     fn missing_entry_also_falls_back_to_a_plain_number() {
-        // Fewer entries than pads (shouldn't happen with a real plugin,
-        // but `names.get(pad)` returning `None` must still degrade
-        // gracefully rather than panicking).
+        // Fewer entries than pads must degrade gracefully.
         let names: [ClapNoteNameEntry; 0] = [];
         assert_eq!(pad_grid_label(5, &names), "6");
     }

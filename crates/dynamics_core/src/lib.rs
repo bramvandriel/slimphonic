@@ -1,37 +1,11 @@
-//! Shared DSP core for the three Dynamics plugins (Gate/Expander,
-//! Compressor, Limiter — `plans/O.Dynamics.md`). Phase 1 of that plan:
-//! standalone from CLAP and the GUI, and standalone from any one of the
-//! three plugins' own specific parameter set — every plugin-specific
-//! choice (which controls exist, their ranges/defaults, Range/Depth
-//! clamping, true-peak oversampling, dither) is built on top of this in
-//! a later phase, not in here.
-//!
-//! Layered bottom-up, same "each piece is a plain, independently
-//! testable unit" shape `crates/biquad`/`crates/resampling` already
-//! establish:
-//! - [`GainComputer`] — the static input-dB -> gain-dB curve (soft-knee
-//!   compression *or* soft-knee expansion, same shared formula family,
-//!   selected by [`GainMode`]). Pure, stateless, sample-rate-independent
-//!   — the piece the standalone test harness below checks against
-//!   hand-calculated values.
-//! - [`LevelDetector`] — turns a raw audio signal into the level (Peak
-//!   or windowed RMS) [`GainComputer`] reads.
-//! - [`EnvelopeFollower`] — smooths a *target gain* (not the raw level)
-//!   toward itself at an attack- or release-derived rate, whichever
-//!   direction it's currently moving — see its own doc comment for why
-//!   smoothing the gain, not the level, is the standard design.
-//! - [`SidechainFilter`] — optional high-pass/low-pass shaping of the
-//!   detector's own input, built on `biquad` rather than a second
-//!   hand-rolled filter.
-//! - [`MakeupGain`] — manual or auto-computed output compensation.
-//! - [`link_levels`] — blends independent per-channel detection with
-//!   fully-linked stereo detection, continuously (0..100%).
-//! - [`DynamicsProcessor`] — the above, wired together into the one
-//!   mono-or-linked-stereo processing unit an actual plugin's
-//!   `process()` calls per sample; not itself part of the "Current
-//!   task" scope's explicit list, but composing the pieces exactly the
-//!   way every future plugin needs to, once, here, rather than three
-//!   times over in `plugins/slimphony_gate`/`_compressor`/`_limiter`.
+//! Shared DSP core for the Gate/Expander, Compressor and Limiter,
+//! standalone from CLAP and from any one plugin's parameter set.
+//! Layered bottom-up: [`GainComputer`] (the static input-dB to gain-dB
+//! curve, compression or expansion by [`GainMode`]), [`LevelDetector`]
+//! (Peak or RMS level), [`EnvelopeFollower`] (smooths the target gain),
+//! [`SidechainFilter`] (built on `biquad`), [`MakeupGain`],
+//! [`link_levels`] (continuous stereo linking), and
+//! [`DynamicsProcessor`] wiring them together once.
 
 use biquad::{flush_denormal, Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use delay_line::DelayLine;
@@ -46,37 +20,18 @@ pub enum GainMode {
     Expand,
 }
 
-/// The static input-level (dB) -> gain (dB) curve every one of the
-/// three plugins is built from — a compressor, a limiter, and a gate/
-/// expander are all this same curve, just with different [`GainMode`],
-/// parameter ranges, and (for the limiter) a near-instant attack plus
-/// lookahead layered on top. Pure and stateless: the same `(input_db,
-/// threshold_db, ratio, knee_db)` always produces the same `gain_db`,
-/// with no memory of previous calls — [`EnvelopeFollower`] is what adds
-/// the time dimension on top.
-///
-/// Both formulas are the standard soft-knee compressor/expander pair
-/// (Giannoulis, Massberg & Reiss, "Digital Dynamic Range Compressor
-/// Design — A Tutorial") — `Expand`'s is the `Compress` formula
-/// reflected around the threshold rather than a different derivation,
-/// which is what keeps a single struct/curve family honest for both
-/// directions instead of two unrelated implementations that could
-/// silently disagree at the knee boundaries. Both are continuous
-/// (checked by this crate's own tests) at both knee edges for any
-/// `ratio`/`knee_db`.
+/// The static input-level (dB) to gain (dB) curve all three plugins are
+/// built from; pure and stateless, [`EnvelopeFollower`] adds time. Both
+/// formulas are the standard soft-knee pair (Giannoulis, Massberg &
+/// Reiss); `Expand` is `Compress` reflected around the threshold, and
+/// both are continuous at both knee edges (tested).
 #[derive(Clone, Copy, Debug)]
 pub struct GainComputer {
     pub mode: GainMode,
     pub threshold_db: f32,
-    /// `>= 1.0` in both modes — this deliberately doesn't follow the
-    /// "<1.0 means expansion" convention some sketches use: a single
-    /// non-negative "how strong is the effect" number, with [`GainMode`]
-    /// alone deciding which side of the threshold it acts on, reads far
-    /// less ambiguously than overloading the same field's *sign* to
-    /// also mean "which direction" — and matches how real gate/expander
-    /// UIs (this project's own `plans/O.Dynamics.md` section 3
-    /// included) already present their own "Ratio" control: a plain
-    /// positive strength knob, same as a compressor's.
+    /// `>= 1.0` in both modes: a plain strength number, with
+    /// [`GainMode`] deciding the direction, rather than overloading the
+    /// sign.
     pub ratio: f32,
     /// `0.0` = hard knee. Symmetric around `threshold_db` either way.
     pub knee_db: f32,
@@ -92,9 +47,7 @@ impl GainComputer {
         }
     }
 
-    /// The gain (dB, always `<= 0`) this curve applies to a signal
-    /// currently at `input_db`. Add this to `input_db` to get the
-    /// curve's own target output level.
+    /// The gain (dB, `<= 0`) applied to a signal at `input_db`.
     pub fn gain_db(&self, input_db: f32) -> f32 {
         let output_db = match self.mode {
             GainMode::Compress => self.compress_output_db(input_db),
@@ -124,12 +77,9 @@ impl GainComputer {
         }
     }
 
-    /// Soft-knee downward expansion, below `threshold_db` — the mirror
-    /// image of [`Self::compress_output_db`] around the threshold (see
-    /// this struct's own doc comment). `ratio` here is the expansion
-    /// strength: at `ratio == 1.0`, `x` below threshold drops the same
-    /// 1dB it would above (no expansion at all); at `ratio == 4.0`, 1dB
-    /// below threshold becomes 4dB of output drop.
+    /// Soft-knee downward expansion below `threshold_db`, the mirror of
+    /// [`Self::compress_output_db`]: at `ratio == 4.0`, 1dB below
+    /// threshold becomes 4dB of drop.
     fn expand_output_db(&self, x: f32) -> f32 {
         let t = self.threshold_db;
         let w = self.knee_db;
@@ -150,24 +100,11 @@ impl GainComputer {
     }
 }
 
-/// Smooths a *target gain* (dB, from [`GainComputer`]) toward itself
-/// over time — attack when the target is *lower* (more reduction
-/// needed, a signal just crossed the curve), release when it's
-/// *higher* (recovering back toward no reduction). Deliberately
-/// smooths the gain, not the raw detected level: the alternative design
-/// (smooth the level, then look the smoothed level up in the curve)
-/// makes Attack/Release actually control how fast the *level tracking*
-/// responds rather than how fast the *gain change* itself happens,
-/// which is not what "Attack"/"Release" mean on a real compressor's own
-/// front panel — this is the standard topology real hardware/software
-/// dynamics processors use.
-///
-/// `Topology::FeedBack` (the detector reading the *processed* output
-/// instead of the input) is declared but not implemented — phase 1 of
-/// `plans/O.Dynamics.md` scopes feedforward only; a later phase can add
-/// a feedback variant without this struct's own shape changing (the
-/// difference is entirely in what a caller feeds `process`, not in how
-/// the smoothing itself works).
+/// Smooths a target gain (dB) toward itself: attack when the target is
+/// lower, release when higher. Smoothing the gain, not the level, is
+/// what makes Attack/Release mean what they do on a real compressor.
+/// `Topology::FeedBack` is declared but not implemented (feedforward
+/// only for now).
 #[derive(Clone, Copy, Debug)]
 pub struct EnvelopeFollower {
     attack_coeff: f32,
@@ -217,9 +154,8 @@ impl EnvelopeFollower {
     }
 }
 
-/// A one-pole smoothing coefficient for a given time constant — `0.0`
-/// (no smoothing, jump immediately) for a non-positive time, otherwise
-/// the standard `exp(-1 / (time_secs * sample_rate))`.
+/// A one-pole coefficient for `time_secs`; `0.0` (jump immediately)
+/// for a non-positive time.
 fn time_to_coeff(time_secs: f32, sample_rate: f32) -> f32 {
     if time_secs <= 0.0 || sample_rate <= 0.0 {
         return 0.0;
@@ -233,17 +169,13 @@ pub enum DetectorMode {
     /// Instantaneous `|sample|` — reacts to individual transients.
     /// Usual choice for a gate, which needs to react fast.
     Peak,
-    /// A one-pole exponential moving RMS (`window_ms` sets its own time
-    /// constant) — tracks perceived loudness more closely, smoother/
-    /// more "musical" for compression than reacting to every peak.
+    /// A one-pole moving RMS with `window_ms` as its time constant:
+    /// closer to perceived loudness, smoother for compression.
     Rms { window_ms: f32 },
 }
 
-/// Turns a raw per-sample signal into the level (linear, `>= 0`)
-/// [`GainComputer`] reads (after converting to dB) — see
-/// [`DetectorMode`] for the two modes. One instance per channel; see
-/// [`link_levels`] for blending two channels' own detected levels
-/// together for stereo linking.
+/// Turns a per-sample signal into the linear level [`GainComputer`]
+/// reads; one instance per channel, see [`link_levels`].
 #[derive(Clone, Copy, Debug)]
 pub struct LevelDetector {
     mode: DetectorMode,
@@ -279,17 +211,9 @@ impl LevelDetector {
         match self.mode {
             DetectorMode::Peak => sample.abs(),
             DetectorMode::Rms { .. } => {
-                // Linear-domain (not dB) recursive smoothing, same
-                // shape as a biquad filter's own IIR state — and so,
-                // same denormal-CPU-spike risk once a sustained-quiet
-                // or silent input decays `rms_state` toward zero (a
-                // note release, a gated section, the transport left
-                // running on silence). `flush_denormal` — reused
-                // directly from `biquad` (already a real dependency
-                // here, for `SidechainFilter`) — is the same fix
-                // already applied to `Biquad::process`'s own `z1`/
-                // `z2`; see `plans/U.ThreadingAudioFindings.md`
-                // finding 2.
+                // Linear-domain recursive smoothing, the same denormal risk
+                // as a biquad's state once the input goes quiet;
+                // `flush_denormal` is the same fix.
                 let sq = sample * sample;
                 self.rms_state = flush_denormal(sq + self.rms_coeff * (self.rms_state - sq));
                 self.rms_state.max(0.0).sqrt()
@@ -298,13 +222,8 @@ impl LevelDetector {
     }
 }
 
-/// Blends independently-detected per-channel levels (`link_amount ==
-/// 0.0`) with fully max-linked detection (`link_amount == 1.0`, both
-/// channels see the louder of the two — the usual choice, since it's
-/// what keeps a loud transient on one channel from pulling the other
-/// down unnoticed) — continuously variable in between, per `plans/
-/// O.Dynamics.md`'s own "several researched plugins treat it as a
-/// percentage" finding, not a binary switch.
+/// Blends independent per-channel levels (`0.0`) with max-linked
+/// detection (`1.0`, both channels see the louder), continuously.
 pub fn link_levels(l: f32, r: f32, link_amount: f32) -> (f32, f32) {
     let link_amount = link_amount.clamp(0.0, 1.0);
     let linked = l.max(r);
@@ -323,47 +242,32 @@ pub struct MakeupGain {
 }
 
 impl MakeupGain {
-    /// The makeup gain (dB) to apply right now — `manual_db` verbatim
-    /// unless `auto` is set, in which case it's derived from `computer`
-    /// instead (and `manual_db` is ignored while `auto` is on).
-    ///
-    /// The auto heuristic: half the gain reduction `computer` would
-    /// apply to a signal sitting at 0dBFS (a "hot" reference level) —
-    /// simple, well-known (variants of this exact heuristic appear in
-    /// several real compressors' own "auto makeup" modes), and
-    /// deliberately not a precise physical inverse, since there is no
-    /// single correct compensation independent of the actual program
-    /// material's own dynamics.
+    /// The makeup gain (dB) right now: `manual_db`, or with `auto` half
+    /// the reduction `computer` would apply at 0dBFS (a common heuristic,
+    /// deliberately not a physical inverse).
     pub fn resolve_db(&self, computer: &GainComputer) -> f32 {
         if !self.auto {
             return self.manual_db;
         }
         if computer.mode != GainMode::Compress {
-            // Auto makeup is a compressor/limiter convention — halving
-            // a gate/expander's own reduction at 0dBFS (which, for a
-            // downward expander, is usually near/above threshold and
-            // barely reduced at all) wouldn't mean anything useful.
+            // Auto makeup is a compressor convention; a gate's reduction at
+            // 0dBFS means nothing useful.
             return 0.0;
         }
         -computer.gain_db(0.0) * 0.5
     }
 }
 
-/// Optional high-pass/low-pass shaping of the detector's own input
-/// signal — built on `crates/biquad` (the same RBJ-cookbook core the
-/// Parametric EQ uses) rather than a second, hand-rolled filter. Applied
-/// only to the signal the detector *measures*, never to the audio being
-/// processed — see this crate's own module doc comment.
+/// Optional high-pass/low-pass shaping of the detector's input, built on
+/// `crates/biquad`; applied only to what the detector measures.
 #[derive(Clone)]
 pub struct SidechainFilter {
     high_pass: Option<Biquad>,
     low_pass: Option<Biquad>,
 }
 
-/// Non-resonant (maximally flat, Butterworth `Q`) — a sidechain filter
-/// is meant to shape which frequencies the *detector* reacts to, not to
-/// color the sound the way a resonant EQ band might; nothing here
-/// exposes a `Q` control to a user.
+/// Non-resonant (Butterworth): a sidechain filter shapes what the
+/// detector reacts to, not the sound.
 const SIDECHAIN_FILTER_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 impl SidechainFilter {
@@ -374,9 +278,7 @@ impl SidechainFilter {
         }
     }
 
-    /// `Some(freq_hz)` engages the high-pass at that corner; `None`
-    /// disengages it (the detector sees the unfiltered signal on that
-    /// path again).
+    /// `Some(freq_hz)` engages the high-pass; `None` disengages it.
     pub fn set_high_pass(&mut self, freq_hz: Option<f32>, sample_rate: f32) {
         self.high_pass = freq_hz.map(|f| {
             Biquad::new(BiquadCoeffs::from_params(
@@ -414,9 +316,8 @@ impl SidechainFilter {
         }
     }
 
-    /// Filters one sample of the detector's own input — a no-op (passes
-    /// `x` straight through) for whichever of high-pass/low-pass isn't
-    /// currently engaged.
+    /// Filters one sample of detector input; a pass-through for whichever
+    /// filter isn't engaged.
     pub fn process(&mut self, x: f32) -> f32 {
         let x = self.high_pass.as_mut().map_or(x, |hp| hp.process(x));
         self.low_pass.as_mut().map_or(x, |lp| lp.process(x))
@@ -429,27 +330,16 @@ impl Default for SidechainFilter {
     }
 }
 
-/// Which signal a [`DynamicsProcessor`]'s detector actually measures —
-/// the plugin's own main input (`external: false`) or a second,
-/// independent audio source (`external: true`, e.g. a CLAP host's own
-/// optional sidechain `audio-ports` input) — see `plans/O.Dynamics.md`
-/// section 1's own "External sidechain input" note. This struct only
-/// carries *which* the caller intends; feeding the right samples in
-/// (main input vs. the sidechain port) each block is the caller's own
-/// job, same as everywhere else in this crate that takes plain sample
-/// values rather than owning any audio-routing concept itself.
+/// Which signal the detector measures: the main input or an external
+/// sidechain. Feeding the right samples each block is the caller's job.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct SidechainInput {
     pub external: bool,
 }
 
-/// The shared core's pieces, wired together into the one processing
-/// unit an actual plugin's `process()` calls per stereo sample pair —
-/// detect (with optional sidechain filtering and stereo linking) ->
-/// compute the target gain -> smooth it -> report both the smoothed
-/// gain (for a plugin to apply to its own audio, and to drive a gain-
-/// reduction meter/transfer-curve graph with) and the makeup gain to
-/// add on top.
+/// The pieces wired together for one stereo sample pair: detect (with
+/// sidechain filtering and linking), compute the target gain, smooth it,
+/// and report the smoothed gain plus makeup.
 pub struct DynamicsProcessor {
     pub computer: GainComputer,
     pub makeup: MakeupGain,
@@ -462,15 +352,9 @@ pub struct DynamicsProcessor {
     pub sidechain_filter_r: SidechainFilter,
 }
 
-/// One channel's own result from [`DynamicsProcessor::process_stereo`]:
-/// the smoothed gain reduction this channel should apply (dB, `<= 0`,
-/// *not* including makeup gain — read `DynamicsProcessor::makeup`
-/// separately, since it's the same value for both channels and a
-/// caller driving a shared meter/graph only needs it once) and that
-/// same value converted to a linear multiplier, since every real
-/// caller wants to multiply a sample by *something* and
-/// `10f32.powf(db/20.0)` is easy to get subtly wrong (sign, `20` vs
-/// `10`) to leave inlined at every call site.
+/// One channel's result from [`DynamicsProcessor::process_stereo`]: the
+/// smoothed reduction in dB (`<= 0`, excluding makeup) and as a linear
+/// multiplier, so no call site inlines `10f32.powf(db/20.0)`.
 #[derive(Clone, Copy, Debug)]
 pub struct ChannelGain {
     pub gain_db: f32,
@@ -516,14 +400,10 @@ impl DynamicsProcessor {
         self.sidechain_filter_r.reset();
     }
 
-    /// Processes one stereo sample pair of *detector* input (the main
-    /// signal, or an external sidechain's — whichever `SidechainInput`
-    /// says to use, resolved by the caller before this call) and
-    /// returns each channel's own smoothed gain reduction. Doesn't
-    /// touch the actual audio being processed at all — a caller applies
-    /// `ChannelGain::gain_linear * (10f32.powf(makeup_db/20.0))` to its
-    /// own (possibly *different*, e.g. lookahead-delayed) audio signal
-    /// itself.
+    /// Processes one stereo pair of detector input and returns each
+    /// channel's smoothed reduction. Never touches the audio itself; the
+    /// caller applies `gain_linear` times the makeup to its own (possibly
+    /// lookahead-delayed) signal.
     pub fn process_stereo(
         &mut self,
         detector_l: f32,
@@ -550,15 +430,10 @@ impl DynamicsProcessor {
         )
     }
 
-    /// Sidechain filtering, per-channel detection, and stereo linking —
-    /// everything `process_stereo` does *except* the final gain-computer
-    /// lookup and envelope smoothing — exposed separately for a caller
-    /// (the Gate's own hysteresis/hold state machine,
-    /// `plugins/slimphony_gate`) that needs to decide its own target
-    /// gain from the detected level before driving the envelope
-    /// follower itself via [`Self::drive_envelope_stereo`], rather than
-    /// always trusting `self.computer`'s own curve directly the way
-    /// `process_stereo` does.
+    /// Sidechain filtering, detection and linking without the curve lookup
+    /// and smoothing, for a caller (the Gate's hysteresis/hold state
+    /// machine) that decides its own target gain and then calls
+    /// [`Self::drive_envelope_stereo`].
     pub fn detect_stereo_db(&mut self, detector_l: f32, detector_r: f32) -> (f32, f32) {
         let filtered_l = self.sidechain_filter_l.process(detector_l);
         let filtered_r = self.sidechain_filter_r.process(detector_r);
@@ -568,11 +443,8 @@ impl DynamicsProcessor {
         (linear_to_db(linked_l), linear_to_db(linked_r))
     }
 
-    /// Smooths caller-supplied target gains (dB) through this
-    /// processor's own envelope followers — the second half of
-    /// [`Self::detect_stereo_db`]'s split of `process_stereo`, for a
-    /// caller with its own, non-default way of turning a detected level
-    /// into a target gain.
+    /// Smooths caller-supplied target gains through the envelope
+    /// followers; the second half of [`Self::detect_stereo_db`].
     pub fn drive_envelope_stereo(
         &mut self,
         target_l_db: f32,
@@ -593,18 +465,9 @@ impl DynamicsProcessor {
     }
 }
 
-/// Delays audio by a fixed integer sample count so a gain decision made
-/// from the *undelayed* detector signal can be applied before the
-/// corresponding audio actually arrives at the output — `plans/
-/// O.Dynamics.md` sections 3 and 5's own "Lookahead" notes (the Gate
-/// and the Limiter both need this, hence living here rather than in
-/// either plugin). One instance per channel: a caller feeds the
-/// detector from the *undelayed* signal and reads the actual output
-/// audio through this buffer's own `process`, so the gain reduction and
-/// the transient it reacts to land on the same output sample once
-/// `delay_samples` of lookahead has elapsed. Built on `delay_line::
-/// DelayLine` (shared with `plugins/slimphony_delay`/`_reverb`) rather
-/// than a second hand-rolled circular buffer.
+/// Delays audio by a fixed sample count so a gain decision from the
+/// undelayed detector applies before the transient arrives (Gate and
+/// Limiter lookahead). One per channel, built on `delay_line::DelayLine`.
 pub struct LookaheadBuffer {
     line: DelayLine,
     delay_samples: u32,
@@ -630,24 +493,16 @@ impl LookaheadBuffer {
         self.line.reset();
     }
 
-    /// Writes `sample` into the line and returns the sample from
-    /// `delay_samples` ago (`0` returns `sample` itself, this call's own
-    /// write, not a stale slot — `DelayLine::read`'s own write-then-
-    /// read convention needs a `+1` offset to land there, folded in
-    /// here so this type's own `delay_samples` means exactly what it
-    /// says) — call exactly once per sample, in order.
+    /// Writes `sample` and returns the one from `delay_samples` ago (`0`
+    /// returns `sample` itself); call once per sample, in order.
     pub fn process(&mut self, sample: f32) -> f32 {
         self.line.write(sample);
         self.line.read(self.delay_samples as f32 + 1.0)
     }
 }
 
-/// A 4-sample sliding window, implementing `resampling::PlaybackSource`
-/// purely so [`TruePeakDetector`] can hand it to `resampling::
-/// cubic_interpolate` — the small, self-contained plumbing needed to
-/// reuse that kernel for a purpose (estimating a signal's value
-/// *between* sample points) it wasn't originally written for (pitched
-/// sample playback), rather than a second, hand-derived interpolator.
+/// A 4-sample sliding window implementing `PlaybackSource`, so
+/// [`TruePeakDetector`] can reuse `resampling::cubic_interpolate`.
 struct SampleWindow([f32; 4]);
 
 impl resampling::PlaybackSource for SampleWindow {
@@ -663,22 +518,11 @@ impl resampling::PlaybackSource for SampleWindow {
     }
 }
 
-/// True Peak / Inter-Sample Peak (ISP) estimation — `plans/
-/// O.Dynamics.md` section 5's own "a signal that looks safely under
-/// 0dBFS at the sample points can still overshoot between them" finding
-/// (ITU-R BS.1770's own standard measurement approach). Reuses
-/// `resampling::cubic_interpolate` (the same kernel the Sampler plugin
-/// uses for pitched playback) to reconstruct 3 evenly-spaced points
-/// between each pair of real samples — a 4x oversampled peak estimate,
-/// cheap enough to run on every sample rather than needing a real
-/// polyphase oversampling filter bank.
-///
-/// Introduces a fixed one-sample *detection* delay (never applied to
-/// the actual audio, only to how far behind `process`'s own peak
-/// estimate trails the newest sample fed in) — cubic interpolation
-/// needs one sample of "future" context past the segment being
-/// estimated, and delaying the detector by one sample is what supplies
-/// it causally.
+/// True-peak (inter-sample peak) estimation, BS.1770's approach: cubic
+/// interpolation reconstructs 3 points between each sample pair, a 4x
+/// oversampled peak estimate cheap enough per sample. Introduces a
+/// one-sample detection delay (never applied to the audio), since cubic
+/// needs one sample of future context.
 pub struct TruePeakDetector {
     window: [f32; 4],
 }
@@ -692,9 +536,8 @@ impl TruePeakDetector {
         self.window = [0.0; 4];
     }
 
-    /// Feeds one new sample in, returns the estimated true-peak
-    /// magnitude (`>= 0`) covering the segment one sample behind the
-    /// newest input — see this struct's own doc comment for why.
+    /// Feeds one sample and returns the true-peak estimate for the segment
+    /// one sample behind.
     pub fn process(&mut self, sample: f32) -> f32 {
         self.window = [self.window[1], self.window[2], self.window[3], sample];
         let source = SampleWindow(self.window);
@@ -713,10 +556,8 @@ impl Default for TruePeakDetector {
     }
 }
 
-/// `-inf` (represented as a large-but-finite negative, never actual
-/// `f32::NEG_INFINITY`, so downstream arithmetic — e.g. a knee
-/// computation squaring a distance from threshold — never produces
-/// `NaN` from `inf - inf` or `inf * 0`) for `linear <= 0`.
+/// `linear <= 0` maps to a large finite negative, never
+/// `NEG_INFINITY`, so a knee computation can't produce `NaN`.
 pub fn linear_to_db(linear: f32) -> f32 {
     if linear <= 0.0 {
         -300.0
@@ -772,10 +613,7 @@ mod tests {
 
     #[test]
     fn compress_soft_knee_is_continuous_at_both_edges() {
-        // Evaluated *at* each boundary exactly — see the analogous
-        // `expand_soft_knee_is_continuous_at_both_edges` test's own
-        // comment for why a finite-difference straddle isn't robust
-        // across a wide `ratio` range.
+        // Evaluated at each boundary exactly; see the expand test.
         for ratio in [2.0_f32, 4.0, 10.0, 20.0] {
             let c = GainComputer::new(GainMode::Compress, -20.0, ratio, 10.0);
             let lower_edge = -20.0 - 10.0 / 2.0; // -25dB
@@ -794,9 +632,8 @@ mod tests {
 
     #[test]
     fn compress_soft_knee_hard_knee_agree_far_from_the_knee() {
-        // Far enough from threshold that the knee region (±5dB) can't
-        // matter, soft-knee and hard-knee curves must produce the exact
-        // same gain reduction for the same input.
+        // Far from the threshold the knee can't matter: soft and hard must
+        // match.
         let hard = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
         let soft = GainComputer::new(GainMode::Compress, -20.0, 4.0, 10.0);
         assert!((hard.gain_db(0.0) - soft.gain_db(0.0)).abs() < 1e-3);
@@ -805,9 +642,8 @@ mod tests {
 
     #[test]
     fn expand_hard_knee_matches_hand_calculation() {
-        // threshold -30dB, expansion ratio 4:1, hard knee. 5dB under
-        // threshold -> 20dB under threshold in the output -> 15dB of
-        // gain reduction (a real gate-strength expansion).
+        // -30dB threshold, 4:1 expansion, hard knee: 5dB under becomes
+        // 20dB under, 15dB of reduction.
         let e = GainComputer::new(GainMode::Expand, -30.0, 4.0, 0.0);
         assert!(
             (e.gain_db(-35.0) - -15.0).abs() < 1e-4,
@@ -834,13 +670,9 @@ mod tests {
 
     #[test]
     fn expand_soft_knee_is_continuous_at_both_edges() {
-        // Evaluated *at* each boundary exactly (not a finite-difference
-        // straddle) — the curve's own slope right at the boundary grows
-        // with `ratio` on the full-expansion side, which would make a
-        // fixed-epsilon finite-difference check see an apparently
-        // bigger "jump" at higher ratios even with zero actual
-        // discontinuity; evaluating both branches' formulas at the same
-        // exact `x` sidesteps that entirely.
+        // Evaluated at each boundary exactly: the slope right there grows
+        // with `ratio`, so a fixed-epsilon straddle would see a bigger
+        // "jump" at higher ratios with zero real discontinuity.
         for ratio in [2.0_f32, 4.0, 10.0, 20.0] {
             let e = GainComputer::new(GainMode::Expand, -30.0, ratio, 8.0);
             let upper_edge = -30.0 + 8.0 / 2.0; // -26dB
@@ -915,9 +747,8 @@ mod tests {
 
     #[test]
     fn envelope_follower_uses_attack_when_gain_drops_release_when_it_recovers() {
-        // A short attack, long release: dropping to -20dB should get
-        // most of the way there almost immediately; recovering back to
-        // 0dB should still be far from it after the same block size.
+        // Short attack, long release: the drop is almost immediate, the
+        // recovery still far off after the same block.
         let mut env = EnvelopeFollower::new(0.001, 1.0, 48_000.0);
         let mut after_attack = 0.0;
         for _ in 0..480 {
@@ -968,18 +799,9 @@ mod tests {
 
     #[test]
     fn rms_detector_state_settles_to_exact_zero_on_silence() {
-        // Same regression shape as `biquad`'s own `denormal_filter_
-        // state_settles_to_exact_zero_on_silence` — a single loud
-        // sample, then silence, should decay `rms_state` to exact
-        // `0.0` rather than leaving it as a lingering denormal (see
-        // `plans/U.ThreadingAudioFindings.md` finding 2). A short
-        // (1ms) window rather than a real plugin's own typical 10ms+:
-        // its coefficient decays close enough to 1.0 per-sample that
-        // reaching the denormal floor (1e-15) from a real plugin's
-        // window would take several *million* silent samples —
-        // correct, but far too slow to actually exercise in a unit
-        // test. 1ms's own coefficient (~0.979/sample) reaches it in
-        // ~1700 samples; 10,000 leaves ample headroom.
+        // A loud sample then silence must decay `rms_state` to exact 0.0,
+        // not a lingering denormal. A 1ms window reaches the floor in
+        // ~1700 samples; a real 10ms+ window would take millions.
         let mut d = LevelDetector::new(DetectorMode::Rms { window_ms: 1.0 }, 48_000.0);
         d.process(1.0);
         for _ in 0..10_000 {
@@ -1107,9 +929,8 @@ mod tests {
         for &s in &input {
             output.push(b.process(s));
         }
-        // First 4 outputs are the (zero-initialized) buffer's own
-        // pre-fill; sample 4 onward should be `input` shifted right by
-        // exactly 4.
+        // The first 4 outputs are the zero pre-fill; from sample 4 the
+        // input shifted right by 4.
         assert!((output[4] - input[0]).abs() < 1e-4, "got {:?}", output);
         assert!((output[5] - input[1]).abs() < 1e-4);
         assert!((output[6] - input[2]).abs() < 1e-4);
@@ -1140,10 +961,7 @@ mod tests {
 
     #[test]
     fn true_peak_catches_an_inter_sample_overshoot_a_plain_peak_read_misses() {
-        // Two samples straddling a peak that lands *between* them: at
-        // exactly the sample points the signal reads 0.5 and 0.5, but a
-        // smooth curve connecting them (with reasonable neighbors either
-        // side) bulges well above that in between.
+        // Two samples straddling a peak that lands between them.
         let mut d = TruePeakDetector::new();
         let samples = [0.0_f32, 0.5, 0.5, 0.0];
         let mut sample_peak = 0.0f32;

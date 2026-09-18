@@ -7,58 +7,40 @@ use crate::ui::{
     grid_division_combo, TimelineView, OVERSCROLL_BARS,
 };
 
-/// One note within a `MidiClip`, in beats *relative to the clip's own
-/// start* — so moving the clip is just changing one number rather than
-/// rewriting every note.
+/// One note within a `MidiClip`, in beats relative to the clip's start.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MidiNote {
-    /// Stable identity within its clip, independent of position in the
-    /// `notes` `Vec` — needed so multi-select survives notes elsewhere in
-    /// the list being added/removed/reordered.
+    /// Stable identity independent of position in `notes`, so a selection
+    /// survives edits elsewhere in the list.
     pub id: u64,
     pub note: u8,
     pub start_beat: f32,
     pub length_beats: f32,
-    /// Attack velocity, 0..=127 (standard MIDI range) — edited via the
-    /// velocity lane below the note grid, played back as the note-on
-    /// velocity handed to the instrument.
+    /// Attack velocity, 0..=127.
     pub velocity: u8,
 }
 
-/// One other library clip's notes, time-shifted into the clip currently
-/// being edited's own local-beat coordinate space, so they can be drawn
-/// as "ghost notes" in perfect alignment with what's actually playing at
-/// the same moment on another track. See
-/// `SlimphonyApp::compute_ghost_clips`.
+/// Another library clip's notes, time-shifted into the edited clip's
+/// local beats, drawn as "ghost notes". See `compute_ghost_clips`.
 #[derive(Clone)]
 pub struct GhostClip {
     pub notes: Vec<MidiNote>,
     pub transpose_beats: f32,
 }
 
-/// A named, reusable region of MIDI notes living in the project's shared
-/// MIDI library — independent of any particular track or instrument.
-/// Placing it on a track's lane creates a `MidiClipInstance` (see
-/// `main.rs`) that references this clip by id rather than copying its
-/// notes, so the same clip can be dropped on several tracks (or several
-/// times on one) and editing its notes once updates every instance.
-/// Carries its own piano-roll window state (grid, zoom/pan, selection,
-/// ...) so its editor remembers its own view independent of every other
-/// clip's, plus its own undo/redo history — note edits in one clip never
-/// interact with another clip's or with the rest of the app's undo stack.
+/// A named, reusable region of MIDI notes in the project's library,
+/// independent of any track. Placing it creates a `MidiClipInstance`
+/// referencing it by id, so editing once updates every instance. Carries
+/// its own piano-roll view state and its own undo/redo history.
 #[derive(Clone)]
 pub struct MidiClip {
-    /// Stable identity independent of position in the library list — the
-    /// piano-roll editor's OS window, and every instance that references
-    /// this clip, are keyed off this.
+    /// Stable identity; the editor window and every instance key off it.
     pub id: u64,
     pub name: String,
     pub notes: Vec<MidiNote>,
     pub show_piano_roll: bool,
     pub default_length: f32,
-    /// Velocity given to a freshly placed note — carries over from
-    /// whichever note was placed or edited last, same idea as
-    /// `default_length`.
+    /// Velocity for a freshly placed note, carried over from the last one.
     pub default_velocity: u8,
     pub grid_division: u32,
     pub needs_scroll_reset: bool,
@@ -66,94 +48,51 @@ pub struct MidiClip {
     pub scroll_beats: f32,
     pub undo_stack: Vec<UndoSnapshot>,
     pub redo_stack: Vec<UndoSnapshot>,
-    /// Next id to hand out to a new note — monotonically increasing, never
-    /// reused even after notes are deleted, so an id is always unique for
-    /// the lifetime of the clip.
+    /// Next note id, never reused.
     pub next_note_id: u64,
-    /// Notes currently selected via box-drag or shift-click, by id — not
-    /// persisted (purely transient editing state), and safe to contain
-    /// stale ids (a deleted note's id just never matches anything).
+    /// Selected note ids; transient, stale ids are harmless.
     pub selected_notes: HashSet<u64>,
-    /// Whether other tracks' parallel-playing clips are shown as faint
-    /// reference outlines. Defaults on; the menu bar's own toggle is for
-    /// users who'd rather not see them.
+    /// Whether other tracks' parallel clips show as ghost outlines.
     pub show_ghost_notes: bool,
-    /// Where the loop marker sits, in beats from the clip's own start —
-    /// `0.0` (its default, leftmost position) means "no loop": a placed
-    /// instance can't be stretched past the clip's own note content.
-    /// Dragged right, it marks off a `[0, loop_point)` motif that a
-    /// stretched instance repeats to fill however long it's been resized
-    /// to on the track's lane — see
-    /// `SlimphonyApp::instance_notes`/`MidiClipInstance::effective_length`.
+    /// The loop marker in beats from the clip's start; `0.0` means no
+    /// loop. Dragged right, a stretched instance repeats `[0, loop_point)`.
+    /// See `instance_notes`/`MidiClipInstance::effective_length`.
     pub loop_point: f32,
-    /// Set only by `SlimphonyApp::create_midi_clip` — if this clip is
-    /// still empty the first time its piano roll closes, it's discarded
-    /// outright (see `SlimphonyApp::close_piano_roll`) rather than left
-    /// behind as a stray, never-used clip from what may just have been an
-    /// accidental click. `false` for every other clip (loaded from a
-    /// project file, cloned, etc.) — an *existing* empty clip a user
-    /// opens and closes without editing should never vanish on them.
+    /// Set only by `create_midi_clip`: a still-empty clip is discarded the
+    /// first time its piano roll closes (an accidental click). `false` for
+    /// every other clip, which must never vanish.
     pub discard_if_closed_empty: bool,
-    /// Explicit override for which track's instrument this clip's
-    /// editor plays through (note-entry "ring", Space/Ctrl+Space preview)
-    /// — set via the piano roll's own instrument dropdown. `None` means
-    /// "auto": whichever track places this clip first, scanning top to
-    /// bottom (see `SlimphonyApp::resolved_preview_track_id`). Purely
-    /// an editing convenience, not persisted with the project.
+    /// Which track's instrument the editor previews through; `None` means
+    /// the first track placing this clip. Not persisted.
     pub preview_track_id: Option<u64>,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
     pub show_shortcuts_help: bool,
-    /// Backing store for the name field in the piano roll's own toolbar
-    /// (`draw_panel`) — deliberately a separate copy of `name` rather than
-    /// editing `name` in place, so that clearing the field to empty/
-    /// whitespace can still fall back to the last real name (`name` itself
-    /// stays untouched until `SlimphonyApp::rename_midi_clip` commits a
-    /// new value into it, which also resyncs this field). Reset to
-    /// `name`'s current value whenever the piano roll (re)opens, so a
-    /// rename made elsewhere (the MIDI tab) while it was closed is picked
-    /// up fresh.
+    /// Backing store for the toolbar's name field, separate from `name` so
+    /// clearing it can fall back to the last real name. Resynced whenever
+    /// the piano roll (re)opens.
     pub name_edit: String,
-    /// Requests focus (and select-all) on the first frame the toolbar name
-    /// field exists for a freshly created or imported clip — see
-    /// `SlimphonyApp::create_midi_clip`/`import_midi_file`.
+    /// Focus (and select-all) the name field on its first frame for a new
+    /// or imported clip.
     pub name_needs_focus: bool,
-    /// While `Some(deadline)`, `SlimphonyApp::draw_piano_roll_windows`
-    /// keeps re-sending `ViewportCommand::Focus` to this clip's OS window
-    /// every frame until `deadline` passes, instead of just once on the
-    /// frame it (re)opens. A single request can silently lose the race
-    /// against the window manager actually mapping the freshly created
-    /// window (or, for a window that already exists, against it
-    /// registering as a distinct, focusable top-level again) — sending it
-    /// isn't enough by itself, so it's retried for a short window
-    /// instead. Set whenever `show_piano_roll` transitions to true,
-    /// whichever call site does that.
+    /// While `Some(deadline)`, `draw_piano_roll_windows` re-sends
+    /// `ViewportCommand::Focus` every frame: a single request can lose the
+    /// race against the window manager mapping the window. Set whenever
+    /// `show_piano_roll` turns true.
     pub focus_until: Option<f64>,
-    /// Clip-bound automation lanes (plans/D.Automation.md section 4.2) —
-    /// MIDI CC/pitch-bend/mod-wheel curves that travel with this clip
-    /// (clip-relative, re-routed automatically with whatever instrument
-    /// the clip's current track plays through) rather than being bound
-    /// to a specific track/plugin parameter the way a track-bound
-    /// Automation track's clips are. Each lane places instances of a
-    /// clip from the *same* shared `SlimphonyApp::automation_library` a
-    /// track-bound Automation track places — same curve data, same
-    /// editor window, only the binding mechanism differs.
+    /// Clip-bound automation lanes: CC/pitch-bend/mod-wheel curves that
+    /// travel with the clip and re-route with whatever instrument plays
+    /// it. Each lane places instances from the shared
+    /// `automation_library`, the same curve data a track-bound Automation
+    /// track uses.
     pub automation_lanes: Vec<MidiAutomationLane>,
-    /// Which lane the bottom pane currently shows in place of Velocity —
-    /// `None` is Velocity, the pane's original/default mode. Selecting a
-    /// target not yet present in `automation_lanes` creates an empty one
-    /// on demand (see `SlimphonyApp::midi_automation_lane_mut`).
+    /// Which lane the bottom pane shows instead of Velocity (`None`).
+    /// Selecting an absent target creates an empty lane on demand.
     pub active_automation_target: Option<MidiAutomationTarget>,
 }
 
-/// Which MIDI-protocol concept a clip-bound automation lane drives —
-/// deliberately *not* a `ParameterId`: a MIDI clip must never point at a
-/// specific track/plugin, only a MIDI concept every instrument
-/// understands the same way (or harmlessly ignores, if it doesn't map
-/// it) — see plans/D.Automation.md section 4.2. `ModWheel` is its own
-/// variant rather than folded into `Cc(1)` purely so the picker can
-/// offer it as a named, one-click option the way a synth's own mod
-/// wheel is universally CC1 in practice, while `Cc` still reaches any
-/// other CC number explicitly.
+/// Which MIDI concept a clip-bound lane drives; deliberately not a
+/// `ParameterId`, so a clip never points at a specific track/plugin.
+/// `ModWheel` is its own variant only so the picker can offer it by name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MidiAutomationTarget {
     Cc(u8),
@@ -171,9 +110,8 @@ impl MidiAutomationTarget {
     }
 }
 
-/// One clip-bound automation lane: which MIDI concept it drives, and
-/// where its own placed clip(s) sit, clip-relative — see
-/// `MidiClip::automation_lanes`'s own doc comment.
+/// One clip-bound automation lane: its MIDI target and its clip-relative
+/// placements.
 #[derive(Clone)]
 pub(crate) struct MidiAutomationLane {
     pub target: MidiAutomationTarget,
@@ -192,9 +130,8 @@ impl MidiClip {
             default_velocity: 100,
             grid_division: 2, // "1/2" — same default as the track view's own grid
             needs_scroll_reset: true,
-            // Opens 3x more zoomed in than the full song length — the
-            // full `TIMELINE_BARS` span used to be the default, which
-            // read as "too many bars" for editing a single clip's notes.
+            // 3x more zoomed in than the full song: the full span read as
+            // too many bars for one clip.
             visible_bars: crate::audio::TIMELINE_BARS as f32 / 3.0,
             scroll_beats: 0.0,
             undo_stack: Vec::new(),
@@ -213,11 +150,8 @@ impl MidiClip {
         }
     }
 
-    /// The clip's length in beats: rounded up to the nearest whole bar
-    /// containing the last note's end — the same rule its `.mid` file's
-    /// own length follows — so the box on the lane always matches what
-    /// got saved. At least one bar even when empty, so a freshly created
-    /// clip is still visible and grabbable before any notes exist.
+    /// The clip's length: the last note's end rounded up to a whole bar
+    /// (the same rule its `.mid` file follows), at least one bar.
     pub fn length_beats(&self, beats_per_bar: f32) -> f32 {
         let beats_per_bar = beats_per_bar.max(1.0);
         let last_end = self
@@ -229,11 +163,8 @@ impl MidiClip {
     }
 }
 
-/// Every piano-roll keyboard shortcut, grouped for the F1 help window —
-/// the single source of truth for both that in-app dialog and
-/// `help/PianoRollShortcuts.md` (kept in sync by hand whenever this
-/// changes; see that file's own header comment). Add a new shortcut here
-/// *and* to that file together.
+/// Every piano-roll shortcut, for the F1 help window and
+/// `help/PianoRollShortcuts.md` (kept in sync by hand).
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Navigation",
@@ -293,14 +224,9 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 /// Draws the F1 shortcut-help overlay from `SHORTCUTS` — closes itself on
 /// Esc as well as the window's own close button/F1-again.
 fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
-    // Whether this dialog was *already* open as of last frame — read
-    // before this frame's own value is stored for next time. Gates the
-    // click-outside check below: without it, the very click that just
-    // toggled `open` true this frame (the toolbar's "⌨" button, sitting
-    // well outside where the dialog is about to appear) would also read
-    // as "clicked outside", closing it again in the same frame it opened
-    // — every one of Esc/F1-again/click-outside must *close* the dialog,
-    // never leave it in some in-between not-quite-open state.
+    // Whether the dialog was already open last frame; gates the
+    // click-outside check so the click that just opened it doesn't also
+    // close it.
     let state_id = egui::Id::new("piano_roll_shortcuts_open_last_frame");
     let was_open_last_frame: bool = ctx.data(|d| d.get_temp(state_id)).unwrap_or(false);
     ctx.data_mut(|d| d.insert_temp(state_id, *open));
@@ -335,9 +261,7 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
                 }
             });
         });
-    // Also dismiss (close, not just visually hide) on a click anywhere
-    // outside the window itself — but only once it's actually been open
-    // for at least one prior frame; see the comment above.
+    // Dismiss on a click outside, once open for at least one frame.
     if was_open_last_frame {
         if let Some(response) = response {
             let clicked_outside = ctx.input(|i| i.pointer.any_click())
@@ -357,10 +281,7 @@ const VELOCITY_LANE_HEIGHT: f32 = 64.0;
 const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
-/// Visible pitch range: C0 up through the top of standard MIDI. A true B9
-/// would be note 131, past MIDI's 0..127 ceiling, so this caps at 127 (G9)
-/// instead — still trims the unused sub-C0 range and the top few notes
-/// nobody was using.
+/// Visible pitch range: C0 up to MIDI's ceiling (127, G9).
 const LOW_NOTE: u8 = 12; // C0
 const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
 
@@ -373,17 +294,10 @@ pub(crate) fn note_name(note: u8) -> String {
     format!("{}{octave}", NOTE_NAMES[note as usize % 12])
 }
 
-/// The `clap.note-name` entry (if any) covering `note` — the spec's own
-/// `-1` on `key` means "every key", so a plugin can name one specific
-/// key or a whole range with a single entry; the *first* matching entry
-/// in iteration order wins (matches `ClapInstrument::note_names`' own
-/// order, which is the plugin's own `get(index, ...)` order — a plugin
-/// wanting a specific key to win over a wildcard is expected to list
-/// the specific one first, same convention `clap.note-ports`/most CLAP
-/// extensions use for "first match wins" lookups). Shared by `draw_
-/// panel`'s own key-column labels and `midi::MidiManager::last_event_
-/// text`'s live-activity readout, so both surfaces agree on which name
-/// wins for the same note.
+/// The `clap.note-name` entry covering `note`, if any; `key == -1`
+/// means every key, and the first match wins (so a specific key should
+/// be listed before a wildcard). Shared by the key-column labels and the
+/// MIDI activity readout.
 pub(crate) fn note_name_override(
     note: u8,
     overrides: &[crate::clap_host::ClapNoteNameEntry],
@@ -399,29 +313,15 @@ fn snap(beat: f32, grid_division: u32) -> f32 {
     (beat / step).round().max(0.0) * step
 }
 
-/// The shortest a note is ever allowed to shrink to with grid snap
-/// *disabled* (Alt held) — small enough to read as "no grid lock" (a
-/// tiny fraction of a beat at any normal tempo), never zero. Grid-snap
-/// mode instead floors at one grid division, same as it always has;
-/// this constant only applies to the raw/unsnapped drag path — see
-/// `resize_note_left_result`/`ResizeEdge::Right`'s own handling below.
+/// The shortest a note may shrink to with snapping disabled (Alt);
+/// snapped mode floors at one grid division.
 const MIN_NOTE_LENGTH_BEATS_UNSNAPPED: f32 = 1.0 / 128.0;
 
-/// Pure resize math for shortening/lengthening a note from its *left*
-/// edge — the start moves (so the note starts later when dragged
-/// right), the end stays fixed, mirroring how a placed clip instance's
-/// own `resize_left_result` (`ui/tracks.rs`) behaves; simplified here
-/// since a raw note has no library clip/`trim_start` to carry along,
-/// just its own two endpoints. Clamped so the start can't go negative
-/// and the note can't shrink below one grid division while snapped, or
-/// `MIN_NOTE_LENGTH_BEATS_UNSNAPPED` while Alt-held/unsnapped — see
-/// that constant's own doc comment for why unsnapped mode gets a much
-/// smaller floor instead of still being grid-locked at the minimum
-/// end, which is what "Alt should let me drag without grid lock"
-/// turned out to actually mean in practice. Returns the new
-/// `(start_beat, length_beats)`. Extracted out of the drag handler
-/// specifically so it's unit-testable without a live egui context/
-/// pointer — see `resize_left_tests` below.
+/// Pure resize math for a note's left edge: the start moves, the end
+/// stays fixed. Floored at one grid division while snapped, else at
+/// `MIN_NOTE_LENGTH_BEATS_UNSNAPPED` ("Alt should let me drag without
+/// grid lock"). Returns `(start_beat, length_beats)`; testable without
+/// a pointer.
 fn resize_note_left_result(
     orig_start_beat: f32,
     orig_length_beats: f32,
@@ -429,11 +329,8 @@ fn resize_note_left_result(
     grid_division: u32,
     snap_enabled: bool,
 ) -> (f32, f32) {
-    // Capped at `orig_length_beats`, not just floored at 0 — a note
-    // already shorter than one grid division would otherwise hand
-    // `clamp` a max below its min (0.0), which panics rather than
-    // clamping. Capping keeps the low/high pair correctly ordered
-    // while still shrinking as far as the note actually allows.
+    // Capped at `orig_length_beats`: a note already shorter than a grid
+    // division would hand `clamp` a max below its min, which panics.
     let grid_floor = if snap_enabled {
         1.0 / grid_division.max(1) as f32
     } else {
@@ -451,19 +348,10 @@ fn resize_note_left_result(
     (clamped_start, end - clamped_start)
 }
 
-/// Multi-note resize: dragging one selected note's edge (`anchor_id`)
-/// applies that *same* length change to every other note passed in
-/// `notes` too (every selected note, or just the anchor alone if it
-/// wasn't part of a bigger selection — decided by the caller). The
-/// shared delta is resolved once from the anchor's own drag (so the
-/// anchor keeps snapping exactly the way a lone note's resize always
-/// has), then globally clamped so the *shortest* note among `notes`
-/// never shrinks below the active floor (`resize_note_left_result`'s
-/// own grid-division/`MIN_NOTE_LENGTH_BEATS_UNSNAPPED` split) — a
-/// longer note in the selection can never be shrunk past the point
-/// the shortest one would hit that floor, even though its own length
-/// alone would tolerate more. Returns every note's own new
-/// `(id, start_beat, length_beats)`, in the same order as `notes`.
+/// Multi-note resize: the anchor's own snapped delta is applied to every
+/// note in `notes`, globally clamped so the shortest one never shrinks
+/// below the active floor. Returns `(id, start_beat, length_beats)` per
+/// note, in order.
 fn resize_selection_result(
     notes: &[(u64, f32, f32)],
     anchor_id: u64,
@@ -489,9 +377,7 @@ fn resize_selection_result(
 
     match edge {
         ResizeEdge::Right => {
-            // Positive delta lengthens (no floor concern); negative
-            // shortens, clamped so the shortest note in the selection
-            // never dips below `floor`.
+            // Growing has no floor; shrinking is clamped by the shortest note.
             let anchor_desired_length = if snap_enabled {
                 snap(anchor_length + delta_beats, grid_division)
             } else {
@@ -505,10 +391,7 @@ fn resize_selection_result(
                 .collect()
         }
         ResizeEdge::Left => {
-            // `resize_note_left_result`'s own start/end convention:
-            // dragging right (positive delta) shrinks (start moves
-            // later, end fixed) — so a positive resolved_delta here is
-            // the "shrinking" direction, clamped the same way.
+            // `resize_note_left_result`'s convention: positive delta shrinks.
             let (anchor_new_start, _) = resize_note_left_result(
                 anchor_start,
                 anchor_length,
@@ -531,23 +414,15 @@ fn resize_selection_result(
 
 const MAX_UNDO_DEPTH: usize = 50;
 
-/// One entry on a clip's own undo/redo stack: the note list *and* which
-/// ones were selected at that point. Restoring only the notes on an undo
-/// left the selection exactly as it was the instant before the undo —
-/// harmless for most edits (the selected ids usually still exist, just
-/// with different content), but visibly wrong after Paste specifically:
-/// undoing a paste made the pasted notes disappear while leaving their
-/// (now nonexistent) ids selected, instead of bringing back whatever had
-/// been selected right before the paste.
+/// One undo entry: the notes and the selection. Restoring only the notes
+/// left a stale selection after undoing a Paste.
 #[derive(Clone)]
 pub(crate) struct UndoSnapshot {
     notes: Vec<MidiNote>,
     selected: HashSet<u64>,
 }
 
-/// Snapshots `notes`/`selected_notes` onto `undo_stack` (capped) before a
-/// mutation and clears `redo_stack` — a fresh edit invalidates whatever
-/// redo history existed, same as any standard undo stack.
+/// Snapshots onto `undo_stack` (capped) and clears `redo_stack`.
 fn push_undo(
     notes: &[MidiNote],
     selected_notes: &HashSet<u64>,
@@ -564,12 +439,8 @@ fn push_undo(
     redo_stack.clear();
 }
 
-/// Scrolls the piano roll's vertical view by the minimum amount needed
-/// to bring `note`'s row back into the visible window, if it isn't
-/// already there — a no-op otherwise. `viewport_h` is (approximately)
-/// the scroll area's own visible height — `ui.available_height()`,
-/// captured before it's actually built. Used after an arrow-key move
-/// (semitone or octave) carries the moved note(s) off-screen.
+/// Scrolls vertically by the minimum needed to reveal `note`'s row;
+/// `viewport_h` approximates the scroll area's visible height.
 fn scroll_to_reveal(ui: &egui::Ui, note: u8, viewport_h: f32) {
     let scroll_id = ui.make_persistent_id("piano_roll_scroll");
     if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
@@ -584,13 +455,9 @@ fn scroll_to_reveal(ui: &egui::Ui, note: u8, viewport_h: f32) {
     }
 }
 
-/// Replaces whatever's currently "auditioning" (`sounding`) with
-/// `pitches` — releasing anything no longer in the new set and sounding
-/// anything newly in it — but only when the set actually changed, so a
-/// steady drag doesn't retrigger every single frame. Free function
-/// rather than a closure so each of `draw_panel`'s several call sites
-/// only borrows `on`/`off` for its own call, not for the rest of the
-/// function's scope.
+/// Replaces the auditioning set with `pitches`, only when it changed so
+/// a steady drag doesn't retrigger. A free function so each call site
+/// borrows `on`/`off` briefly.
 fn apply_preview(
     pitches: &[u8],
     velocity: u8,
@@ -621,11 +488,8 @@ fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid_division
     }
 }
 
-/// Ctrl+G: within the selection, merges chains of touching/overlapping
-/// notes *of the same pitch* into one — chords (different pitches at the
-/// same time) are untouched, since there's no single pitch to merge them
-/// into. Each merged note keeps the id/velocity of the earliest note in
-/// its chain; untouched notes keep their own id.
+/// Ctrl+G: merges chains of touching/overlapping same-pitch notes within
+/// the selection; chords are untouched. Keeps the earliest note's id.
 fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
     let mut by_pitch: std::collections::BTreeMap<u8, Vec<MidiNote>> =
         std::collections::BTreeMap::new();
@@ -659,11 +523,8 @@ fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
     *selected = new_selected;
 }
 
-/// Ctrl+L: stretches each selected note so it ends exactly where the next
-/// *distinct start time within the selection* begins — notes that share a
-/// start (a chord) stretch together to the same target. The
-/// latest-starting note(s) in the selection have nothing after them to
-/// reach, so they're left alone.
+/// Ctrl+L: stretches each selected note to the next distinct start time
+/// within the selection; the last ones are left alone.
 fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
     let mut starts: Vec<f32> = notes
         .iter()
@@ -682,11 +543,8 @@ fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
     }
 }
 
-/// Ctrl+U: splits each selected note into grid-length pieces (a note
-/// spanning 3 grid steps becomes 3 notes); the last piece absorbs
-/// whatever remainder doesn't divide evenly so the total length is
-/// preserved exactly. A note already at or under one grid step is left
-/// alone. New pieces get fresh ids and become the new selection.
+/// Ctrl+U: splits each selected note into grid-length pieces, the last
+/// absorbing the remainder. New pieces become the selection.
 fn chop_notes(
     notes: &mut Vec<MidiNote>,
     selected: &mut HashSet<u64>,
@@ -728,15 +586,9 @@ fn chop_notes(
     *selected = new_selected;
 }
 
-/// Ctrl+V: appends `clipboard` (populated by the last Copy/Cut) onto
-/// `notes`, offset one grid position to the right of wherever it was
-/// copied from — pasting exactly on top of the originals just looked
-/// like nothing had happened — and replaces the selection with only the
-/// freshly pasted notes, deselecting whatever was selected before
-/// (typically the originals, if the user hadn't clicked away). A no-op
-/// on an empty clipboard, matching every other selection-scoped
-/// operation here that skips `push_undo` when it wouldn't change
-/// anything.
+/// Ctrl+V: appends `clipboard` one grid step right of where it was
+/// copied (pasting on top of the originals looked like nothing
+/// happened) and selects only the pasted notes. No-op when empty.
 fn paste_notes(
     notes: &mut Vec<MidiNote>,
     selected: &mut HashSet<u64>,
@@ -763,9 +615,8 @@ fn paste_notes(
     }
 }
 
-/// Ctrl+D: copies the selection into fresh notes starting at the next bar
-/// boundary at or after the selection's own end, preserving each note's
-/// offset from the selection's earliest start, and selects the copies.
+/// Ctrl+D: copies the selection to the next bar boundary after its end
+/// and selects the copies.
 fn duplicate_notes(
     notes: &mut Vec<MidiNote>,
     selected: &mut HashSet<u64>,
@@ -809,29 +660,15 @@ fn duplicate_notes(
 
 #[derive(Clone)]
 enum DragState {
-    /// Moving one or more notes together (a multi-note drag when the
-    /// grabbed note was already part of a bigger selection, otherwise
-    /// just that one note) — each carries its own original position so
-    /// the delta can be applied uniformly regardless of how many there
-    /// are. `anchor_id` is whichever note was actually grabbed to start
-    /// the drag — the *only* one that "rings" while dragging a big
-    /// selection (see the preview call at its use site): previewing
-    /// every note in a large chord/selection at once is just noise, not
-    /// useful feedback.
+    /// Moving one or more notes; each carries its original position.
+    /// Only `anchor_id` (the grabbed note) rings while dragging.
     Move {
         notes: Vec<(u64, f32, u8)>,
         anchor_id: u64,
     },
-    /// Resizing one edge of whichever note was actually grabbed
-    /// (`anchor_id`) — and, if that note was already part of a bigger
-    /// selection, every other selected note's own matching edge too,
-    /// all shifted by the same amount (`resize_selection_result`),
-    /// same "single note if it wasn't already part of a selection,
-    /// the whole selection if it was" shape `Move`'s own `notes`/
-    /// `anchor_id` pair above already uses. `notes` carries each
-    /// note's own `(id, orig_start_beat, orig_length_beats)` — needed
-    /// per-note (not just for the anchor) since the shared delta gets
-    /// globally clamped against whichever selected note is shortest.
+    /// Resizing one edge of the grabbed note and, if it was part of a
+    /// selection, every selected note by the same clamped delta
+    /// (`resize_selection_result`).
     Resize {
         notes: Vec<(u64, f32, f32)>,
         anchor_id: u64,
@@ -839,30 +676,21 @@ enum DragState {
     },
 }
 
-/// Which edge of a note a `DragState::Resize` is trimming — the right
-/// edge only changes `length_beats` (the note keeps its own start); the
-/// left edge moves `start_beat` itself (so the note starts later when
-/// dragged right) while `length_beats` shrinks to keep the *end* fixed
-/// — see `resize_note_left_result`.
+/// Which edge a `Resize` trims: the right edge changes only the length;
+/// the left edge moves the start with the end fixed.
 #[derive(Clone, Copy, PartialEq)]
 enum ResizeEdge {
     Left,
     Right,
 }
 
-/// Everything `draw_panel` can't apply itself (it only ever borrows
-/// `clip: &mut MidiClip`, never the whole `SlimphonyApp`) and hands back
-/// to its caller instead — `name_committed` is the pre-existing one of
-/// these; the three `automation_*` fields are its clip-bound-automation
-/// counterpart of `ui/tracks.rs`'s own deferred `place_new_automation_at`
-/// / `open_automation_editor_for` / `remove_automation_instance`.
+/// Everything `draw_panel` can't apply itself (it only borrows the
+/// `MidiClip`) and hands back to its caller.
 #[derive(Default)]
 pub struct PanelResult {
     pub name_committed: Option<String>,
-    /// Clip-relative beat a click on empty automation-lane space landed
-    /// on, while `MidiClip::active_automation_target` was `Some` — the
-    /// caller creates the library clip and places it (needs id counters
-    /// `draw_panel` has no access to).
+    /// Clip-relative beat of a click on empty automation-lane space; the
+    /// caller creates and places the library clip.
     pub place_new_automation_at: Option<f32>,
     /// A placed instance's own library clip id — double-clicked, so its
     /// editor should open.
@@ -870,57 +698,28 @@ pub struct PanelResult {
     /// A placed instance's own id — right-clicked, so it should be
     /// removed from whichever lane it's on.
     pub remove_automation_instance: Option<u64>,
-    /// The Vel pane's mode popup just switched to this target — if it
-    /// has no placed instances yet, the caller should default one in
-    /// automatically (start at clip-relative `0.0`, spanning the whole
-    /// clip's own length rounded up to bars), rather than leaving the
-    /// user to click empty lane space themselves for what's almost
-    /// always going to be their very first move anyway (per the user's
-    /// own spec: "the Automation Clip will default to start at t=0 on
-    /// creation, and having a length of the midi (rounded up in
-    /// bars)"). A no-op if that target already has one.
+    /// The Vel pane just switched to this target: if it has no instances
+    /// yet, the caller defaults one in at `0.0` spanning the clip (rounded
+    /// up to bars). No-op if one exists.
     pub newly_selected_automation_target: Option<MidiAutomationTarget>,
 }
 
-/// Draws the piano roll: pitch on rows (one per MIDI note, high at top),
-/// time on columns (beats over the song's usual bar count), with its own
-/// snap-grid resolution independent of the main window's, a velocity lane
-/// underneath, and reference "ghost notes" from other tracks' clips
-/// playing at the same time.
+/// Draws the piano roll: pitch on rows, time on columns, its own snap
+/// grid, a velocity lane, and ghost notes from parallel clips.
 ///
-/// - Click empty space: add a note at the snapped position (selecting it),
-///   using whatever length/velocity was last used.
-/// - Click an existing note: selects just that note (clearing any other
-///   selection) and makes its length the new default for the *next* note
-///   placed.
-/// - Shift-click a note: toggles it into/out of the current selection
-///   without disturbing the rest of it.
-/// - Drag empty space: box-select — every note whose *start* falls inside
-///   the box gets selected (added to the existing selection if Shift is
-///   held, otherwise replacing it).
-/// - Drag a note's body: moves it — locked to whichever axis (time or
-///   pitch) the drag first commits to. If the grabbed note is part of a
-///   multi-note selection, the whole selection moves together.
-/// - Drag a note's right edge: resizes it (snapped), and that becomes the
-///   new default length too.
-/// - Right-click a note: deletes it — or, if it's part of a multi-note
-///   selection, the whole selection.
-/// - The velocity lane: click/drag to set attack velocity by vertical
-///   position. With nothing selected, this affects every note under the
-///   pointer's time position (there can be several, stacked at different
-///   pitches); with a selection active, it only ever affects selected
-///   notes, so overlapping notes can be edited independently.
+/// - Click empty space: add a note (last length/velocity), selecting it.
+/// - Click a note: select just it; its length becomes the default.
+/// - Shift-click: toggle a note in/out of the selection.
+/// - Drag empty space: box-select (added with Shift).
+/// - Drag a body: move, axis-locked; a selection moves together.
+/// - Drag an edge: resize (snapped); that becomes the default length.
+/// - Right-click: delete the note, or the whole selection.
+/// - Velocity lane: click/drag sets velocity by height; with a selection
+///   only selected notes are affected.
 ///
-/// `preview_note_on`/`preview_note_off` let a note-entry/edit action
-/// "ring" through whatever instrument the caller has resolved for this
-/// clip (see `SlimphonyApp::resolved_preview_track_id`) — this module
-/// stays decoupled from `Track`/`TrackHandle` by only ever calling
-/// these, never reaching for audio state itself.
-///
-/// Returns `Some(name)` on any frame the toolbar's name field wants that
-/// text committed as the clip's real name — the caller (which alone has
-/// the whole MIDI library to dedupe against) should run it through
-/// `SlimphonyApp::rename_midi_clip`.
+/// `preview_note_on`/`off` ring edits through the resolved instrument;
+/// this module never touches audio state. Returns `Some(name)` when the
+/// name field wants a commit via `rename_midi_clip`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_panel(
     ui: &mut egui::Ui,
@@ -930,13 +729,8 @@ pub fn draw_panel(
     playhead_beat: Option<f32>,
     automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
-    // The *same* persistent Snap toggle the main Tracks-pane timeline's
-    // own top bar has (`SlimphonyApp::snap_enabled`) — reported
-    // directly: the piano roll had no equivalent of it at all, only
-    // the per-drag Alt bypass. Threaded in by mutable reference (like
-    // `clip` itself) so this panel's own toolbar toggle button can
-    // flip the same shared state the main timeline reads, rather than
-    // keeping a second, independent piano-roll-only copy of it.
+    // The same persistent Snap toggle as the main timeline, by mutable
+    // reference so the toolbar button flips the shared state.
     snap_enabled: &mut bool,
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
@@ -965,9 +759,7 @@ pub fn draw_panel(
     } = clip;
     let mut result = PanelResult::default();
 
-    // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo/redo note edits, scoped to
-    // this clip's own history only — doesn't touch any other clip's
-    // undo stack or the app-level one for track/instrument/clip moves.
+    // Ctrl+Z / Ctrl+Y undo/redo, scoped to this clip's own history.
     let (undo_pressed, redo_pressed) = ui.input(|i| {
         let ctrl = i.modifiers.command;
         (
@@ -996,17 +788,11 @@ pub fn draw_panel(
         }
     }
 
-    // A short, timed-release "audition" for whatever pitches an edit just
-    // touched — retriggered (old pitches released, new ones sounded) only
-    // when the set of pitches actually changes, so a steady drag doesn't
-    // spam note-on every single frame. Cleared automatically after
-    // `PREVIEW_HOLD_SECS`, or immediately once a move drag lets go.
+    // A timed audition of the pitches an edit touched, retriggered only
+    // when the set changes; cleared after `PREVIEW_HOLD_SECS`.
     const PREVIEW_HOLD_SECS: f64 = 0.35;
-    // A keyboard move has no single "grabbed" note the way a mouse drag
-    // does (see `DragState::Move::anchor_id`), but previewing an entire
-    // big selection at once is still just noise — cap it to a handful of
-    // pitches so a chord still reads as a chord without turning "select
-    // all, nudge" into a wall of sound.
+    // A keyboard move has no grabbed note; cap the preview so a chord
+    // still reads as one without becoming a wall of sound.
     const MAX_KEYBOARD_PREVIEW_NOTES: usize = 4;
     let preview_id = ui.id().with("piano_roll_note_preview");
     let now = ui.input(|i| i.time);
@@ -1031,11 +817,8 @@ pub fn draw_panel(
             output.state.store(ui.ctx(), output.response.id);
             *name_needs_focus = false;
         }
-        // Live-commits on every edit, not just Enter/focus-loss — the
-        // caller's `rename_midi_clip` dedupes (and, on empty/whitespace,
-        // falls back to the clip's last real name) every time, so typing
-        // a passing collision with another clip's name just gets silently
-        // suffixed rather than blocked.
+            // Live-commits on every edit; the caller dedupes and falls back
+            // to the last real name on empty.
         if output.response.changed() {
             result.name_committed = Some(name_edit.clone());
         }
@@ -1078,11 +861,7 @@ pub fn draw_panel(
 
     let beats_per_bar_f = time_sig_num.max(1) as f32;
 
-    // The rest of the shortcut table (F1/Ctrl+Z/Y and Alt+V's toggle are
-    // handled above/via the toolbar already). None of these touch text
-    // input, and this window has no text field of its own to steal focus
-    // from, so — same as the undo/redo check above — there's no
-    // `wants_keyboard_input()` guard needed here.
+    // The rest of the shortcut table; no text field here to guard.
     let (
         select_all,
         copy_pressed,
@@ -1194,17 +973,9 @@ pub fn draw_panel(
         chop_notes(notes, selected_notes, *grid_division, next_note_id);
     }
 
-    // Arrow-key nudges: whole-selection, all-or-nothing (a move that
-    // would push any single selected note out of range/off the left edge
-    // is skipped entirely rather than partially applied) — see the
-    // shortcut table's own wording. Each one also rings the moved
-    // pitch(es) through the resolved instrument, same as a mouse drag.
-    // Both blocks below, after moving, scroll the view by the minimum
-    // amount needed to keep the moved selection's leading edge (in the
-    // direction of the move) visible — not a fixed jump, just "follow it
-    // if it would otherwise go off-screen". `ui.available_height()` here
-    // approximates the scroll area's own eventual viewport height (it
-    // isn't built yet at this point).
+    // Arrow-key nudges: whole selection, all-or-nothing, ringing the moved
+    // pitches; afterwards scroll just enough to keep the leading edge
+    // visible. `available_height()` approximates the viewport.
     let viewport_h = ui.available_height();
     if (up_pressed || down_pressed) && !selected_notes.is_empty() {
         let delta: i32 = if up_pressed { 1 } else { -1 };
@@ -1303,34 +1074,22 @@ pub fn draw_panel(
         }
     }
 
-    // This clip's own notes, not the whole song — the furthest note
-    // end, rounded up to a full bar, plus a bit of overscroll room to
-    // place a note past the clip's current end (same idea as the
-    // Tracks pane's own dynamic length; see `OVERSCROLL_BARS`'s doc
-    // comment). No longer the old fixed `TIMELINE_BARS` span every
-    // clip was capped at regardless of how long it actually was.
+    // This clip's own extent, rounded up to a bar, plus overscroll room.
     let last_end = notes
         .iter()
         .map(|n| n.start_beat + n.length_beats)
         .fold(0.0f32, f32::max);
     let content_bars = (last_end / beats_per_bar_f).ceil().max(1.0);
     let total_bars = content_bars + OVERSCROLL_BARS;
-    // Captured once so the note grid (inside the vertical scroll area) and
-    // the velocity lane (outside it, below) always agree on exactly the
-    // same horizontal span — a scrollbar appearing/disappearing between
-    // the two would otherwise throw their beat-to-x mapping out of sync.
+    // Captured once so the note grid (inside the scroll area) and the
+    // velocity lane (outside) agree on the horizontal span.
     let content_width = ui.available_width();
 
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("piano_roll_scroll")
         .max_height(ui.available_height() - VELOCITY_LANE_HEIGHT - 34.0);
     if *needs_scroll_reset {
-        // Center the initial view around the clip's own first notes (the
-        // earliest `start_beat`, averaged if there's a chord) so opening
-        // an already-written clip immediately shows what's actually in
-        // it — falling back to G4 (67 — "C4 = middle C = 60" per this
-        // module's own `note_name` convention) only when there's nothing
-        // to center on yet (a freshly created, empty clip).
+        // Center the initial view on the first notes, or G4 for an empty clip.
         let center_note = notes
             .iter()
             .map(|n| n.start_beat)
@@ -1362,15 +1121,9 @@ pub fn draw_panel(
     let beats_per_bar = time_sig_num.max(1);
     let total_lines = total_bars.ceil() as u32 * beats_per_bar;
 
-    // The loop-point marker's draggable handle lives in its own small
-    // fixed strip above the (vertically scrolling) note grid, not inside
-    // it — anchoring it to the scroll content's own top edge would put it
-    // off-screen the moment the view scrolls away from the very highest
-    // pitch, which is not where this ever opens by default (it centers
-    // on the clip's own first note, or G4 if empty — see the scroll-reset
-    // block above). The vertical bar itself is still drawn the full
-    // height of the note grid, further down, so it reads as one
-    // continuous marker.
+    // The loop-point handle lives in a fixed strip above the scrolling
+    // grid, so it's reachable at any vertical scroll; the bar itself
+    // spans the grid below.
     let ruler_height = 14.0_f32;
     let (ruler_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, ruler_height),
@@ -1386,14 +1139,9 @@ pub fn draw_panel(
         painter.rect_filled(ruler_rect, 0.0, ui.visuals().faint_bg_color);
         let loop_x = view.beat_to_x(ruler_grid_rect, *loop_point);
         let handle_radius = 6.0_f32;
-        // Pinned to the ruler's own visible edge once the loop point's
-        // real position scrolls out of view, rather than just vanishing
-        // — the user's own report: scrolling right hid the tool
-        // entirely, with no way to see or grab it again short of
-        // scrolling back. Dragging from the pinned position still
-        // computes the new beat from wherever the pointer actually is
-        // (below), so grabbing it here and dragging into view works
-        // exactly like grabbing it in place already did.
+        // Pinned to the ruler's visible edge once scrolled out of view, so it
+        // never vanishes; dragging from the pinned position still uses the
+        // pointer's real beat.
         let off_screen_left = loop_x < ruler_grid_rect.left();
         let off_screen_right = loop_x > ruler_grid_rect.right();
         let clamped_x = loop_x.clamp(
@@ -1426,10 +1174,7 @@ pub fn draw_panel(
             handle_radius,
             egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)),
         );
-        // A small triangle nudged onto the pinned circle, pointing back
-        // toward where the loop point actually is — otherwise a pinned
-        // handle reads the same whether it's one beat off-screen or a
-        // hundred, with no hint which way (or how far) to scroll.
+        // A small triangle pointing back toward the real loop point.
         if off_screen_left || off_screen_right {
             let dir = if off_screen_left { -1.0 } else { 1.0 };
             let tip = handle_center + egui::vec2(dir * (handle_radius + 3.0), 0.0);
@@ -1449,13 +1194,7 @@ pub fn draw_panel(
         } else {
             "Drag right to mark a loop point — stretching this clip's block in the Tracks view will then repeat [0, loop point) to fill it".to_string()
         });
-        // "loop point" label — only once it's actually been moved off
-        // its default (t=0, meaning "no loop"); at 0 the hover text above
-        // already explains it, and a permanent label there would just be
-        // clutter for a clip that isn't using the feature. Skipped while
-        // pinned off-screen too — with the handle clamped to the ruler's
-        // edge, the label would sit right on top of the note grid rather
-        // than trailing off past it.
+        // The label only once moved off 0 and not pinned off-screen.
         if *loop_point > 0.0 && !off_screen_left && !off_screen_right {
             painter.text(
                 handle_center + egui::vec2(handle_radius + 3.0, 0.0),
@@ -1467,19 +1206,10 @@ pub fn draw_panel(
         }
     }
 
-    // Ctrl+scroll zooms the timeline (around the beat under the cursor),
-    // middle-drag pans it — same behavior as the track view's lanes.
-    // Deliberately called *before* `scroll_area.show` (which internally
-    // consumes scroll-wheel input for its own vertical scrolling as part
-    // of setting itself up) rather than inside its content closure —
-    // from in there, a Ctrl+scroll could already have been claimed for a
-    // plain vertical scroll before this ever got a chance to zero out
-    // the raw delta (`apply_timeline_zoom`'s own doc comment), which is
-    // exactly what made Ctrl+scroll silently just pan the view instead
-    // of zooming until something else (unrelated) happened to change the
-    // frame's timing. The area used here spans the whole note-grid
-    // region (ruler down through wherever the scroll area/velocity lane
-    // end up), not just the ruler strip itself.
+    // Ctrl+scroll zooms, middle-drag pans, as on the track lanes. Called
+    // before `scroll_area.show`, which consumes scroll input for vertical
+    // scrolling; from inside it a Ctrl+scroll silently panned instead.
+    // The area spans the whole note-grid region.
     let note_area_rect = egui::Rect::from_min_max(
         ruler_grid_rect.min,
         egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
@@ -1501,12 +1231,8 @@ pub fn draw_panel(
         *visible_bars,
         scroll_beats,
     );
-    // `apply_timeline_pan` only ever moves `scroll_beats` (the time axis)
-    // — right, for the track lanes it's shared with, which have no
-    // vertical scroll at all, but the piano roll's note grid very much
-    // does (pitch). Nudge that scroll area's own stored offset directly
-    // (same technique as Ctrl+Up/Down's octave nudge below) so a
-    // middle-drag pans both axes at once here, not just time.
+    // `apply_timeline_pan` moves only the time axis; nudge the scroll
+    // area's offset too so a middle-drag pans both axes.
     let hovering_note_area = ui
         .ctx()
         .input(|i| i.pointer.hover_pos())
@@ -1543,10 +1269,7 @@ pub fn draw_panel(
 
         let painter = ui.painter();
 
-        // Row backgrounds. The keys column gets real piano-key coloring
-        // (bright white keys, dark black keys) so it visually reads as a
-        // keyboard distinct from the note-editing grid, which keeps the
-        // app's own subtler dark-theme row shading.
+        // Row backgrounds: real piano-key coloring in the keys column.
         let white_key_color = egui::Color32::from_gray(232);
         let black_key_color = egui::Color32::from_gray(28);
         let active_color = crate::theme::palette().active_note;
@@ -1589,11 +1312,8 @@ pub fn draw_panel(
                 );
                 painter.rect_filled(grid_row_rect, 0.0, active_color.gamma_multiply(0.4));
             }
-            // A thin separator under every key — without it, adjacent
-            // white keys (the common case) read as one solid unbroken
-            // column with no visible boundary between them. A mid-gray,
-            // not black, so it doesn't visually fuse with (and appear to
-            // widen) a black key sitting right below it.
+            // A mid-gray separator under every key, so adjacent white
+            // keys don't fuse.
             painter.line_segment(
                 [
                     egui::pos2(key_rect.left(), key_rect.bottom()),
@@ -1601,15 +1321,9 @@ pub fn draw_panel(
                 ],
                 egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)),
             );
-            // A `clap.note-name` entry (e.g. a drum kit's "Kick"/"Snare"
-            // labels) takes over this row's own label — drawn on *every*
-            // named row, not just octave boundaries, since that's the
-            // whole point of a plugin providing one: skip the raw pitch
-            // entirely for a key that means something more specific.
-            // `key == -1` is the spec's own "every key" wildcard;
-            // `port`/`channel` are ignored — this host has no multi-
-            // port/multi-channel piano-roll concept for them to
-            // distinguish between.
+            // A `clap.note-name` label replaces the row's own label on
+            // every named row; `key == -1` is the wildcard, port/channel
+            // are ignored.
             let override_name = note_name_override(note, note_name_overrides);
             if note % 12 == 0 {
                 painter.line_segment(
@@ -1621,11 +1335,7 @@ pub fn draw_panel(
                 );
             }
             if note % 12 == 0 || override_name.is_some() {
-                // C-note labels always sit on a white key, but an
-                // override name (e.g. a Drum Kit pad name) can land on
-                // any row, including a black key — pick a color that
-                // stays legible against whichever background this row
-                // actually has instead of assuming white.
+                // An override can land on a black key; keep it legible.
                 let label_color = if black {
                     egui::Color32::from_gray(180)
                 } else {
@@ -1650,15 +1360,10 @@ pub fn draw_panel(
             egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
         );
 
-        // Everything from here on is confined to the note area (right of
-        // the keys column) and can legitimately fall outside it once
-        // zoomed/panned, so it's drawn through a clipped painter.
+        // Everything from here is confined to the note area.
         let grid_painter = painter.with_clip_rect(grid_rect);
 
-        // Beat/bar grid lines, plus the fine snap-grid subdivisions this
-        // panel's own Grid setting controls — drawn first (and fainter)
-        // so the beat/bar lines on top stay the visually dominant ones,
-        // same as the track view's lanes.
+        // Snap-grid subdivisions first and fainter, beat/bar lines on top.
         if *grid_division > 1 {
             let sub_color = visuals
                 .widgets
@@ -1719,9 +1424,7 @@ pub fn draw_panel(
             notes.iter().position(|n| note_rect(n).contains(pos))
         };
 
-        // Ghost notes: drawn first (so real notes always paint over them),
-        // outline-only and never hit-tested, so they read as a reference
-        // hint rather than something you could accidentally click/drag.
+        // Ghost notes: drawn first, outline-only, never hit-tested.
         if *show_ghost_notes {
             let ghost_color = crate::theme::palette().ghost_note;
             for ghost in ghost_clips {
@@ -1779,12 +1482,7 @@ pub fn draw_panel(
         let select_box_id = ui.id().with("piano_roll_select_box");
         let shift_held = ui.input(|i| i.modifiers.shift);
 
-        // The loop-point marker's vertical bar, spanning the full note
-        // grid height wherever it's currently scrolled to — its draggable
-        // handle lives in the fixed ruler strip above the scroll area
-        // (drawn further up), so it stays reachable regardless of
-        // vertical scroll position rather than being anchored to the
-        // scroll content's own (possibly off-screen) top edge.
+        // The loop-point bar across the grid; its handle is in the ruler.
         let loop_x = view.beat_to_x(grid_rect, *loop_point);
         if loop_x >= grid_rect.left() && loop_x <= grid_rect.right() {
             grid_painter.line_segment(
@@ -1796,18 +1494,12 @@ pub fn draw_panel(
             );
         }
 
-        // The Space-bar "preview just this clip" playhead — same visual
-        // as the track lanes' own moving line (`draw_playhead`), just
-        // scoped to this clip's own local-beat coordinates rather than
-        // the song's.
+        // The clip-preview playhead, in local beats.
         if let Some(beat) = playhead_beat {
             draw_playhead(&grid_painter, grid_rect, beat, view, true);
         }
 
-        // Resize-arrow cursor whenever the pointer is near a note's left
-        // or right edge — while just hovering, or for the whole duration
-        // of an active resize drag (hovering alone would flicker back to
-        // the default cursor once the pointer drifts off the exact edge).
+        // Resize cursor near an edge, hovering or mid-resize.
         let active_kind_is_resize = matches!(
             ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
                 .flatten(),
@@ -1831,12 +1523,8 @@ pub fn draw_panel(
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        // `Sense::click_and_drag()` doesn't itself distinguish which
-        // pointer button started the drag, so a middle-button drag
-        // (reserved for panning — `apply_timeline_pan`, driven off raw
-        // pointer state, not this widget's own `Response`) would
-        // otherwise also register here and start a box-select. Only the
-        // primary button ever starts a note move/resize/box-select.
+        // Only the primary button starts a move/resize/box-select; a
+        // middle-button drag is reserved for panning.
         let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
         if response.drag_started() && primary_drag {
             if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
@@ -1846,11 +1534,7 @@ pub fn draw_panel(
                         let left_edge_x = view.beat_to_x(grid_rect, n.start_beat);
                         let right_edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
                         push_undo(notes, selected_notes, undo_stack, redo_stack);
-                        // Right edge checked first: for a note too short
-                        // to fit both 6px tolerances without overlapping,
-                        // this keeps the existing (longer-standing)
-                        // right-edge behavior as the tie-breaker rather
-                        // than silently flipping which edge wins.
+                        // Right edge first, as the tie-breaker for a short note.
                         let resize_ids: Vec<u64> =
                             if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
                                 notes
@@ -1889,15 +1573,8 @@ pub fn draw_panel(
                                 } else {
                                     vec![n.id]
                                 };
-                            // Ctrl+drag: leave the originals exactly where
-                            // they are and drag fresh copies instead — same
-                            // idea as a Track lane's Ctrl+drag-duplicate on
-                            // a clip instance (`ui/tracks.rs`), just with
-                            // real note structs to clone here instead of a
-                            // separate library/instance split. The copies
-                            // become the new selection (and what actually
-                            // moves) so letting go leaves them selected in
-                            // their dragged spot, originals untouched.
+                            // Ctrl+drag: leave the originals and drag fresh
+                            // copies, which become the selection.
                             let mut anchor_id = n.id;
                             if ui.input(|i| i.modifiers.command) {
                                 let mut new_ids = Vec::with_capacity(move_ids.len());
@@ -1958,14 +1635,7 @@ pub fn draw_panel(
                     ui.input(|i| i.pointer.interact_pos()),
                 ) {
                     let delta = cur - press;
-                    // Alt disables grid snapping for the duration of the
-                    // drag regardless of the persistent Snap toggle's own
-                    // state — read fresh every frame so pressing/
-                    // releasing it mid-drag toggles snapping live (see
-                    // the matching comment in `ui/tracks.rs`'s own drag
-                    // handling, which also covers why this app doesn't
-                    // try to suppress the Linux window manager's own
-                    // Alt+LMB-drag-the-window gesture).
+                    // Alt disables snapping for the drag, read every frame.
                     let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
                     let snap_or_raw = |beat: f32| {
                         if effective_snap {
@@ -1996,18 +1666,9 @@ pub fn draw_panel(
                                 }
                             }
                         }
-                        // Leans toward a clean horizontal (time) or
-                        // vertical (pitch) move — re-decided every frame,
-                        // not locked once, so drifting the mouse changes
-                        // which axis is favored mid-drag — but only while
-                        // the drag stays *close* to one of those two
-                        // directions. Stray far enough off either axis
-                        // (past AXIS_LOCK_RATIO) and the lock releases
-                        // entirely: both dimensions move together, freely,
-                        // rather than forcing a diagonal drag to commit to
-                        // just one. Applied identically to every note in
-                        // the set, so a multi-selection moves as one rigid
-                        // block either way.
+                        // Leans toward a clean time or pitch move, re-decided every
+                        // frame while close to an axis; past `AXIS_LOCK_RATIO` both
+                        // move freely. Applied to every note in the set.
                         DragState::Move {
                             notes: move_set,
                             anchor_id,
@@ -2041,12 +1702,8 @@ pub fn draw_panel(
                                         };
                                     }
                                 }
-                                // Ring only the note actually grabbed to
-                                // start this drag — only while the drag is
-                                // actually changing pitch, not a pure
-                                // time-axis move. Previewing *every* note
-                                // in a big selection/chord at once is just
-                                // noise, not useful feedback.
+                                // Ring only the grabbed note, and only while the pitch
+                                // changes.
                                 if move_y {
                                     if let Some(anchor_pitch) =
                                         notes.iter().find(|n| n.id == anchor_id).map(|n| n.note)
@@ -2102,13 +1759,8 @@ pub fn draw_panel(
             {
                 if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
                     let box_rect = egui::Rect::from_two_pos(anchor, cur);
-                    // Any overlap with the note's own drawn rect selects
-                    // it — a box that only catches a note's tail (or
-                    // just clips its edge) still selects it, the same
-                    // way it visually looks like it should. Not just
-                    // "does the box contain the note's start point",
-                    // which used to miss a note whose head sat outside
-                    // the box but whose body still crossed into it.
+                    // Any overlap with a note's rect selects it, not just its
+                    // start point.
                     let hit_ids: Vec<u64> = notes
                         .iter()
                         .filter(|n| {
@@ -2127,9 +1779,7 @@ pub fn draw_panel(
                         .map(|n| n.id)
                         .collect();
                     if shift_held {
-                        // Adds newly-caught notes, but a note the box
-                        // caught that was *already* selected toggles
-                        // back out — same as shift-clicking it directly.
+                        // A caught note that was already selected toggles out.
                         for id in hit_ids {
                             if !selected_notes.remove(&id) {
                                 selected_notes.insert(id);
@@ -2167,10 +1817,8 @@ pub fn draw_panel(
                         push_undo(notes, selected_notes, undo_stack, redo_stack);
                         let id = *next_note_id;
                         *next_note_id += 1;
-                        // A newly placed note is *not* selected either —
-                        // and clicking empty space to place it clears
-                        // whatever selection there was, same as clicking
-                        // any other unselected note does above.
+                        // A new note isn't selected, and placing it clears the
+                        // selection.
                         selected_notes.clear();
                         notes.push(MidiNote {
                             id,
@@ -2192,11 +1840,8 @@ pub fn draw_panel(
             }
         }
 
-        // Right button: an "eraser" — press-and-drag deletes every note
-        // it touches along the way, not just whatever was under the
-        // initial click. Pressing it also always clears the selection
-        // (regardless of whether it's over a note at all), same as a
-        // plain empty-space left-click.
+        // Right button: an eraser that deletes every note it drags over;
+        // pressing it always clears the selection.
         let secondary_pressed_now =
             ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
         let secondary_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
@@ -2205,10 +1850,7 @@ pub fn draw_panel(
                 if full_rect.contains(pos) {
                     let hit_idx = hit_test(pos, notes);
                     if secondary_pressed_now {
-                        // Only actually push an undo step if this press
-                        // will change something — a right-click on truly
-                        // empty space with nothing selected shouldn't
-                        // burn an undo slot doing nothing.
+                        // Only burn an undo slot if something will change.
                         if !selected_notes.is_empty() || hit_idx.is_some() {
                             push_undo(notes, selected_notes, undo_stack, redo_stack);
                         }
@@ -2224,10 +1866,8 @@ pub fn draw_panel(
         }
     });
 
-    // The velocity lane: same horizontal mapping as the note grid above
-    // (via the shared `view` and `content_width`), but its own fixed-
-    // height strip outside the vertical scroll area, so it's always
-    // visible regardless of how the note grid is scrolled.
+    // The velocity lane: same horizontal mapping, a fixed strip outside
+    // the vertical scroll area.
     ui.separator();
     let (lane_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, VELOCITY_LANE_HEIGHT),
@@ -2248,11 +1888,8 @@ pub fn draw_panel(
     );
     let visuals = ui.visuals().clone();
 
-    // The pane's own mode button — "Vel" used to be a plain, static
-    // label here; it's now the button that switches this whole pane
-    // between editing Velocity and a clip-bound automation lane
-    // (plans/D.Automation.md section 4.2), same "the label is the
-    // button" idea `ui/tracks.rs`'s track rows already use.
+    // The pane's mode button, switching between Velocity and a
+    // clip-bound automation lane.
     let mode_popup_id = ui.id().with("piano_roll_vel_mode_popup");
     let mode_label = match active_automation_target {
         None => "Vel".to_string(),
@@ -2301,9 +1938,7 @@ pub fn draw_panel(
                 result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
             }
             ui.separator();
-            // Whatever CC number was last selected (or 11 — "Expression",
-            // a common general-purpose default), so reopening this menu
-            // doesn't lose track of which CC the user was just on.
+            // The last selected CC, or 11 (Expression) by default.
             let mut cc_number = match active_automation_target {
                 Some(MidiAutomationTarget::Cc(n)) => *n,
                 _ => 11,
@@ -2369,11 +2004,8 @@ pub fn draw_panel(
                 lane_painter.rect_filled(bar, 1.0, color);
             }
 
-            // Covers a plain click (no motion at all), a real drag, and
-            // every frame the button is simply held down on this widget
-            // — belt and braces, since what matters is that *some*
-            // velocity gets painted for every kind of press, not just
-            // the ones that technically register as a "drag".
+            // A plain click, a drag, and every frame the button is held
+            // must all paint velocity.
             let lane_interacting = lane_response.clicked()
                 || lane_response.dragged()
                 || lane_response.is_pointer_button_down_on();
@@ -2406,18 +2038,9 @@ pub fn draw_panel(
             }
         }
         Some(target) => {
-            // The clip-bound automation mini-timeline: instances of a
-            // library clip (the *same* shared library a track-bound
-            // Automation track places clips from — see
-            // `MidiClip::automation_lanes`'s own doc comment) placed
-            // clip-relative on whichever lane `target` names. Shares the
-            // Automation track lane's own drag-to-move (body drag,
-            // primary button) — everything else (add/open/remove) is
-            // the same click/double-click/right-click vocabulary a
-            // track row's own lane uses too, just without edge-resize
-            // or Ctrl-drag-duplicate yet, matching where that lane
-            // itself currently stands (`ui/tracks.rs`'s own
-            // `is_automation_track` branch).
+            // The clip-bound automation mini-timeline: clip-relative
+            // instances from the shared library. Body drag to move; add/
+            // open/remove as on a track lane, no edge-resize yet.
             let lane = automation_lanes.iter().find(|l| l.target == *target);
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
@@ -2460,13 +2083,8 @@ pub fn draw_panel(
                 ));
             }
 
-            // Drag-to-move: press on an existing instance's body starts
-            // it, tracked in `ui.memory` as (instance id, grab offset in
-            // beats) the same "remember what the press first grabbed"
-            // shape the note grid's own move drag uses. The primary-
-            // button gate matches that same drag's own reasoning:
-            // `Sense::click_and_drag()` doesn't itself distinguish which
-            // button started the drag.
+            // Drag-to-move, tracked in `ui.memory` as (instance id, grab
+            // offset); primary button only.
             let automation_drag_id = ui.id().with("piano_roll_automation_drag_state");
             let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
             if lane_response.drag_started() && primary_drag {
@@ -2527,14 +2145,8 @@ pub fn draw_panel(
                 }
             }
 
-            // Applies the in-progress drag (if any) directly to
-            // `automation_lanes` — deliberately below every read of
-            // `instances` above (itself borrowed from `automation_lanes`),
-            // so this mutable borrow doesn't conflict with those. Real-
-            // time, in-place, same as a dragged note: no need to round-
-            // trip through `PanelResult` and wait a frame the way
-            // creation does (which needs id counters this function has
-            // no access to) — moving an *existing* instance needs none.
+            // Applies the drag directly to `automation_lanes`, below every
+            // read of `instances`; moving needs no id counters.
             if lane_response.dragged() {
                 if let Some((id, grab_offset_beats)) =
                     ui.memory(|m| m.data.get_temp::<(u64, f32)>(automation_drag_id))
@@ -2561,13 +2173,8 @@ pub fn draw_panel(
         m.data.insert_temp(preview_id.with("release"), release_at);
     });
 
-    // A visible, draggable indicator of where the current view sits
-    // within this clip's own content span — before this, horizontal
-    // scrolling here was entirely gesture-driven (Ctrl+scroll to zoom,
-    // middle-drag to pan) with no visual trace of scroll position or
-    // range at all. Same horizontal mapping as the note grid/velocity
-    // lane above (offset past the shared `KEY_COL_WIDTH` key column so
-    // its own thumb lines up with theirs, not the keys).
+    // A draggable indicator of where the view sits in the clip, offset
+    // past the key column.
     const PIANO_ROLL_SCROLLBAR_HEIGHT: f32 = 10.0;
     let (scrollbar_row_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, PIANO_ROLL_SCROLLBAR_HEIGHT),
@@ -2647,9 +2254,7 @@ mod tests {
 
     #[test]
     fn note_name_override_first_match_in_order_wins() {
-        // A plugin wanting a specific key to win over a wildcard is
-        // expected to list the specific one first — see `note_name_
-        // override`'s own doc comment.
+        // A specific key must be listed before a wildcard.
         let specific_first = vec![entry("Kick", 36), entry("Everything Else", -1)];
         assert_eq!(note_name_override(36, &specific_first), Some("Kick"));
         assert_eq!(
@@ -2665,11 +2270,7 @@ mod tests {
         );
     }
 
-    // --- resize_note_left_result: the pure arithmetic behind dragging a
-    // note's left edge, extracted specifically so this suite doesn't
-    // need a live egui pointer to exercise it — same idea as
-    // `ui/tracks.rs`'s own `resize_left_result` tests for placed clip
-    // instances.
+    // resize_note_left_result: the pure arithmetic.
 
     #[test]
     fn resize_left_moves_start_later_and_shrinks_length_keeping_the_end_fixed() {
@@ -2711,14 +2312,8 @@ mod tests {
 
     #[test]
     fn resize_left_does_not_panic_when_orig_length_is_already_below_a_grid_division() {
-        // Reproduces the same class of bug `ui/tracks.rs`'s own
-        // `resize_left_does_not_panic_when_orig_length_is_below_a_grid_
-        // division` guards against: `clamp` handed a max below its min
-        // panics rather than clamping. Unlike that one (an instance's
-        // `trim_start` can't exceed its own clip content), a plain note
-        // has no such ceiling on the *grow* side — dragging left just
-        // makes it longer — so this only needs to confirm it doesn't
-        // panic and still keeps the end fixed.
+        // `clamp` with max below min panics; a note has no ceiling on the
+        // grow side, so just confirm no panic and a fixed end.
         let (new_start, new_length) = resize_note_left_result(2.0, 0.3, -5.0, 2, true);
         assert_eq!(
             new_start + new_length,
@@ -2736,14 +2331,8 @@ mod tests {
         );
     }
 
-    /// Reported directly: holding Alt while shortening a note should
-    /// mean "no grid lock" all the way down, not just for the start
-    /// position — before this, the minimum-length floor stayed pinned
-    /// to the grid division even with Alt held, which still *felt*
-    /// grid-locked right at the short end of the drag. Coarse 1/2-beat
-    /// grid (division 2); dragging the start almost all the way to the
-    /// note's own end should be able to shrink it far below that 0.5
-    /// beat floor, down to `MIN_NOTE_LENGTH_BEATS_UNSNAPPED`.
+    /// Alt while shortening must mean no grid lock all the way down: the
+    /// floor used to stay at the grid division.
     #[test]
     fn resize_left_can_shrink_well_below_one_grid_division_when_snapping_is_disabled() {
         let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
@@ -2754,17 +2343,12 @@ mod tests {
         );
     }
 
-    // --- resize_selection_result: multi-note resize. Reported directly:
-    // dragging one selected note's edge should apply the same length
-    // change to every other selected note too, clamped so the shortest
-    // note in the selection never shrinks below the active floor even
-    // if a longer note's own length would otherwise tolerate more.
+    // resize_selection_result: one edge drag resizes every selected note,
+    // clamped by the shortest.
 
     #[test]
     fn resize_selection_right_edge_shortens_every_selected_note_by_the_same_amount() {
-        // Anchor (id 1, length 4.0) shortened by -1.0 beats (snapped to
-        // a whole beat, grid_division 1) should shorten every other
-        // selected note (id 2, length 6.0) by the same 1.0 beat too.
+        // The anchor shortened by 1.0 shortens the other note by 1.0.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 6.0)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
         let get = |id: u64| {
@@ -2788,11 +2372,8 @@ mod tests {
 
     #[test]
     fn resize_selection_right_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
-        // Shortest selected note is only 0.5 beats long; even though
-        // the anchor (4.0 beats) could tolerate a much bigger shrink,
-        // the shared delta must stop once the 0.5-beat note would hit
-        // the grid floor (0.5 beats at division 2) — i.e. it must not
-        // shrink at all here, and neither should the anchor.
+        // The shortest note (0.5) already sits at the floor, so nothing
+        // may shrink.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -3.9, 2, true);
         let get = |id: u64| {
@@ -2812,9 +2393,7 @@ mod tests {
 
     #[test]
     fn resize_selection_right_edge_lengthening_is_never_clamped() {
-        // Growing has no floor concern — every selected note should
-        // lengthen by the full dragged amount regardless of how short
-        // any of them started.
+        // Growing has no floor.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, 2.0, 1, true);
         let get = |id: u64| {
@@ -2872,9 +2451,7 @@ mod tests {
 
     #[test]
     fn resize_selection_a_lone_note_not_part_of_a_bigger_selection_behaves_exactly_as_before() {
-        // Single-element `notes` (the "wasn't part of a selection" case
-        // the caller already handles by passing just the one note) must
-        // match plain single-note resize exactly.
+        // A single note must match plain single-note resize.
         let notes = [(1u64, 0.0f32, 4.0f32)];
         let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
         assert_eq!(result, vec![(1, 0.0, 3.0)]);
@@ -2891,9 +2468,8 @@ mod tests {
 
     #[test]
     fn glue_merges_touching_same_pitch_notes_but_not_a_chord() {
-        // Notes 1,2 touch at the same pitch (60): 0..1 then 1..2 -> one 0..2 note.
-        // Note 3 is a different pitch (64) starting at the same time as 1 — a
-        // chord, so it must NOT get folded into the merge.
+        // Notes 1,2 touch at pitch 60 -> one note; note 3 is a chord
+        // member at 64 and must not merge.
         let mut notes = vec![
             note(1, 60, 0.0, 1.0),
             note(2, 60, 1.0, 1.0),
@@ -3049,11 +2625,8 @@ mod tests {
 
     #[test]
     fn undo_after_paste_restores_the_selection_that_existed_before_the_paste() {
-        // Reproduces the reported bug: after Copy (notes 1,2 selected),
-        // then Paste (which push_undo snapshots the pre-paste state, then
-        // selects the two new pasted notes), Ctrl+Z should bring back not
-        // just the pre-paste notes but also the pre-paste *selection* —
-        // not leave the selection pointing at ids that no longer exist.
+        // Undoing a Paste must restore the pre-paste selection, not leave
+        // ids that no longer exist.
         let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)];
         let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
         let mut undo_stack: Vec<UndoSnapshot> = Vec::new();

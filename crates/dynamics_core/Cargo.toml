@@ -5,31 +5,11 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Standalone workspace root — same reasoning as `crates/biquad`/
-# `crates/delay_line`: referenced by path from the main `slimphony`
-# binary and each of the three Dynamics plugins' own independent
-# Cargo projects (`plugins/slimphony_gate`, `plugins/
-# slimphony_compressor`, `plugins/slimphony_limiter`) without pulling
-# any of their dependency trees into each other. `[workspace]` here is
-# what stops Cargo from folding this crate into whichever one
-# references it first.
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
 [workspace]
 
 [dependencies]
-# The sidechain detector's own optional high-pass/low-pass filtering
-# (plans/O.Dynamics.md section 1) reuses the exact same RBJ-cookbook
-# biquad core the Parametric EQ is built from, rather than a second,
-# hand-rolled one-off filter.
 biquad = { path = "../biquad" }
-# Lookahead (Gate section 3, Limiter section 5 — "works the same way as
-# the Gate's") delays the main signal by a fixed sample count so the
-# gain decision can react before a transient/peak actually arrives;
-# built on the same circular delay buffer `plugins/slimphony_delay`/
-# `plugins/slimphony_reverb` use rather than a second hand-rolled one.
 delay_line = { path = "../delay_line" }
-# The Limiter's own True Peak / Inter-Sample Peak detection (plans/
-# O.Dynamics.md section 5) reuses the same cubic interpolation kernel
-# `plugins/slimphony_sampler` already uses for pitched playback, rather
-# than a second hand-derived interpolator, to estimate the signal
-# *between* sample points.
 resampling = { path = "../resampling" }

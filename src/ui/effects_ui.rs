@@ -1,9 +1,7 @@
-//! The Filters & Effects pane (the selected track's or Master's effect
-//! chain, plus a read-only summary of its current inputs/outputs — actual
-//! routing *management*, pulling and dropping cables, is the Mixer pane's
-//! job, not this one's), the effect-chain widget itself, and every
-//! instrument/effect editor pop-out window. The knob-cluster helpers those
-//! editors are built from live in `ui/widgets.rs`.
+//! The Filters & Effects pane (the selected track's or Master's chain
+//! plus a read-only routing summary; routing management is the Mixer's
+//! job), the effect-chain widget, and every instrument/effect editor
+//! pop-out window. The knob-cluster helpers live in `ui/widgets.rs`.
 
 use crate::lock::LockIgnorePoison;
 use std::sync::atomic::Ordering;
@@ -27,20 +25,10 @@ fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 
-/// Turns drained `clap.undo` host callbacks (`ClapEffect`/`ClapInstrument
-/// ::drain_undo_events`) into real `SlimphonyApp` undo/redo actions —
-/// shared by `draw_effect_windows`/`draw_instrument_windows`, both of
-/// which collect events while a borrow of `self.tracks`/`self.audio` is
-/// still live and apply them here afterward (see either function's own
-/// doc comment for why).
-///
-/// `ChangeMade` without a preceding `BeginChange` is a best-effort
-/// fallback (push a snapshot *now*, even though the plugin's own edit
-/// has technically already landed by the time this runs) — see `clap_
-/// host::PendingUndoEvent::ChangeMade`'s own doc comment for the named
-/// limitation that implies. A well-behaved plugin calling `begin_change`
-/// first (this host answers it by pushing a snapshot immediately,
-/// *before* the edit lands) doesn't have this problem.
+/// Turns drained `clap.undo` host callbacks into `SlimphonyApp` undo
+/// actions; collected while `self.tracks`/`self.audio` are borrowed and
+/// applied here afterwards. `ChangeMade` without a `BeginChange` pushes
+/// a snapshot now, after the edit already landed (a named limitation).
 fn apply_undo_events(app: &mut SlimphonyApp, events: Vec<crate::clap_host::PendingUndoEvent>) {
     use crate::clap_host::PendingUndoEvent;
     for event in events {
@@ -54,18 +42,10 @@ fn apply_undo_events(app: &mut SlimphonyApp, events: Vec<crate::clap_host::Pendi
     }
 }
 
-/// Renders a `clap.context-menu` item list (`clap_host::ClapMenuItem`)
-/// into an already-open `egui` menu, calling `on_click(action_id)` for
-/// whichever entry the user picks. Deliberately flattened, not a true
-/// nested flyout: `BeginSubmenu`/`EndSubmenu` just become an italic
-/// section header + separator rather than an actual nested `egui::Ui::
-/// menu_button` — every item is still reachable and clickable, this
-/// just doesn't visually group a deep menu the exact way the plugin's
-/// own structure intended. A reasonable, named scope cut (real nesting
-/// needs a small recursive parse over the flat Begin/End-marked list,
-/// which fights `egui::Response::context_menu`'s own `FnOnce` closure
-/// shape more than this feature is worth spending more time on right
-/// now) rather than a silent gap.
+/// Renders a `clap.context-menu` item list into an open egui menu,
+/// calling `on_click(action_id)`. Flattened: submenus become an italic
+/// header plus separator rather than a nested flyout (real nesting fights
+/// `context_menu`'s `FnOnce` closure more than it's worth).
 fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click: impl FnMut(u32)) {
     for item in items {
         match item {
@@ -115,45 +95,26 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
     }
 }
 
-/// Root note every bundled instrument plugin uses for its "Test Note"
-/// button — C5, the same "C4 = middle C = 60" convention the old
-/// hardcoded Sampler used.
+/// The "Test Note" root for every bundled instrument (C5).
 pub(crate) const TEST_NOTE: u8 = 72;
-/// Every effect-chain slot box (`draw_effect_chain_ui`) is this exact
-/// size, regardless of how much it's showing today — a slot with few
-/// parameters looks the same size as one with many, and adding a new
-/// one to the chain never reflows the others taller or shorter. Wide/
-/// tall enough for the name+Bypass row, a separator, and several rows
-/// of the slot's own generic parameter knobs (`right_aligned_knob`,
-/// `KnobSize::S`) below — a slot with more parameters than fit just
-/// scrolls (`draw_effect_chain_ui`'s own inner `ScrollArea::vertical`)
-/// rather than growing the box.
+/// Every effect-chain slot box is this size regardless of content: a
+/// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;
 const EFFECT_SLOT_HEIGHT: f32 = 160.0;
-/// Rough vertical budget the name+Bypass row, separator, and their own
-/// spacing take out of `EFFECT_SLOT_HEIGHT` before the parameter
-/// `ScrollArea` gets whatever's left — kept as its own constant so the
-/// `ScrollArea`'s `max_height` and the fixed row heights above it stay
-/// in agreement without repeating the same number.
+/// Vertical budget of the name+Bypass row and separator, so the
+/// parameter `ScrollArea`'s `max_height` agrees with them.
 const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
 /// Height of the instrument-editor wrapper's top bar — see
 /// `draw_instrument_windows`.
 const WRAPPER_BAR_HEIGHT: f32 = 28.0;
-/// Matches `egui::Frame::central_panel`'s own default `inner_margin` (8pt
-/// on every side) — the wrapper window's target size (see
-/// `wrapper_size_for_native`) adds this back on top of a plugin's native
-/// GUI size so the *reserved content rect*, which `CentralPanel` insets by
-/// exactly this much before our code ever sees it, ends up exactly the
-/// right size instead of a bit too small.
+/// `egui::Frame::central_panel`'s default `inner_margin`; the wrapper's
+/// target size adds it back so the reserved content rect isn't too small.
 const CENTRAL_PANEL_MARGIN: f32 = 8.0;
 
-/// The wrapper window's own logical `InnerSize`/`MinInnerSize` for a
-/// native GUI reporting `native_size` physical pixels — its own size plus
-/// the wrapper bar and `CentralPanel`'s default margin, converted to
-/// logical points at `ppp`. Shared by the one-time snap-to-native-size on
-/// embed and the min-size floor enforced for a non-resizable plugin (see
-/// `draw_instrument_windows`) so both agree on exactly what "big enough"
-/// means.
+/// The wrapper window's logical size for a native GUI of `native_size`
+/// physical pixels: the GUI plus the wrapper bar and panel margin at
+/// `ppp`. Shared by the snap-to-native-size on embed and the min-size
+/// floor for a non-resizable plugin.
 fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
     egui::vec2(
         native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN,
@@ -161,30 +122,13 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
     )
 }
 
-// ============================================================
-// Shared native-GUI embedding — one implementation driving both the
-// instrument-editor wrapper (`draw_instrument_windows`) and the
-// effect-editor wrapper (`draw_effect_editor_window`). `clap.gui` is a
-// plain plugin-level extension with no "instrument vs effect" concept
-// in the spec — a hosted filter (Surge XT's own effects, say) can
-// implement it exactly as validly as a hosted synth can — so there was
-// never a real reason for only instruments to get a Native tab. See
-// `clap_host.rs`'s own `ClapGui` for the host-side half of this same
-// dedup.
-// ============================================================
+// Shared native-GUI embedding, driving both the instrument-editor and
+// effect-editor wrappers: `clap.gui` has no instrument/effect concept.
 
-/// Reaches a loaded CLAP plugin's own `clap.gui` surface, whichever
-/// concrete type the caller is actually driving (an instrument track's
-/// `Arc<TrackHandle>`, or an effect chain's `Arc<EffectSlot>`) — see
-/// `InstrumentGuiAccess`/`EffectGuiAccess`, the only two
-/// implementations. Each method re-acquires its own short-lived lock
-/// internally (`with_clap_instrument_mut`/`with_clap_effect_mut`), the
-/// exact same per-call granularity those were already used at before
-/// this trait existed — nothing here changes real-time-safety or
-/// locking behavior, just where the "which concrete plugin type is
-/// this" downcast happens, so `draw_native_gui_or_fallback` (the one
-/// thing actually written against this trait) can drive either through
-/// one shared implementation instead of two copies of the same dance.
+/// Reaches a loaded CLAP plugin's `clap.gui` surface through either an
+/// instrument track's `Arc<TrackHandle>` or an effect chain's
+/// `Arc<EffectSlot>`, so `draw_native_gui_or_fallback` has one
+/// implementation. Each method takes its own short-lived lock.
 trait PluginGuiAccess {
     fn gui_supported(&self) -> bool;
     fn gui_create(&self) -> Option<(u32, u32)>;
@@ -200,21 +144,12 @@ trait PluginGuiAccess {
 
 struct InstrumentGuiAccess<'a>(&'a Arc<crate::audio::TrackHandle>);
 
-// Every method here runs through `TrackHandle::with_clap_gui_mut` — a
-// plain blocking lock, safe to use unconditionally now because that
-// mutex is never touched by the audio thread at all (see `clap_gui`'s
-// own field doc comment, `audio.rs`, for the full story: before this
-// split, every one of these calls shared the *same* lock the audio
-// thread holds for the whole duration of that instrument's own
-// `process()`, and losing that race often enough — a CPU-heavy plugin
-// like Vital — is what read as its native GUI window flickering/
-// rebuilding). No more graceful-skip-on-contention needed anywhere here.
+// Every method runs through `TrackHandle::with_clap_gui_mut`, a plain
+// blocking lock: that mutex is never touched by the audio thread (before
+// the split it shared the instrument's `process()` lock, and losing that
+// race read as the native GUI flickering).
 impl PluginGuiAccess for InstrumentGuiAccess<'_> {
-    // Cached, not re-checked every frame — see `audio::TrackHandle::
-    // gui_supported_cache`'s own doc comment: a plugin's own declared
-    // GUI support never changes after the first successful check, so
-    // `get_or_init`'s closure running once, ever, is deliberate, not
-    // just an optimization.
+    // Cached: a plugin's GUI support never changes after the first check.
     fn gui_supported(&self) -> bool {
         *self.0.gui_supported_cache().get_or_init(|| {
             self.0
@@ -312,51 +247,21 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
     }
 }
 
-/// Draws a plugin's embedded native GUI (Native tab, `clap.gui`) or
-/// falls back to `draw_fallback` (the Generic tab, or a plugin with no
-/// native GUI at all) — the create/embed/resize-follow/destroy-
-/// cooldown/overflow-hint dance, shared by `draw_instrument_windows`
-/// and `draw_effect_editor_window`. `embedded_gui`/`gui_hidden_since`
-/// are the caller's own per-slot storage for this (`Track`'s or
-/// `EffectSlot`'s own fields, named identically on both so this reads
-/// the same regardless of which one is calling).
+/// Draws a plugin's embedded native GUI (Native tab) or falls back to
+/// `draw_fallback`: the create/embed/resize-follow/destroy-cooldown
+/// dance shared by the instrument and effect wrappers. `embedded_gui`/
+/// `gui_hidden_since`/`last_wrapper_pos` are the caller's per-slot
+/// storage.
 ///
-/// `active_tab_is_native` is the caller's own `effective_tab ==
-/// WrapperTab::Native && gui.gui_supported()` — passed in rather than
-/// computed here since the caller also needs `gui_supported` to decide
-/// whether to offer the Native tab at all in its own wrapper bar.
+/// `any_gui_destroyed_at`: a fast destroy-then-recreate crashed Vital's
+/// EGL surface setup (`abort()`), so a global cooldown follows any
+/// plugin's destroy; plugin libraries share process-wide driver state.
 ///
-/// `any_gui_destroyed_at`/the recreate-cooldown guard below: a fast
-/// destroy-then-recreate (closing this editor and immediately reopening
-/// it) was observed crashing Vital's own EGL/BGFX surface setup outright
-/// ("Failed to create surface", `abort()`), almost certainly because its
-/// teardown from the previous `destroy()` hadn't actually settled yet.
-/// Deliberately keyed off a single *global* timestamp (any plugin's own
-/// destroy, not just this one's) — CLAP plugin libraries commonly share
-/// process-wide rendering/driver state (that Vital crash bottomed out in
-/// `libnvidia-gpucomp.so`, a *driver* library, not anything scoped to one
-/// instance), so a create on one instance can just as plausibly race a
-/// destroy on a completely different one.
-/// `main_window_focused` — `SlimphonyApp::main_window_focused`, one
-/// frame stale by the same "cached at the top of `update`" reasoning as
-/// that field's own doc comment — combined with this specific wrapper
-/// viewport's own `ctx.input(|i| i.focused)` to decide whether the
-/// embedded companion window should currently assert itself above other
-/// windows at all; see the `win.hide()` call below for why that decision
-/// exists.
-///
-/// `last_wrapper_pos` — the caller's own per-slot storage (same shape
-/// as `embedded_gui`/`gui_hidden_since`) for the wrapper's own screen
-/// position as of the last frame. Used to detect "the wrapper window is
-/// currently being dragged" — many window managers report a window as
-/// *not* OS-focused for the duration of an interactive move/resize grab
-/// (the WM itself owns the pointer grab), which `own_app_focused` below
-/// would otherwise read as "switched away entirely" and unmap the
-/// companion window for the whole drag, turning the plugin's own GUI
-/// solid black until the drag ends. A window's own screen position
-/// changing frame-to-frame is a reliable, focus-independent signal that
-/// *this* window is what's actively being interacted with, regardless
-/// of what the raw focus flag says.
+/// `main_window_focused` plus this viewport's own focus decide whether
+/// the companion window may float above other windows; `last_wrapper_pos`
+/// detects a window drag, during which many window managers report the
+/// window as unfocused (the WM owns the pointer grab) and the GUI would
+/// otherwise go black for the whole drag.
 #[allow(clippy::too_many_arguments)]
 fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
@@ -373,12 +278,8 @@ fn draw_native_gui_or_fallback(
     draw_fallback: impl FnOnce(&mut egui::Ui),
 ) {
     if !active_tab_is_native {
-        // Switched away from the Native tab (or this plugin never had
-        // one) while it was embedded — same "not showing it right now,
-        // might well come back" situation as closing the whole editor,
-        // so it gets the same treatment: hide, don't destroy, and start
-        // the same reclaim-it-eventually clock (`destroy_long_hidden_
-        // editors`/its effect-side counterpart).
+        // Switched away from the Native tab while embedded: hide, don't
+        // destroy, and start the reclaim clock.
         if embedded_gui.is_some() {
             if let Some(win) = embedded_gui.as_mut() {
                 win.hide();
@@ -395,10 +296,8 @@ fn draw_native_gui_or_fallback(
     let content_rect = ui.available_rect_before_wrap();
     ui.allocate_rect(content_rect, egui::Sense::hover());
 
-    // A plain reopen (the editor was merely hidden) never hits this
-    // branch at all — `embedded_gui` stays `Some` the whole time, so
-    // this only runs for a genuinely fresh embed. See this function's
-    // own doc comment for what the cooldown itself guards against.
+    // Only a genuinely fresh embed reaches this; a reopen keeps
+    // `embedded_gui`. See the doc comment for the cooldown.
     const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
     let now = ctx.input(|i| i.time);
     let cooldown_elapsed = any_gui_destroyed_at
@@ -411,29 +310,20 @@ fn draw_native_gui_or_fallback(
                 let ok = gui.gui_embed(win.window_id());
                 if ok {
                     *embedded_gui = Some(win);
-                    // Snap to the plugin's own preferred size once,
-                    // right now — after this the user is free to
-                    // resize the window (a fixed literal passed to
-                    // `with_inner_size` on every subsequent frame
-                    // doesn't fight a manual resize — egui's own
-                    // viewport-builder diffing only reacts to a
-                    // *changed* value, not the window's live actual
-                    // size).
+                    // Snap to the plugin's preferred size once; a fixed
+                    // literal on later frames doesn't fight a manual resize
+                    // (egui only reacts to a changed value).
                     let ppp = ctx.pixels_per_point();
                     let target = wrapper_size_for_native(native_size, ppp);
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
                 }
-                // `ok == false`: `win`'s Drop destroys the companion
-                // X11 window again; falls through to the fallback panel
-                // below.
+                // `ok == false`: `win`'s Drop destroys the companion window;
+                // falls through to the fallback panel.
             }
         }
     }
 
-    // A plugin that reported its GUI closed on its own (spec says this
-    // "shouldn't normally" happen for an embedded, non-floating GUI
-    // like ours, but a plugin is free to do it anyway) tears down the
-    // same way the wrapper window's own close would.
+    // A plugin that closed its own GUI tears down like a wrapper close.
     let plugin_closed_its_gui = embedded_gui.is_some() && gui.gui_was_closed();
     if plugin_closed_its_gui {
         gui.gui_destroy();
@@ -442,19 +332,12 @@ fn draw_native_gui_or_fallback(
     }
 
     if let Some(win) = embedded_gui.as_mut() {
-        // We're actively showing it this frame — tell the plugin so
-        // (idempotent, same trust already placed in calling `gui_
-        // create`/`gui_set_size` every frame below regardless of
-        // whether anything actually changed), and clear any hidden-
-        // since timestamp so a reclaim timer doesn't destroy an editor
-        // that's plainly open right now.
+        // Actively shown this frame: tell the plugin (idempotent) and
+        // clear the hidden-since timestamp.
         gui.gui_show();
         *gui_hidden_since = None;
 
-        // See `last_wrapper_pos`'s own doc comment: a window that's
-        // currently moving is unambiguously still "in use" by this app,
-        // regardless of what the OS focus flag reports during the WM's
-        // own move/resize grab.
+        // A moving window is in use regardless of the OS focus flag.
         let current_pos = ctx
             .input(|i| i.viewport().inner_rect)
             .map(|r| (r.min.x, r.min.y));
@@ -463,52 +346,25 @@ fn draw_native_gui_or_fallback(
             *last_wrapper_pos = Some(pos);
         }
 
-        // `win.has_input_focus()` — the missing signal: X11 focus can
-        // be on the companion window's own subtree (the user actively
-        // clicking/typing inside the plugin's own GUI) without either
-        // the main app window or this wrapper's own viewport reading
-        // as focused, since that's a genuinely different top-level X11
-        // window. Without this, the very first click inside a plugin's
-        // embedded content read as "switched to a different app
-        // entirely" and unmapped it — see that method's own doc
-        // comment for the full mechanism.
+        // `win.has_input_focus()`: X11 focus can sit inside the companion
+        // window's subtree without the wrapper reading as focused; without
+        // this the first click inside a plugin GUI unmapped it.
         let own_app_focused = main_window_focused
             || ctx.input(|i| i.focused)
             || window_is_moving
             || win.has_input_focus();
         if !own_app_focused {
-            // The companion window is X11 `override_redirect` (see
-            // `embedded_gui.rs`'s own doc comment for why) — which
-            // floats above every *normal* window regardless of focus,
-            // including a completely unrelated application's once the
-            // user has switched away from this app entirely (reported
-            // directly: Vital's own GUI stayed on top of whatever the
-            // user clicked into next). X11 has no way to ask an
-            // override-redirect window to merely stop floating above
-            // the normal stacking order while staying mapped, so
-            // unmapping it here is the only reliable fix. Deliberately
-            // *not* the same as `gui_hide`'s heavier "the editor closed/
-            // switched tabs" treatment above — the plugin itself is
-            // never told it's hidden, and `gui_hidden_since`'s reclaim
-            // timer never starts, since this is expected to reverse the
-            // instant focus comes back. `win`'s own `rect` resets to
-            // `None`, so the next frame this app (or this specific
-            // wrapper) regains focus, the `sync_rect` call below
-            // naturally remaps and repositions it — the same "just
-            // shown" path a fresh embed takes, MINUS that path's own
-            // focus-steal (`hide_for_focus_loss`, not plain `hide` —
-            // see that method's own doc comment for the self-sustaining
-            // flicker loop stealing focus back here would cause).
+            // An override-redirect window floats above every normal
+            // window, another application's included once the user
+            // switches away; unmapping is the only fix. Lighter than
+            // `gui_hide`: the plugin isn't told, no reclaim timer starts,
+            // and `hide_for_focus_loss` keeps the reshow from stealing
+            // focus back (a flicker loop otherwise).
             win.hide_for_focus_loss();
         } else {
-            // Drain a plugin-initiated resize (e.g. a size preset
-            // picked inside its own GUI) *before* computing this
-            // frame's target size below — sending the wrapper-resize
-            // command first means `content_rect` (read fresh at the top
-            // of this call, once per frame) reflects it as soon as the
-            // OS applies it, rather than this frame's still-stale
-            // `content_rect` immediately fighting the plugin's own
-            // request.
+            // Drain a plugin-initiated resize before computing this frame's
+            // target size, so `content_rect` reflects it next frame instead
+            // of fighting it.
             if let Some((w, h)) = gui.gui_take_pending_resize() {
                 let ppp = ctx.pixels_per_point();
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
@@ -517,31 +373,13 @@ fn draw_native_gui_or_fallback(
                 )));
             }
 
-            // Always *try* to follow the wrapper's own reserved content
-            // rect, regardless of what the plugin claims about its own
-            // resizability — the CLAP spec doesn't gate `set_size()` on
-            // it, and in practice Vital honors a `set_size()` call and
-            // shrinks its own content to fit even though it reports
-            // itself as non-resizable. `gui_set_size()` returns the
-            // size the plugin actually applied (after its own `adjust_
-            // size()` rounding — see `ClapGui::set_size`'s own doc
-            // comment for why that, rather than the size we asked for,
-            // is load-bearing here: a plugin with size constraints
-            // (fixed aspect ratio, integer scale steps) silently
-            // applies its own adjusted size regardless of what we
-            // requested, and syncing the companion window to our
-            // *requested* size instead of what was actually applied
-            // left it fighting the plugin's own layout every frame,
-            // which is what the visible "plugin keeps resizing"/
-            // flicker symptom traced back to). A plugin that genuinely
-            // refuses falls back to its native size — either way, still
-            // clamped to never exceed the *current* content rect: the
-            // companion window is a separate top-level X11 window (see
-            // `embedded_gui.rs`), not a true child, so nothing else
-            // would clip an oversized one, and without this clamp a
-            // plugin that refused to shrink would leave a stray black
-            // rectangle hanging past the wrapper's edges instead of
-            // shrinking with it.
+            // Always try to follow the wrapper's content rect: the spec doesn't
+            // gate `set_size()` on resizability and Vital honors it anyway.
+            // Sync the companion window to the size the plugin actually
+            // applied (after `adjust_size`), not the requested one; the
+            // mismatch left it fighting the plugin's layout every frame.
+            // Clamped to the content rect either way: a companion window is a
+            // separate top-level window nothing else clips.
             let native_size = gui.gui_create();
             if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
                 let ppp = ctx.pixels_per_point();
@@ -555,13 +393,8 @@ fn draw_native_gui_or_fallback(
                 let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
                 let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
                 win.sync_rect(x, y, target_w, target_h);
-                // The plugin didn't honor the resize and its own native
-                // size overflows what's currently available — a clear,
-                // visible signal rather than just missing controls with
-                // no explanation. See `embedded_gui.rs`'s own doc
-                // comment for why a real scrollable viewport isn't
-                // implemented here (the companion window has no true
-                // child-window clipping to pan within safely).
+                // The plugin didn't honor the resize and overflows: a visible
+                // hint rather than silently missing controls.
                 if applied_size.is_none() {
                     if let Some(native) = native_size {
                         if native.0 > content_w || native.1 > content_h {
@@ -584,26 +417,16 @@ fn draw_native_gui_or_fallback(
         }
         win.pump();
         gui.gui_pump();
-        // Keep repainting continuously while a native GUI is open, so
-        // its `clap.timer-support` heartbeat (what a JUCE-toolkit
-        // plugin like Vital animates off) actually gets serviced at a
-        // reasonable rate rather than only whenever something else
-        // causes a repaint.
+        // Keep repainting while a native GUI is open so its
+        // `clap.timer-support` heartbeat is serviced.
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     } else {
         draw_fallback(ui);
     }
 }
 
-/// Picks between TriadicSynth's own dedicated panel (`triadic_synth_ui::draw_
-/// triadic_synth_panel` — its ~50-param control set stopped fitting the
-/// generic name-matching panel's assumptions, see that module's own doc
-/// comment), the bundled Sampler's own dedicated panel (`sampler_ui::
-/// draw_sampler_panel` — a waveform view with loop markers, `plans/
-/// G.BetterSampler.md` phase 5), and the generic one every other CLAP
-/// instrument still uses, by exact plugin id — not name, so a
-/// third-party plugin happening to also call itself "Triadic Synth"/"Sampler"
-/// can't accidentally trigger either dedicated panel.
+/// Picks the dedicated panel for a bundled instrument by exact plugin
+/// id (never by name), else the generic panel.
 fn draw_instrument_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -631,14 +454,8 @@ fn draw_instrument_panel(
     }
 }
 
-/// The VST3 instrument panel — no dedicated per-plugin layout (no ADSR/
-/// oscillator-cluster special-casing the way the CLAP generic panel
-/// applies to the *bundled* TriadicSynth/Sampler's own param names; a
-/// third-party VST3 instrument's params are shown as plain sliders
-/// only), and no native-GUI fallback plumbing (`vst3_host.rs` doesn't
-/// implement `IPlugView` embedding yet — see that module's own doc
-/// comment). A Test Note button plus one slider per control is the
-/// whole of this pass's own VST3 instrument editor.
+/// The VST3 instrument panel: a Test Note button plus one slider per
+/// control. No per-plugin layout and no `IPlugView` embedding yet.
 fn draw_vst3_instrument_panel(
     ui: &mut egui::Ui,
     handle: &Arc<Vst3InstrumentHandle>,
@@ -680,14 +497,9 @@ fn draw_vst3_instrument_panel(
     });
 }
 
-/// The generic instrument-editor panel: works identically for the
-/// bundled Sampler and any other CLAP instrument plugin (besides
-/// TriadicSynth, which gets its own dedicated panel — see `draw_instrument_
-/// panel`) — no special-cased per-instrument GUI code for any of these.
-/// A press-and-hold Test Note button (works for any instrument via
-/// plain note-on/off), the loaded sample's file name if the plugin has
-/// one, the ADSR knob cluster if the plugin's params match
-/// `ADSR_PARAM_NAMES`, and a plain slider for every other param.
+/// The generic instrument panel: a press-and-hold Test Note button, the
+/// loaded sample's name if any, the ADSR cluster if the params match
+/// `ADSR_PARAM_NAMES`, and a slider for everything else.
 fn draw_generic_instrument_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -720,10 +532,8 @@ fn draw_generic_instrument_panel(
         .iter()
         .map(|want| handle.controls.iter().position(|c| c.name == *want))
         .collect();
-    // Same opt-in-by-name-match idea as the ADSR cluster: the bundled
-    // TriadicSynth's "Osc N Waveform"/"Osc N Level" pairs (N = 1, 2, 3)
-    // get the waveform-icon-picker-plus-level-knob layout; any other
-    // plugin's params just fall through to plain sliders below.
+    // Opt-in by name match, like the ADSR cluster: "Osc N Waveform"/
+    // "Osc N Level" pairs get the icon-picker-plus-level layout.
     let osc_indices: Vec<(usize, usize)> = (1..=3u32)
         .filter_map(|n| {
             let wf = handle
@@ -785,9 +595,8 @@ fn draw_generic_instrument_panel(
     });
 }
 
-/// The six waveform shapes the bundled TriadicSynth's oscillators support,
-/// matching `Waveform`'s own numbering in the C plugin exactly (0 = Saw,
-/// 1 = Sine, 2 = Pyramid, 3 = Block, 4 = Saw+Block hybrid, 5 = Noise).
+/// The bundled TriadicSynth's oscillator waveforms, in the C plugin's
+/// numbering.
 pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [
     ("Saw", 0),
     ("Sine", 1),
@@ -797,9 +606,7 @@ pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [
     ("Noise", 5),
 ];
 
-/// One cycle of `waveform`'s shape at `phase` (0..1), scaled -1..1 — just
-/// enough to draw a recognizable icon, not an actual oscillator (the real
-/// one runs in the plugin's own C code).
+/// One cycle of `waveform` at `phase` (0..1), just enough for an icon.
 fn waveform_shape(waveform: u8, phase: f32) -> f32 {
     match waveform {
         0 => 2.0 * phase - 1.0,
@@ -830,10 +637,7 @@ fn waveform_shape(waveform: u8, phase: f32) -> f32 {
             }
         }
         _ => {
-            // A jagged, deterministic pseudo-random zigzag — just needs
-            // to *look* noisy for the icon, not actually be audio-
-            // quality noise (the real generator lives in the plugin's
-            // own C code, `WAVE_NOISE`).
+            // A deterministic zigzag that only needs to look noisy.
             let h = phase.to_bits().wrapping_mul(2654435761).rotate_left(13) ^ phase.to_bits();
             ((h >> 8) & 0xFF) as f32 / 255.0 * 2.0 - 1.0
         }
@@ -883,10 +687,7 @@ pub(crate) fn waveform_icon_button(
     response
 }
 
-/// One oscillator's controls: its waveform-icon picker plus a Level knob
-/// underneath, the same pairing (and the same icon shapes) the old
-/// hand-rolled TriadicSynth panel used before it became a generic CLAP
-/// plugin.
+/// One oscillator's waveform-icon picker plus its Level knob.
 fn draw_osc_control(
     ui: &mut egui::Ui,
     osc_num: usize,
@@ -922,9 +723,8 @@ fn draw_osc_control(
         if level_resp.changed() {
             parameters::record_control_touch(level_control);
         }
-        // See `ui/widgets.rs`'s `labeled_knob_control_sized` for why
-        // this exists — done before `on_hover_text` below, which
-        // consumes this `Response`.
+        // See `labeled_knob_control_sized`; before `on_hover_text` consumes
+        // the response.
         if level_resp.drag_started() {
             level_control.set_user_controlled(true);
         } else if level_resp.drag_stopped() {
@@ -935,13 +735,10 @@ fn draw_osc_control(
     });
 }
 
-/// One effect slot's parameter-editor window: a slider per LADSPA control
-/// port, reading/writing the same atomics the audio-thread processor
-/// reads every block — no extra syncing needed. Closing the window clears
-/// `show_editor` so it doesn't reopen itself next frame. Returns whether
-/// Space was pressed in this window (see `draw_effect_windows`) — this
-/// pop-out is its own OS window, so the main window's own Space-bar
-/// check never sees a key press that landed here.
+/// One effect slot's editor window: a control per parameter, writing the
+/// same atomics the processor reads. Closing clears `show_editor`.
+/// Returns whether Space was pressed in this window (its own OS window,
+/// so the main window's check never sees it).
 #[allow(clippy::too_many_arguments)]
 fn draw_effect_editor_window(
     ctx: &egui::Context,
@@ -954,13 +751,9 @@ fn draw_effect_editor_window(
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
     main_window_focused: bool,
-    // `None` for a slot on Master's own chain — the Routing tab never
-    // offers itself there (`audio::mix_callback`'s own master-effects
-    // call site doc comment has the reasoning); `Some(id)` excludes
-    // `id` from `track_picker`, since a track can't sidechain off
-    // itself. `track_picker`: every track's own `(id, name, output-
-    // fader volume)`, for the Routing tab's source dropdown —
-    // `plans/P.Sidechain.md`.
+    // `None` for a slot on Master's chain (no Routing tab there); `Some(id)`
+    // excludes `id` from `track_picker`, the Routing tab's source list of
+    // `(id, name, output-fader volume)`.
     owner_track_id: Option<u64>,
     track_picker: &[(u64, String, f32)],
 ) -> (bool, Option<crate::RecorderPanelAction>) {
@@ -977,18 +770,11 @@ fn draw_effect_editor_window(
     let is_wummsgeber = slot.source.plugin_id() == Some(crate::BUNDLED_WUMMSGEBER_ID);
     let is_saturation = slot.source.plugin_id() == Some(crate::BUNDLED_SATURATION_ID);
     let viewport_id = effect_viewport_id(slot.id);
-    // Checked up front (cheap — see `ClapGui::supported`'s own doc
-    // comment on `ClapInstrument`'s identical check) so both the
-    // window's default size and the wrapper bar's tab strip (or lack
-    // of one) can be decided before the viewport even opens. A hosted
-    // *effect* (Surge XT's own filters, say) implementing `clap.gui` is
-    // exactly as valid as a hosted instrument doing so — see `clap_
-    // host.rs`'s own module doc comment.
+    // Checked up front so the default size and the tab strip can be
+    // decided before the viewport opens.
     let access = EffectGuiAccess(slot);
     let gui_supported = access.gui_supported();
-    // Master's own chain never offers this (`owner_track_id` is `None`
-    // there) — see `audio::mix_callback`'s master-effects call site for
-    // why. `plans/P.Sidechain.md`.
+    // Master's chain never offers a sidechain.
     let has_sidechain_port = owner_track_id.is_some() && slot.has_sidechain_port;
     let effective_tab = slot
         .wrapper_tab
@@ -999,13 +785,8 @@ fn draw_effect_editor_window(
             crate::WrapperTab::Generic
         });
 
-    // Dedicated panels (Parametric EQ, Recorder) each already have a
-    // real, measured default size for their own generic-tab content;
-    // a plugin with a native GUI instead sizes off its own reported
-    // size, same as the instrument wrapper's own `default_size` logic.
-    // Either way, `WRAPPER_BAR_HEIGHT` is added on top now that every
-    // effect editor gets the same tab strip an instrument's does, not
-    // just the ones with a real `clap.gui` to embed.
+    // Dedicated panels have a measured default size; a native GUI sizes
+    // off its reported size. `WRAPPER_BAR_HEIGHT` is added either way.
     let native_size_hint = if gui_supported {
         access.gui_create()
     } else {
@@ -1019,43 +800,21 @@ fn draw_effect_editor_window(
     } else if is_parametric_eq {
         [760.0, 620.0 + WRAPPER_BAR_HEIGHT]
     } else if is_recorder {
-        // Fixed content height — the waveform section (label, plot,
-        // scrollbar row) is always drawn at the same size whether or
-        // not a take exists yet (`ui/recorder_ui.rs`'s own doc comment),
-        // so this panel has no `ScrollArea` to fall back on if it's cut
-        // too short.
+        // Fixed content height: the waveform section is always drawn
+        // at the same size, and there's no `ScrollArea` fallback.
         [480.0, 520.0 + WRAPPER_BAR_HEIGHT]
     } else if is_delay {
-        // Sized from the panel's own real, measured layout, same as
-        // `triadic_synth_ui::measure_panel_size` does for TriadicSynth's own
-        // window — a hand-typed guess here had drifted wide of the
-        // panel's real (now narrower) footprint, per the user's own
-        // "the window... is way too big; re-use logic to match the
-        // TriadicSynth window" call.
-        //
-        // `measure_panel_size`'s own probe wraps that draw call in an
-        // `egui::CentralPanel::default()`, same as the real window
-        // below — so `content` is the size drawn *inside* that panel's
-        // own default inner margin, not the margin included. Handing
-        // `content` straight to `with_inner_size` let the real window's
-        // own `CentralPanel` inset it a *second* time, silently
-        // shrinking the actual content area by `2 * CENTRAL_PANEL_
-        // MARGIN` per axis versus what was measured — the exact "~12px
-        // too small and too low on opening" the user hit, the same bug
-        // TriadicSynth's own window hit first (see that branch's own history
-        // for the original diagnosis). Same `2.0 * CENTRAL_PANEL_
-        // MARGIN` add-back `wrapper_size_for_native` already does for a
-        // native GUI's own reported size, for the identical reason.
+        // Sized from the panel's real measured layout. The probe draws
+        // inside a `CentralPanel`, so its margin must be added back or
+        // the real window insets the content a second time (~12px too
+        // small).
         let content = super::delay_ui::measure_panel_size();
         [
             content.x + 2.0 * CENTRAL_PANEL_MARGIN,
             content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
         ]
     } else if is_reverb {
-        // Same measured-layout approach as `is_delay` above, applied
-        // from the start this time rather than after hitting the
-        // "12px too small" bug once already — see `reverb_ui.rs`'s own
-        // top-of-file doc comment.
+        // Same measured-layout approach.
         let content = super::reverb_ui::measure_panel_size();
         [
             content.x + 2.0 * CENTRAL_PANEL_MARGIN,
@@ -1102,10 +861,8 @@ fn draw_effect_editor_window(
     let mut space_toggled = false;
     let mut recorder_action = None;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-        // Same "every editor gets this exact bar, Generic permanently
-        // active if there's no Native option" convention the
-        // instrument wrapper uses — see `draw_instrument_windows`'s
-        // own doc comment on its identical bar for the reasoning.
+            // The same wrapper bar every editor gets, Generic permanently
+            // active when there's no Native option.
         egui::TopBottomPanel::top("effect_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
@@ -1122,13 +879,8 @@ fn draw_effect_editor_window(
                         *wrapper_tab = Some(crate::WrapperTab::Generic);
                     }
                     if has_sidechain_port {
-                        // ⚠ while this slot's own sidechain source just
-                        // got cleared out from under it (its track was
-                        // deleted, `SlimphonyApp::finish_remove_track`)
-                        // — cleared the moment the user opens this tab,
-                        // same "acknowledge once, then quiet" shape as
-                        // `focus_until`'s own one-shot timing elsewhere
-                        // in this struct.
+                        // ⚠ while this slot's sidechain source was just cleared
+                        // (its track was deleted); cleared on opening the tab.
                         let cleared = slot.sidechain_source_cleared.load(Ordering::Relaxed);
                         let label = if cleared { "Routing ⚠" } else { "Routing" };
                         if ui.selectable_label(effective_tab == crate::WrapperTab::Routing, label).clicked() {
@@ -1138,14 +890,8 @@ fn draw_effect_editor_window(
                     }
                 }
 
-                // `clap.preset-load` — a plain path field + Load button
-                // rather than a full preset-discovery-factory browser
-                // (see `crates/clap_abi`'s own `CLAP_PRESET_DISCOVERY_
-                // LOCATION_FILE` doc comment for why that's out of
-                // scope): types/pastes a path to one of the plugin's
-                // own preset files, the plugin loads it via `from_
-                // location`, and the outcome (success or the plugin's
-                // own error message) shows next to the button.
+                    // `clap.preset-load`: a path field plus Load button (no
+                    // preset-discovery browser); the outcome shows beside it.
                 if slot.preset_load_supported {
                     ui.separator();
                     let path_id = egui::Id::new(("preset_load_path", slot.id));
@@ -1173,12 +919,8 @@ fn draw_effect_editor_window(
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| {
-            // A host-drawn plugin panel's own content (dedicated `*_ui.rs`
-            // panel, generic param sliders, or the Routing tab) gets its
-            // own nested theme (`theme::plugin_visuals()`), distinct from
-            // the DAW's own chrome — a third-party plugin's real "Native"
-            // GUI, drawn by `draw_native_gui_or_fallback` outside egui
-            // entirely, is unaffected either way.
+            // Host-drawn panel content gets `theme::plugin_visuals()`; a
+            // plugin's own native GUI is unaffected.
             ui.scope(|ui| {
             *ui.visuals_mut() = theme::plugin_visuals();
             if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
@@ -1232,23 +974,16 @@ fn draw_effect_editor_window(
                                         parameters::record_control_touch(control);
                                         control.value.set(value);
                                     }
-                                    // See `ui/widgets.rs`'s
-                                    // `labeled_knob_control_sized` for
-                                    // why this exists.
+                                // See `labeled_knob_control_sized`.
                                     if resp.drag_started() {
                                         control.set_user_controlled(true);
                                     } else if resp.drag_stopped() {
                                         control.set_user_controlled(false);
                                     }
                                 });
-                                // `clap.context-menu` — right-click this
-                                // row for the plugin's own per-parameter
-                                // actions (MIDI-learn, randomize, ...),
-                                // when it implements the extension.
-                                // `index` maps to the real `clap.params`
-                                // id via `param_id_at_index` (never
-                                // assumed to just *be* the id — see that
-                                // method's own doc comment).
+                                // `clap.context-menu`: right-click for the
+                                // plugin's per-parameter actions. `index` maps
+                                // to the real param id via `param_id_at_index`.
                                 if slot.context_menu_supported {
                                     row.response.context_menu(|ui| {
                                         let Some(Some(param_id)) = slot.with_clap_effect_mut(|e| e.param_id_at_index(index)) else { return };
@@ -1263,13 +998,8 @@ fn draw_effect_editor_window(
                     }
                 },
             );
-            // A grabbed Space press from the plugin's own embedded GUI
-            // (see `embedded_gui::EmbeddedPluginGui::new`'s own doc
-            // comment) never reaches `ctx.input(...)` below — it's
-            // delivered on this connection's own event queue instead,
-            // which `draw_native_gui_or_fallback` -> `pump()` just
-            // drained. Folded into the same `space_toggled` the wrapper
-            // window's own (non-embedded) Space check feeds.
+            // A Space press grabbed by the embedded GUI arrives on its own
+            // X11 event queue (drained by `pump()`), never via `ctx.input`.
             if embedded_gui.as_mut().is_some_and(|w| w.take_space_pressed()) {
                 space_toggled = true;
             }
@@ -1283,17 +1013,11 @@ fn draw_effect_editor_window(
         }
     });
     if close_requested {
-        // A "not right now" gesture, same as any other close-this-
-        // editor action — see `EffectSlot::hide_editor`'s own doc
-        // comment (mirroring `Track::hide_editor`'s) for why this is
-        // deliberately a hide, not a destroy.
+        // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor(ctx.input(|i| i.time));
     }
-    // Re-send Focus for a short window after this editor (re)opens —
-    // see `EffectSlot::focus_until`'s own doc comment for why a single
-    // request on the opening frame isn't reliable enough on its own
-    // (this is what fixes an already-open editor silently staying
-    // behind the main window when its row is clicked again).
+    // Re-send Focus for a short window after (re)opening: a single
+    // request on the opening frame isn't reliable.
     let mut focus_until = slot.focus_until.lock_ignore_poison();
     if let Some(deadline) = *focus_until {
         let now = ctx.input(|i| i.time);
@@ -1307,16 +1031,10 @@ fn draw_effect_editor_window(
     (space_toggled, recorder_action)
 }
 
-/// The Routing tab's own content (`plans/P.Sidechain.md`): a single
-/// dropdown picking which other track this slot reads as its sidechain
-/// detector input. Every track qualifies as a source — FL Studio's own
-/// convention, and the user's own suggestion here — but a track
-/// dedicated purely to feeding a sidechain is conventionally pulled to
-/// zero on its own output fader (so it doesn't also sum into the
-/// audible mix; see `TrackHandle::sidechain_tap`'s own doc comment for
-/// why that still works), so those sort first with a "(likely
-/// candidate)" hint rather than the dropdown just listing every track
-/// in plain track order.
+/// The Routing tab: one dropdown picking which other track feeds this
+/// slot's sidechain. Every track qualifies; tracks with their output
+/// fader at zero (the conventional dedicated sidechain feed) sort first
+/// with a "(likely candidate)" hint.
 fn draw_sidechain_routing_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
@@ -1363,24 +1081,12 @@ fn draw_sidechain_routing_panel(
     ui.weak("Any track can be a sidechain source. A track with its own\nVolume fader pulled to 0 is usually one dedicated to feeding\nthis — it still renders, it's just not heard on its own.");
 }
 
-/// Draws one effect chain (a track's or Master's — the chain doesn't
-/// distinguish) as a horizontal row of loaded slots plus a trailing
-/// add-effect zone, up to `effects::MAX_CHAIN_LEN`. That zone is both a
-/// drop target for a dragged effect plugin (highlights and accepts one
-/// while `dragging_effect` is `Some`) and a real button — clicking it
-/// opens a popup listing `available_effects` to pick from directly,
-/// covering the no-plugin-browser-open case the "+" used to be blind to.
-/// Bypass, remove, and open-editor all act directly on the shared
-/// `Arc<EffectSlot>`s' atomics/mutex — no `&mut self` needed, so this
-/// stays a free function. Returns the effect to add (dropped or
-/// picked), if any (the caller instantiates it, which needs `&mut
-/// self`), and whether a slot's native GUI was actually torn down this
-/// call (a removed slot whose Native tab had a real `clap.gui`
-/// embedded) — the caller uses that second value to update
-/// `SlimphonyApp::any_gui_destroyed_at`, the same cooldown-tracking
-/// every instrument-side GUI teardown already feeds (see that field's
-/// own doc comment for why it's a single global timestamp, not
-/// per-slot).
+/// Draws one effect chain as a row of slot boxes plus a trailing
+/// add-effect zone (a drop target and a button opening a picker of
+/// `available_effects`). Bypass/remove/open act on the shared
+/// `Arc<EffectSlot>`s directly, so this is a free function. Returns the
+/// effect to add, if any, and whether a slot's native GUI was torn down
+/// (the caller updates `any_gui_destroyed_at`).
 fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
     chain: &effects::EffectChain,
@@ -1391,17 +1097,10 @@ fn draw_effect_chain_ui(
 ) -> (Option<AnyPluginInfo>, bool) {
     let mut result = None;
     let mut gui_destroyed = false;
-    // The whole row — not just the small "+" square — accepts a dropped
-    // effect, same forgiving, generous drop target a MIDI clip or sample
-    // gets when dropped onto a track's full-width lane, rather than
-    // requiring a pixel-precise drop on one small icon.
+    // The whole row accepts a dropped effect, not just the "+" square.
     let row_rect = ui.available_rect_before_wrap();
-    // Drag-to-reorder state: which slot index (if any) is currently being
-    // dragged by its handle — kept in `ui.memory()`, keyed per-chain,
-    // since this is a purely local, transient gesture that doesn't need
-    // to cross app boundaries the way `self.dragging` payloads do (this
-    // function operates directly on the chain's own `Mutex`, no `&mut
-    // self` at all).
+    // Drag-to-reorder state in `ui.memory()`, keyed per chain: a purely
+    // local gesture that never crosses app boundaries.
     let reorder_drag_id = ui.id().with((
         "effect_reorder_drag",
         chain as *const effects::EffectChain as usize,
@@ -1411,12 +1110,8 @@ fn draw_effect_chain_ui(
         .flatten();
     let mut reorder: Option<(usize, usize)> = None;
 
-    // Middle-mouse-drag panning, same "grab and drag" convention as the
-    // timeline's own middle-drag pan (`ui/timeline.rs::apply_span_pan_
-    // gesture`) — dragging right reveals content to the left. Must run
-    // on `ui` right before the `ScrollArea` below consumes it
-    // (`Ui::scroll_with_delta` stashes it in a single process-wide slot
-    // that the very next `ScrollArea::show` call reads and clears).
+    // Middle-drag panning, as on the timeline. Must run right before the
+    // `ScrollArea` below consumes the delta.
     if let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
         if row_rect.contains(pos)
             && ui
@@ -1441,42 +1136,19 @@ fn draw_effect_chain_ui(
             ui.horizontal(|ui| {
                 let mut remove_idx: Option<usize> = None;
                 {
-                    // Cloning the `Vec<Arc<EffectSlot>>` (cheap — bumping a
-                    // handful of refcounts) and dropping the guard
-                    // immediately, rather than holding `chain.slots`'s own
-                    // lock for this whole drawing pass, matters for real:
-                    // `EffectChain::process` only ever `try_lock()`s this
-                    // same Mutex on the audio thread and silently skips the
-                    // *entire* block (no processing at all, not even
-                    // advancing a delay/reverb's own internal state) if it's
-                    // contended — so a blocking hold here, on every single
-                    // GUI frame this panel is visible (which mouse movement
-                    // alone repaints constantly), was directly capable of
-                    // dropping audio blocks and producing exactly the
-                    // crackle/jitter reported during effect GUI interaction.
+                    // Clone the `Vec<Arc<EffectSlot>>` and drop the guard at once: the
+                    // audio thread `try_lock`s this mutex every block and skips the whole
+                    // chain on contention, so holding it for a drawing pass dropped
+                    // audio blocks during effect GUI interaction.
                     let slots: Vec<Arc<effects::EffectSlot>> =
                         chain.slots.lock_ignore_poison().clone();
                     for (i, slot) in slots.iter().enumerate() {
                         let bypassed = slot.bypassed.load(Ordering::Relaxed);
                         let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
                         let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
-                        // The whole box is the drag source (and the right-
-                        // click target — see the `context_menu` below) now,
-                        // not a dedicated "☰" handle — reported directly as
-                        // "I want the entire black background box... to be
-                        // draggable", freeing up the name's own width too.
-                        // Registered *before* the box's own content is drawn
-                        // (below) so egui's own hit-test rules let the
-                        // smaller click-only children (the name label, the
-                        // Bypass button, each parameter knob) drawn on top
-                        // still win their own plain clicks — a big drag-
-                        // sense widget behind smaller click widgets is
-                        // exactly the "ScrollArea behind a Button" case
-                        // egui's own `hit_test` is built to resolve
-                        // correctly; only registering this *after* the
-                        // content (as the old handle-only approach could
-                        // have gotten away without worrying about) would
-                        // instead have let it swallow their clicks.
+                        // The whole box is the drag source and right-click target,
+                        // registered before its content so the smaller click widgets on
+                        // top still win their clicks (egui's hit-test resolves this).
                         let drag_id = ui.id().with((
                             "effect_slot_drag",
                             chain as *const effects::EffectChain as usize,
@@ -1493,11 +1165,7 @@ fn draw_effect_chain_ui(
                             ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
                         }
                         drag_response.context_menu(|ui| {
-                            // Matches the rest of the app's own convention
-                            // (`draw_track_context_menu` et al.) — right-
-                            // click for destructive/structural actions,
-                            // rather than the small trash-can icon this
-                            // used to have of its own.
+                            // Right-click for destructive actions, as elsewhere.
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(i);
                                 ui.close_menu();
@@ -1530,19 +1198,13 @@ fn draw_effect_chain_ui(
                                             ));
                                         if label.clicked() {
                                             slot.show_editor.store(true, Ordering::Relaxed);
-                                            // Bring it to the foreground even
-                                            // if it was already open — see
-                                            // `EffectSlot::focus_until`'s own
-                                            // doc comment.
+                                            // Bring it to the foreground even if open.
                                             *slot.focus_until.lock_ignore_poison() = Some(
                                                 ui.input(|i| i.time)
                                                     + crate::VIEWPORT_FOCUS_RETRY_SECS,
                                             );
                                         }
-                                        // Bypass now sits top-right, level
-                                        // with the name — Remove moved to the
-                                        // right-click menu above, freeing
-                                        // this row for just these two.
+                                        // Bypass top-right, level with the name.
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
@@ -1562,16 +1224,8 @@ fn draw_effect_chain_ui(
                                         );
                                     });
                                     ui.separator();
-                                    // The generic parameter list — every
-                                    // loaded effect's own controls, plain
-                                    // name-left/knob-right rows, same shared
-                                    // widget the dedicated panels use
-                                    // (`right_aligned_knob`). Scrolls instead
-                                    // of growing the box for a plugin with
-                                    // more parameters than fit — per the
-                                    // user's own "there is a lot more room in
-                                    // the effect now; let's use that to
-                                    // expose the generic interface" call.
+                                    // The generic parameter list, scrolling rather than
+                                    // growing the box.
                                     egui::ScrollArea::vertical()
                                         .id_salt((
                                             "effect_slot_params",
@@ -1609,29 +1263,16 @@ fn draw_effect_chain_ui(
                             if from != i {
                                 if let Some(pos) = pointer_pos {
                                     if slot_response.rect.contains(pos) {
-                                        // Live reflow — applied the instant the
-                                        // drag crosses into another slot's own
-                                        // rect, not just on release, mirroring
-                                        // Track reordering's own `DragPayload::
-                                        // TrackReorder` handling: the dragged
-                                        // effect's neighbors make room for it
-                                        // right away, so the user can see
-                                        // exactly where it will land before
-                                        // ever letting go — reported directly.
+                                        // Live reflow the instant the drag crosses
+                                        // another slot, as with track reordering.
                                         reorder = Some((from, i));
                                     }
                                 }
                             }
                         }
                     }
-                    // A small "holding" ghost label follows the cursor while
-                    // reordering — the same "physically attached to the
-                    // cursor" idea `main.rs`'s own app-global `dragging_
-                    // ghost` uses for every other drag payload, reimplemented
-                    // locally here since this function has no `&mut self` to
-                    // route through that shared one. Reported directly:
-                    // dragging via the old small handle didn't feel like it
-                    // was really "holding" the effect.
+                    // A "holding" ghost label follows the cursor while reordering
+                    // (local, since there's no `&mut self` for the app-global ghost).
                     if let Some(from) = dragging_slot {
                         if let Some(pos) = pointer_pos {
                             if let Some(dragged_name) =
@@ -1662,11 +1303,7 @@ fn draw_effect_chain_ui(
                         let moved = slots.remove(from);
                         slots.insert(to, moved);
                     }
-                    // The dragged effect now sits at `to` — keep tracking it
-                    // from there so next frame's own crossing check compares
-                    // against its *current* spot, not where it started (same
-                    // "reorder_target" live-tracking `ui/tracks.rs`'s own
-                    // Track reordering already does).
+                    // Track the dragged effect from its new spot.
                     if !pointer_released {
                         ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
                     }
@@ -1674,14 +1311,8 @@ fn draw_effect_chain_ui(
                 if let Some(idx) = remove_idx {
                     let mut slots = chain.slots.lock_ignore_poison();
                     if let Some(slot) = slots.get(idx) {
-                        // Torn down explicitly, *before* the `Vec::remove` below
-                        // drops this slot's last `Arc` — not just relying on
-                        // `ClapEffect`'s own `Drop` safety net to eventually get
-                        // to it, since that drop and this frame's viewport loop
-                        // no longer requesting this slot's window would
-                        // otherwise both land in the very same tick, the same
-                        // simultaneous-teardown race `main.rs`'s own
-                        // `remove_track` guards against (see its doc comment).
+                        // Torn down explicitly before the last `Arc` drops, so the drop
+                        // and the viewport loop's teardown don't land in the same tick.
                         if slot.embedded_gui.lock_ignore_poison().is_some() {
                             gui_destroyed = true;
                         }
@@ -1690,13 +1321,8 @@ fn draw_effect_chain_ui(
                     slots.remove(idx);
                 }
 
-                // `try_lock`, not a blocking `.lock()` — same reasoning as
-                // the slot-drawing clone above: never contend with the audio
-                // thread's own `try_lock()` in `EffectChain::process` on a
-                // GUI frame. Defaults to "can't add" (`MAX_CHAIN_LEN`, never
-                // `< MAX_CHAIN_LEN`) on contention — self-corrects next
-                // frame, and momentarily hiding the "+" zone for one frame
-                // is harmless next to risking a dropped audio block.
+                // `try_lock`, never contending with the audio thread; on contention
+                // default to "can't add" for one frame.
                 let can_add = chain
                     .slots
                     .try_lock_ignore_poison()
@@ -1704,10 +1330,7 @@ fn draw_effect_chain_ui(
                     .unwrap_or(effects::MAX_CHAIN_LEN)
                     < effects::MAX_CHAIN_LEN;
                 if can_add {
-                    // Same `Frame::group` (fill, stroke, padding) as a real slot
-                    // box just above — a bare `allocate_exact_size` rect here
-                    // used to sit slightly lower than the slots beside it, since
-                    // it had none of the group frame's own top padding baked in.
+                    // Same `Frame::group` as a real slot box so it lines up.
                     let weak_color = ui.visuals().weak_text_color();
                     let group_response = egui::Frame::group(ui.style())
                         .fill(ui.visuals().extreme_bg_color)
@@ -1784,20 +1407,13 @@ fn draw_effect_chain_ui(
 
 impl SlimphonyApp {
     /// The Filters & Effects pane: the selected track's (or Master's)
-    /// effect chain, plus a read-only summary of who currently feeds it
-    /// and where it currently goes. Actual routing *management* — pulling
-    /// or dropping a cable — lives entirely in the Mixer pane; this is
-    /// display only.
+    /// chain plus a read-only routing summary.
     pub(crate) fn draw_bottom_panel(&mut self, ctx: &egui::Context) {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
-        // Which chain the bottom panel shows this frame — Master's or the
-        // selected track's own — captured before the panel closure so
-        // it doesn't need to re-borrow `self` inside (an `Arc<TrackHandle>`
-        // clone for a track, `AudioEngine`'s own `Arc<EffectChain>` for
-        // Master; both cheap, both keep the chain alive without holding
-        // `self` borrowed).
+        // Which chain the panel shows, captured before the panel closure
+        // so it doesn't re-borrow `self`.
         enum ChainOwner {
             Master,
             Track(Arc<crate::audio::TrackHandle>),
@@ -1822,15 +1438,8 @@ impl SlimphonyApp {
             .collect();
         let mut picked_effect: Option<AnyPluginInfo> = None;
 
-        // Matches the selected track row's own highlight (`ui/
-        // tracks.rs`: 85% panel background + 15% the track's own
-        // color) — Master gets no tint at all (a deliberate exception:
-        // it has no name-derived color of its own, and a fixed stand-in
-        // accent here read as an arbitrary color choice rather than a
-        // meaningful highlight). Painted behind just the header row
-        // below (not the whole panel) — the effect-slots area underneath
-        // stays the standard panel background regardless of which
-        // track/Master is selected.
+        // Matches the selected track row's highlight; Master gets no tint
+        // (it has no name-derived color). Painted behind the header only.
         let panel_bg = if self.master_selected {
             None
         } else {
@@ -1840,30 +1449,15 @@ impl SlimphonyApp {
         };
 
         let panel_frame = egui::Frame::side_top_panel(&ctx.style());
-        // The frame's own inner margin insets `ui.max_rect()`/
-        // `available_width()` on every side — reversing it out here is
-        // what lets the tint below actually reach the pane's true outer
-        // edges (left/right) instead of stopping short by that margin.
+        // Reverse the frame's inner margin so the tint reaches the pane's
+        // outer edges.
         let panel_margin = panel_frame.inner_margin;
 
-        // The one-line header's own allotted height (top space + text
-        // line + space before the effect slots) — kept as its own
-        // variable so the header-tint rect below and `panel_height` stay
-        // in exact agreement rather than repeating the same numbers
-        // twice.
+        // The header's height, shared by the tint rect and `panel_height`.
         let header_height: f32 = 4.0 + 18.0 + 14.0;
-        // Tall enough for the header above, plus one row of fixed-size
-        // effect slots (`EFFECT_SLOT_HEIGHT`) below, plus the frame's
-        // own top/bottom margin — every slot is the same size regardless
-        // of what it's showing, so this never has to grow or shrink as
-        // effects are added/removed. This used to omit the frame's own
-        // margins entirely, which silently clipped the bottom of the
-        // effect boxes — reported directly ("Filters & Effects pane is
-        // not high enough to hold the black boxes"). The +20 (rather
-        // than a tighter fit) also leaves room for the effect row's own
-        // horizontal scrollbar (`draw_effect_chain_ui`'s `ScrollArea`,
-        // needed now that up to `MAX_CHAIN_LEN` slots can outgrow the
-        // panel's width) sitting just below the slots.
+        // Header plus one row of fixed-size slots plus the frame margins
+        // (omitting those clipped the boxes), plus room for the row's
+        // horizontal scrollbar.
         let panel_height: f32 =
             panel_margin.top + header_height + EFFECT_SLOT_HEIGHT + panel_margin.bottom + 20.0;
 
@@ -1873,12 +1467,7 @@ impl SlimphonyApp {
             .exact_height(panel_height)
             .show(ctx, |ui| {
                 if let Some(bg) = panel_bg {
-                    // Flat fill (the track's own tint, already blended
-                    // 85%/15% into the panel background above) rather
-                    // than a gradient — it never needs to line up with
-                    // the separator below `Filters & Effects` anyway,
-                    // since `bg` is already close to indistinguishable
-                    // from the plain background.
+                    // A flat fill; `bg` is already near the plain background.
                     let header_rect = egui::Rect::from_min_size(
                         ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
                         egui::vec2(
@@ -2019,54 +1608,31 @@ impl SlimphonyApp {
         }
     }
 
-    /// Opens an OS window for every effect slot (across every track's
-    /// chain and Master's) currently flagged `show_editor` — same
-    /// every-frame pattern as `draw_instrument_windows`/
-    /// `draw_piano_roll_windows`, just driven by an atomic instead of a
-    /// plain field since `EffectSlot` is shared with the audio thread.
-    /// Returns whether Space was pressed in one of these windows — the
-    /// caller (which has `&mut self`) applies `toggle_playback` for it,
-    /// since this method itself only needs `&self`.
+    /// Opens an OS window for every effect slot flagged `show_editor`
+    /// (an atomic, since `EffectSlot` is shared with the audio thread).
+    /// Returns whether Space was pressed in one of them.
     pub(crate) fn draw_effect_windows(
         &mut self,
         ctx: &egui::Context,
     ) -> (bool, Vec<crate::RecorderPanelAction>) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000);
-        // Same global recreate-cooldown timestamp the instrument
-        // wrapper's own `draw_instrument_windows` reads — see `any_gui_
-        // destroyed_at`'s own doc comment for why this is deliberately
-        // shared process-wide, not scoped to instruments only.
+        // The global recreate-cooldown timestamp; see `any_gui_destroyed_at`.
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
         let mut space_toggled = false;
         let mut recorder_actions = Vec::new();
-        // `clap.undo` — same "collect while `self.tracks`/`self.audio`
-        // are still borrowed, apply once that ends" restructuring as
-        // `draw_instrument_windows`'s own identical wiring; see that
-        // function's own doc comment.
+        // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
-        // The Routing tab's own source dropdown (`plans/P.Sidechain.md`)
-        // — every track's `(id, name, output-fader volume)`, built once
-        // here rather than per slot.
+        // The Routing tab's source list, built once.
         let track_picker: Vec<(u64, String, f32)> = self
             .tracks
             .iter()
             .map(|t| (t.id, t.name.clone(), t.track.output_gain()))
             .collect();
-        // `try_lock`, not `effects.slots.lock().unwrap()` — this runs
-        // every frame, for every track, on the same `Mutex` `EffectChain::
-        // process` itself `try_lock()`s every audio block (held for the
-        // whole chain's processing, not just a quick read) just to read
-        // this same slot list. A contended frame reuses `track.cached_
-        // effect_slots` (last successful read) rather than skipping this
-        // track's own editor windows outright — skipping used to mean
-        // not calling `show_viewport_immediate` for a currently-open
-        // editor that one frame, which egui treats as "closed" and fully
-        // tears down/recreates, the exact "wrapper reverts to a blank
-        // shell, then rebuilds" flicker reported live. The audio thread
-        // never writes this list (only the GUI thread adds/removes/
-        // reorders slots), so a few-microseconds-stale cache is
-        // harmless — the GUI simply keeps drawing what it drew last
-        // frame instead of nothing at all.
+        // `try_lock` on the mutex the audio thread holds for the whole
+        // chain's processing. A contended frame reuses
+        // `cached_effect_slots`: skipping `show_viewport_immediate` for one
+        // frame makes egui tear the editor down and rebuild it (visible
+        // flicker). The audio thread never writes this list.
         for track in &mut self.tracks {
             if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
                 track.cached_effect_slots = slots.clone();
@@ -2089,10 +1655,7 @@ impl SlimphonyApp {
                 );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
-                // `try_with_clap_effect_mut` — same reasoning as `try_
-                // with_clap_instrument_mut` above, for the identical
-                // reason: this is `EffectSlot::processor`'s own `Mutex`,
-                // not just the slot list.
+                // `try_with_clap_effect_mut`: the processor's own mutex.
                 if let Some(events) = slot.try_with_clap_effect_mut(|e| e.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -2131,69 +1694,32 @@ impl SlimphonyApp {
         (space_toggled, recorder_actions)
     }
 
-    /// Every track with `show_editor` set gets its own real OS window
-    /// this frame, via egui's multi-viewport support. Built-in modules
-    /// render their own egui UI into it today; when CLAP/VST3 hosting
-    /// lands, a plugin's own editor is the one thing that *can't* render
-    /// through egui (it needs a raw platform window handle instead) — so
-    /// giving every instrument its own window now keeps that transition
-    /// from changing the UI's shape later.
+    /// Every track with `show_editor` gets its own OS window via egui's
+    /// multi-viewport support.
     pub(crate) fn draw_instrument_windows(&mut self, ctx: &egui::Context) {
         let mut space_toggled = false;
-        // Read once, outside the loop — every track's own recreate-
-        // cooldown guard checks the *same* global timestamp; see its own
-        // doc comment on `any_gui_destroyed_at` for why this is
-        // deliberately not per-track.
+        // Read once; every track checks the same global timestamp.
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
-        // Read once, outside the loop, for the Sampler's own tempo/bar
-        // grid (`sampler_ui::draw_waveform_and_loop_section`) — a plain
-        // `f32`/`u32` copy, not a borrow, so retuning the song is
-        // visible on the very next frame with no extra plumbing.
+        // For the Sampler's tempo/bar grid.
         let tempo_bpm = self.tempo_bpm;
         let beats_per_bar = self.time_sig_num;
-        // The main window's own outer rect, captured once here (this
-        // function runs directly from `update`, so `ctx` is still the
-        // root viewport's context — one level up from the
-        // `show_viewport_immediate` closure below, which gets a child
-        // viewport's `ctx` instead). Used to give every newly-opened
-        // instrument window an explicit starting position instead of
-        // leaving it to the window manager's own placement heuristic,
-        // which was landing new windows wherever the WM guessed (e.g.
-        // cascaded off whatever unrelated window last had focus) rather
-        // than anywhere near this app.
+        // The main window's outer rect (this runs from `update`, so `ctx`
+        // is the root viewport), for an explicit starting position instead
+        // of the window manager's guess.
         let main_window_rect = ctx.input(|i| i.viewport().outer_rect);
-        // `clap.undo` — drained per-track below, applied once after the
-        // loop (same "collect while borrowing `self.tracks`, apply once
-        // that borrow ends" restructuring `draw_effect_windows` uses,
-        // for the identical reason: `apply_undo_events` needs `&mut
-        // self` as a whole, which can't happen while `self.tracks.iter_
-        // mut()` is still borrowed).
+        // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
-            // `with_clap_gui_mut`, not `with_clap_instrument_mut` — this
-            // state moved to `ClapGuiState` (see that struct's own doc
-            // comment); a plain blocking lock here is fine (and correct
-            // — no result to lose to contention) since the audio thread
-            // never touches this mutex at all.
+            // `with_clap_gui_mut`: a blocking lock is fine, the audio thread
+            // never touches this mutex.
             if let Some(events) = track.track.with_clap_gui_mut(|gui| gui.drain_undo_events()) {
                 undo_events.extend(events);
             }
-            // Keep the wrapper's own OS window alive — just invisible —
-            // for as long as its plugin's native GUI is too, rather than
-            // fully tearing it down and recreating it on every hide/show
-            // cycle: *not* calling `show_viewport_immediate` for a given
-            // id is what closes a viewport for good (see
-            // `SlimphonyApp::remove_track`'s own doc comment on
-            // that — it hit basically this same class of bug, just via
-            // track removal instead of a hide/show cycle), so
-            // doing that on every `hide_editor` would still destroy the
-            // wrapper each time even though `embedded_gui` itself now
-            // survives one. That mismatch — the companion window still
-            // alive, trying to reparent itself against a wrapper that's
-            // mid-teardown/recreate — was observed producing a
-            // `BadWindow` panic in winit's own `XResizeWindow`. The
-            // wrapper only actually gets to close once `embedded_gui` is
-            // `None` too (a real `close_editor`, not just `hide_editor`).
+            // Keep the wrapper's OS window alive (invisible) as long as the
+            // plugin's native GUI is: not calling `show_viewport_immediate`
+            // closes a viewport for good, and a companion window reparenting
+            // against a mid-teardown wrapper produced a `BadWindow` panic.
+            // The wrapper closes only once `embedded_gui` is `None` too.
             let editor_visible_now = track.show_editor;
             if !editor_visible_now && track.embedded_gui.is_none() {
                 continue;
@@ -2203,13 +1729,8 @@ impl SlimphonyApp {
                 InstrumentSlot::Clap(handle) => handle.display_name.clone(),
                 InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
             };
-            // Checked up front (cheap — just two extension-pointer
-            // lookups) so both the window's default size and the wrapper
-            // bar's tab strip (or lack of one) can be decided before the
-            // viewport even opens. `None`/no-Clap-slot both read as
-            // unsupported.
-            // Cached, not a fresh `try_lock` every frame — see `audio::
-            // TrackHandle::gui_supported_cache`'s own doc comment.
+            // Checked up front (cached) so the default size and tab strip
+            // can be decided before the viewport opens.
             let gui_supported = *track.track.gui_supported_cache().get_or_init(|| {
                 track
                     .track
@@ -2223,29 +1744,11 @@ impl SlimphonyApp {
             });
 
             let viewport_id = instrument_viewport_id(track.id);
-            // `gui_create` doesn't need a window to call into — CLAP's
-            // `create()` only takes the API name and a floating/embedded
-            // flag, no window handle (that comes later, via `set_parent`
-            // — see `gui_embed`) — so it's safe to call here, before the
-            // viewport (and hence the window whose size we're deciding)
-            // even exists yet, purely to learn the plugin's own preferred
-            // size ahead of time. It's already established elsewhere as
-            // cheap/idempotent to call repeatedly (a no-op past the very
-            // first time, on this or any later reopen — `hide_editor`
-            // never invalidates it), so calling it a little earlier here
-            // costs nothing. Knowing the real size up front means the
-            // viewport can open *already* correctly sized instead of
-            // opening at a rough guess and snapping to the real size a
-            // frame or two later — that snap was the actual source of
-            // the little "resize hop" that made the wrapper visibly lag
-            // behind Vital's own (instantly-sized, since its companion
-            // window is never WM-animated at all) content appearing.
-            // Wide enough for a bundled instrument's two-per-oscillator
-            // generic layout (waveform-icon row + level knob each) to
-            // sit side by side without the third one's icons clipping;
-            // tall enough for the generic panel's usual content plus the
-            // wrapper bar reserved above it. The fallback for every case
-            // below that isn't TriadicSynth's own measured size.
+            // `gui_create` takes no window handle, so it can run before
+            // the viewport exists purely to learn the preferred size; it's
+            // idempotent. Opening at the real size avoids the visible
+            // resize hop. The generic default fits the two-per-oscillator
+            // layout plus the wrapper bar.
             let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
             let native_size_hint = if gui_supported {
                 track
@@ -2259,61 +1762,26 @@ impl SlimphonyApp {
                 let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
                 [v.x, v.y]
             } else if gui_supported {
-                // The plugin declined to report a size up front (or
-                // `gui_create` itself failed) — fall back to the same
-                // reasonable guess as before; the per-frame `gui_set_
-                // size`/sync logic in the viewport below still corrects
-                // it once it can, same as it always has.
+                // No size reported: a reasonable guess, corrected by
+                // the per-frame sync later.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
             } else if let InstrumentSlot::Clap(handle) = &track.slot {
                 if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
-                    // TriadicSynth's own dedicated panel (`triadic_synth_ui`) —
-                    // sized from `measure_panel_size`'s own real layout
-                    // pass (a headless `egui::Context` run through the
-                    // exact same drawing code the real panel uses), not
-                    // a hand-typed pixel estimate: that used to drift
-                    // from what's actually drawn (not wide enough, too
-                    // tall), leaving the window sized loosely around the
-                    // panes instead of tightly.
-                    //
-                    // `measure_panel_size`'s own probe wraps that draw
-                    // call in an `egui::CentralPanel::default()`, same as
-                    // the real window below — so `content` is the size
-                    // drawn *inside* that panel's own default inner
-                    // margin, not the margin included. Handing `content`
-                    // straight to `with_inner_size` let the real
-                    // window's own `CentralPanel` inset it a *second*
-                    // time, silently shrinking the actual content area
-                    // by `2 * CENTRAL_PANEL_MARGIN` per axis versus what
-                    // was measured — exactly the "still missing a dozen-
-                    // odd pixels, in both directions, no matter how much
-                    // margin I add inside the panel itself" the user hit
-                    // after already fixing the Amp Envelope box's own
-                    // height. Same `2.0 * CENTRAL_PANEL_MARGIN` add-back
-                    // `wrapper_size_for_native` already does for a native
-                    // GUI's own reported size, for the identical reason.
+                    // Sized from `measure_panel_size`'s real layout pass, with
+                    // the `CentralPanel` margin added back (the probe draws
+                    // inside one; without this the real window insets the
+                    // content a second time).
                     let content = super::triadic_synth_ui::measure_panel_size(handle, &track.track);
                     [
                         content.x + 2.0 * CENTRAL_PANEL_MARGIN,
                         content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
                     ]
                 } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
-                    // The Sampler's own dedicated panel (`sampler_ui`) —
-                    // wide/tall enough for the Envelope/AHDSR/Gain row
-                    // (fixed height), the waveform view (fixed 110px
-                    // tall) plus its Loop/Crossfade and edit-toggle
-                    // rows, and the pitch/tune/Interpolation rows below,
-                    // without a fresh window opening pre-scrolled or
-                    // (the previous estimate's own problem) noticeably
-                    // taller than the panel actually needs.
+                    // The Sampler's panel: envelope row, waveform view with
+                    // its rows, and the pitch/tune rows, without pre-scrolling.
                     [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
                 } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
-                    // The Drum Kit's own dedicated panel (`drumkit_ui`)
-                    // — computed from that panel's own layout constants
-                    // (`drumkit_ui::measure_panel_size`; see its own doc
-                    // comment for why this isn't a real measured layout
-                    // pass the way `triadic_synth_ui`'s own equivalent
-                    // is).
+                    // The Drum Kit's panel, from its layout constants.
                     let content = super::drumkit_ui::measure_panel_size();
                     [
                         content.x + 2.0 * CENTRAL_PANEL_MARGIN,
@@ -2325,24 +1793,16 @@ impl SlimphonyApp {
             } else {
                 generic_default
             };
-            // `with_drag_and_drop(true)`: off by default per-viewport in
-            // this eframe version — needed for `drumkit_ui.rs`'s own
-            // pad drag-and-drop (this is the instrument-editor viewport
-            // the Drum Kit's own panel opens inside), and harmless for
-            // every other instrument panel besides.
+            // `with_drag_and_drop(true)`: off by default per viewport, needed
+            // for the Drum Kit's pad drag-and-drop.
             let mut builder = egui::ViewportBuilder::default()
                 .with_title(format!("{} — {}", track.name, slot_label))
                 .with_inner_size(default_size)
                 .with_visible(editor_visible_now)
                 .with_drag_and_drop(true);
             if let Some(main_rect) = main_window_rect {
-                // Centered on the main window, with a small per-track
-                // cascade so several instrument windows opened at once
-                // don't land in an identical, fully-overlapping stack —
-                // this is only ever the *initial* position (see
-                // `ViewportBuilder::with_position`'s own doc comment), so
-                // it never fights a window the user has since dragged
-                // elsewhere.
+                // Centered on the main window with a small per-track cascade;
+                // only the initial position.
                 let cascade = egui::vec2(
                     (track_index % 6) as f32 * 24.0,
                     (track_index % 6) as f32 * 24.0,
@@ -2361,42 +1821,20 @@ impl SlimphonyApp {
             let embedded_gui = &mut track.embedded_gui;
             let gui_hidden_since = &mut track.gui_hidden_since;
             let last_wrapper_pos = &mut track.last_wrapper_pos;
-            // The audio engine's own handle for this track — named
-            // distinctly from `track` itself (the GUI-side struct, whose
-            // own `hide_editor` is still needed after this closure runs,
-            // see below) to avoid shadowing it.
+            // The engine's handle, named apart from the GUI-side `track`.
             let track_handle = &track.track;
             let mut close_requested = false;
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-                // `with_visible` above only sets the *initial* state —
-                // keep it in sync on every later frame too (a plain
-                // `Visible` toggle, not a rebuild, so nothing here races
-                // the companion window the way tearing the whole
-                // viewport down would).
+                // `with_visible` only sets the initial state; keep it in sync.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
                 if !editor_visible_now {
-                    // Hidden but kept alive (see the loop's own comment
-                    // above) — nothing else to do this frame. In
-                    // particular: no `gui_show`/`sync_rect`/repaint-
-                    // request churn for a plugin GUI that's deliberately
-                    // not being shown right now either.
+                    // Hidden but alive: nothing else to do this frame.
                     return;
                 }
-                // A wrapper around the instrument's own content — its
-                // top bar reserved for plugin settings/management (a
-                // sidechain-source picker, etc. — placeholder for now)
-                // plus the same Native/Generic tab strip every instrument
-                // gets, not just ones with a real embeddable native GUI
-                // (`gui_supported`): TriadicSynth and the bundled Sampler have
-                // no `clap.gui` extension to embed, so there's simply no
-                // Native option to offer them, but they still wrap in
-                // this exact bar with "Generic" shown as the one
-                // (permanently active) tab — rather than the misleading
-                // "coming soon" placeholder this used to show even
-                // though real content (TriadicSynth's own dedicated panel, or
-                // the generic knob/slider one) was already rendering
-                // right below it the whole time.
+                // The wrapper bar: the Native/Generic tab strip every
+                // instrument gets; without `clap.gui` only Generic is shown,
+                // permanently active.
                 egui::TopBottomPanel::top("instrument_wrapper_bar")
                     .exact_height(WRAPPER_BAR_HEIGHT)
                     .show(ctx, |ui| {
@@ -2422,16 +1860,11 @@ impl SlimphonyApp {
                                     *wrapper_tab = Some(crate::WrapperTab::Generic);
                                 }
                             } else {
-                                // No native GUI to embed — no Native option
-                                // to offer, just the one (permanently
-                                // active) Generic tab.
+                                // No native GUI: just the Generic tab.
                                 let _ = ui.selectable_label(true, "Generic");
                             }
 
-                            // `clap.preset-load` — same plain path-field +
-                            // Load button as `draw_effect_editor_window`'s
-                            // own identical wrapper-bar addition; see that
-                            // call site's own doc comment.
+                            // `clap.preset-load`, as in the effect wrapper.
                             if track_handle.instrument_preset_load_supported() {
                                 ui.separator();
                                 let path_id = egui::Id::new(("preset_load_path", track.id));
@@ -2471,9 +1904,7 @@ impl SlimphonyApp {
                             }
                         });
                     });
-                // Same nested-theme scope as the effect editor viewport
-                // above (`theme::plugin_visuals()`) — see that call
-                // site's own doc comment.
+                // Same nested theme scope as the effect editor.
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.scope(|ui| {
                         *ui.visuals_mut() = theme::plugin_visuals();
@@ -2522,42 +1953,21 @@ impl SlimphonyApp {
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }
-                // A grabbed Space press from the plugin's own embedded
-                // GUI (see `embedded_gui::EmbeddedPluginGui::new`'s own
-                // doc comment) never reaches `ctx.input(...)` below —
-                // it's delivered on this connection's own event queue
-                // instead, which `draw_native_gui_or_fallback` -> the
-                // embedded window's own `pump()` just drained. Folded
-                // into the same `space_toggled` the wrapper window's own
-                // (non-embedded) Space check feeds below.
+                // A Space press grabbed by the embedded GUI arrives on its
+                // own event queue, never via `ctx.input`.
                 if embedded_gui
                     .as_mut()
                     .is_some_and(|w| w.take_space_pressed())
                 {
                     space_toggled = true;
                 }
-                // Its own OS window — the main window's own key checks
-                // never see a key press that landed here.
-                //
-                // Ctrl+Space always reaches the main transport, no matter
-                // what has keyboard focus inside this window right now
-                // (unlike plain Space below, still gated on `wants_
-                // keyboard_input` so a real text field keeps typing a
-                // literal space) — the combo is unambiguous enough to
-                // never collide with typing, so it's always caught.
+                // Its own OS window. Ctrl+Space always reaches the main
+                // transport, whatever has keyboard focus here.
                 if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
                     space_toggled = true;
                 }
-                // Plain Space always means "toggle the main transport"
-                // here, same as everywhere else in the app — the
-                // Sampler's own wrapper used to instead retrigger the
-                // loaded sample at its Root Key, which read as "the
-                // spacebar sometimes doesn't control playback, it just
-                // plays a sample instead" (reported directly): an
-                // instrument's own editor window being open must never
-                // change what the spacebar does to the transport. A
-                // sample preview is still one click away on the generic
-                // panel's own "Test Note" button.
+                // Plain Space toggles the main transport, as everywhere; the
+                // Sampler's wrapper used to retrigger the sample instead.
                 if !ctx.wants_keyboard_input()
                     && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
                 {
@@ -2566,9 +1976,7 @@ impl SlimphonyApp {
             });
 
             if close_requested {
-                // The window's own [X] button — a plain "not right now",
-                // same as any other close-this-editor gesture; see
-                // `Track::hide_editor`.
+                // The window's [X]: a hide, see `Track::hide_editor`.
                 track.hide_editor(self.ui_time);
             }
         }

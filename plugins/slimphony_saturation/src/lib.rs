@@ -1,41 +1,16 @@
-//! Slimphony's own saturation/distortion effect — a real CLAP plugin,
-//! hosted the same way the bundled Delay/Gate/Parametric EQ are.
-//! Authored in Rust so it can depend directly on `crates/waveshaping`/
-//! `crates/biquad`/`crates/curve`/`crates/mix_law` instead of
-//! re-deriving any of that math by hand — everything *else* about how
-//! this project builds/ships a bundled plugin still applies: a small,
-//! dependency-light cdylib, hand-rolled `#[repr(C)]` CLAP structs via
-//! `crates/clap_abi` (no `clap-sys`/SDK crate), built via a documented
-//! manual command and the resulting binary committed alongside its
-//! source, not part of the main `cargo build`.
+//! The bundled saturation/distortion effect, a CLAP effect in Rust built
+//! on `crates/waveshaping`/`biquad`/`curve`/`mix_law`. Six character
+//! models (`dsp::Character`), each ADAA-antialiased and optionally
+//! 2x/4x oversampled (except Crush), plus a fixed-point custom curve
+//! mode. No `clap.gui`; `src/ui/saturation_ui.rs` is the panel.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_saturation.so saturation.clap
 //!
-//! Design and phased build history: `plans/R.Saturation.md`. Six
-//! character models (`dsp::Character`; see `dsp.rs`'s own top-of-file
-//! doc comment for the exact mapping onto `crates/waveshaping`'s
-//! curves), each ADAA-antialiased and optionally 2x/4x oversampled
-//! (except Crush, deliberately routed around both — a bitcrusher's own
-//! aliasing *is* the point), plus a fixed-point custom curve mode
-//! (`dsp::build_custom_points`) exercising `curve::PointKind`'s own
-//! Smooth/Corner distinction.
-//!
-//! No `clap.gui` — per this project's own established convention for
-//! every bundled plugin (confirmed directly: `plugins/
-//! slimphony_parametric_eq`/`plugins/slimphony_drumkit` have no native
-//! GUI either), this plugin's own panel is a host-side egui panel,
-//! `src/ui/saturation_ui.rs`, dispatched by plugin id.
-//!
-//! Real-time safety in `process()`: every scalar parameter is a plain
-//! atomic (`clap_abi::AtomicF32`), written from whichever thread a
-//! host calls `params.flush`/delivers events from and read fresh each
-//! block on the audio thread — no locks, no allocation on the steady-
-//! state path. One documented exception: switching Character or
-//! toggling Custom Curve mode *does* allocate (`dsp::ActiveCurve::
-//! switch_to`'s own doc comment) — a small, rare, user-initiated
-//! event, not part of every-block steady-state processing.
+//! Every parameter is a plain atomic read fresh each block; the one
+//! allocation is switching Character or Custom Curve mode
+//! (`dsp::ActiveCurve::switch_to`), a rare user-initiated event.
 
 mod dsp;
 
@@ -47,9 +22,7 @@ use dsp::{
 };
 use std::ffi::{c_char, c_void, CStr};
 
-// ============================================================
 // Parameter identity
-// ============================================================
 
 const PARAM_CHARACTER: u32 = 0;
 const PARAM_DRIVE_DB: u32 = 1;
@@ -81,34 +54,21 @@ const DEFAULT_DRIVE_DB: f64 = 6.0;
 const OUTPUT_MIN_DB: f64 = -24.0;
 const OUTPUT_MAX_DB: f64 = 24.0;
 const DEFAULT_MIX_PCT: f64 = 100.0;
-/// Tape (`Character::Tape` = index 1) — a natural, neutral "analog-
-/// style" default, per `plans/R.Saturation.md`'s own description of
-/// the tanh curve as "a natural default/neutral character."
+/// Tape (index 1), a neutral default.
 const DEFAULT_CHARACTER: f64 = 1.0;
-/// Light (index 1) — `plans/R.Saturation.md`'s own "correct-by-default
-/// and adjustable" philosophy calls for real anti-aliasing out of the
-/// box, with ADAA alone already doing most of the work and Light
-/// oversampling closing the rest of the gap cheaply.
+/// Light (index 1): real anti-aliasing out of the box.
 const DEFAULT_OVERSAMPLING: f64 = 1.0;
 
 const DRIVE_SMOOTH_MS: f32 = 15.0;
 const OUTPUT_SMOOTH_MS: f32 = 15.0;
 const MIX_SMOOTH_MS: f32 = 10.0;
-/// Slower than the knob smoothers above on purpose — Auto-Gain
-/// compensates for a *perceived loudness* change, which itself only
-/// makes musical sense measured over a slower window than a single
-/// knob glide; a fast-reacting auto-gain would audibly "pump."
+/// Slower than the knob smoothers: Auto-Gain compensates perceived
+/// loudness, and a fast one would pump.
 const AUTO_GAIN_SMOOTH_MS: f32 = 150.0;
-/// The RMS followers' own averaging window — a few hundred ms is the
-/// standard loudness-matching timescale (much slower than a peak
-/// meter's own attack/release, much faster than a true LUFS window —
-/// appropriate for "roughly constant perceived loudness as Drive
-/// changes," not a certified loudness measurement).
+/// The RMS followers' window, the standard loudness-matching timescale.
 const RMS_TIME_CONSTANT_MS: f32 = 300.0;
 
-// ============================================================
 // Plugin state
-// ============================================================
 
 const MAX_BLOCK_FRAMES: usize = 8192;
 
@@ -130,10 +90,8 @@ struct PluginInstance {
 
     left: SaturationChannel,
     right: SaturationChannel,
-    /// Which concrete curve `left`/`right` are currently wrapping —
-    /// compared each block against `CurveKind::resolve(...)` so a
-    /// switch (and its own allocation, for `CurveKind::Custom`) only
-    /// happens on an actual change, not unconditionally every block.
+    /// Which curve `left`/`right` wrap, so a switch (and its allocation)
+    /// only happens on an actual change.
     current_curve_kind: CurveKind,
 
     drive_smoother: OnePoleSmoother,
@@ -146,9 +104,7 @@ struct PluginInstance {
 
 impl PluginInstance {
     fn new() -> Self {
-        // A placeholder rate — real DSP sizing happens in `activate()`,
-        // once the host tells us the real one, same as every other
-        // bundled Rust plugin's own `PluginInstance::new`.
+        // A placeholder rate; real sizing happens in `activate()`.
         let sample_rate = 48_000.0f32;
         let default_kind =
             CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
@@ -164,10 +120,8 @@ impl PluginInstance {
             oversampling: AtomicF32::new(DEFAULT_OVERSAMPLING as f32),
             custom_enabled: AtomicF32::new(0.0),
             custom_tension: AtomicF32::new(0.0),
-            // Identity defaults — each point's own value starts equal
-            // to its own fixed time position, so a fresh Custom curve
-            // (before the user has touched anything) is a straight
-            // pass-through line, not a silent flat one.
+            // Identity defaults: each point's value equals its time, so a
+            // fresh Custom curve is a pass-through line.
             custom_point_value: std::array::from_fn(|i| {
                 AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
             }),
@@ -279,18 +233,12 @@ impl PluginInstance {
         })
     }
 
-    /// Currently reported `clap.latency` — zero unless oversampling is
-    /// engaged, matching `plugins/slimphony_parametric_eq`'s own
-    /// precedent for reporting added filter delay.
+    /// The reported `clap.latency`: zero unless oversampling is engaged.
     fn current_latency_samples(&self) -> u32 {
         OversamplingMode::from_param(self.oversampling.get()).latency_samples()
     }
 
-    /// The full per-block DSP pass. Kept as a plain method (rather than
-    /// inlined into `plugin_process`) so it's callable directly from a
-    /// test with a bare `PluginInstance`, no CLAP FFI plumbing needed —
-    /// same reasoning `plugins/slimphony_delay`'s own `process_block`
-    /// doc comment gives.
+    /// The per-block DSP pass, a plain method so tests call it without FFI.
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
         let sr = self.sample_rate as f32;
         let character = Character::from_param(self.character.get());
@@ -341,21 +289,15 @@ impl PluginInstance {
         };
         let auto_gain_on = self.auto_gain.get() >= 0.5;
 
-        // Tone filter coefficients: recomputed once per block, not
-        // smoothed sample-by-sample — a "shape the output" control,
-        // same precedent `plugins/slimphony_delay`'s own Low Cut/High
-        // Cut tone filters set.
+        // Tone coefficients once per block, a shape control.
         let (lo_coeffs, hi_coeffs) = dsp::tone_shelf_coeffs(self.tone.get(), sr);
         self.left.tone_lo_shelf.set_coeffs(lo_coeffs);
         self.right.tone_lo_shelf.set_coeffs(lo_coeffs);
         self.left.tone_hi_shelf.set_coeffs(hi_coeffs);
         self.right.tone_hi_shelf.set_coeffs(hi_coeffs);
 
-        // Crush's own bit depth/downsample factor is driven by Drive
-        // rather than dedicated params (`dsp.rs`'s own top-of-file doc
-        // comment) — recomputed once per block, applied in place via
-        // `set_params` (no click at the block boundary, unlike
-        // reconstructing a fresh `Bitcrusher` would cause).
+        // Crush's bit depth/downsample factor are driven by Drive, applied in
+        // place via `set_params` so there's no click at the block boundary.
         if is_crush {
             let drive_norm = (self.drive_db.get() / DRIVE_MAX_DB as f32).clamp(0.0, 1.0);
             let bit_depth = 16.0 - drive_norm * 13.0;
@@ -389,9 +331,7 @@ impl PluginInstance {
                 )
             };
 
-            // Tone shapes the wet signal only — the dry signal stays
-            // pristine for the Mix blend below, same placement
-            // Decapitator's own Tone control uses (post-saturation).
+            // Tone shapes the wet signal only, post-saturation.
             let toned_l = self
                 .left
                 .tone_hi_shelf
@@ -401,10 +341,7 @@ impl PluginInstance {
                 .tone_hi_shelf
                 .process(self.right.tone_lo_shelf.process(raw_wet_r));
 
-            // Auto-Gain: a mono-summed dry/wet RMS ratio, clamped and
-            // smoothed — "roughly constant perceived loudness as Drive
-            // changes" per `plans/R.Saturation.md`'s own Controls
-            // section, not a certified loudness match.
+            // Auto-Gain: a mono dry/wet RMS ratio, clamped and smoothed.
             let mono_in = 0.5 * (x_l + x_r);
             let mono_wet = 0.5 * (toned_l + toned_r);
             let dry_rms = self.dry_rms.process(mono_in);
@@ -418,10 +355,7 @@ impl PluginInstance {
             let wet_l = toned_l * auto_gain_mult;
             let wet_r = toned_r * auto_gain_mult;
 
-            // `mix_law::dry_wet_gains` — the same "spillover" blend
-            // every other effect plugin's own Mix knob uses; see that
-            // crate's own doc comment for why (a plain crossfade dips
-            // both signals to half strength at 50%).
+            // `mix_law::dry_wet_gains`, the spillover blend.
             let mix = self.mix_smoother.tick();
             let (dry_gain, wet_gain) = mix_law::dry_wet_gains(mix);
             let output_linear = dsp::db_to_linear(self.output_smoother.tick());
@@ -432,9 +366,7 @@ impl PluginInstance {
     }
 }
 
-// ============================================================
 // clap_plugin vtable
-// ============================================================
 
 unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
@@ -536,9 +468,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — one stereo input, one stereo output
-// ============================================================
+// clap.audio-ports: one stereo input, one stereo output
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -577,9 +507,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.latency
-// ============================================================
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     instance_of(plugin).current_latency_samples()
@@ -587,9 +515,7 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
@@ -843,12 +769,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
-// clap.state — same small fixed-layout binary format as `plugins/
-// slimphony_delay`'s own `state_save`/`state_load`: magic+version
-// header, then every parameter's own f64 value in `param_id_at_index`
-// order.
-// ============================================================
+// clap.state: magic+version, then every param's f64 in
+// `param_id_at_index` order
 
 const STATE_MAGIC: u32 = 0x5341_5455; // "SATU"
 const STATE_VERSION: u32 = 1;
@@ -927,9 +849,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.saturation";
 const PLUGIN_NAME: &CStr = c"Slimphony Saturation";
@@ -1036,11 +956,7 @@ static clap_entry: ClapPluginEntry = ClapPluginEntry {
     get_factory: entry_get_factory,
 };
 
-// ============================================================
-// Plugin-level behavior tests — pure Rust, no CLAP FFI needed, since
-// `PluginInstance`/`process_block` are ordinary Rust the raw `extern
-// "C"` functions above just forward into.
-// ============================================================
+// Plugin-level behavior tests, pure Rust, no CLAP FFI.
 
 #[cfg(test)]
 mod tests {
@@ -1072,10 +988,8 @@ mod tests {
 
     #[test]
     fn zero_drive_full_wet_digital_clip_leaves_a_quiet_signal_essentially_unchanged() {
-        // At 0dB drive (unity), Digital Clip (hard clip at +/-1.0)
-        // never actually engages for a 0.5-amplitude signal, so a
-        // quiet sine should pass through close to unchanged even at
-        // 100% mix.
+        // At unity drive, Digital Clip never engages for a 0.5-amplitude
+        // signal, so a quiet sine passes nearly unchanged at 100% mix.
         let mut inst = instance_with_params(
             48_000.0,
             &[
@@ -1250,9 +1164,7 @@ mod tests {
                 (PARAM_AUTO_GAIN, 1.0),
             ],
         );
-        // Long enough for the RMS followers/auto-gain smoother to
-        // actually converge (RMS_TIME_CONSTANT_MS/AUTO_GAIN_SMOOTH_MS
-        // are both a few hundred ms).
+        // Long enough for the RMS followers and auto-gain to converge.
         let n = 48_000 * 2;
         let (without_out, _) = run_sine(&mut without, 300.0, 48_000.0, n);
         let (with_out, _) = run_sine(&mut with, 300.0, 48_000.0, n);
@@ -1265,10 +1177,8 @@ mod tests {
 
     #[test]
     fn custom_curve_mode_overrides_character_selection() {
-        // An identity custom curve (default points) at 100% mix and
-        // unity drive should leave a quiet signal essentially
-        // unchanged, regardless of which (heavily-clipping) Character
-        // is selected underneath.
+        // An identity custom curve at 100% mix and unity drive leaves a
+        // quiet signal nearly unchanged whatever Character is underneath.
         let mut inst = instance_with_params(
             48_000.0,
             &[
@@ -1295,10 +1205,8 @@ mod tests {
         for &(id, value) in &test_values {
             inst.apply_param_value(id, value);
         }
-        // Round-trip through the exact same save/load logic
-        // `state_save`/`state_load` use, without needing real CLAP
-        // stream FFI — a plain `Vec<u8>` stand-in, matching `plugins/
-        // slimphony_delay`'s own precedent for testing this format.
+        // Round-trip through the real save/load logic with a `Vec<u8>`
+        // stand-in for the CLAP stream.
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&STATE_MAGIC.to_le_bytes());
         bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());

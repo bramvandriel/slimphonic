@@ -1,40 +1,17 @@
-//! The raw CLAP (CLever Audio Plugin — https://cleveraudio.org) C ABI:
-//! every `#[repr(C)]` struct/vtable layout this project's hand-rolled
-//! CLAP host (`src/clap_host.rs`) and both Rust-authored bundled
-//! plugins (`plugins/slimphony_parametric_eq`, `plugins/
-//! slimphony_sampler`) need to talk to each other and to third-party
-//! plugins, plus the small set of extension-id/event-type constants
-//! that go with them.
-//!
-//! This crate exists so that wire format is written down exactly once.
-//! Before it existed, the host and each Rust plugin each hand-
-//! transcribed their own copy of these same structs — three
-//! independent chances for a wrong field order or size to quietly
-//! diverge, which for a `#[repr(C)]` struct crossing an FFI boundary is
-//! a memory-safety bug, not just a logic bug. Field layouts here are
-//! transcribed field-for-field from the authoritative headers at
-//! github.com/free-audio/clap (`include/clap/{plugin,host,process,
-//! events,audio-buffer,entry}.h` and `ext/{audio-ports,note-ports,
-//! params,state,latency,voice-info,gui,timer-support}.h`, version
-//! 1.2.10), not from memory.
-//!
-//! Standalone workspace root (see this crate's own `Cargo.toml`
-//! comment), following the same pattern as `crates/biquad`/`crates/
-//! fft`/`crates/resampling`: referenced by path from the main
-//! `slimphony` binary and both plugin `cdylib` crates without pulling
-//! any of their dependency trees into each other.
-//!
-//! Two extensions here are Slimphony-specific, not real CLAP spec —
-//! `com.slimphony.sampler.playhead` (`ClapPluginSamplerPlayhead`) —
-//! called out at their own definition below.
+//! The raw CLAP (https://cleveraudio.org) C ABI: every `#[repr(C)]`
+//! struct/vtable the host (`src/clap_host.rs`) and the bundled Rust
+//! plugins need, plus the extension-id/event-type constants. Written
+//! down exactly once (three hand-transcribed copies used to be three
+//! chances for a memory-unsafe layout mismatch), field for field from
+//! the headers at github.com/free-audio/clap, version 1.2.10. A
+//! standalone workspace root referenced by path. The `com.slimphony.*`
+//! extensions are Slimphony-specific, not CLAP spec.
 
 use std::ffi::c_char;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-// ============================================================
 // Entry point -> factory -> plugin descriptor
-// ============================================================
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -86,15 +63,9 @@ pub struct ClapPluginDescriptor {
     pub features: *const *const c_char,
 }
 
-// Safety: every `ClapPluginDescriptor` either side of this ABI ever
-// constructs holds pointers at `'static` data (`CStr` literals, or a
-// leaked, never-freed features array) that's never mutated after
-// construction. Read-only, immutable-for-the-process'-lifetime C-ABI
-// data is exactly the case `unsafe impl Sync`/`Send` exists for; the
-// raw pointers themselves are what makes the compiler unable to verify
-// that on its own. Centralized here rather than repeated per consumer,
-// since the safety argument is about the type itself, not about how
-// any one consumer happens to use it.
+// Safety: every descriptor either side constructs holds pointers to
+// `'static`, never-mutated data, exactly what `unsafe impl Sync`/`Send`
+// is for; the raw pointers are what stops the compiler verifying it.
 unsafe impl Sync for ClapPluginDescriptor {}
 unsafe impl Send for ClapPluginDescriptor {}
 
@@ -128,16 +99,10 @@ pub struct ClapPlugin {
     pub on_main_thread: unsafe extern "C" fn(*const ClapPlugin),
 }
 
-// ============================================================
 // Audio buffers / process block
-// ============================================================
 
-/// `clap_plugin::process`'s own return status — every bundled plugin
-/// already defines its own private copy of just `CLAP_PROCESS_CONTINUE`
-/// (the only one any of them ever actually returns); these are the
-/// shared, complete set for the *host* side (`src/clap_host.rs`), which
-/// needs to be able to tell all five apart on a plugin it doesn't
-/// control the source of.
+/// `clap_plugin::process`'s return statuses, the complete set for the
+/// host side (a bundled plugin only ever returns `CONTINUE`).
 pub const CLAP_PROCESS_ERROR: i32 = 0;
 pub const CLAP_PROCESS_CONTINUE: i32 = 1;
 pub const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
@@ -166,9 +131,7 @@ pub struct ClapProcess {
     pub out_events: *const ClapOutputEvents,
 }
 
-// ============================================================
 // Events
-// ============================================================
 
 #[repr(C)]
 pub struct ClapEventHeader {
@@ -183,18 +146,14 @@ pub const CLAP_CORE_EVENT_SPACE_ID: u16 = 0;
 pub const CLAP_EVENT_NOTE_ON: u16 = 0;
 pub const CLAP_EVENT_NOTE_OFF: u16 = 1;
 // "NOTE_CHOKE is meant to choke the voice(s) ... the user double-clicks
-// the DAW's stop button in the transport which then stops the sound on
-// every track" — verbatim the CLAP spec's own example for this.
+// the DAW's stop button" (the spec's own example).
 pub const CLAP_EVENT_NOTE_CHOKE: u16 = 2;
-/// Sent *from* a plugin back to the host once a voice's envelope fully
-/// finishes — CLAP's cooperative voice-lifetime model. `src/
-/// clap_host.rs` doesn't read this back yet (see its own doc comment).
+/// Sent from a plugin once a voice's envelope fully finishes; the host
+/// doesn't read this back yet.
 pub const CLAP_EVENT_NOTE_END: u16 = 3;
 pub const CLAP_EVENT_TRANSPORT: u16 = 9;
-// Raw MIDI passthrough — this host's own vehicle for clip-bound
-// automation's CC/pitch-bend emission (plans/D.Automation.md section
-// 4.2): a plain 3-byte MIDI message (status + 2 data bytes), exactly
-// like `clap_event_midi` in the real CLAP SDK.
+// Raw MIDI passthrough: a 3-byte message, the host's vehicle for
+// clip-bound CC/pitch-bend automation.
 pub const CLAP_EVENT_MIDI: u16 = 10;
 pub const CLAP_EVENT_PARAM_VALUE: u16 = 5;
 
@@ -227,9 +186,8 @@ pub struct ClapEventParamValue {
     pub value: f64,
 }
 
-// Field-for-field from `clap/events.h` and `clap/fixedpoint.h`:
-// `clap_beattime`/`clap_sectime` are both a 1<<31 fixed-point `int64_t`
-// (whole units = raw value / CLAP_BEATTIME_FACTOR).
+// From `clap/events.h` and `fixedpoint.h`: `clap_beattime`/`clap_sectime`
+// are 1<<31 fixed-point `int64_t`.
 pub const CLAP_BEATTIME_FACTOR: f64 = (1i64 << 31) as f64;
 pub const CLAP_TRANSPORT_HAS_TEMPO: u32 = 1 << 0;
 pub const CLAP_TRANSPORT_HAS_BEATS_TIMELINE: u32 = 1 << 1;
@@ -267,9 +225,7 @@ pub struct ClapOutputEvents {
     pub try_push: unsafe extern "C" fn(*const ClapOutputEvents, *const ClapEventHeader) -> bool,
 }
 
-// ============================================================
 // clap.audio-ports
-// ============================================================
 
 pub const CLAP_EXT_AUDIO_PORTS: &[u8] = b"clap.audio-ports\0";
 pub const CLAP_AUDIO_PORT_IS_MAIN: u32 = 1 << 0;
@@ -290,11 +246,7 @@ pub struct ClapPluginAudioPorts {
     pub get: unsafe extern "C" fn(*const ClapPlugin, u32, bool, *mut ClapAudioPortInfo) -> bool,
 }
 
-// ============================================================
-// clap.note-ports (an instrument's note-input ports; not queried by
-// `src/clap_host.rs` today — see its own doc comment — but implemented
-// honestly by `plugins/slimphony_sampler` for any host that does ask)
-// ============================================================
+// clap.note-ports
 
 pub const CLAP_EXT_NOTE_PORTS: &[u8] = b"clap.note-ports\0";
 pub const CLAP_NOTE_DIALECT_CLAP: u32 = 1 << 0;
@@ -314,9 +266,7 @@ pub struct ClapPluginNotePorts {
     pub get: unsafe extern "C" fn(*const ClapPlugin, u32, bool, *mut ClapNotePortInfo) -> bool,
 }
 
-// ============================================================
 // clap.voice-info
-// ============================================================
 
 pub const CLAP_EXT_VOICE_INFO: &[u8] = b"clap.voice-info\0";
 
@@ -332,9 +282,7 @@ pub struct ClapPluginVoiceInfo {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapVoiceInfo) -> bool,
 }
 
-// ============================================================
 // clap.params
-// ============================================================
 
 pub const CLAP_EXT_PARAMS: &[u8] = b"clap.params\0";
 pub const CLAP_PARAM_IS_STEPPED: u32 = 1 << 0;
@@ -364,10 +312,7 @@ pub struct ClapPluginParams {
         unsafe extern "C" fn(*const ClapPlugin, *const ClapInputEvents, *const ClapOutputEvents),
 }
 
-// ============================================================
-// clap.state (loading/saving plugin-private state — e.g. the bundled
-// Sampler persisting which sample it's playing)
-// ============================================================
+// clap.state (plugin-private state, e.g. the Sampler's loaded sample)
 
 pub const CLAP_EXT_STATE: &[u8] = b"clap.state\0";
 
@@ -389,9 +334,7 @@ pub struct ClapPluginState {
     pub load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream) -> bool,
 }
 
-// ============================================================
 // clap.latency
-// ============================================================
 
 pub const CLAP_EXT_LATENCY: &[u8] = b"clap.latency\0";
 
@@ -400,51 +343,30 @@ pub struct ClapPluginLatency {
     pub get: unsafe extern "C" fn(*const ClapPlugin) -> u32,
 }
 
-// ============================================================
-// com.slimphony.sampler.playhead — a small custom (non-CLAP-spec)
-// extension only the bundled Sampler implements, in the same spirit as
-// `clap.state`'s own private loading convention: lets the host's
-// waveform editor (`ui/sampler_ui.rs`) draw a live playhead marker
-// without a generic "plugin reports a meter value" CLAP extension for
-// a need this specific.
-// ============================================================
+// com.slimphony.sampler.playhead: a custom extension only the bundled
+// Sampler implements, so the waveform editor can draw a live playhead.
 
 pub const CLAP_EXT_SAMPLER_PLAYHEAD: &[u8] = b"com.slimphony.sampler.playhead\0";
 
 #[repr(C)]
 pub struct ClapPluginSamplerPlayhead {
-    /// Writes the active voice's position (`0.0..=1.0`, a fraction of
-    /// the loaded sample's own length, already resolved through
-    /// whatever loop wrapping is active) into `*out_position` and
-    /// returns `true` — or leaves `*out_position` untouched and returns
-    /// `false` if no voice is currently active/audible.
+    /// Writes the active voice's position (`0.0..=1.0` of the sample's
+    /// length, loop wrapping resolved) into `*out_position` and returns
+    /// `true`; `false` with no active voice.
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut f32) -> bool,
 }
 
-// ============================================================
-// com.slimphony.recorder.* — two small custom (non-CLAP-spec)
-// extensions only the bundled Recorder implements, same spirit as
-// `com.slimphony.sampler.playhead` above: a need specific enough to one
-// first-party plugin that a generic CLAP extension for it doesn't
-// exist. `status` (plugin -> host) lets the host's own editor panel
-// (`ui/recorder_ui.rs`) show live arm/record state, a level meter, and
-// an overrun counter without polling the audio thread directly;
-// `control` (host -> plugin) is how the host tells the plugin *where*
-// to write, since a CLAP effect has no notion of "the project folder"
-// on its own.
-// ============================================================
+// com.slimphony.recorder.*: two custom extensions only the bundled
+// Recorder implements. `status` (plugin -> host) reports arm/record
+// state, a level meter and an overrun counter without polling the audio
+// thread; `control` (host -> plugin) tells the plugin where to write.
 
 pub const CLAP_EXT_RECORDER_STATUS: &[u8] = b"com.slimphony.recorder.status\0";
 
-/// `state`: `0` = Idle (not armed), `1` = Armed (waiting for playback —
-/// or already recording if playback was already running when armed),
-/// `2` = Recording. `peak_level` is a decaying `0.0..=1.0` peak of
-/// whatever's currently flowing through this effect, meaningful whether
-/// or not it's actively recording (a live input-monitoring meter).
-/// `overrun_count` should stay `0` in ordinary operation — see
-/// `plans/G.BetterSampler.md` section 8's own "visibly reports it if
-/// the impossible happens" framing, which this plugin's own capture
-/// pipeline follows.
+/// `state`: `0` Idle, `1` Armed (waiting for playback, or recording if
+/// playback was already running), `2` Recording. `peak_level` is a
+/// decaying `0.0..=1.0` peak of whatever flows through. `overrun_count`
+/// should stay `0`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ClapRecorderStatus {
@@ -452,24 +374,17 @@ pub struct ClapRecorderStatus {
     pub frames_captured: u64,
     pub peak_level: f32,
     pub overrun_count: u32,
-    /// How many seconds the always-rolling "Capture" pre-roll buffer
-    /// holds — surfaced so the host's own "Capture last Ns" button can
-    /// show the plugin's *actual* configured window instead of a
-    /// hand-copied magic number that could quietly drift out of sync
-    /// with it.
+    /// Seconds the rolling "Capture" pre-roll holds, so the host shows the
+    /// real window rather than a copied magic number.
     pub pre_roll_seconds: f32,
 }
 
 #[repr(C)]
 pub struct ClapPluginRecorderStatus {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapRecorderStatus) -> bool,
-    /// Writes the most recently *finished* take's file path (UTF-8, not
-    /// nul-terminated) into `out_buf` (`out_size` bytes) and returns how
-    /// many bytes it needs — same truncate-and-report-needed-length
-    /// convention as `clap.params`' own `value_to_text`. `0` if no take
-    /// has finished yet this session. The host calls this once, right
-    /// after `status.state` transitions from Recording back to Idle, to
-    /// learn what to add to the project's sample library.
+    /// Writes the most recently finished take's path (UTF-8, not
+    /// nul-terminated) into `out_buf` and returns the bytes needed
+    /// (truncate-and-report, like `value_to_text`); `0` if none yet.
     pub get_last_take_path: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
 }
 
@@ -477,51 +392,25 @@ pub const CLAP_EXT_RECORDER_CONTROL: &[u8] = b"com.slimphony.recorder.control\0"
 
 #[repr(C)]
 pub struct ClapPluginRecorderControl {
-    /// Tells the plugin which directory to write future takes into
-    /// (UTF-8, `len` bytes, not necessarily nul-terminated) — the host's
-    /// own project `samples/` folder once a project exists, a system
-    /// temp directory otherwise (see `ui/recorder_ui.rs`). The plugin
-    /// picks its own filename inside it per take (a timestamp), off the
-    /// audio thread, so the host never needs to hand over a specific
-    /// path up front.
+    /// Tells the plugin which directory to write takes into (UTF-8, `len`
+    /// bytes); the plugin picks per-take filenames itself, off the audio
+    /// thread.
     pub set_output_dir: unsafe extern "C" fn(*const ClapPlugin, *const u8, u32) -> bool,
-    /// Ableton's "Capture MIDI" idea, applied to audio (`plans/
-    /// I.RecorderAndWaveEditor.md` decision 3): the plugin always keeps
-    /// a rolling pre-roll buffer of the last several seconds flowing
-    /// through it, regardless of arm state. Calling this asks the
-    /// plugin to finalize whatever's currently in that buffer as a
-    /// brand-new take, retroactively — no need to have armed before the
-    /// moment actually happened. Returns `false` if a normal take is
-    /// already in progress (arm + playing) — capture and an ordinary
-    /// take can't both own the writer thread's one output file at once.
+    /// Ableton's "Capture MIDI" applied to audio: the plugin always keeps
+    /// a rolling pre-roll, and this finalizes it as a new take
+    /// retroactively. `false` if a normal take is in progress.
     pub capture_now: unsafe extern "C" fn(*const ClapPlugin) -> bool,
 }
 
-// ============================================================
-// com.slimphony.dynamics.meter — a small custom (non-CLAP-spec)
-// extension the three Dynamics plugins implement (`plugins/
-// slimphony_gate`/`_compressor`/`_limiter`), same spirit as `com.
-// slimphony.sampler.playhead`/`recorder.status` above: CLAP has no
-// standard "expose a live meter reading" extension, and the plan's own
-// explicit requirement (`plans/O.Dynamics.md` section 4's "make sure
-// the gain-reduction meter... [is] driven from the *actual* per-block
-// computed gain value, not a separately-approximated display
-// calculation") rules out reconstructing it host-side from the
-// `SpectrumTap` pre/post audio (an amplitude-ratio approximation would
-// be exactly the kind of drift that requirement calls out). One
-// instance of this extension, one shared `ClapDynamicsMeter` reading —
-// unlike `com.slimphony.recorder.status`, none of the three plugins
-// needs anything else in this struct (no arm state, no take path), so
-// there's no reason for three separate one-field extensions.
-// ============================================================
+// com.slimphony.dynamics.meter: a custom extension the three Dynamics
+// plugins implement. CLAP has no standard live-meter extension, and the
+// meter must be driven from the real per-block gain, not reconstructed
+// host-side from the tapped audio. One shared reading struct.
 
 pub const CLAP_EXT_DYNAMICS_METER: &[u8] = b"com.slimphony.dynamics.meter\0";
 
-/// `gain_reduction_db`: the current, smoothed gain reduction in dB,
-/// averaged across channels — always `<= 0.0` for these three plugins'
-/// own downward-only gain computers (`0.0` = no reduction happening
-/// right now, whether because the signal is under threshold or nothing
-/// is playing).
+/// `gain_reduction_db`: the current smoothed reduction in dB, averaged
+/// across channels, always `<= 0.0`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ClapDynamicsMeter {
@@ -530,62 +419,34 @@ pub struct ClapDynamicsMeter {
 
 #[repr(C)]
 pub struct ClapPluginDynamicsMeter {
-    /// Writes this instance's current reading into `*out` and returns
-    /// `true` — or leaves `*out` untouched and returns `false` if this
-    /// plugin doesn't have a reading yet (nothing has ever been
-    /// processed). `[main-thread]`; called once per frame from the
-    /// plugin's own dedicated GUI panel (`ui/gate_ui.rs`/`compressor_
-    /// ui.rs`/`limiter_ui.rs`) to drive its gain-reduction meter and
-    /// transfer-curve graph, same cost class as `ClapPluginSamplerPlayhead`.
+    /// Writes the current reading into `*out` and returns `true`; `false`
+    /// if nothing has been processed yet. `[main-thread]`, once per frame
+    /// from the plugin's panel.
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDynamicsMeter) -> bool,
 }
 
-// ============================================================
-// com.slimphony.drumkit.pad — a small custom (non-CLAP-spec) extension
-// only `plugins/slimphony_drumkit` implements, same spirit as `com.
-// slimphony.sampler.playhead`/`recorder.*` above: `clap.state` covers
-// the *whole* plugin's state, but the host also needs to target one
-// specific pad directly (a WAV dropped onto pad 7, say) without
-// resending every other pad's own state — a need specific enough to
-// this one bundled plugin that no generic CLAP extension for it exists.
-// What a pad is *named*/currently holds is read back through the
-// standard `clap.note-name` extension instead of a second bespoke
-// query here — this plugin reports each pad's own loaded sample's file
-// stem as its note name, so the host's existing `ClapInstrument::
-// note_names` already doubles as "what's loaded on this pad" display.
-// ============================================================
+// com.slimphony.drumkit.pad: a custom extension only the Drum Kit
+// implements, to target one pad (a WAV dropped onto pad 7) without
+// resending the whole `clap.state`. What a pad holds is read back
+// through the standard `clap.note-name` (the loaded sample's stem).
 
 pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphony.drumkit.pad\0";
 
 #[repr(C)]
 pub struct ClapPluginDrumkitPad {
-    /// Loads the audio file at `path` (UTF-8, `path_len` bytes, not
-    /// necessarily nul-terminated) onto pad `pad_index` (`0..16`).
-    /// `false` for an out-of-range pad index or a file that fails to
-    /// decode. Main-thread only (real file I/O) — same convention as
-    /// `clap.state`'s own `load`.
+    /// Loads the audio file at `path` (UTF-8, `path_len` bytes) onto pad
+    /// `pad_index` (`0..16`); `false` for a bad index or decode failure.
+    /// Main thread only (real file I/O).
     pub load_pad: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
-    /// Overrides pad `pad_index`'s own display name (what `clap.
-    /// note-name` reports for it), replacing the "derive from the
-    /// loaded sample's own file stem" default `load_pad` otherwise
-    /// falls back to. UTF-8, `name_len` bytes, not necessarily nul-
-    /// terminated. Used when a nicer name is available from elsewhere
-    /// — a co-located MusE `.idf` file's own human-readable drum names
-    /// (`crates/idf`), for the "Import SFZ Kit" flow. `false` for an
-    /// out-of-range pad index. Main-thread only, same as `load_pad`.
+    /// Overrides pad `pad_index`'s display name (what `clap.note-name`
+    /// reports), replacing the file-stem default; used for a co-located
+    /// `.idf`'s names. `false` for a bad index. Main thread only.
     pub set_pad_name: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
 }
 
-// ============================================================
-// clap.gui (embedding a third-party plugin's own native GUI — see
-// `src/embedded_gui.rs`, which drives these through a safe wrapper
-// rather than touching this raw FFI directly). Field layout verified
-// end-to-end against Vital's own CLAP build before being carried over
-// here — see `tools/clap_gui_probe`'s own doc comment. Host-side only:
-// none of this project's own bundled plugins implement a GUI, so only
-// `src/clap_host.rs` (loading *third-party* plugins) ever touches
-// these.
-// ============================================================
+// clap.gui (embedding a third-party plugin's native GUI; see
+// `src/embedded_gui.rs`). Layout verified against Vital's CLAP build via
+// `tools/clap_gui_probe`. Host-side only.
 
 pub const CLAP_EXT_GUI: &[u8] = b"clap.gui\0";
 pub const CLAP_WINDOW_API_X11: &[u8] = b"x11\0";
@@ -593,10 +454,8 @@ pub const CLAP_WINDOW_API_X11: &[u8] = b"x11\0";
 #[repr(C)]
 pub struct ClapWindow {
     pub api: *const c_char,
-    // The union's widest member (a pointer, or `clap_xwnd` = `unsigned
-    // long`) is 8 bytes on every 64-bit platform CLAP targets; only the
-    // x11 variant is ever populated, so a raw u64 here is bit-compatible
-    // with the C union's layout.
+    // The union's widest member is 8 bytes on every 64-bit platform; only
+    // the x11 variant is populated, so a raw u64 is bit-compatible.
     pub handle: u64,
 }
 
@@ -638,11 +497,8 @@ pub struct ClapHostGui {
     pub closed: unsafe extern "C" fn(*const ClapHost, bool),
 }
 
-// ============================================================
-// clap.timer-support (a plugin's GUI toolkit — Vital's JUCE, for
-// instance — typically needs a periodic main-thread callback to
-// animate). Host-side only, same reasoning as clap.gui above.
-// ============================================================
+// clap.timer-support (a plugin's GUI toolkit needs a periodic main-thread
+// callback). Host-side only.
 
 pub const CLAP_EXT_TIMER_SUPPORT: &[u8] = b"clap.timer-support\0";
 
@@ -657,11 +513,8 @@ pub struct ClapHostTimerSupport {
     pub unregister_timer: unsafe extern "C" fn(*const ClapHost, u32) -> bool,
 }
 
-// ============================================================
-// clap.thread-check (host-only — there's no plugin-side
-// `clap_plugin_thread_check` to look up, just the host's own answers to
-// a plugin's `is_main_thread`/`is_audio_thread` queries)
-// ============================================================
+// clap.thread-check (host-only: the host's answers to a plugin's
+// `is_main_thread`/`is_audio_thread`)
 
 #[repr(C)]
 pub struct ClapHostThreadCheck {
@@ -669,30 +522,20 @@ pub struct ClapHostThreadCheck {
     pub is_audio_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
 }
 
-// ============================================================
-// clap.latency (host-side half) — `ClapPluginLatency` above already
-// existed (queried by nothing until now); this is the companion a
-// plugin's own `changed()` call needs to actually reach anything. Both
-// halves now wired up by `src/clap_host.rs` for real plugin-delay
-// compensation — see that file's own doc comment.
-// ============================================================
+// clap.latency (host-side half): the companion a plugin's `changed()`
+// call needs; both halves are wired up for plugin-delay compensation.
 
 #[repr(C)]
 pub struct ClapHostLatency {
     pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
-// ============================================================
-// clap.tail — how long a plugin keeps producing sound after its input
-// goes silent (a reverb/delay's own decay tail, or `>= INT32_MAX` for a
-// genuinely infinite one). Queried the same way `clap.latency` is.
-// ============================================================
+// clap.tail: how long a plugin keeps producing sound after silence
+// (`>= INT32_MAX` is infinite). Queried like `clap.latency`.
 
 pub const CLAP_EXT_TAIL: &[u8] = b"clap.tail\0";
-/// Any reported tail `>= ` this counts as "infinite" per the spec's own
-/// convention (`INT32_MAX`, not `UINT32_MAX` — the field is `uint32_t`
-/// but the spec still reserves the top half of that range as "may as
-/// well be infinite").
+/// Any tail `>=` this is infinite per the spec (`INT32_MAX`, though the
+/// field is `uint32_t`).
 pub const CLAP_TAIL_INFINITE: u32 = i32::MAX as u32;
 
 #[repr(C)]
@@ -705,15 +548,8 @@ pub struct ClapHostTail {
     pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
-// ============================================================
-// clap.note-ports (host-side half) — `ClapPluginNotePorts`/
-// `ClapNotePortInfo`/`CLAP_NOTE_DIALECT_*` above already existed
-// (defined for `plugins/slimphony_sampler`'s own plugin-side use); this
-// is the host-side companion, now actually queried by `src/clap_host.rs`
-// so note events go to a real port index with a dialect the plugin
-// actually declared support for, instead of an assumed `port_index: 0`
-// CLAP-dialect guess.
-// ============================================================
+// clap.note-ports (host-side half), queried so note events go to a real
+// port index with a dialect the plugin declared, not an assumed port 0.
 
 pub const CLAP_NOTE_PORTS_RESCAN_ALL: u32 = 1 << 0;
 pub const CLAP_NOTE_PORTS_RESCAN_NAMES: u32 = 1 << 1;
@@ -724,13 +560,9 @@ pub struct ClapHostNotePorts {
     pub rescan: unsafe extern "C" fn(*const ClapHost, u32),
 }
 
-// ============================================================
-// clap.thread-pool — lets a plugin fan its own heavy per-block work
-// (typically per-voice synthesis) across worker threads for one
-// `process()` call, via `request_exec(num_tasks)` blocking until every
-// `exec(task_index)` callback has run. Host-side: `src/thread_pool.rs`
-// owns the actual worker threads; this is just the wire format.
-// ============================================================
+// clap.thread-pool: lets a plugin fan per-block work across worker
+// threads via `request_exec(num_tasks)`, blocking until every
+// `exec(task_index)` has run. `src/thread_pool.rs` owns the workers.
 
 pub const CLAP_EXT_THREAD_POOL: &[u8] = b"clap.thread-pool\0";
 
@@ -744,16 +576,9 @@ pub struct ClapHostThreadPool {
     pub request_exec: unsafe extern "C" fn(*const ClapHost, u32) -> bool,
 }
 
-// ============================================================
-// clap.context-menu — lets the host ask a plugin to describe (and then
-// perform) its own context-menu items for a given target (a specific
-// parameter, or the plugin globally), rather than the host guessing
-// what's relevant. Plugin-side only: this project has no need for the
-// opposite direction (`clap_host_context_menu`, a plugin's own native
-// GUI asking the host to pop up something) — see `src/clap_host.rs`'s
-// own doc comment on this extension for why that half is deliberately
-// not implemented.
-// ============================================================
+// clap.context-menu: the host asks a plugin to describe and perform its
+// own context-menu items for a target. Plugin-side only; the opposite
+// direction (`clap_host_context_menu`) is deliberately not implemented.
 
 pub const CLAP_EXT_CONTEXT_MENU: &[u8] = b"clap.context-menu/1\0";
 pub const CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL: u32 = 0;
@@ -799,10 +624,8 @@ pub struct ClapContextMenuSubmenu {
     pub is_enabled: bool,
 }
 
-/// `ctx` is opaque to the plugin — it just passes it straight back into
-/// `add_item`/`supports` — so this is the natural place for our own
-/// host-side collector (a `*mut Vec<...>` cast through `c_void`) to
-/// ride along; see `src/clap_host.rs::context_menu_populate`.
+/// `ctx` is opaque to the plugin and passed straight back into
+/// `add_item`/`supports`, so the host's collector rides along in it.
 #[repr(C)]
 pub struct ClapContextMenuBuilder {
     pub ctx: *mut c_void,
@@ -820,20 +643,13 @@ pub struct ClapPluginContextMenu {
     pub perform: unsafe extern "C" fn(*const ClapPlugin, *const ClapContextMenuTarget, u32) -> bool,
 }
 
-// ============================================================
-// clap.preset-load + clap.state-context — lets the host tell a plugin
-// to load one of its own presets by location (a plain file path, in
-// this host's own case — see `src/clap_host.rs`'s own doc comment for
-// why full preset-discovery-factory browsing is out of scope), and lets
-// `clap.state`'s save/load distinguish "for a project" from "for a
-// preset" when a plugin cares about the difference.
-// ============================================================
+// clap.preset-load + clap.state-context: load a preset by location (a
+// plain file path here), and let `clap.state` distinguish project from
+// preset saves.
 
 pub const CLAP_EXT_PRESET_LOAD: &[u8] = b"clap.preset-load/2\0";
-/// A plain path on disk — the only location kind this host ever
-/// actually uses (see this section's own doc comment); `PLUGIN` (an
-/// index into the plugin's own bundled preset list) exists in the spec
-/// but nothing here ever constructs one.
+/// A plain path on disk, the only location kind this host uses;
+/// `PLUGIN` (an index into bundled presets) is never constructed.
 pub const CLAP_PRESET_DISCOVERY_LOCATION_FILE: u32 = 0;
 
 #[repr(C)]
@@ -867,14 +683,8 @@ pub struct ClapPluginStateContext {
     pub load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream, u32) -> bool,
 }
 
-// ============================================================
-// clap.undo (draft — `/4` suffix, ABI may still shift upstream) — lets
-// a plugin's own internal edits (twiddling a knob in its native GUI)
-// join the *host's* undo history instead of keeping a separate one, so
-// one Ctrl+Z in Slimphony covers both. See `src/clap_host.rs`'s own
-// doc comment for how this maps onto Slimphony's own snapshot-based
-// undo stack (`main.rs::push_app_undo`).
-// ============================================================
+// clap.undo (draft `/4`, ABI may shift upstream): a plugin's internal
+// edits join the host's undo history, so one Ctrl+Z covers both.
 
 pub const CLAP_EXT_UNDO: &[u8] = b"clap.undo/4\0";
 pub const CLAP_EXT_UNDO_CONTEXT: &[u8] = b"clap.undo_context/4\0";
@@ -915,15 +725,8 @@ pub struct ClapHostUndo {
     pub set_wants_context_updates: unsafe extern "C" fn(*const ClapHost, bool),
 }
 
-// ============================================================
-// clap.note-name — lets a plugin (typically a drum machine/sampler)
-// label specific keys with a human-readable name ("Kick", "Snare")
-// instead of this host's own generic pitch-name formatting
-// (`piano_roll`'s own note-name helper). `port`/`key`/`channel` on
-// `ClapNoteName` are each independently `-1` for "every port/key/
-// channel" — a plugin can name one specific key, or a whole range at
-// once, the same wildcard convention `clap.note-ports` uses for ports.
-// ============================================================
+// clap.note-name: a plugin labels specific keys ("Kick", "Snare").
+// `port`/`key`/`channel` are each independently `-1` for "every".
 
 pub const CLAP_EXT_NOTE_NAME: &[u8] = b"clap.note-name\0";
 
@@ -946,15 +749,9 @@ pub struct ClapHostNoteName {
     pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
-// ============================================================
-// A tiny lock-free f32 cell — GUI/host thread writes, audio thread
-// reads, no locking either side. Deliberately a separate type from
-// this project's own host-side `src/atomic_value.rs::AtomicF32` (identical
-// in shape, but that one is the host's own parameter-automation
-// primitive, not part of the CLAP wire format — keeping them distinct
-// types avoids conflating "the ABI" with "how the host happens to
-// implement its own parameters").
-// ============================================================
+// A tiny lock-free f32 cell (GUI writes, audio reads). Deliberately a
+// separate type from the host's `src/atomic_value.rs::AtomicF32`, which
+// is not part of the wire format.
 
 pub struct AtomicF32(AtomicU32);
 

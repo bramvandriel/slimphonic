@@ -1,7 +1,5 @@
-//! `SlimphonyApp`'s undo/redo: the snapshot types and the
-//! snapshot/push/restore/undo/redo machinery itself. Split out of
-//! `main.rs` (`plans/S.MainRsRefactor.md`) -- purely a file move, no
-//! behavior changed.
+//! Undo/redo: the snapshot types and the snapshot/push/restore
+//! machinery.
 
 use crate::lock::LockIgnorePoison;
 use serde::Serialize;
@@ -60,18 +58,11 @@ enum InstrumentSnapshot {
     },
 }
 
-// --- app-level undo/redo ---
-//
-// A separate, coarser-grained undo stack from the piano roll's: it
-// checkpoints the whole track list before any *structural* action a
-// misclick could plausibly need undoing — add/remove a track, change or
-// load an instrument, create or move a MIDI clip — not continuous
-// per-frame changes like dragging a volume knob, which would flood the
-// stack with near-duplicate states for no real benefit. Restoring rebuilds
-// every track from scratch (fresh track, fresh instrument params) rather
-// than trying to patch live `Arc`s in place — simpler and, since window
-// identity is keyed by the stable numeric `id` saved in the snapshot (not
-// by which `Arc` backs it), just as correct.
+// App-level undo/redo, coarser than the piano roll's: the whole track
+// list is checkpointed before any structural action (add/remove a track,
+// change an instrument, create or move a clip), never per-frame knob
+// changes. Restoring rebuilds every track from scratch; window identity
+// is keyed by the stable numeric id in the snapshot.
 pub(crate) struct AppSnapshot {
     tracks: Vec<TrackSnap>,
     midi_library: Vec<piano_roll::MidiClip>,
@@ -114,9 +105,7 @@ enum SlotSnap {
 }
 
 impl SlimphonyApp {
-    /// Captures every track's current structural state (not knob values
-    /// alone — the whole instrument slot and MIDI clip list) into a
-    /// restorable snapshot.
+    /// Every track's structural state, restorable.
     pub(crate) fn snapshot_tracks(&self) -> AppSnapshot {
         AppSnapshot {
             tracks: self
@@ -168,9 +157,8 @@ impl SlimphonyApp {
         }
     }
 
-    /// Pushes the current state onto the undo stack (capped) and clears
-    /// the redo stack — call right before any structural mutation a
-    /// misclick could plausibly need undoing.
+    /// Pushes the current state (capped) and clears the redo stack; call
+    /// right before a structural mutation.
     pub(crate) fn push_app_undo(&mut self) {
         self.app_undo_stack.push(self.snapshot_tracks());
         if self.app_undo_stack.len() > 50 {
@@ -179,22 +167,14 @@ impl SlimphonyApp {
         self.app_redo_stack.clear();
     }
 
-    /// Pops whatever `push_app_undo` most recently pushed — the "push
-    /// then pop if it turned out to be a no-op" pattern already used at
-    /// several call sites in this file, given its own name here for a
-    /// new caller: `ui/effects_ui.rs`'s `clap.undo` wiring, when a
-    /// hosted plugin's own `begin_change` (which this host answers by
-    /// pushing a snapshot up front — see that module's own doc comment)
-    /// is followed by `cancel_change` instead of `change_made`, meaning
-    /// nothing actually happened.
+    /// Pops the most recent `push_app_undo`, for a plugin's `begin_change`
+    /// followed by `cancel_change`.
     pub(crate) fn cancel_pending_undo(&mut self) {
         self.app_undo_stack.pop();
     }
 
-    /// Tears down every current track (unregistering its track from the
-    /// audio engine) and rebuilds the track list from `snapshot` — used
-    /// by both undo and redo, which differ only in which stack the
-    /// pre-restore state gets pushed onto.
+    /// Tears down every track and rebuilds the list from `snapshot`; undo
+    /// and redo differ only in which stack the pre-restore state goes to.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot) {
         if let Some(audio) = &self.audio {
             for track in &self.tracks {
@@ -308,11 +288,8 @@ impl SlimphonyApp {
         }
         self.next_automation_clip_id = max_automation_clip_id;
         self.automation_library = snapshot.automation_library;
-        // `daw_muted` isn't itself part of `TrackSnap` — every track was
-        // just rebuilt fresh above with `solo` restored, so it needs
-        // recomputing from that rather than defaulting to `false` (which
-        // would silently un-daw-mute everything on an undo/redo that
-        // crosses a Solo toggle).
+        // `daw_muted` isn't in the snapshot; recompute from the restored
+        // `solo` flags.
         self.recompute_daw_mutes();
     }
 
@@ -336,9 +313,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Initializes a fresh project at `dir` (must not already contain a
-    /// `project.json`) and discards the current in-memory tracks —
-    /// there's no unsaved-changes prompt, so this is a one-way door.
+    /// The saveable state as a `DirtySnapshot`.
     pub(crate) fn build_dirty_snapshot(&self) -> DirtySnapshot {
         DirtySnapshot {
             project_name: self.project_name.clone(),
@@ -406,17 +381,14 @@ impl SlimphonyApp {
         }
     }
 
-    /// Marks the current state as "the last saved one" — called after a
-    /// successful save, and after a fresh New/Open so a just-opened
-    /// project doesn't immediately show as unsaved.
+    /// Marks the current state as the last saved one (after a save, or a
+    /// fresh New/Open).
     pub(crate) fn mark_saved(&mut self) {
         self.last_saved_snapshot = Some(self.dirty_fingerprint());
         self.last_dirty_check = f64::NEG_INFINITY;
     }
 
-    /// A 64-bit hash of the session model's saveable state — what the
-    /// unsaved-changes indicator compares against the last save.
-    /// Streams the JSON through a hasher rather than building a string.
+    /// A 64-bit hash of the saveable state, streamed through a hasher.
     pub(crate) fn dirty_fingerprint(&self) -> u64 {
         use std::hash::Hasher;
         struct HashWriter(std::collections::hash_map::DefaultHasher);

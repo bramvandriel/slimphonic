@@ -1,18 +1,7 @@
-//! Slimphony Wummsgeber's own dedicated editor panel — reached via
-//! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, same
-//! pattern `gate_ui`/`compressor_ui`/`limiter_ui` already use for
-//! their own bundled plugins. All 7 params (`plugins/
-//! slimphony_wummsgeber/src/lib.rs`'s own `PARAM_*` constants) looked
-//! up by name, same reasoning `delay_ui`'s own top-of-file doc comment
-//! gives for why that beats mirroring a positional index here.
-//!
-//! **v1 "Simple view" only** (`plans/Q.EnvelopeShaper.md`'s own build
-//! order — the Advanced view's multiband free-draw curve editor is a
-//! later, separately-scoped phase): Rate/Depth/Attack/Hold/Release/
-//! Curve/Output Gain, a live shape preview, the shared gain-reduction
-//! meter and waveform overlay (`ui/widgets.rs`, the exact same
-//! `plans/O.Dynamics.md` phase-2 widgets the Dynamics plugins already
-//! use — reused, not reimplemented).
+//! The Wummsgeber's dedicated editor panel, v1 "Simple view" only
+//! (the Advanced multiband curve editor is a later phase): Rate/Depth/
+//! Attack/Hold/Release/Curve/Output Gain, a live shape preview, and the
+//! shared gain-reduction meter and waveform overlay from `ui/widgets.rs`.
 
 use std::sync::Arc;
 
@@ -28,15 +17,10 @@ const ROW_GAP: f32 = 3.0;
 const PREVIEW_SIZE: egui::Vec2 = egui::vec2(220.0, 120.0);
 const METER_SIZE: egui::Vec2 = egui::vec2(28.0, 120.0);
 const WAVEFORM_HEIGHT: f32 = 120.0;
-/// This plugin's own `Depth` param range (`-40..=0`dB) — the shape
-/// preview's own y-axis always spans the *current* depth, not a fixed
-/// worst-case span, so a shallow duck still fills the plot instead of
-/// reading as a flat line near the top.
+/// The shape preview's y-axis spans the current Depth, so a shallow duck
+/// still fills the plot.
 const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
-/// How many points the shape-preview curve is sampled/painted at —
-/// enough to read as smooth, same order of magnitude `ui/
-/// automation_ui.rs`'s own `CURVE_SAMPLES_PER_SEGMENT` uses per
-/// segment.
+/// Points the shape preview is sampled at.
 const PREVIEW_SAMPLES: usize = 128;
 
 fn find<'a>(
@@ -71,12 +55,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     .size()
 }
 
-/// The live shape preview (this plugin's own 4-point envelope curve,
-/// re-derived fresh every frame from the current Attack/Hold/Release/
-/// Curve/Depth params — same "rebuild derived state from the live
-/// atomics every frame" convention `gate_ui::draw_graph_and_meter`
-/// already uses for its transfer-curve graph) plus the shared gain-
-/// reduction meter, side by side.
+/// The live shape preview (re-derived every frame from the live params)
+/// plus the shared gain-reduction meter, side by side.
 fn draw_preview_and_meter(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -118,11 +98,8 @@ fn draw_preview_and_meter(
     );
 }
 
-/// Hand-painted, non-interactive (Simple view has no draggable curve —
-/// see this file's own top-of-file doc comment on the Advanced view
-/// being a later phase): samples `points` across the whole cycle and
-/// draws it as a filled area, y-axis scaled to `depth_db`'s own
-/// current magnitude so a shallow duck still reads clearly.
+/// Hand-painted, non-interactive: samples `points` across the cycle as a
+/// filled area, y scaled to `depth_db`.
 fn draw_shape_preview(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -146,15 +123,11 @@ fn draw_shape_preview(
             (curve::evaluate_curve(points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
         let gain_db = -reduction_frac * depth_mag;
         let x = rect.left() + phase * rect.width();
-        // `0`dB (unity, no reduction) at the top, `-depth_mag`dB (full
-        // reduction) at the bottom — same "more negative reads lower"
-        // convention `transfer_curve_graph`'s own y-axis uses.
+        // 0dB at the top, full reduction at the bottom.
         let y = rect.top() + (-gain_db / depth_mag) * rect.height();
         screen_points.push(egui::pos2(x, y.clamp(rect.top(), rect.bottom())));
     }
-    // Filled area under the curve, down to the bottom (full reduction)
-    // edge, so the "how much is ducked right now" shape reads at a
-    // glance rather than needing to trace a thin line.
+    // Filled down to the full-reduction edge.
     let mut filled: Vec<egui::Pos2> = screen_points.clone();
     filled.push(egui::pos2(rect.right(), rect.bottom()));
     filled.push(egui::pos2(rect.left(), rect.bottom()));
@@ -286,16 +259,8 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
     });
 }
 
-/// Trigger Mode (Sync/Audio) plus the Audio-mode-only detector knobs
-/// (Sensitivity/Smooth/Retrigger Guard) — shown regardless of which
-/// mode is currently selected, same "always visible, not conditionally
-/// hidden" convention `gate_ui::draw_sidechain_pane`'s own HP/LP knobs
-/// already use for its identically-optional External Sidechain path.
-/// "Audio" mode reads off whichever track the Routing tab
-/// (`ui/effects_ui.rs`, `plans/P.Sidechain.md`) has this slot's own
-/// `sidechain_source` pointed at — nothing plugin-specific to draw for
-/// that part, it's the same generic mechanism every sidechain-capable
-/// effect now gets for free.
+/// Trigger Mode (Sync/Audio) plus the Audio-mode detector knobs, always
+/// visible. Audio mode reads the Routing tab's `sidechain_source`.
 fn draw_trigger_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
@@ -327,9 +292,7 @@ fn draw_trigger_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
     });
 }
 
-/// This panel's real content size, same "measured, not hand-typed"
-/// technique `gate_ui::measure_panel_size` already uses for its own
-/// wrapper window.
+/// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     *MEASURED.get_or_init(|| {
@@ -376,9 +339,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
     .collect()
 }
 
-/// A throwaway `EffectSlot` wrapping `controls`, purely so `measure_
-/// panel_size`'s probe pass can call the real `draw_panel` — same
-/// reasoning `gate_ui::probe_slot`'s own doc comment gives.
+/// A throwaway `EffectSlot` so the probe can call the real `draw_panel`.
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         "Wummsgeber".to_string(),

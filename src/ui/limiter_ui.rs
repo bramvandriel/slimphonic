@@ -1,21 +1,8 @@
-//! Slimphony Limiter's own dedicated editor panel — same "plugin-id
-//! dispatch, shared widgets from `ui/widgets.rs`, house visual
-//! language" shape as `ui/gate_ui.rs`/`compressor_ui.rs`; see `gate_
-//! ui.rs`'s own top-of-file doc comment for the reasoning this one
-//! doesn't repeat. All 10 params (`plugins/slimphony_limiter/src/
-//! lib.rs`'s own `PARAM_*` constants) looked up by name — deliberately
-//! no Attack/Ratio knobs, matching that plugin's own "internally fixed,
-//! near-instant, extreme" design (see its own top-of-file doc comment).
-//!
-//! LUFS metering is the one piece genuinely specific to this panel
-//! (`plans/O.Dynamics.md` section 2's own "LUFS metering (Limiter
-//! only)" note) — reuses `metering::KWeighting`/`lufs_momentary` (the
-//! real ITU-R BS.1770 K-weighting math), run fresh each frame over the
-//! most recently tapped *post*-processing audio (`effects::SpectrumTap`,
-//! same tap the waveform overlay already reads), not the Master strip's
-//! own chart widget (a different signal, its own viewport — see that
-//! section's own reuse note for why only the *rendering approach*, a
-//! scrolling chart, is shared, not the widget instance).
+//! The Limiter's dedicated editor panel, the same shape as `gate_ui`;
+//! params are looked up by name, with no Attack/Ratio knobs (fixed in
+//! the plugin). LUFS metering is the one panel-specific piece: real
+//! BS.1770 K-weighting (`metering`) over the most recent tapped
+//! post-processing audio, drawn as a scrolling chart.
 
 use crate::lock::LockIgnorePoison;
 use std::collections::VecDeque;
@@ -37,21 +24,13 @@ const METER_SIZE: egui::Vec2 = egui::vec2(28.0, 150.0);
 const LUFS_SIZE: egui::Vec2 = egui::vec2(150.0, 150.0);
 const WAVEFORM_HEIGHT: f32 = 150.0;
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
-/// Mirrors, but deliberately doesn't import, `plugins/slimphony_
-/// limiter/src/lib.rs`'s own `FIXED_RATIO` — same "a cdylib isn't meant
-/// to be depended on as an rlib, the two sides agree by convention"
-/// reasoning `delay_ui.rs`'s own `DIVISION_LABELS` comment gives. Only
-/// used to draw the transfer curve's own shape; there's no user-facing
-/// Ratio knob to keep in sync with it.
+/// Mirrors the plugin's `FIXED_RATIO` (a cdylib can't be imported); only
+/// draws the curve's shape.
 const FIXED_RATIO: f32 = 1000.0;
 /// How much reduction reads as "full" on the gain-reduction meter.
 const METER_MAX_DB: f32 = 24.0;
-/// How many of the most recent per-frame LUFS readings the scrolling
-/// chart keeps — a few seconds' worth at a typical frame rate, "stretch
-/// the display to cover more time than a standard VU meter would" per
-/// the plan's own framing, without needing a real fixed-timebase
-/// history (a GUI redraw rate is good enough for a loudness trend, not
-/// a precision timebase).
+/// Per-frame LUFS readings the chart keeps: a few seconds at a typical
+/// frame rate, a trend rather than a precision timebase.
 const LUFS_HISTORY_LEN: usize = 240;
 const LUFS_DISPLAY_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
 
@@ -114,10 +93,8 @@ fn draw_graph_and_meter(
         FIXED_RATIO,
         knee.value.get(),
     );
-    // The Limiter has no user-facing Ratio — `ratio_range` is pinned to
-    // `FIXED_RATIO` so the graph's own ratio handle (still drawn, for
-    // visual consistency with the Gate/Compressor curves) has nowhere
-    // to actually move a drag to.
+    // No user-facing Ratio: `ratio_range` is pinned so the handle (still
+    // drawn for consistency) can't move.
     let changed = transfer_curve_graph(
         ui,
         egui::Id::new((salt, "graph")),
@@ -143,10 +120,8 @@ fn draw_graph_and_meter(
     );
 }
 
-/// The most recent tapped *post*-processing audio, K-weighted and
-/// reduced to one momentary LUFS reading — `None` if this slot has no
-/// tap (shouldn't happen for a real Limiter slot, but the probe slot
-/// `measure_panel_size` uses has none) or nothing's been captured yet.
+/// The most recent tapped post-processing audio as one momentary LUFS
+/// reading; `None` with no tap or nothing captured yet.
 fn current_lufs(tap: &effects::SpectrumTap, sample_rate: u32) -> Option<f32> {
     let mut post = vec![0.0f32; 8192];
     let n = tap.post.lock_ignore_poison().copy_latest(&mut post);

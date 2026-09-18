@@ -1,51 +1,12 @@
-//! Slimphony's own Drum Kit — a real CLAP plugin (`plans/N.DrumKit.md`),
-//! hosted the same way every other bundled instrument is. 16 one-shot
-//! sample pads (a 4x4 grid in `ui/drumkit_ui.rs`, the host-side panel
-//! that actually draws it — this plugin has no native GUI, same as
-//! `plugins/slimphony_sampler`), MIDI notes 36..=51 (pad 1 = note 36,
-//! ascending — the common MPC/Maschine-style low-note convention), each
-//! with its own volume/pan/tune/choke-group, summed through a shared
-//! Warmth (tape-style `saturation::warm`) then Glue (`compressor`, a
-//! parallel bus compressor) stage — see `ui/drumkit_ui.rs`'s own doc
-//! comment for why that order (saturate, then glue-compress the result).
-//!
-//! Hand-rolled `#[repr(C)]` CLAP structs (`crates/clap_abi`, no SDK
-//! crate) — same reasoning as every other bundled plugin here.
-//!
-//! **Scope cuts, named explicitly** (matching this project's own "name
-//! the skipped half" convention, not a silent gap):
-//! - **One sample per pad, no velocity layering/round-robin.** A real,
-//!   researched best-practice for a "best in class" kit — deliberately
-//!   deferred; each pad's own engine (one `sample_asset::SampleAsset` +
-//!   one `resampling::VoicePool`) would need a second layer selected by
-//!   incoming velocity to support it, not built this pass.
-//! - **No native GUI (`clap.gui`).** Reachable only through the host's
-//!   own dedicated panel, same as Sampler/TriadicSynth.
-//!
-//! **Note-off behavior is per-pad and user-configurable** (the host
-//! panel's own options pane for a selected pad, `ui/drumkit_ui.rs`),
-//! not a blanket scope cut: by default a pad is a one-shot exactly
-//! like a real drum machine/MPC-style pad —
-//! releasing the key does nothing, the sample plays to its own natural
-//! end regardless of how long (or briefly) the key was held. Turning on
-//! a pad's own "Note-off stops sample" setting makes note-off `choke()`
-//! that pad immediately (no release tail) — for something like a
-//! hi-hat sample the player wants to "choke by hand" via the note
-//! itself, independent of the *choke-group* mechanism (another pad in
-//! the same group triggering, or a host-sent `CLAP_EVENT_NOTE_CHOKE`),
-//! which still always stops a pad early regardless of this setting.
-//!
-//! **Sample-accurate event timing.** Note-on/note-off/choke events are
-//! bucketed by their own real sample offset within the block and
-//! rendered in offset-aligned segments (`render_pads_segment`) — the
-//! same approach `plugins/slimphony_sampler` already uses for its own
-//! notes — so a drum hit (or a choke, or a note-off-triggered stop)
-//! lands at its exact sample, not just wherever the block happened to
-//! start. `CLAP_EVENT_PARAM_VALUE` stays block-granular (applied once,
-//! at scan time, before any segment renders) — this app doesn't yet
-//! route automation to a hosted plugin's own params (see `CLAUDE.md`),
-//! so in practice these only ever arrive from a host-side knob drag,
-//! where block-granularity is inaudible.
+//! The bundled Drum Kit, a CLAP instrument in Rust: 16 one-shot sample
+//! pads (MIDI notes 36..=51, pad 1 = note 36), each with volume/pan/
+//! tune/choke group, summed through Warmth (`saturation::warm`) then
+//! Glue (`compressor`). No native GUI; `ui/drumkit_ui.rs` draws the
+//! panel. One sample per pad, no velocity layers (deferred). Note-off
+//! is per pad: a one-shot by default, or "Note-off stops sample" chokes
+//! it; a choke group or `CLAP_EVENT_NOTE_CHOKE` always stops it. Note
+//! events are bucketed by sample offset and rendered in segments;
+//! param events stay block-granular.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
@@ -57,29 +18,19 @@ use sample_asset::SampleAsset;
 use std::ffi::{c_char, c_void, CStr};
 
 const PAD_COUNT: usize = 16;
-/// Pad 1 = MIDI note 36 ("C1" in this app's own `C4 = 60` convention) —
-/// the common MPC/Maschine-style low-note-per-pad layout, ascending
-/// chromatically through pad 16 = note 51.
+/// Pad 1 = MIDI note 36 (the MPC/Maschine low-note layout), ascending
+/// through pad 16 = note 51.
 const FIRST_PAD_NOTE: u8 = 36;
-/// Upper bound on frames-per-block this plugin will ever render —
-/// scratch buffers are sized once at this, never resized on the audio
-/// thread. Generous next to any real host's own buffer size.
+/// Upper bound on frames per block; scratch is sized once.
 const MAX_BLOCK_FRAMES: usize = 8192;
-/// How many overlapping hits one pad can sustain at once (e.g. a fast
-/// roll before the earlier hits have finished) before the oldest is
-/// stolen — a drum one-shot rarely needs more than a handful.
+/// Overlapping hits one pad sustains before the oldest is stolen.
 const PAD_VOICE_CAPACITY: usize = 4;
-/// This per-pad `VoicePool`'s own single, fixed "note" identity — each
-/// pad's pool is private to that one pad's own sample, so it never
-/// needs to distinguish *which* note within itself; `choke()`-ing this
-/// one constant is exactly "stop everything currently playing on this
-/// pad", which is the only granularity a choke group needs.
+/// Each pad's `VoicePool` has one fixed note; choking it is "stop
+/// everything on this pad".
 const PAD_VOICE_NOTE: u8 = 0;
 
-// ============================================================
-// Params — pad params are interleaved (`pad_index * 4 + slot`) rather
-// than 64 individually named constants; `GLUE`/`WARMTH` follow after.
-// ============================================================
+// Params: pad params are interleaved (`pad_index * 4 + slot`); Glue and
+// Warmth follow.
 
 const SLOT_VOLUME_DB: u32 = 0;
 const SLOT_PAN: u32 = 1;
@@ -88,10 +39,8 @@ const SLOT_CHOKE_GROUP: u32 = 3;
 const SLOTS_PER_PAD: u32 = 4;
 const GLUE_PARAM_ID: u32 = (PAD_COUNT as u32) * SLOTS_PER_PAD;
 const WARMTH_PARAM_ID: u32 = GLUE_PARAM_ID + 1;
-/// One bool-valued param per pad (`0.0`/`1.0`), appended *after*
-/// `WARMTH_PARAM_ID` rather than interleaved into the per-pad
-/// `SLOT_*` block above — see this file's own top doc comment on
-/// note-off behavior for what this actually does.
+/// One bool param per pad, appended after `WARMTH_PARAM_ID`; see the
+/// module doc on note-off behavior.
 const CHOKE_ON_RELEASE_BASE_ID: u32 = WARMTH_PARAM_ID + 1;
 const TOTAL_PARAM_COUNT: u32 = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT as u32;
 
@@ -99,20 +48,15 @@ const VOLUME_MIN_DB: f64 = -60.0;
 const VOLUME_MAX_DB: f64 = 12.0;
 const TUNE_MIN_SEMITONES: f64 = -24.0;
 const TUNE_MAX_SEMITONES: f64 = 24.0;
-/// Matches `name_color::MAX_CHOKE_GROUPS` on the host UI side (one
-/// possible group per pad, 16 pads, so every group this plugin can
-/// express also has its own distinct color/letter there) — genuinely
-/// generous next to what a real kit needs (hats, toms, congas, ...).
+/// Matches `name_color::MAX_CHOKE_GROUPS` on the host side.
 const MAX_CHOKE_GROUP: f64 = 16.0;
 
 fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-/// Constant-power-ish pan (`-1.0` = full left, `0.0` = center, `1.0` =
-/// full right) — a plain linear gain split, not equal-power, since this
-/// is a per-pad drum placement knob, not a mix-bus panner; simplicity
-/// over perfect loudness constancy across the sweep.
+/// A plain linear pan split (not equal-power): a per-pad placement knob,
+/// not a mix-bus panner.
 fn pan_gains(pan: f32) -> (f32, f32) {
     let pan = pan.clamp(-1.0, 1.0);
     ((1.0 - pan.max(0.0)).min(1.0), (1.0 + pan.min(0.0)).min(1.0))
@@ -205,10 +149,8 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
 }
 
-/// This sample's own display name for `clap.note-name` — the loaded
-/// file's own stem (no directory, no extension), so the host's piano
-/// roll/MIDI-activity readout shows something meaningful ("Kick") once
-/// a pad has a real sample, not just its raw pad number.
+/// The loaded file's stem, for `clap.note-name`, so the piano roll shows
+/// "Kick" rather than a pad number.
 fn sample_display_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
@@ -216,9 +158,7 @@ fn sample_display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-// ============================================================
 // Pad state
-// ============================================================
 
 struct Pad {
     sample: Option<SampleAsset>,
@@ -229,9 +169,8 @@ struct Pad {
     pan: AtomicF32,
     tune_semitones: AtomicF32,
     choke_group: AtomicF32,
-    /// `0.0` (default) = one-shot, note-off is a no-op. `>= 0.5` = a
-    /// note-off `choke()`s this pad immediately — see this file's own
-    /// top doc comment.
+    /// `0.0` = one-shot (note-off is a no-op); `>= 0.5` = note-off chokes
+    /// this pad.
     choke_on_release: AtomicF32,
 }
 
@@ -255,11 +194,8 @@ impl Pad {
         let tuning_ratio = playback_ratio(0, 0, false, self.tune_semitones.get().round(), 0.0);
         let sample_rate_ratio = sample.sample_rate as f32 / sample_rate.max(1.0) as f32;
         let ratio = tuning_ratio * sample_rate_ratio;
-        // Near-instant attack (avoids a hard click at the very first
-        // sample) then full sustain forever — a one-shot pad has no
-        // note-off to release on, so it plays until the *sample itself*
-        // runs out (`VoicePool`'s own "finished" detection), not until
-        // any envelope stage decides to end it.
+        // Near-instant attack (no click) then full sustain: a one-shot plays
+        // until the sample runs out.
         let envelope = AdsrParams {
             attack_secs: 0.001,
             attack_tension: 0.0,
@@ -280,11 +216,8 @@ impl Pad {
 }
 
 struct PluginInstance {
-    /// Kept for symmetry with `plugins/slimphony_parametric_eq`'s own
-    /// identical field (which calls `host.request_restart` when its
-    /// latency changes) — nothing here currently needs a host callback,
-    /// but the seam (`request_restart_if_needed`) exists for whenever
-    /// a future param does, rather than adding this field only then.
+    /// Kept for symmetry with the other plugins; nothing here needs a host
+    /// callback yet.
     #[allow(dead_code)]
     host: *const ClapHost,
     sample_rate: f64,
@@ -364,10 +297,8 @@ impl PluginInstance {
         }
     }
 
-    /// Loads `path` onto `pad_index`, replacing whatever was there —
-    /// main-thread only (real file I/O). `false` for an out-of-range
-    /// pad or a file `load_audio_file` can't decode; either way the pad
-    /// keeps whatever it had before, never left half-updated.
+    /// Loads `path` onto `pad_index` (main thread only); `false` for a bad
+    /// index or an undecodable file, leaving the pad untouched.
     fn load_pad(&mut self, pad_index: usize, path: &str) -> bool {
         let Some(pad) = self.pads.get_mut(pad_index) else {
             return false;
@@ -384,12 +315,8 @@ impl PluginInstance {
         }
     }
 
-    /// Overrides `pad_index`'s own display name — see `com.slimphony.
-    /// drumkit.pad`'s own `set_pad_name` doc comment (`crates/clap_abi`)
-    /// for why this exists alongside `load_pad`'s own filename-derived
-    /// default. A no-op past setting the field: `note_name_get` already
-    /// reads `pad.sample_name` fresh every call, so the very next
-    /// `clap.note-name` query reflects this.
+    /// Overrides `pad_index`'s display name (see `set_pad_name` in
+    /// `crates/clap_abi`); `note_name_get` reads it fresh.
     fn set_pad_name(&mut self, pad_index: usize, name: &str) -> bool {
         let Some(pad) = self.pads.get_mut(pad_index) else {
             return false;
@@ -399,16 +326,11 @@ impl PluginInstance {
     }
 
     fn request_restart_if_needed(&self) {
-        // Nothing here currently needs to force a host-side deactivate/
-        // reactivate cycle (unlike, say, a change to audio-port layout)
-        // — kept as a named seam in case a future param ever does,
-        // rather than scattering ad hoc host-callback calls elsewhere.
+        // A named seam for a future param that needs a host callback.
     }
 }
 
-// ============================================================
 // process()
-// ============================================================
 
 unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
@@ -471,18 +393,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     out_l.fill(0.0);
     out_r.fill(0.0);
 
-    // Note-on/note-off/choke are bucketed by their own real sample
-    // offset (`(*header).time`) and applied between offset-aligned
-    // render segments — see this file's own top-of-file doc comment.
-    // `PARAM_VALUE` stays block-granular, applied here at scan time
-    // (same reasoning as that doc comment).
+    // Note events bucketed by sample offset, applied between render
+    // segments; `PARAM_VALUE` stays block-granular.
     enum PadEvent {
-        // `velocity`: the incoming note's own normalized `0.0..=1.0`
-        // CLAP velocity, carried through to `VoicePool::note_on`'s own
-        // `gain` — a real, confirmed gap being fixed here: this used to
-        // be read off the event and immediately discarded, so every
-        // pad played back at the same fixed level no matter how hard
-        // it was struck.
+        // The note's normalized velocity, carried to the voice's gain (this
+        // used to be discarded).
         NoteOn { pad_index: usize, velocity: f32 },
         NoteOff { pad_index: usize },
         ChokeAll,
@@ -507,9 +422,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
                     {
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                        // CLAP's own velocity is already normalized
-                        // `0.0..=1.0` — clamped defensively anyway
-                        // (FFI-sourced, never fully trusted).
+                        // Clamped defensively: FFI-sourced.
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
                         segments.push((
                             (*header).time,
@@ -588,12 +501,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
     let glue = (inst.glue_amount.get() / 100.0).clamp(0.0, 1.0);
     if glue > 0.0 {
-        // A fixed "glue" recipe (research-grounded: 4:1 ratio, 25ms
-        // attack, 120ms release, a few dB of gain reduction once
-        // engaged) — the knob only scales `mix` (how much of the
-        // compressed signal blends back in, parallel-style), not any of
-        // the recipe's own numbers. Threshold sits low enough (-18dB)
-        // that ordinary drum-hit peaks actually reach it.
+        // A fixed glue recipe (4:1, 25ms attack, 120ms release, -18dB
+        // threshold); the knob only scales `mix`.
         for i in 0..frame_count {
             inst.compressor.process_stereo(
                 &mut out_l[i],
@@ -611,13 +520,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-/// Renders every pad with an active voice into `out_l[start..end]`/
-/// `out_r[start..end]` (added in, not overwritten — every pad shares
-/// the same stereo bus) — the per-segment unit `plugin_process`'s own
-/// sample-accurate event loop calls between each note-on/off/choke, so
-/// a segment this function renders never straddles an event that
-/// should have landed partway through it. A no-op segment (`start >=
-/// end`, e.g. two events at the same offset) costs nothing.
+/// Renders every pad with an active voice into `[start, end)` of the
+/// shared bus (added in); the per-segment unit between events. An empty
+/// segment costs nothing.
 fn render_pads_segment(
     inst: &mut PluginInstance,
     start: usize,
@@ -664,9 +569,7 @@ fn render_pads_segment(
     }
 }
 
-// ============================================================
-// clap.audio-ports — one stereo output, no input (an instrument)
-// ============================================================
+// clap.audio-ports: one stereo output, no input
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
     if is_input {
@@ -700,9 +603,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
-// clap.note-ports — one input note port
-// ============================================================
+// clap.note-ports: one input port
 
 unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
     if is_input {
@@ -734,13 +635,7 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
     get: note_ports_get,
 };
 
-// ============================================================
-// clap.note-name — this is the direct payoff of the host's own
-// `clap.note-name` support (`src/clap_host.rs::ClapInstrument::
-// note_names`, added this same session): every pad reports its own
-// name at its own trigger key, so the host's piano roll/MIDI-activity
-// readout shows "Kick"/"Pad 3" instead of a raw note number.
-// ============================================================
+// clap.note-name: every pad reports its name at its trigger key.
 
 unsafe extern "C" fn note_name_count(_plugin: *const ClapPlugin) -> u32 {
     PAD_COUNT as u32
@@ -779,12 +674,7 @@ static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName {
     get: note_name_get,
 };
 
-// ============================================================
-// com.slimphony.drumkit.pad — load a WAV/audio file onto one specific
-// pad, from a drag-drop in `ui/drumkit_ui.rs`. See `crates/clap_abi`'s
-// own doc comment for why this is a small custom extension rather than
-// routing every pad assignment through `clap.state`.
-// ============================================================
+// com.slimphony.drumkit.pad: load a file onto one pad
 
 unsafe extern "C" fn drumkit_pad_load(
     plugin: *const ClapPlugin,
@@ -823,9 +713,7 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     set_pad_name: drumkit_pad_set_name,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
@@ -904,10 +792,7 @@ unsafe extern "C" fn params_get_info(
         }
         SLOT_CHOKE_GROUP => {
             write_c_string(&mut info.name, &format!("Pad {} Choke Group", pad + 1));
-            // Not automatable — a choke group is a structural routing
-            // choice ("this pad chokes that pad"), not something a
-            // producer rides during a performance the way a volume/pan
-            // knob is.
+            // Not automatable: a structural routing choice.
             info.flags = CLAP_PARAM_IS_STEPPED;
             info.min_value = 0.0;
             info.max_value = MAX_CHOKE_GROUP;
@@ -1029,11 +914,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
-// clap.state — magic + version + every param's own f64 value (in
-// `id` order, `0..TOTAL_PARAM_COUNT`) + each pad's own sample path
-// (empty string = no sample loaded).
-// ============================================================
+// clap.state: magic + version + every param's f64 in id order + each
+// pad's sample path (empty = none).
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                       // recognizable, unlikely-to-collide tag
@@ -1134,9 +1016,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.drumkit";
 const PLUGIN_NAME: &CStr = c"Slimphony Drum Kit";

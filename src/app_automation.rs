@@ -1,10 +1,6 @@
-//! `SlimphonyApp`'s automation clip/instance lifecycle: both binding
-//! mechanisms' own session-model glue (track-bound automation clips, and
-//! a MIDI clip's own clip-bound automation lanes), plus resolving both
-//! into the audio thread's flattened `PlacedAutomationTrack`/
-//! `PlacedMidiAutomation` shapes every frame. Split out of `main.rs`
-//! (`plans/S.MainRsRefactor.md`) -- purely a file move, no behavior
-//! changed.
+//! Automation clip/instance lifecycle for both binding mechanisms
+//! (track-bound clips and a MIDI clip's clip-bound lanes), plus resolving
+//! both into the audio thread's flattened shapes every frame.
 
 use crate::app_midi::make_unique_name;
 #[cfg(test)]
@@ -23,11 +19,8 @@ use eframe::egui;
 use std::sync::Arc;
 
 impl SlimphonyApp {
-    /// Creates a new library automation clip (two points at `(0, 0%)`
-    /// and `(length_beats, 0%)` — see `automation::AutomationLibraryClip
-    /// ::new`) and opens its editor immediately. The low-level piece
-    /// `add_automation_clip_at` (the "click empty lane space" flow) and
-    /// project-load both build on, mirroring `create_midi_clip`.
+    /// Creates a new library automation clip (a flat line) and opens its
+    /// editor; the primitive `add_automation_clip_at` and project-load use.
     pub(crate) fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
         self.hide_all_instrument_editors();
         let id = self.next_automation_clip_id;
@@ -61,32 +54,18 @@ impl SlimphonyApp {
         }
     }
 
-    /// Clicking empty automation-lane space: creates a fresh library
-    /// clip one bar long (the user's own "end-of-bar" default), places
-    /// it right there, and opens its editor — the automation-track
-    /// equivalent of `place_new_midi_at` + `create_midi_clip` +
-    /// `create_midi_instance` combined into one gesture, since (unlike a
-    /// MIDI clip) an automation clip is never meaningfully "empty" to
-    /// begin with, so there's no separate "create blank, maybe discard
-    /// later" step worth keeping apart.
+    /// Clicking empty automation-lane space: a one-bar clip, placed there
+    /// and opened. One gesture, since an automation clip is never "empty".
     pub(crate) fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
         let length_beats = self.time_sig_num.max(1) as f32;
         let clip_id = self.create_automation_clip(length_beats);
         self.create_automation_instance(track_idx, clip_id, start_beat);
     }
 
-    /// Same idea as `add_automation_clip_at`, for a clip-bound automation
-    /// lane (plans/D.Automation.md section 4.2) instead of a track-bound
-    /// Automation track: clicking empty space in the piano roll's own
-    /// mini-timeline (`piano_roll::draw_panel`'s automation mode)
-    /// creates a fresh library clip, opens its editor (`create_automation
-    /// _clip` already does both), and places it — clip-relative, `length_
-    /// beats` long — on `midi_id`'s `target` lane, creating that lane on
-    /// first use. Shared by two callers with different length defaults:
-    /// `place_new_midi_clip_automation` (a deliberate click, one bar —
-    /// matches `add_automation_clip_at`'s own default) and `ensure_
-    /// default_midi_clip_automation` (auto-created on first selecting a
-    /// target at all, spanning the whole clip).
+    /// `add_automation_clip_at` for a clip-bound lane: creates a library
+    /// clip, opens it and places it clip-relative on `midi_id`'s `target`
+    /// lane (created on first use). Called with one bar from a click, or the
+    /// whole clip's length from `ensure_default_midi_clip_automation`.
     pub(crate) fn add_midi_clip_automation_at(
         &mut self,
         midi_id: u64,
@@ -120,17 +99,9 @@ impl SlimphonyApp {
         }
     }
 
-    /// Auto-defaults a clip-bound automation lane the first time its
-    /// target is ever selected (`PanelResult::newly_selected_automation_
-    /// target`) — per the user's own spec, a single instance starting at
-    /// clip-relative `0.0` and spanning the whole clip's own length
-    /// (rounded up to bars, `MidiClip::length_beats`), so switching the
-    /// Vel pane to e.g. "Mod Wheel" immediately has a full-width curve
-    /// ready to edit instead of an empty lane requiring a manual click
-    /// first (which still works for adding *additional*, shorter
-    /// regions afterward). A no-op if that target already has at least
-    /// one instance, so reselecting an already-automated target doesn't
-    /// stomp it.
+    /// Defaults a clip-bound lane the first time its target is selected: one
+    /// instance from `0.0` spanning the clip (rounded up to bars), so the
+    /// lane is ready to edit. No-op if the target already has one.
     pub(crate) fn ensure_default_midi_clip_automation(
         &mut self,
         midi_id: u64,
@@ -151,10 +122,8 @@ impl SlimphonyApp {
         self.add_midi_clip_automation_at(midi_id, target, 0.0, length_beats);
     }
 
-    /// Removes one placed instance from `midi_id`'s clip-bound automation
-    /// lanes by instance id — the library clip itself is untouched
-    /// (same "unbind/detach, never delete the shared clip" reasoning as
-    /// `remove_automation_instance` for track-bound automation).
+    /// Removes one placed instance from `midi_id`'s lanes; the library clip
+    /// is untouched.
     pub(crate) fn remove_midi_clip_automation_instance(&mut self, midi_id: u64, instance_id: u64) {
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             for lane in &mut clip.automation_lanes {
@@ -163,25 +132,16 @@ impl SlimphonyApp {
         }
     }
 
-    /// Closes a library automation clip's editor window — unlike
-    /// `close_piano_roll`, never discards the clip: an automation clip
-    /// always has at least two points (its editor's own point-count
-    /// floor — see `ui/automation_ui.rs`), so it's never "empty" the way
-    /// a just-created, never-touched MIDI clip can be.
+    /// Closes a library automation clip's editor; never discards the clip
+    /// (it always has at least two points).
     pub(crate) fn close_automation_editor(&mut self, clip_id: u64) {
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             clip.show_editor = false;
         }
     }
 
-    /// Flattens every automation track's own library-clip placements
-    /// into the audio-engine-facing resolved shape (`automation::
-    /// PlacedAutomationTrack`) — mirrors `instance_notes`'s own MIDI
-    /// flattening: absolute session-time position, no library/instance
-    /// indirection left for the audio thread to resolve itself. Called
-    /// fresh every frame (`update`'s own per-frame push), same "cheap
-    /// enough at hobby-project scale" reasoning as everything else
-    /// pushed that way.
+    /// Flattens every automation track's placements into
+    /// `PlacedAutomationTrack`s at absolute time, rebuilt every frame.
     pub(crate) fn resolve_automation_tracks(&self) -> Vec<automation::PlacedAutomationTrack> {
         self.tracks
             .iter()
@@ -220,17 +180,9 @@ impl SlimphonyApp {
             .collect()
     }
 
-    /// Same idea as `resolve_automation_tracks`, for clip-bound
-    /// automation (plans/D.Automation.md section 4.2) instead of
-    /// track-bound: every MIDI clip instance placed on any track, for
-    /// each of its clip's own `automation_lanes`, flattened to absolute
-    /// session time and grouped by `(track_id, target)` — several
-    /// instances of the same clip (or several placed automation clips
-    /// within one lane) targeting the same MIDI concept on the same
-    /// track's instrument fold into one `PlacedMidiAutomation` entry's
-    /// `clips`, the same "several clips on one timeline" shape
-    /// `evaluate_track` already handles for a track-bound Automation
-    /// track's own lane.
+    /// `resolve_automation_tracks` for clip-bound automation: every MIDI
+    /// instance's lanes flattened to absolute time and grouped by
+    /// `(track_id, target)`, several instances folding into one entry.
     pub(crate) fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
         let mut result: Vec<automation::PlacedMidiAutomation> = Vec::new();
         for track in &self.tracks {
@@ -397,9 +349,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Finishes a Ctrl+drag duplicate of an automation clip instance,
-    /// started in `tracks.rs`'s row loop — same shape as
-    /// `finish_duplicate_sample_instance`.
+    /// Finishes a Ctrl+drag duplicate of an automation instance.
     pub(crate) fn finish_duplicate_automation_instance(
         &mut self,
         track_idx: usize,
@@ -414,9 +364,7 @@ impl SlimphonyApp {
         }
     }
 
-    /// Removes just this one placement from an automation track's lane —
-    /// the library clip itself (and any other placement of it) is
-    /// completely untouched. Same shape as `remove_sample_instance`.
+    /// Removes one placement; the library clip is untouched.
     pub(crate) fn remove_automation_instance(&mut self, track_idx: usize, instance_id: u64) {
         self.push_app_undo();
         if let Some(track) = self.tracks.get_mut(track_idx) {
@@ -441,19 +389,12 @@ mod automation_persistence_tests {
         dir
     }
 
-    /// End-to-end save/reload coverage for the app-level wiring
-    /// `project.rs`'s own schema test can't reach: an Automation track's
-    /// `automation_target` names another track by *runtime* id, which is
-    /// freshly reassigned on every load — this exercises the actual
-    /// channel-index resolution (`save_project`'s `automation_target_
-    /// data`, `open_project`'s `pending_automation_targets`), not just
-    /// that the JSON itself round-trips.
+    /// An Automation track's target names another track by runtime id,
+    /// reassigned on every load; this exercises the position resolution.
     #[test]
     pub(crate) fn automation_target_and_clip_survive_save_and_reload() {
-        // `save_project`/`open_project` both call `settings::remember_
-        // recent_project` on success, which writes the *real* settings
-        // file unless sandboxed — see `with_temp_config_home`'s own doc
-        // comment for why this matters here specifically.
+        // `save_project`/`open_project` write the real settings file
+        // unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
             let mut app = SlimphonyApp::new(ctx, None, None);
@@ -509,14 +450,8 @@ mod automation_persistence_tests {
         });
     }
 
-    /// Same coverage as `automation_target_and_clip_survive_save_and_
-    /// reload` just above, for a target on a track's own *instrument*
-    /// slot instead of its built-in Volume/Pan (`ParameterOwner::
-    /// TrackStrip`) — this is the one path that resolves by *two* levels
-    /// of position (`track_index` and, for an effect-chain slot,
-    /// `slot_index` too — see `project::ParameterOwnerData`'s own doc
-    /// comment), so it needs its own dedicated round-trip check rather
-    /// than trusting the simpler `TrackStrip` case to stand in for it.
+    /// The same round trip for a target on an instrument slot, which
+    /// resolves by two levels of position.
     #[test]
     pub(crate) fn plugin_param_automation_target_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
@@ -575,12 +510,7 @@ mod automation_persistence_tests {
         });
     }
 
-    /// Regression coverage distinct from `project_json_round_trips`
-    /// (`project.rs`) and `automation_target_and_clip_survive_save_and_
-    /// reload` above: neither exercises a MIDI clip with *no notes yet*
-    /// (the state a freshly created, still-open clip is actually in) —
-    /// this confirms one still shows up in the library after a save and
-    /// reload, not just that a clip with real content does.
+    /// A MIDI clip with no notes yet must survive save and reload.
     #[test]
     pub(crate) fn freshly_created_note_less_midi_clip_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
@@ -635,17 +565,11 @@ mod automation_persistence_tests {
         path
     }
 
-    /// Full-coverage save/reload regression test: one project exercising
-    /// as much user-reachable state as possible without a live audio
-    /// device — every track kind, both bundled instruments, a MIDI clip
-    /// with notes plus a clip-bound automation lane, a sample clip, a
-    /// track-bound automation clip, a non-default route (to a Bus, not
-    /// Master, with a custom gain), and an effect chain (CLAP, plus
-    /// LADSPA if one happens to be installed) on a track. Written after
-    /// an assessment found two real gaps this test exists to pin down:
-    /// effect chains and routing weren't persisted at all before
-    /// `EffectSlot::source`/`EffectSlotData`/`TrackData::route_targets`
-    /// (see their own doc comments).
+    /// One project exercising as much state as possible without an audio
+    /// device: every track kind, both bundled instruments, notes plus a
+    /// clip-bound lane, a sample clip, a track-bound clip, a non-default
+    /// route and an effect chain. Effect chains and routing weren't
+    /// persisted at all before this.
     #[test]
     pub(crate) fn full_demo_song_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
@@ -963,12 +887,8 @@ mod automation_persistence_tests {
 mod clip_bound_automation_tests {
     use super::*;
 
-    /// `resolve_midi_automation`'s own flattening: a clip-bound
-    /// automation lane's placed instance must land at the *sum* of the
-    /// MIDI clip instance's own placement on the track and the
-    /// automation instance's placement within the clip — clip-relative,
-    /// per plans/D.Automation.md section 4.2, so dragging the MIDI clip
-    /// in time carries its automation with it automatically.
+    /// A clip-bound instance lands at the MIDI instance's placement plus
+    /// its own placement within the clip.
     #[test]
     pub(crate) fn placement_is_midi_instance_start_plus_automation_instance_start() {
         let ctx = egui::Context::default();
@@ -998,9 +918,7 @@ mod clip_bound_automation_tests {
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].track_id, track_id);
         assert_eq!(resolved[0].target, piano_roll::MidiAutomationTarget::Cc(74));
-        // 8.0 (midi instance placement) + 2.0 (automation instance
-        // placement within the clip) + 0.0 (the point's own clip-
-        // relative time) = 10.0.
+        // 8.0 + 2.0 + 0.0 = 10.0.
         assert_eq!(
             automation::evaluate_track(&resolved[0].track, 10.0),
             Some(60.0)

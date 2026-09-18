@@ -3,7 +3,7 @@
 Not a feature plan — a reference doc for *how* to build/fix things in
 this codebase, distilled from the TriWave/Sampler/Delay/Reverb panel
 work, the Parametric EQ, and (section 11) the CLAP-host extension pass
-(`plans/L.ClapExtensionsReview.md`). Read this before touching
+(a local design note). Read this before touching
 `ui/*.rs` or `clap_host.rs`/`crates/clap_abi`. Update it when a new
 class of mistake gets made and fixed — that's the whole point of the
 file.
@@ -412,7 +412,7 @@ extract, don't reimplement":
 
 From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
 `clap.thread-pool`, `clap.context-menu`, `clap.preset-load`, and
-`clap.undo` in one pass (`plans/L.ClapExtensionsReview.md`).
+`clap.undo` in one pass.
 
 - **Fetch the actual C header before writing an FFI struct, every
   time — never write one from memory.** A wrong field order/type here
@@ -518,9 +518,9 @@ XT Effects).
   area. It found a real thing no header-reading alone would have: Surge
   XT Effects genuinely splits `IComponent`/`IEditController` into two
   separate classes (`getControllerClassId` returns a real, distinct,
-  non-null id) — a case this project's own *planning* doc (`plans/M.
-  VST3Review.md`) had flagged as "probably rare, scope out for v1," but
-  which the very first real plugin tested against turned out to need.
+  non-null id) — a case the VST3 planning note had flagged as "probably
+  rare, scope out for v1," but which the very first real plugin tested
+  against turned out to need.
   Don't defer real-plugin testing until "the implementation feels
   done" — run it as soon as there's enough to instantiate anything.
 - **When a real plugin returns an unexpected value, keep pulling the

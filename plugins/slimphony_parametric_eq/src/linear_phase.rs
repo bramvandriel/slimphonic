@@ -1,71 +1,41 @@
-//! Linear Phase mode (`plans/F.ParametricEq.md` phase 6): instead of
-//! running the cascaded IIR biquads (`lib.rs`'s Standard-mode path),
-//! this designs a single FIR impulse response directly from the bands'
-//! combined *target* magnitude response (zero phase — every frequency
-//! delayed equally, at the cost of a fixed processing latency and a
-//! tendency toward pre-ringing on steep settings) and applies it via
-//! FFT-based overlap-add block convolution.
-//!
-//! Three pieces, each independently testable:
-//! - [`combined_magnitude_linear`]/[`design_impulse_response`] — turn
-//!   the current band parameters into a windowed, causal impulse
-//!   response, with zero heap allocation (every buffer is caller-owned
-//!   scratch) so this can run from the audio thread.
-//! - [`OverlapAddConvolver`] — one fixed-chunk-size FFT convolution
-//!   engine, reusable per channel.
-//! - [`LinearPhaseChannel`] — owns a pair of `OverlapAddConvolver`s (a
-//!   live one plus a spare), input/output staging, and the crossfade
-//!   between old and new impulse responses that lets a parameter change
-//!   take effect without a click (`plans/F.ParametricEq.md`'s own
-//!   "allowing fast parameter changes without clicking").
+//! Linear Phase mode: a single FIR impulse response designed from the
+//! bands' combined target magnitude (zero phase, fixed latency, some
+//! pre-ringing on steep settings), applied by FFT overlap-add block
+//! convolution. [`design_impulse_response`] allocates nothing (caller-
+//! owned scratch); [`OverlapAddConvolver`] is one fixed-chunk engine;
+//! [`LinearPhaseChannel`] owns a live and a spare convolver and
+//! crossfades between old and new impulse responses so a parameter
+//! change doesn't click.
 
 use std::collections::VecDeque;
 
 use biquad::{BiquadCoeffs, FilterKind, FilterParams};
 
-/// The internal block size every `LinearPhaseChannel` stages input into
-/// and produces output from, regardless of whatever block size the host
-/// actually calls `process()` with. Small and fixed (not tied to the
-/// impulse response's own length) so the "wait for a full chunk before
-/// any of it can be convolved" latency this adds stays small and
-/// predictable at every precision setting — see `TOTAL_LATENCY_SAMPLES`.
+/// The internal block size every channel stages into, independent of the
+/// host's block size; small and fixed so the added latency stays small
+/// at every precision.
 pub const CHUNK: usize = 256;
 
-/// The three selectable impulse-response lengths (`plans/
-/// F.ParametricEq.md`'s own "at least one precision/window-size
-/// setting") — already powers of two, so no rounding is needed when
-/// they're used directly as an FFT design size. Reported latency scales
-/// with these (`TOTAL_LATENCY_SAMPLES`): short is lower latency and
-/// coarser low-frequency accuracy (fewer FFT bins below, say, 100Hz),
-/// long is the reverse.
+/// The three impulse-response lengths, powers of two; latency scales
+/// with them, and a longer one has finer low-frequency accuracy.
 pub const PRECISION_IR_LENS: [usize; 3] = [512, 1024, 2048];
 
-/// How many samples of silence `LinearPhaseChannel::new` front-loads
-/// into its output queue — just enough that `process` never tries to
-/// pop a sample that hasn't been produced yet (see that queue's own doc
-/// comment). Deliberately *not* the same value as `total_latency_
-/// samples`: padding by any amount `P` measurably pushes the real
-/// output `ir_len / 2` samples *later* than `P` (confirmed empirically
-/// — see this module's own `latency_matches_the_measured_impulse_
-/// response_peak` test, which is what actually caught the first, wrong
-/// assumption that these two could just be the same number), so the
-/// *reported* latency has to be `P + ir_len / 2`, not `P` itself.
+/// Silence front-loaded into the output queue so `process` never pops a
+/// sample not yet produced. Not the same as `total_latency_samples`:
+/// padding by `P` pushes the real output `ir_len / 2` later than `P`
+/// (measured), so the reported latency is `P + ir_len / 2`.
 fn output_queue_padding_samples() -> usize {
     CHUNK - 1
 }
 
-/// Total added latency, in samples, for a `LinearPhaseChannel` built
-/// with the given impulse-response length — what gets reported via
-/// `clap.latency`. See `output_queue_padding_samples`'s own doc comment
-/// for why this isn't simply that padding value.
+/// Total added latency for an `ir_len` channel, reported via
+/// `clap.latency`.
 pub fn total_latency_samples(ir_len: usize) -> u32 {
     (output_queue_padding_samples() + ir_len / 2) as u32
 }
 
-/// One band's parameters, as `linear_phase` needs them — a plain,
-/// `lib.rs`-independent snapshot (`None` kind meaning the band is Off)
-/// so this module stays testable without depending on `lib.rs`'s own
-/// `BandType`/atomics.
+/// One band's parameters as a plain snapshot (`None` kind = Off), so this
+/// module is testable without `lib.rs`.
 #[derive(Clone, Copy)]
 pub struct BandDesignParams {
     pub kind: Option<FilterKind>,
@@ -75,12 +45,8 @@ pub struct BandDesignParams {
     pub stage_count: usize,
 }
 
-/// The combined (series) linear-gain magnitude response of every active
-/// band at `freq_hz` — the same "sum each band's own dB response, since
-/// series filters multiply in linear gain" reasoning `ui::
-/// parametric_eq_ui`'s own `combined_response_db` uses host-side, just
-/// returning a linear amplitude (what a magnitude-only FFT design
-/// target needs) rather than dB.
+/// The combined linear-gain magnitude of every active band at `freq_hz`
+/// (series filters multiply), for a magnitude-only FFT design target.
 pub fn combined_magnitude_linear(
     bands: &[BandDesignParams],
     freq_hz: f32,
@@ -111,20 +77,11 @@ pub fn combined_magnitude_linear(
 }
 
 /// Designs a zero-phase, causal, windowed impulse response of length
-/// `out.len()` (a power of two) from `bands`' combined target magnitude
-/// response, written into `out`. `window` must be the same length
-/// (Blackman-Harris per the plan — see `blackman_harris_window`);
-/// `scratch` is spare same-length working space. Zero heap allocation:
-/// every buffer is caller-owned, so this is safe to call from the audio
-/// thread.
-///
-/// The technique: build a real, even-symmetric (mirrored around
-/// Nyquist) magnitude spectrum — real because there's no phase target,
-/// even because that's what makes its inverse FFT come out real and
-/// even too (`fft::ifft_real_in_place`'s own doc comment) — then
-/// circularly shift the result by half its length so the (currently
-/// wrapped-around-zero) peak lands in the center, ready for a
-/// symmetric window to taper both edges.
+/// `out.len()` (a power of two) from `bands`' combined magnitude;
+/// `window` (Blackman-Harris) and `scratch` are same-length caller
+/// buffers, so nothing allocates. Builds a real, even (mirrored around
+/// Nyquist) spectrum so its inverse FFT is real and even, then shifts it
+/// by half its length so the peak lands in the center for the window.
 pub fn design_impulse_response(
     bands: &[BandDesignParams],
     sample_rate: f32,
@@ -159,13 +116,8 @@ pub fn design_impulse_response(
     }
 }
 
-/// A symmetric 4-term Blackman-Harris window of length `n` — a deeper,
-/// cleaner stopband than a plain Hann/Blackman window (the standard
-/// choice for a magnitude-designed FIR per `plans/F.ParametricEq.md`),
-/// at the cost of a slightly wider main lobe (a little less sharp
-/// around a steep band's own corner) — an acceptable trade for this
-/// mode, which already isn't trying to be surgically precise the way a
-/// long, dedicated brickwall design would be.
+/// A symmetric 4-term Blackman-Harris window: a deeper stopband than
+/// Hann/Blackman at the cost of a wider main lobe.
 pub fn blackman_harris_window(n: usize) -> Vec<f32> {
     if n <= 1 {
         return vec![1.0; n];
@@ -183,10 +135,8 @@ pub fn blackman_harris_window(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// One fixed-chunk-size FFT overlap-add convolution engine — built for
-/// a specific impulse-response length and chunk size; convolves
-/// `CHUNK`-sized pieces of audio against whatever impulse response was
-/// last loaded via [`set_impulse_response`](Self::set_impulse_response).
+/// One fixed-chunk FFT overlap-add convolution engine for a specific
+/// impulse-response length.
 pub struct OverlapAddConvolver {
     fft_size: usize,
     ir_len: usize,
@@ -196,14 +146,8 @@ pub struct OverlapAddConvolver {
     tail_scratch: Vec<f32>,
     chunk_re: Vec<f32>,
     chunk_im: Vec<f32>,
-    /// Precomputed once, at this convolver's own fixed `fft_size` — see
-    /// `fft::precompute_twiddles`'s own doc comment. Every FFT this
-    /// struct runs (`set_impulse_response`'s forward transform,
-    /// `process_chunk`'s forward and inverse) is at this same size, so
-    /// there's never a mismatch to worry about; reused instead of each
-    /// of those recomputing `cos`/`sin` from scratch every single
-    /// `process_chunk` call (every `CHUNK` samples, the real-time audio
-    /// thread's own hot path for Linear Phase mode).
+    /// Precomputed once at this convolver's `fft_size` and reused by every
+    /// FFT here (the audio thread's hot path in Linear Phase mode).
     twiddles: Vec<(f32, f32)>,
 }
 
@@ -224,12 +168,8 @@ impl OverlapAddConvolver {
         }
     }
 
-    /// Loads a new impulse response (must be this convolver's own
-    /// `ir_len`), zero-padded and FFT'd once so `process_chunk` doesn't
-    /// have to redo that work every call. Doesn't touch `tail` — see
-    /// [`reset`](Self::reset) for clearing that separately when a caller
-    /// wants a clean cut rather than continuing the existing overlap
-    /// state into the new filter.
+    /// Loads a new impulse response (this convolver's `ir_len`), zero-padded
+    /// and FFT'd once. Doesn't touch `tail`; see [`reset`](Self::reset).
     pub fn set_impulse_response(&mut self, ir: &[f32]) {
         debug_assert_eq!(ir.len(), self.ir_len);
         self.ir_fft_re[..self.ir_len].copy_from_slice(ir);
@@ -238,19 +178,15 @@ impl OverlapAddConvolver {
         fft::fft_in_place_with_twiddles(&mut self.ir_fft_re, &mut self.ir_fft_im, &self.twiddles);
     }
 
-    /// Clears the carried-over overlap tail — call before reusing a
-    /// convolver instance for an unrelated stretch of audio (this
-    /// module's own crossfade swap does this for whichever instance is
-    /// about to become the new "spare").
+    /// Clears the overlap tail, before reusing an instance for unrelated
+    /// audio.
     pub fn reset(&mut self) {
         self.tail.fill(0.0);
     }
 
-    /// Convolves exactly `input.len()` samples (must be this
-    /// convolver's own `chunk` size) against the current impulse
-    /// response, via one forward FFT, a complex multiply, and one
-    /// inverse FFT — writing `output.len()` (`== input.len()`) samples
-    /// via overlap-add against the tail carried from the previous call.
+    /// Convolves exactly one `chunk` of `input` into `output` via one
+    /// forward FFT, a complex multiply and one inverse FFT, overlap-added
+    /// against the previous call's tail.
     pub fn process_chunk(&mut self, input: &[f32], output: &mut [f32]) {
         let chunk = input.len();
         debug_assert_eq!(output.len(), chunk);
@@ -291,12 +227,9 @@ impl OverlapAddConvolver {
     }
 }
 
-/// One channel's worth of Linear Phase processing: input/output staging
-/// at `CHUNK` granularity (independent of whatever block size the host
-/// calls `process()` with) around a pair of [`OverlapAddConvolver`]s —
-/// `current` (always live) and `spare` (idle except during the exact
-/// chunk a queued impulse-response update takes effect, when both run
-/// side by side and their outputs crossfade — see [`process`](Self::process)).
+/// One channel of Linear Phase processing: `CHUNK` staging around a
+/// `current` convolver and a `spare` that runs alongside it only during
+/// the chunk a queued impulse-response update crossfades in.
 pub struct LinearPhaseChannel {
     chunk: usize,
     current: OverlapAddConvolver,
@@ -311,33 +244,15 @@ pub struct LinearPhaseChannel {
 }
 
 impl LinearPhaseChannel {
-    /// `max_block_frames` bounds how large a single `process` call's own
-    /// `input`/`output` slices will ever be (`lib.rs`'s own
-    /// `MAX_BLOCK_FRAMES`) — needed only to size `output_queue`'s
-    /// reserved capacity generously enough up front that it can never
-    /// need to grow (reallocate) from inside `process` itself, which
-    /// would violate this plugin's own "no allocation on the audio
-    /// thread" rule. A single call can temporarily swell the queue by
-    /// up to roughly that many samples (pushing a whole block's worth
-    /// of newly produced output before draining any of it) before
-    /// settling back down to its steady-state depth (`total_latency_
-    /// samples`) once drained.
+    /// `max_block_frames` sizes `output_queue`'s capacity so it never
+    /// grows inside `process` (no allocation on the audio thread); one
+    /// call can swell it by up to a block before draining.
     pub fn new(ir_len: usize, chunk: usize, max_block_frames: usize) -> Self {
-        // Pre-filled with `output_queue_padding_samples` worth of
-        // silence — a chunk only ever gets flushed once `chunk` input
-        // samples have arrived, so freshly produced output can lag
-        // freshly arrived input by up to `chunk - 1` samples at any
-        // given moment (`N` fed vs `N` asked-for-drained, `floor(N /
-        // chunk) * chunk` actually produced). Front-loading that same
-        // amount of silence into the queue up front guarantees
-        // `process` never tries to pop a sample that hasn't been
-        // produced yet — see `a_realistically_streamed_block_size_
-        // never_underflows_the_output_queue`, which would catch it if
-        // this padding were ever wrong.
+        // Pre-filled with `output_queue_padding_samples` of silence: output
+        // can lag input by up to `chunk - 1` samples, and this guarantees
+        // `process` never pops an unproduced sample.
         let padding = output_queue_padding_samples();
-        // `+ chunk` for rounding slack (a flush can land just past a
-        // block boundary) on top of the worst-case single-block swell
-        // described in this fn's own doc comment above.
+        // `+ chunk` for rounding slack on top of the worst-case swell.
         let mut output_queue = VecDeque::with_capacity(padding + max_block_frames + chunk);
         output_queue.resize(padding, 0.0);
         Self {
@@ -354,35 +269,24 @@ impl LinearPhaseChannel {
         }
     }
 
-    /// Sets the impulse response `current` starts with, with no
-    /// crossfade — for first-time setup (entering Linear Phase mode
-    /// fresh) where there's no prior audio-domain state worth
-    /// preserving continuity with, the same "just snap directly" rule
-    /// `lib.rs`'s own `build_bands_at_rate` follows for a fresh
-    /// `activate()`.
+    /// Sets the initial impulse response with no crossfade, for a fresh
+    /// entry into Linear Phase mode.
     pub fn set_initial_impulse_response(&mut self, ir: &[f32]) {
         self.current.set_impulse_response(ir);
         self.current.reset();
         self.pending_ir_valid = false;
     }
 
-    /// Queues `ir` to take effect (with a one-chunk crossfade) at the
-    /// next internal chunk boundary `process` reaches — overwrites any
-    /// not-yet-applied previously queued one, so only the latest
-    /// parameter state ever actually gets designed into the running
-    /// filter.
+    /// Queues `ir` to take effect with a one-chunk crossfade at the next
+    /// chunk boundary, overwriting any not-yet-applied one.
     pub fn queue_pending_ir(&mut self, ir: &[f32]) {
         self.pending_ir.copy_from_slice(ir);
         self.pending_ir_valid = true;
     }
 
-    /// Processes `input` into `output` (same length, any length — not
-    /// tied to `chunk`): stages into fixed-size chunks, convolves each
-    /// full one (applying any queued impulse-response update exactly
-    /// once, crossfaded over that one chunk), and drains as many
-    /// produced samples as `output` asks for. Every input sample
-    /// eventually comes out some chunks later — see
-    /// `total_latency_samples`.
+    /// Processes `input` into `output` (same length, any length): stages
+    /// into chunks, convolves each full one (applying a queued update
+    /// once, crossfaded), and drains what `output` asks for.
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
         debug_assert_eq!(input.len(), output.len());
         for &sample in input {
@@ -534,15 +438,9 @@ mod tests {
         }
     }
 
-    /// Drives `channel` the way a real host does: repeated `process`
-    /// calls of a fixed (deliberately chunk-*mis*aligned) block size,
-    /// never one giant call — the only way to actually exercise (and
-    /// catch a bug in) the "wait for a full internal chunk before any
-    /// of it can be produced" latency accounting `LinearPhaseChannel::
-    /// new`'s own doc comment describes; feeding everything in one call
-    /// hides that entirely, since by the time anything gets drained,
-    /// every chunk boundary the input could ever reach has already been
-    /// flushed.
+    /// Drives `channel` like a real host: repeated calls of a fixed,
+    /// chunk-misaligned block size, the only way to exercise the chunk
+    /// latency accounting (one giant call hides it).
     fn stream_process(
         channel: &mut LinearPhaseChannel,
         input: &[f32],
@@ -575,9 +473,8 @@ mod tests {
         let output = stream_process(&mut channel, &input, 73);
 
         let latency = total_latency_samples(ir_len) as usize;
-        // `i` itself feeds the expected-value formula below (not just
-        // an index into `output`), so `enumerate()` wouldn't simplify
-        // this.
+        // `i` feeds the expected-value formula, so `enumerate()` wouldn't
+        // simplify this.
         #[allow(clippy::needless_range_loop)]
         for i in 1000..n - 10 {
             let expected = ((i - latency) as f32 * 0.05).sin();
@@ -620,14 +517,9 @@ mod tests {
 
     #[test]
     fn a_realistically_streamed_block_size_never_underflows_the_output_queue() {
-        // If `total_latency_samples`'s own padding (`LinearPhaseChannel
-        // ::new`) were ever too small, `process` would start silently
-        // returning phantom zeros instead of real (delayed) output,
-        // permanently smearing every sample after that point — which
-        // would show up here as a broken round trip, the same check
-        // `linear_phase_channel_round_trips_an_identity_filter_after_
-        // its_own_latency` already makes, just repeated across every
-        // precision option and a worst-case-ish large single block.
+        // Too little padding would make `process` return phantom zeros and
+        // break the round trip; repeated across every precision and a large
+        // block.
         for &ir_len in &PRECISION_IR_LENS {
             let window = blackman_harris_window(ir_len);
             let mut ir = vec![0.0; ir_len];
@@ -656,15 +548,9 @@ mod tests {
 
     #[test]
     fn queuing_a_new_ir_crossfades_more_smoothly_than_a_hard_switch() {
-        // A flat threshold on the raw sample-to-sample delta doesn't
-        // work here: the boosted filter's own steady-state output has
-        // a naturally larger swing than the flat one (a real,
-        // expected effect of the +12dB boost, nothing to do with
-        // whether the switch itself was smooth). Compare against a
-        // hard, un-crossfaded switch at the exact same point instead —
-        // crossfading should meaningfully reduce the worst jump
-        // relative to that reference, not just stay under some
-        // arbitrary absolute number.
+        // A flat threshold on the raw delta doesn't work: the boosted
+        // filter's output naturally swings more. Compare against a hard,
+        // un-crossfaded switch at the same point instead.
         let ir_len = 512;
         let window = blackman_harris_window(ir_len);
         let mut ir_flat = vec![0.0; ir_len];
@@ -715,15 +601,9 @@ mod tests {
             "expected finite output through a mid-stream IR crossfade"
         );
 
-        // The exact output index where the crossfade chunk's own new
-        // content begins: `output_queue_padding_samples` leading zeros,
-        // then `chunk` samples per already-flushed chunk (0 and 1, both
-        // still all-flat), so chunk 2 (the one `queue_pending_ir`
-        // affects) starts at `padding + 2 * chunk` — not the "worst
-        // jump anywhere" (which is dominated by the boosted signal's
-        // own naturally larger swing far from the switch, identical in
-        // both versions and unrelated to how smooth the switch itself
-        // was).
+        // The output index where the crossfade chunk's new content begins:
+        // the padding, then chunks 0 and 1 (still flat), so chunk 2 starts
+        // at `padding + 2 * chunk`.
         let boundary = output_queue_padding_samples() + CHUNK * 2;
         let jump_at = |buf: &[f32], i: usize| (buf[i] - buf[i - 1]).abs();
         let crossfaded_jump = jump_at(&out_crossfaded, boundary);

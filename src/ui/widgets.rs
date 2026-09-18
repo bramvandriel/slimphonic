@@ -1,13 +1,6 @@
-//! Cross-panel widgets built from hand-drawn knobs: the knob primitives
-//! themselves (`knob_ui`/`vu_knob_ui`/`nested_knob_ui`/`adaptive_knob_ui`,
-//! all funneling into `knob_at_rect`), the `KnobSize`/`KnobFormat` types
-//! that parameterize them, and the AHDSR knob cluster every bundled/CLAP
-//! instrument editor built from them (`ui/effects_ui.rs`). Isolated here
-//! (rather than living in `main.rs`, where they used to) for the same
-//! reason `ui/timeline.rs` isolates the timeline/ruler/playhead cluster —
-//! a growing pile of self-contained mini-tools deserves its own file
-//! rather than diluting the app struct/domain-model file they don't
-//! belong in.
+//! Cross-panel widgets: the hand-drawn knob primitives (all funneling
+//! into `knob_at_rect`), `KnobSize`/`KnobFormat`, the AHDSR knob cluster,
+//! panes and pill buttons, waveform plots, and the dynamics graph.
 
 use crate::lock::LockIgnorePoison;
 use std::sync::Arc;
@@ -22,12 +15,8 @@ use crate::theme;
 use crate::ClapInstrumentHandle;
 use dynamics_core::{GainComputer, GainMode};
 
-/// Named knob diameters, threaded through every knob widget
-/// (`knob_ui`/`vu_knob_ui`/`nested_knob_ui`) in place of a raw pixel
-/// size — a call site declares its intent ("this is a secondary knob")
-/// rather than deriving a magic fraction of `KNOB_SIZE` by hand.
-/// `L` is exactly `KNOB_SIZE`, kept as a separate constant since plenty of
-/// non-knob layout math (row/column widths) still reuses that name.
+/// Named knob diameters, so a call site declares intent rather than a
+/// magic fraction of `KNOB_SIZE` (`L` equals it).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum KnobSize {
     S,
@@ -45,26 +34,14 @@ impl KnobSize {
     }
 }
 
-/// How a knob's value is displayed (in the live drag/scroll popup and the
-/// right-click manual-entry box) and parsed back from typed text — every
-/// knob in the app is one of these two:
-/// - `Percent`: the common case (volume, pan, sustain, tension, level —
-///   whatever "most often a percentage" covers). `hundred_percent_at` is
-///   whatever raw stored value counts as 100%: a volume/pan knob is
-///   already stored directly in percent-like units (0..120, 0..100) so
-///   that's `100.0`; a CLAP plugin param stored `0.0..=1.0` (Sustain,
-///   Tension, oscillator Level) uses its own `max` (`1.0`) instead. The
-///   displayed number is always `value / hundred_percent_at * 100`, and
-///   typed input is the inverse of that, clamped to `[min, max]`.
-/// - `SecondsFromMs`: Attack/Hold/Decay/Release specifically — these are
-///   stored in the plugin's own native milliseconds, displayed/typed in
-///   seconds (`value / 1000.0`, three decimal places).
-/// - `Raw`: the value *is* already the unit a musician thinks in —
-///   semitones, cents, Hz — so it's shown (and typed back) completely
-///   unscaled, just rounded to `decimals` places with `suffix` appended
-///   (e.g. `Raw { decimals: 0, suffix: " st" }` for Coarse Tune). Added
-///   for TriadicSynth's own panel (`triadic_synth_ui`), whose Coarse/Fine/Cutoff/
-///   LFO Rate knobs would read as meaningless percentages otherwise.
+/// How a knob's value is displayed and parsed back:
+/// - `Percent`: `hundred_percent_at` is the raw value shown as 100% (a
+///   volume/pan knob is stored in percent-like units, so `100.0`; a
+///   plugin param stored `0.0..=1.0` uses its own max).
+/// - `SecondsFromMs`: Attack/Hold/Decay/Release, stored in ms, shown in
+///   seconds.
+/// - `Raw`: already a musician's unit (semitones, cents, Hz), shown
+///   unscaled with `decimals` and `suffix`.
 #[derive(Clone, Copy)]
 pub(crate) enum KnobFormat {
     Percent {
@@ -75,26 +52,13 @@ pub(crate) enum KnobFormat {
         decimals: usize,
         suffix: &'static str,
     },
-    /// A stepped knob whose whole-number positions each name a musical
-    /// note division ("1/8", "1/4.", "1/16T", ...) rather than reading
-    /// as a bare step index — pulled out as its own `KnobFormat`
-    /// variant (not special-cased in one call site) since a tempo-
-    /// synced knob showing raw index numbers while dragging is common
-    /// enough across plugins (the Delay's own Sync-mode Time knob is
-    /// the first user — see `delay_ui::time_knob` — but an LFO rate or
-    /// a reverb pre-delay could easily want the same thing later)
-    /// that it's worth being generic over the label table rather than
-    /// hand-rolled once more elsewhere. `display` looks the rounded
-    /// value up in the given table (clamped to its bounds); `editable`/
-    /// `parse` fall back to a plain step number — typing an exact
-    /// division name back in isn't supported, only dragging shows one.
+    /// A stepped knob whose positions name note divisions ("1/8",
+    /// "1/16T", ...) from the table; typing a division back isn't
+    /// supported, only a step number.
     NoteDivision(&'static [&'static str]),
 }
 
-/// Shorthand for every host-native volume/pan-style knob (track input,
-/// mixer output, Master volume/pan) — all already stored directly in
-/// percent-like units where 100.0 means unity/center, so this is what
-/// every one of them passes as its own `KnobFormat`.
+/// Every host-native volume/pan-style knob, stored in percent-like units.
 pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent {
     hundred_percent_at: 100.0,
 };
@@ -127,12 +91,8 @@ impl KnobFormat {
         }
     }
 
-    /// Parses manually-typed text (already in this format's own display
-    /// unit) back into the knob's raw stored value, clamped to
-    /// `[min, max]`. Never errors outward for a wild or out-of-range
-    /// number (e.g. typing "1044" against a 0..100 knob) — it's just
-    /// clamped silently, same as a drag past either end already is.
-    /// Unparsable text (`None`) leaves the value untouched.
+    /// Parses typed text (in this format's display unit) back to the raw
+    /// value, clamped to `[min, max]`; unparsable text leaves it untouched.
     fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
         let typed: f32 = text.trim().parse().ok()?;
         let raw = match self {
@@ -144,13 +104,8 @@ impl KnobFormat {
     }
 }
 
-/// Rounds `value` to the nearest whole step and looks it up in `labels`,
-/// clamped to the table's own bounds (an out-of-range value — shouldn't
-/// happen if the knob's own `min`/`max` already match the table, but a
-/// drag can briefly overshoot mid-frame — lands on the nearest real
-/// entry instead of panicking). Pulled out of `KnobFormat::display` so
-/// it has its own direct unit test, same reasoning as this module's
-/// other pure-logic-extracted-from-drawing helpers.
+/// Rounds `value` to the nearest step and looks it up in `labels`,
+/// clamped (a drag can briefly overshoot mid-frame).
 fn note_division_label(labels: &[&'static str], value: f32) -> &'static str {
     let idx = (value.round() as isize).clamp(0, labels.len() as isize - 1) as usize;
     labels[idx]
@@ -162,9 +117,7 @@ mod knob_format_tests {
 
     #[test]
     fn volume_style_percent_shows_the_raw_value_directly() {
-        // hundred_percent_at = 100.0 (a host volume/pan knob, already
-        // stored in percent-like units) -- 120 (max headroom) should
-        // read "120%", not get rescaled against some other range.
+        // A host knob at 120 (max headroom) reads "120%".
         let format = HOST_PERCENT_FORMAT;
         assert_eq!(format.display(120.0), "120%");
         assert_eq!(format.display(100.0), "100%");
@@ -192,10 +145,7 @@ mod knob_format_tests {
         assert_eq!(format.display(0.0), "1/1");
         assert_eq!(format.display(8.0), "1/8");
         assert_eq!(format.display(12.0), "1/16T");
-        // Dragging can hand this a fractional in-between value (the
-        // knob's own raw position, before Sync-mode snapping) — rounds
-        // to the nearest real entry rather than panicking on an
-        // out-of-bounds index.
+        // A fractional in-between value rounds rather than panicking.
         assert_eq!(format.display(7.6), "1/8");
         assert_eq!(
             format.display(-3.0),
@@ -286,58 +236,18 @@ fn percent_of(value: f32, hundred_percent_at: f32) -> f32 {
     }
 }
 
-/// The AHDSR time knobs' (Attack/Hold/Decay/Release — every knob drawn
-/// with `KnobFormat::SecondsFromMs`, exclusively via `draw_adsr_knob_
-/// cluster`) own drag/rotation curve: `value = min + (max - min) *
-/// t.powf(ADSR_TIME_CURVE_EXPONENT)`, where `t` is the knob's 0..1
-/// rotation/drag position. Every other knob format keeps the plain
-/// linear `t = (value - min) / (max - min)` mapping — this curve is
-/// deliberately scoped to `SecondsFromMs` alone (checked once, in
-/// `knob_at_rect`) rather than threaded through as a per-call-site
-/// option, since that format is *only* ever used for an AHDSR stage
-/// (see `KnobFormat`'s own doc comment), so gating on it automatically
-/// covers every current and future plugin's cluster with no extra
-/// wiring at the call site.
-///
-/// **Why a curve at all**: a direct user report on the old plain-linear
-/// mapping — "too sensitive around 0 and sometimes stretch for too
-/// long" — describes the two faces of the same problem. Linear spends
-/// equal knob travel on every equal-sized time step, but musically
-/// useful attack/decay/release times are *not* evenly distributed: the
-/// difference between 0ms and 50ms is dramatic, the difference between
-/// 8s and 8.05s is inaudible. Equal travel-per-millisecond means the
-/// first few degrees of rotation already sweep through the entire
-/// perceptually-important low end (hence "too sensitive near 0"), while
-/// reaching a useful multi-second value burns most of the knob's travel
-/// on a range where nothing perceptually changes very fast (hence
-/// "stretches too long"). An ease-in power curve fixes both with one
-/// mechanism: it compresses the low end (small `t` needs a much bigger
-/// nudge to move `value`, i.e. less sensitive near 0) and spreads what
-/// travel remains across the rest of the range, all the way out to a
-/// deliberately larger `max` (32s for Attack/Decay/Release, 4s for
-/// Hold — see each plugin's own param bounds) than the old flat 10s/5s
-/// ceilings, without needing yet more of the knob's own travel to reach
-/// it.
-///
-/// **Where the exponent came from**: chosen (not derived) to roughly
-/// match a hand-specified reference table (closed/25%/50%/75%/full ==
-/// 0s/0.08s/2.0s/10s/32s for Attack/Decay/Release, 0s/0.01s/0.2s/1.3s/4s
-/// for Hold's own smaller range) — both tables share the same *shape*
-/// once normalized to their own `max` (their 25/50/75% points land
-/// within a few percent of the same ratios), which is what makes one
-/// shared exponent correct for both rather than a coincidence. A
-/// least-squares power-law fit against the three interior points lands
-/// at ~4.25; deliberately not force-fit tighter than that — the table
-/// was itself a rough target ("roughly align... do not force-fit"), and
-/// a single clean exponent generalizes to a plugin whose own Attack/
-/// Hold/Decay/Release bounds don't exactly match either table, where a
-/// piecewise/multi-parameter fit would not.
+/// The AHDSR time knobs' drag curve: `value = min + (max - min) *
+/// t.powf(EXP)`, applied to `SecondsFromMs` only (that format is used
+/// for nothing else). Linear travel was "too sensitive around 0 and
+/// stretches too long": useful times are not evenly distributed, so an
+/// ease-in curve compresses the low end and spreads the rest out to a
+/// larger max. 4.25 is a loose power-law fit to a hand-specified
+/// reference table (0/0.08/2.0/10/32s at 0/25/50/75/100%), not
+/// force-fit, so one exponent serves any plugin's bounds.
 const ADSR_TIME_CURVE_EXPONENT: f32 = 4.25;
 
-/// `value` (in `[min, max]`) -> the knob's own 0..1 rotation/drag
-/// position, inverting [`ADSR_TIME_CURVE_EXPONENT`]'s curve. See that
-/// constant's own doc comment for why this curve exists and how the
-/// exponent was picked.
+/// `value` in `[min, max]` to the knob's 0..1 position, inverting
+/// [`ADSR_TIME_CURVE_EXPONENT`]'s curve.
 fn adsr_time_to_t(value: f32, min: f32, max: f32) -> f32 {
     if max <= min {
         return 0.0;
@@ -353,14 +263,8 @@ fn adsr_time_from_t(t: f32, min: f32, max: f32) -> f32 {
     min + (max - min) * t.clamp(0.0, 1.0).powf(ADSR_TIME_CURVE_EXPONENT)
 }
 
-/// Steps `value` by `frac_delta` (already normalized — a fraction of
-/// the knob's own full sweep, positive or negative) for whichever
-/// mapping `format` implies: the [`ADSR_TIME_CURVE_EXPONENT`] curve for
-/// `SecondsFromMs`, otherwise the plain linear `value += frac_delta *
-/// (max - min)` every other knob format already used before this curve
-/// existed. Pulled out so `knob_at_rect`'s drag and scroll handling
-/// (identical shape, different step size) share one implementation
-/// instead of repeating the format match twice.
+/// Steps `value` by `frac_delta` (a fraction of the full sweep) under
+/// `format`'s mapping; shared by drag and scroll handling.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
     match format {
         KnobFormat::SecondsFromMs => {
@@ -375,11 +279,8 @@ fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: Knob
 mod adsr_time_curve_tests {
     use super::*;
 
-    // Reference points from the user's own hand-specified table
-    // (closed/25%/half/75%/full), checked loosely (`roughly align...
-    // do not force-fit` was the explicit brief) — these assert the
-    // curve is in the right ballpark and monotonic, not an exact
-    // reproduction of the table.
+    // Reference points from the hand-specified table, checked loosely:
+    // right ballpark and monotonic, not an exact reproduction.
     #[test]
     fn attack_curve_roughly_matches_the_reference_table() {
         let min = 0.0;
@@ -436,10 +337,8 @@ mod adsr_time_curve_tests {
 
     #[test]
     fn near_zero_drag_moves_the_value_much_less_than_a_linear_mapping_would() {
-        // The whole point of the curve: the same small `t` step near the
-        // start of the knob's travel should produce a much smaller value
-        // change than it would under the old plain-linear mapping --
-        // this is the direct fix for "too sensitive around 0".
+        // The same small step near the start must move the value much
+        // less than linear would.
         let min = 0.0;
         let max = 32_000.0;
         let linear_at_t = |t: f32| min + (max - min) * t;
@@ -451,11 +350,9 @@ mod adsr_time_curve_tests {
     }
 }
 
-/// A hand-drawn knob widget. Drag or scroll to adjust (showing a small
-/// live popup with the current value while doing so); double-click to
-/// reset to `default`; right-click to type an exact value. `size` names
-/// the knob's diameter — `KnobSize::L` for a normal knob, `S`/`M` for a
-/// smaller secondary one.
+/// A hand-drawn knob: drag or scroll to adjust (with a live value
+/// popup), double-click to reset to `default`, right-click to type a
+/// value.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn knob_ui(
     ui: &mut egui::Ui,
@@ -482,11 +379,8 @@ pub(crate) fn knob_ui(
     )
 }
 
-/// Picks the largest of `KnobSize::L`/`M`/`S` that fits within
-/// `available` points, falling back to `S` even if that alone doesn't
-/// fully fit — never refuses to draw a knob, just shrinks as far as it
-/// can. Pulled out of `adaptive_knob_ui` as a pure function so the size
-/// selection itself can be unit-tested without a live `egui::Ui`.
+/// The largest of `L`/`M`/`S` that fits `available` points, falling back
+/// to `S`; a pure function so it's testable.
 #[allow(dead_code)] // groundwork for `adaptive_knob_ui` — see its own doc comment
 fn pick_knob_size(available: f32) -> KnobSize {
     [KnobSize::L, KnobSize::M, KnobSize::S]
@@ -495,15 +389,8 @@ fn pick_knob_size(available: f32) -> KnobSize {
         .unwrap_or(KnobSize::S)
 }
 
-/// Like `knob_ui`, but auto-picks its own size (see `pick_knob_size`)
-/// from the space actually available in `ui` rather than a caller
-/// committing to one fixed `KnobSize` — for a slot whose surrounding
-/// room can shrink (a narrowing effect-chain slot, a resized panel)
-/// without needing its own bespoke layout logic to react to that. No
-/// current call site needs this yet — added now as toolkit groundwork,
-/// same as `TrackKind::Sample` — the first consumer is expected to be a
-/// future effect-slot or clip-inspector layout that can get visually
-/// tight.
+/// `knob_ui` that picks its own size from the space available; no call
+/// site needs it yet (toolkit groundwork).
 #[allow(dead_code)]
 pub(crate) fn adaptive_knob_ui(
     ui: &mut egui::Ui,
@@ -518,66 +405,35 @@ pub(crate) fn adaptive_knob_ui(
     knob_ui(ui, id, value, min, max, size, default, format)
 }
 
-/// How many times per second the clip-warning overlay's *primary* wave
-/// switches between visible and transparent — fast enough to read as an
-/// alarm rather than a slow pulse. The actual on-screen toggle rate ends
-/// up higher and irregular, not a clean multiple of this — see
-/// `vu_clip_flicker_on`.
+/// The clip-warning overlay's primary toggle rate; the on-screen rate
+/// is higher and irregular, see `vu_clip_flicker_on`.
 const VU_CLIP_FLICKER_HZ: f64 = 17.0;
-/// A second toggle wave, combined with the primary one in
-/// `vu_clip_flicker_on`, at a deliberately non-integer ratio to it (so
-/// the two never re-synchronize on any short, predictable cycle) — this
-/// is what turns a clean metronomic blink into an irregular flicker.
+/// A second wave at a non-integer ratio, so the pair never
+/// re-synchronizes on a short cycle.
 const VU_CLIP_FLICKER_HZ_2: f64 = VU_CLIP_FLICKER_HZ * 1.37;
 
-/// A stable, per-id phase offset in `[0, 1)` for the clip-warning
-/// flicker, so different knobs don't all toggle in perfect lockstep —
-/// purely a display/dedup concern, so this doesn't need to be a real
-/// random number, just spread out and deterministic per id.
-///
-/// `id.value()` is a near-full-range `u64`; casting that directly to
-/// `f64` before extracting a fraction throws away exactly the low-order
-/// bits the fraction would depend on (an `f64` mantissa is 52 bits), so
-/// two different large ids can silently collapse to the *same* phase.
-/// Fibonacci-hashing it first (multiplying by the odd 64-bit constant
-/// nearest `2^64/φ`, a standard technique for spreading hash bits) and
-/// keeping only the low 53 bits — which convert to `f64` exactly,
-/// losslessly — avoids that collapse.
+/// A stable per-id phase offset in `[0, 1)` so knobs don't flicker in
+/// lockstep. Fibonacci-hashed and truncated to 53 bits first: casting a
+/// large `u64` straight to `f64` drops exactly the low bits the fraction
+/// depends on.
 fn vu_clip_flicker_phase(id: egui::Id) -> f64 {
     let mixed = id.value().wrapping_mul(0x9E3779B97F4A7C15);
     let low53 = mixed & ((1u64 << 53) - 1);
     low53 as f64 / (1u64 << 53) as f64
 }
 
-/// Whether the clip-warning overlay should be visible at `time` seconds
-/// — not a single clean square wave, but two hard on/off waves (`hz` and
-/// `hz * 1.37`, both offset by `phase` so different knobs stay out of
-/// sync) combined with XOR. Two waves at an incommensurate frequency
-/// ratio never realign on a short, predictable cycle, so the combined
-/// result reads as an irregular, unstable flicker rather than a
-/// metronomic blink — no randomness needed, just a beat pattern between
-/// two deterministic waves. Pulled out of `vu_knob_ui` as a pure
-/// function so the toggling itself can be unit-tested without a live
-/// `egui::Ui`.
+/// Whether the clip-warning overlay is visible at `time`: two square
+/// waves at an incommensurate ratio, XORed, read as an irregular flicker
+/// rather than a metronomic blink. Pure, for testing.
 fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
     let primary = ((time * hz + phase).floor() as i64).rem_euclid(2) == 0;
     let secondary = ((time * hz * 1.37 + phase * 1.71).floor() as i64).rem_euclid(2) == 0;
     primary ^ secondary
 }
 
-/// Like `knob_ui`, but with a solid VU-meter-style disc painted behind
-/// it first when `vu_fill` is `Some` — the mixer's own volume knobs only
-/// (see `ui/mixer.rs`), reflecting how loud that track or Master
-/// currently is. `None` draws exactly like a plain `knob_ui`.
-///
-/// `clipping` never changes `vu_fill` itself — the base color always
-/// stays the track's own stable hue, only its lightness tracking
-/// loudness. Instead, a second circle is superimposed on top: plain
-/// white, fully transparent at rest, and while `clipping` is true it
-/// flickers irregularly (see `vu_clip_flicker_on`) — not a smooth fade,
-/// not even a regular blink — so going over 0dBFS reads as an
-/// unmistakable, unstable warning rather than just a different static
-/// color.
+/// `knob_ui` with a VU-meter disc painted behind it when `vu_fill` is
+/// `Some` (the mixer's volume knobs). `clipping` never changes the base
+/// color; it superimposes a white disc that flickers irregularly.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vu_knob_ui(
     ui: &mut egui::Ui,
@@ -596,10 +452,8 @@ pub(crate) fn vu_knob_ui(
     let fill = vu_fill.unwrap_or(ui.visuals().extreme_bg_color);
     let response = knob_at_rect(ui, rect, id, value, min, max, default, format, fill);
     if clipping {
-        // Painted *after* the knob itself (on top of its ring/indicator,
-        // not underneath) — a full-knob white flash is meant to be the
-        // loudest thing on screen for a moment, not a subtle background
-        // tint peeking out from behind the ring.
+        // Painted after the knob, on top: the flash should be the loudest
+        // thing on screen for a moment.
         let time = ui.input(|i| i.time);
         if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
             ui.painter()
@@ -613,14 +467,8 @@ pub(crate) fn vu_knob_ui(
     response
 }
 
-/// A bare round "light" — the same filled-disc-plus-white-outline visual
-/// `vu_knob_ui` paints behind a knob, pulled out standalone for a meter
-/// that has no knob value of its own to turn (the CPU-load light in
-/// `ui/top_bar.rs`, next to the oversampling dropdown). No drag/scroll/
-/// click handling at all, unlike every other widget in this file — just
-/// paint. `fill` is the current color (the caller computes it — e.g.
-/// `name_color::cpu_load_color`), `overloaded` drives the same irregular
-/// white flicker `vu_knob_ui`'s `clipping` flag does.
+/// A bare round light (the disc `vu_knob_ui` paints behind a knob) for a
+/// meter with no value to turn, such as the CPU light. Paint only.
 pub(crate) fn vu_light_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -671,11 +519,8 @@ mod vu_clip_flicker_tests {
 
     #[test]
     fn toggles_more_often_than_the_primary_wave_alone() {
-        // Combining two incommensurate waves (see `vu_clip_flicker_on`'s
-        // own doc comment) should toggle at *least* as often as either
-        // wave alone, not accidentally cancel out into something calmer
-        // than the base rate -- sanity check for "flicker faster", not
-        // an exact rate assertion (that's what the irregularity is for).
+        // The combined wave should toggle at least as often as either
+        // alone.
         let hz = VU_CLIP_FLICKER_HZ;
         let window_seconds = 1.0;
         let samples = 4000;
@@ -697,11 +542,8 @@ mod vu_clip_flicker_tests {
 
     #[test]
     fn is_not_perfectly_periodic_at_the_primary_rate() {
-        // A single plain square wave at `hz` repeats identically every
-        // 1/hz seconds. The combined wave shouldn't, since the second
-        // wave's own (incommensurate) period keeps drifting relative to
-        // it -- that drift is exactly what makes the flicker read as
-        // irregular rather than a clean metronome.
+        // A single square wave repeats every 1/hz; the combined wave
+        // shouldn't, which is what reads as irregular.
         let hz = VU_CLIP_FLICKER_HZ;
         let period = 1.0 / hz;
         let reference = vu_clip_flicker_on(0.01, 0.0, hz);
@@ -712,12 +554,8 @@ mod vu_clip_flicker_tests {
 
     #[test]
     fn different_phases_disagree_across_a_full_cycle() {
-        // The whole point of a per-id phase offset: two knobs clipping
-        // at the same moment shouldn't blink in perfect lockstep for
-        // the whole cycle -- assert they disagree at *some* point
-        // across one full period, not necessarily at every instant (a
-        // phase offset doesn't guarantee opposite parity at every single
-        // sampled time, only that the two sequences aren't identical).
+        // Two knobs clipping together must disagree at some point over a
+        // full period.
         let hz = VU_CLIP_FLICKER_HZ;
         let disagreement = (0..24).any(|i| {
             let t = i as f64 / (hz * 2.0);
@@ -741,17 +579,9 @@ mod vu_clip_flicker_tests {
     }
 }
 
-/// Two knobs drawn concentrically in a single layout slot: an outer one
-/// at `outer_size` and a smaller "tension"-style one at `inner_size`
-/// centered on top of it. Both are fully independent controls (their own
-/// drag/scroll/double-click-to-type) — egui resolves the overlap by
-/// giving whichever was interacted-with last (here, the inner one, drawn
-/// second) priority wherever the two hit-boxes overlap, so a drag
-/// starting inside the inner circle only ever moves `inner_value`, and
-/// one starting in the outer ring only ever moves `outer_value`. Keep
-/// `inner_size` enough smaller than `outer_size` that there's a real ring
-/// of outer-only hit area left — too close together and the outer knob
-/// becomes hard to grab.
+/// Two knobs drawn concentrically in one layout slot; the inner one
+/// (drawn second) wins where the hit boxes overlap, so keep `inner_size`
+/// enough smaller that a real outer-only ring remains.
 #[allow(clippy::too_many_arguments)]
 fn nested_knob_ui(
     ui: &mut egui::Ui,
@@ -802,22 +632,11 @@ fn nested_knob_ui(
     (outer_response, inner_response)
 }
 
-/// The interactive/drawing guts of a knob at an already-allocated `rect`
-/// — separated from `knob_ui` so `nested_knob_ui` can place two of these
-/// at different sizes around the same center without a layout slot each.
-///
-/// Drag or scroll to adjust `value` (clamped to `[min, max]`), showing a
-/// small live popup with the current value (formatted per `format`)
-/// right below the knob while doing so — it disappears the moment the
-/// drag/scroll interaction ends. Double-click resets `value` to
-/// `default`. Right-click opens a small text box (also positioned right
-/// below the knob) to type an exact value in the same units `format`
-/// displays; Enter confirms (parsed via `format`, silently clamped to
-/// `[min, max]` rather than erroring on wild input), Escape (or losing
-/// focus without pressing Enter) leaves `value` unchanged. `fill` paints
-/// a solid disc behind the ring before anything else — every knob gets
-/// one now (previously only some did), so a plain, unfilled knob no
-/// longer exists in this app.
+/// The interactive/drawing guts of a knob at an allocated `rect`, so
+/// `nested_knob_ui` can place two around one center. Drag/scroll adjust
+/// with a live popup, double-click resets, right-click opens a text box
+/// (Enter confirms, clamped; Escape leaves it). `fill` paints a disc
+/// behind the ring; every knob has one.
 #[allow(clippy::too_many_arguments)]
 fn knob_at_rect(
     ui: &mut egui::Ui,
@@ -849,19 +668,14 @@ fn knob_at_rect(
         }
     }
 
-    // Double-click resets to the plugin/host's own default rather than
-    // opening the manual-entry box (that's now on right-click instead —
-    // see the doc comment above).
+    // Double-click resets; manual entry is on right-click.
     if response.double_clicked() {
         *value = default.clamp(min, max);
         response.mark_changed();
     }
 
-    // `response.secondary_clicked()` doesn't reliably fire for a plain
-    // `Sense::click_and_drag()` interact in this egui version/setup (the
-    // same reason `ui/mixer.rs`'s routing endpoint checks this by hand
-    // rather than trusting it) — check the raw pointer event against
-    // this widget's own rect instead.
+    // `secondary_clicked()` doesn't reliably fire for a `click_and_drag`
+    // interact here; check the raw pointer event against the rect.
     let right_clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
         && ui
             .input(|i| i.pointer.interact_pos())
@@ -912,20 +726,15 @@ fn knob_at_rect(
             }
         });
     } else if show_value_popup {
-        // The live value readout while actively dragging/scrolling —
-        // gone the instant that stops (no `editing` state of its own to
-        // persist across frames, unlike the manual-entry box above).
+        // The live readout while dragging/scrolling; gone the instant that
+        // stops.
         egui::Area::new(id.with("value_popup"))
             .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    // `Extend` (rather than this `Ui`'s inherited default
-                    // wrap mode) forces the label to stay one line and
-                    // grow the popup frame to fit it instead — without
-                    // it, a value string wider than whatever width this
-                    // floating `Area` happened to remember from a
-                    // previous, shorter reading wraps to a second line.
+                    // `Extend` keeps the label on one line; a value wider
+                    // than the Area's remembered width wrapped otherwise.
                     ui.add(
                         egui::Label::new(format.display(*value))
                             .wrap_mode(egui::TextWrapMode::Extend),
@@ -948,12 +757,8 @@ fn knob_at_rect(
     painter.circle_filled(center, radius, fill);
     painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
 
-    // The dial's own painted rotation always reflects the knob's *drag*
-    // position `t`, not a plain linear reading of `value` — for
-    // `SecondsFromMs` that's `adsr_time_to_t`'s inverse of
-    // `ADSR_TIME_CURVE_EXPONENT`'s curve, so the pointer's visual angle
-    // matches what dragging it there actually felt like, same as
-    // `step_knob_value` above.
+    // The painted rotation reflects the drag position `t`, so the pointer
+    // angle matches what dragging there felt like.
     let t = match format {
         KnobFormat::SecondsFromMs => adsr_time_to_t(*value, min, max),
         _ => ((*value - min) / (max - min)).clamp(0.0, 1.0),
@@ -970,15 +775,9 @@ fn knob_at_rect(
     response
 }
 
-/// Exact param names the two bundled plugins (and, at this host's own
-/// choice, any other CLAP instrument that happens to match) expose for
-/// their ADSR — in this order. A plugin whose params include all six of
-/// these by exact name gets the nicer 4-knob-plus-tension-pair layout
-/// (see `instrument::adsr_controls_ui`, which this mirrors) instead of
-/// plain sliders for that part of its control list. This is purely an
-/// opt-in convenience this host applies by name-matching — not a CLAP
-/// convention of any kind — so a third-party plugin using different
-/// names just gets sliders for everything, same as before.
+/// Exact param names that opt a CLAP instrument into the ADSR knob
+/// cluster, in order; a host-side name-matching convenience, not a CLAP
+/// convention.
 pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = [
     "Attack",
     "Attack Tension",
@@ -990,11 +789,8 @@ pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = [
     "Release Tension",
 ];
 
-/// Which words `draw_adsr_knob_cluster` labels its 5 knob-slots with —
-/// `Full` everywhere it's always lived, `Short` added for TriadicSynth's own
-/// panel (`triadic_synth_ui`), whose 3 separate envelope-shaped clusters (amp
-/// and filter, each already 5 knob-slots wide) don't have room for the
-/// full words without crowding a layout this dense.
+/// Which words `draw_adsr_knob_cluster` labels its slots with; `Short`
+/// for TriadicSynth's dense three-cluster layout.
 #[derive(Clone, Copy)]
 pub(crate) enum AdsrLabels {
     Full,
@@ -1002,9 +798,7 @@ pub(crate) enum AdsrLabels {
 }
 
 impl AdsrLabels {
-    /// Attack/Hold/Decay/Sustain/Release, in that order — never the
-    /// tension knobs' own labels, which stay hover-text-only either way
-    /// (see `nested_knob_control`).
+    /// Attack/Hold/Decay/Sustain/Release; tension labels stay hover-only.
     fn words(self) -> [&'static str; 5] {
         match self {
             AdsrLabels::Full => ["Attack", "Hold", "Decay", "Sustain", "Release"],
@@ -1013,19 +807,11 @@ impl AdsrLabels {
     }
 }
 
-/// Attack, Hold, Decay, Sustain, Release (AHDSR), each its own labeled
-/// knob, packed tight (`ADSR_KNOB_SPACING` between slots) rather than
-/// `ui.columns`' old equal-width-of-the-whole-container behavior, which
-/// stretched 5 knob-sized slots across however wide the panel happened
-/// to be — fine for a full-width generic instrument panel, way too wide
-/// once TriadicSynth's own dense layout put two of these clusters in
-/// content-sized panes. Attack, Decay, and Release each carry a smaller
-/// "tension" knob nested right on top of them (shaping that stage's
-/// curve), rather than the tension pair sitting off to the side the way
-/// it used to. Hold and Sustain have no shape to tension (Hold is a flat
-/// plateau at full level, Sustain a flat held level), so they stay plain
-/// knobs. Driven by whichever `EffectControl`s `indices` (into
-/// `handle.controls`, in `ADSR_PARAM_NAMES` order) point at.
+/// Attack, Hold, Decay, Sustain, Release as labeled knobs, packed tight
+/// (not `ui.columns`, which stretched across the whole panel). Attack,
+/// Decay and Release carry a nested tension knob; Hold and Sustain are
+/// flat stages with nothing to shape. `indices` point into
+/// `handle.controls` in `ADSR_PARAM_NAMES` order.
 pub(crate) fn draw_adsr_knob_cluster(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -1096,42 +882,18 @@ pub(crate) fn draw_adsr_knob_cluster(
     });
 }
 
-/// `KnobFormat::Percent` referenced to `control`'s own declared max —
-/// the right choice for any CLAP plugin param stored `0.0..=1.0` or a
-/// symmetric `-1.0..=1.0` (Sustain, Tension, oscillator Level): the
-/// param's own max already means "100%". See `KnobFormat`'s own doc
-/// comment for why volume/pan-style host knobs use a fixed `100.0`
-/// instead of this.
+/// `KnobFormat::Percent` referenced to `control`'s own max, for a param
+/// stored `0.0..=1.0` or `-1.0..=1.0`.
 pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat {
     KnobFormat::Percent {
         hundred_percent_at: control.max,
     }
 }
 
-/// `salt` is anything `egui::Id::new` accepts — most call sites pass a
-/// `(usize, &str)` pair (a pointer-derived salt plus a short tag), but
-/// `triadic_synth_ui` needs a third element (which oscillator) to keep 3
-/// near-identical strips' knobs from colliding, hence the generic bound
-/// instead of a fixed tuple shape.
-///
-/// `width_factor` lets a caller widen the reserved label+knob column
-/// past the knob's own diameter (`size.px() * width_factor`) — a bare
-/// knob-width column (`width_factor = 1.0`) only fits a label as wide
-/// as the knob itself; anything longer needs headroom (the Sampler's
-/// own AHDSR cluster, `sampler_ui::SAMPLER_KNOB_WIDTH_FACTOR`, for full
-/// words like "Sustain"/"Release"; the Parametric EQ's own band row and
-/// Input/Output Gain knobs, `parametric_eq_ui::BAND_KNOB_WIDTH_FACTOR`/
-/// `GLOBAL_KNOB_WIDTH_FACTOR`, for the same reason). This must NOT
-/// default to some generously-wide value for every caller, though:
-/// TriadicSynth's own identical cluster uses short labels ("Sus"/"Rel") that
-/// already fit at `1.0`, and widening it anyway — an earlier version of
-/// this function did, via a single shared constant — grew TriadicSynth's own
-/// headless-measured wrapper window out from under it
-/// (`triadic_synth_ui::measure_panel_size` sizes the window to this exact
-/// layout pass), which is not something an unrelated caller's own
-/// label-width need should ever be able to do to a different panel's
-/// window. Pass `1.0` explicitly for a label that's genuinely no wider
-/// than the knob.
+/// `salt` is anything `egui::Id::new` accepts. `width_factor` widens the
+/// label+knob column past the knob's diameter for a label wider than the
+/// knob; pass `1.0` for a short label. It must not default wide: doing
+/// so grew TriadicSynth's headless-measured window from under it.
 pub(crate) fn labeled_knob_control_sized(
     ui: &mut egui::Ui,
     label: &str,
@@ -1141,20 +903,10 @@ pub(crate) fn labeled_knob_control_sized(
     format: KnobFormat,
     width_factor: f32,
 ) {
-    // `vertical_centered` (== `Layout::top_down(Align::Center)`) needs a
-    // cross-axis reference frame to center within, and when it isn't
-    // handed one explicitly it defaults to `available_rect_before_wrap`
-    // — the *entire* remaining row, if the caller's own width isn't
-    // already bounded. egui's placer then "pretends" the column used
-    // that whole frame (see `Placer::advance_after_rects`'s own doc
-    // comment), which is what silently inflated an unbounded-width
-    // pane (TriadicSynth's own Osc cards) out to the full window. Reserving
-    // an explicit column first bounds that frame instead of leaving it
-    // unbounded — `width_factor` wider than the knob's own diameter
-    // (not exactly the knob's width) when a caller's label (e.g.
-    // "Sustain", "Release") is wider than the knob itself; sizing the
-    // column to the knob alone let neighboring labels visually crowd/
-    // overlap even though layout itself never broke.
+    // `vertical_centered` centers within `available_rect_before_wrap`
+    // unless handed an explicit frame, and egui's placer then reports the
+    // whole frame as used, which inflated an unbounded pane to the full
+    // window. Reserve an explicit column first.
     let desired = egui::vec2(size.px() * width_factor, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
@@ -1173,11 +925,8 @@ pub(crate) fn labeled_knob_control_sized(
             parameters::record_control_touch(control);
         }
         control.value.set(v);
-        // A manual drag wins over automation for as long as it lasts —
-        // see `effects::EffectControl::user_controlled`'s own doc
-        // comment. `drag_started`/`drag_stopped` (not `dragged`, checked
-        // every frame) since this only needs to flip the gate on the two
-        // frames that actually matter.
+        // A manual drag wins over automation for its duration; only the
+        // start/stop frames matter.
         if resp.drag_started() {
             control.set_user_controlled(true);
         } else if resp.drag_stopped() {
@@ -1186,40 +935,20 @@ pub(crate) fn labeled_knob_control_sized(
     });
 }
 
-// ============================================================
-// Gradient pane + pill button — `triadic_synth_ui`'s own look, extracted here
-// once a second panel (`delay_ui`) wanted the exact same one rather
-// than reinventing it. Any dedicated CLAP plugin editor panel that
-// wants this "boxes with a barely-visible top-left-lit gradient, plus
-// small stepped-value pill buttons" language reaches for these instead
-// of a third hand-rolled copy.
-// ============================================================
+// Pane + pill button: the look shared by every dedicated plugin panel.
 
 pub(crate) const PANE_MARGIN: f32 = 4.0;
-/// Set once, globally, on every pane's own content `Ui` (see
-/// [`styled_pane`]) rather than hand-tuned per row/column — `triadic_synth_ui`'s
-/// own "everything must have tight, even spacing" convention.
+/// Set once on every pane's content `Ui` (see [`styled_pane`]).
 pub(crate) const KNOB_SPACING: f32 = 4.0;
-/// Every pill-style button (`pill_button`/`pill_row`) is exactly this
-/// wide, so a row of them lines up as equal-width segments regardless
-/// of which panel/labels are calling.
+/// Every pill button is this wide so a row lines up as equal segments.
 pub(crate) const PILL_WIDTH: f32 = 26.0;
 pub(crate) const PILL_HEIGHT: f32 = 16.0;
 pub(crate) const PILL_SPACING: f32 = 2.0;
 
-/// The shared look for every box in a `triadic_synth_ui`-style panel: a
-/// flat fill read from `ui.visuals().widgets.noninteractive` — which,
-/// for every call site this function actually has (every bundled
-/// plugin's own dedicated panel), is `theme::plugin_visuals()`'s own
-/// pane tone (see `ui/effects_ui.rs`'s editor-viewport `ui.scope`), not
-/// egui's stock default — in place of the plain `Frame::group` these
-/// panels started from (and, later, a hand-built gradient mesh, dropped
-/// so this reads as one flat theme-linked surface rather than its own
-/// separate decorative treatment). `min_height` (from a row's own
-/// tallest pane, if the caller cares about row alignment — pass `0.0`
-/// to just size to content) height-matches every box sharing that
-/// target; `fixed_width`, when given, forces an exact width rather than
-/// sizing to content.
+/// The shared box for a dedicated plugin panel: a flat fill from
+/// `widgets.noninteractive` (the plugin theme's pane tone). `min_height`
+/// height-matches boxes in a row (`0.0` sizes to content); `fixed_width`
+/// forces a width.
 pub(crate) fn styled_pane<R>(
     ui: &mut egui::Ui,
     min_height: f32,
@@ -1261,20 +990,10 @@ pub(crate) fn styled_pane<R>(
     (final_rect, ret)
 }
 
-/// Pushes `add_contents` down to the floor of whatever vertical space
-/// `ui` has left, leaving any unused space *above* it as a gap —
-/// `content_height` is the caller's own best estimate of how tall that
-/// content will render. Deliberately a plain `ui.add_space` gap ahead
-/// of an ordinary top-down child, not `ui.with_layout(Layout::bottom_up(...))`:
-/// a `bottom_up` region wrapping a single child measurably over-reports
-/// its own height in this egui version — a fixed ~10px more than
-/// whatever space it was actually given, confirmed with a headless
-/// probe (a 20px budget came back as 30px; a 48px budget came back as
-/// 58px), which is exactly what made `triadic_synth_ui`'s own Mod/Envelope
-/// panes grow taller than the Osc card they were meant to match.
-/// `add_space` sidesteps that mechanism entirely: it only ever reports
-/// the space actually used, content overflow included, never
-/// manufacturing extra.
+/// Pushes `add_contents` to the floor of the remaining vertical space
+/// with a plain `add_space` gap. Not `Layout::bottom_up`: a bottom-up
+/// region over-reports its height by ~10px in this egui version (probed
+/// headlessly), which made panes grow past the card they should match.
 pub(crate) fn push_to_floor(
     ui: &mut egui::Ui,
     content_height: f32,
@@ -1285,19 +1004,14 @@ pub(crate) fn push_to_floor(
     add_contents(ui);
 }
 
-/// One small hand-painted "pill" button — unlike `egui::SelectableLabel`
-/// / plain `Button`, this always shows a visible box (border), selected
-/// or not, so a row of these reads as a row of buttons rather than
-/// plain text. Every call site passes the same width (`PILL_WIDTH`) so
-/// a row lines up as equal-width segments.
+/// A small hand-painted pill button that always shows its border,
+/// selected or not, so a row reads as buttons.
 pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     pill_button_sized(ui, text, selected, PILL_WIDTH)
 }
 
-/// Same as [`pill_button`], with an explicit width instead of the
-/// shared `PILL_WIDTH` — for the rare pill whose own label is too long
-/// to fit `PILL_WIDTH` (the Delay's own "Ping-Pong" toggle, which used
-/// to go label-less specifically because it didn't fit).
+/// [`pill_button`] with an explicit width, for a label too long for
+/// `PILL_WIDTH`.
 pub(crate) fn pill_button_sized(
     ui: &mut egui::Ui,
     text: &str,
@@ -1352,11 +1066,8 @@ pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labe
     });
 }
 
-/// A knob with its label to the left and the knob itself pushed flush
-/// against the row's right edge (`Layout::right_to_left`), rather than
-/// [`labeled_knob_control`]'s usual label-above-knob stacking — for a
-/// panel that wants its knobs reading as "label: value" inline instead
-/// of stacked.
+/// A knob with its label to the left and the knob flush right, for
+/// inline "label: value" rows.
 pub(crate) fn right_aligned_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -1366,10 +1077,7 @@ pub(crate) fn right_aligned_knob(
     format: KnobFormat,
 ) {
     ui.horizontal(|ui| {
-        // An empty label skips reserving space for one entirely (used
-        // when a pane's own title already names the knob, so a second
-        // caption next to it would be redundant), so the knob itself
-        // doesn't shift from where a labeled knob would sit.
+        // An empty label reserves no space, so the knob doesn't shift.
         if !label.is_empty() {
             ui.label(label);
         }
@@ -1403,16 +1111,9 @@ pub(crate) fn right_aligned_knob(
     });
 }
 
-/// A labeled outer knob with a smaller tension knob nested on top of it
-/// (see `nested_knob_ui`) — the ADSR-stage-plus-curve-shape pairing this
-/// app's plugins all share. The outer knob is always a time stage
-/// (Attack/Decay/Release, stored in ms — `KnobFormat::SecondsFromMs`);
-/// the inner tension knob is always `percent_of_control` off its own
-/// `-1.0..=1.0` range. `reverse_inner` reflects the tension knob's value
-/// around the middle of its own range (`min + max - value`) both on the
-/// way in and the way back out — used only for the Attack knob's tension
-/// (see its call site), whose scale ran the opposite way the user
-/// expected.
+/// A labeled time-stage knob with a tension knob nested on top (see
+/// `nested_knob_ui`). `reverse_inner` mirrors the tension value around
+/// its range's middle, used for Attack whose scale ran the wrong way.
 #[allow(clippy::too_many_arguments)]
 fn nested_knob_control(
     ui: &mut egui::Ui,
@@ -1459,9 +1160,8 @@ fn nested_knob_control(
         if inner_resp.changed() {
             parameters::record_control_touch(inner_control);
         }
-        // See `labeled_knob_control_sized`'s own identical hook for why
-        // this exists — done before `on_hover_text` below, which
-        // consumes each `Response`.
+        // See `labeled_knob_control_sized`; before `on_hover_text` consumes
+        // each response.
         if outer_resp.drag_started() {
             outer_control.set_user_controlled(true);
         } else if outer_resp.drag_stopped() {
@@ -1483,33 +1183,14 @@ fn nested_knob_control(
     });
 }
 
-// ============================================================
-// Waveform view — a peaks-based waveform plot with draggable normalized-
-// position markers, first built for the Sampler's own editor
-// (`ui/sampler_ui.rs`, `plans/G.BetterSampler.md` phase 5) but kept
-// generic and put here rather than in that file specifically so a
-// future Recorder panel (that plan's own section 8: "the waveform
-// editor component itself... reused") can draw a just-captured take's
-// waveform with the same two functions instead of a second
-// implementation.
-// ============================================================
+// Waveform view: a peaks-based plot with draggable markers, shared by
+// the Sampler and the Recorder.
 
-/// Downsamples `frame_count` frames, read through `read(channel, frame)
-/// -> sample` (any channel count — extra channels beyond stereo are
-/// averaged in), into `bucket_count` `(min, max)` pairs, one per
-/// horizontal pixel column a zoomed-out waveform plot draws as a single
-/// vertical bar — the standard technique for showing a whole (possibly
-/// multi-million-sample) waveform without rendering every individual
-/// sample. Reading through a closure rather than indexing a plain
-/// interleaved slice directly is what lets the Sampler's own waveform
-/// (`ui/sampler_ui.rs`) bucket an arbitrary *sub-range* of a loaded
-/// file (whatever's currently zoomed into) by offsetting the frame
-/// index in the closure, and separately lets its "effective/edited"
-/// trace read through `sample_asset::SampleAsset::read_edited`
-/// (reverse/swap-stereo/DC/normalize already applied) instead of
-/// needing a second, materialized buffer just to draw from.
-/// `bucket_count == 0` or `frame_count == 0` both return an empty
-/// `Vec`.
+/// Downsamples `frame_count` frames read through `read(channel, frame)`
+/// (extra channels averaged in) into `bucket_count` `(min, max)` pairs,
+/// one per pixel column. Reading through a closure lets a caller bucket
+/// a zoomed sub-range or an edit-applied view without a second buffer.
+/// Zero buckets or frames return an empty `Vec`.
 pub(crate) fn compute_waveform_peaks_with(
     frame_count: usize,
     channels: u16,
@@ -1542,13 +1223,9 @@ pub(crate) fn compute_waveform_peaks_with(
         .collect()
 }
 
-/// Allocates a waveform plot's rect and draws its background/border
-/// only — no waveform content. A caller layers one or more
-/// [`waveform_peaks_ui`] calls on top of the returned rect (e.g. the
-/// Sampler: the original, unedited file as a dim background trace, then
-/// its current, edit-applied state on top — see `ui/sampler_ui.rs`),
-/// then overlays markers ([`waveform_marker_ui`]) and/or other content
-/// (a live playhead, an envelope curve, ...) as needed.
+/// Allocates a waveform plot's rect and draws only its background and
+/// border; the caller layers [`waveform_peaks_ui`], markers and overlays
+/// on top.
 pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -1563,11 +1240,8 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Respons
     response
 }
 
-/// Draws `peaks` (from [`compute_waveform_peaks_with`]) as a filled
-/// min/max bar per bucket, in `color`, into `rect` (from a prior
-/// [`waveform_frame_ui`] call) — the layerable half of drawing a
-/// waveform, so a caller can stack more than one trace (a dim original
-/// behind an edit-applied "effective" one) into the same plot rect.
+/// Draws `peaks` as a filled min/max bar per bucket into `rect`; the
+/// layerable half, so traces can stack.
 pub(crate) fn waveform_peaks_ui(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1579,14 +1253,8 @@ pub(crate) fn waveform_peaks_ui(
     }
     let mid_y = rect.center().y;
     let half_h = rect.height() * 0.5 - 1.0;
-    // Each bar's edges come directly from its own fraction of `rect`'s
-    // width (`i`/`i+1` out of `peaks.len()`), not a separately-computed-
-    // then-clamped `bar_w` added on — clamping a sub-pixel-wide bar up
-    // to a 1px minimum (needed whenever there are more peak buckets
-    // than available pixels, the common case for a fixed high bucket
-    // count in a narrower panel) used to make the *last* bar's right
-    // edge drift past `rect.right()`, widening the whole plot past its
-    // own pane by however much that per-bar rounding compounded to.
+    // Each bar's edges come from its own fraction of the width; clamping
+    // sub-pixel bars up to 1px let the last bar drift past `rect.right()`.
     for (i, &(lo, hi)) in peaks.iter().enumerate() {
         let x0 = rect.left() + i as f32 * rect.width() / peaks.len() as f32;
         let x1 = rect.left() + (i + 1) as f32 * rect.width() / peaks.len() as f32;
@@ -1603,11 +1271,7 @@ pub(crate) fn waveform_peaks_ui(
     }
 }
 
-/// A single vertical line marking a live playhead position (`0.0..=1.0`
-/// across `plot_rect`'s width) — read-only, unlike
-/// [`waveform_marker_ui`] (no drag handle, nothing for a caller to
-/// react to). Reusable by anything with a "where is this currently
-/// playing" position to show over a waveform.
+/// A read-only vertical playhead line at `0.0..=1.0` across `plot_rect`.
 pub(crate) fn waveform_playhead_ui(
     ui: &mut egui::Ui,
     plot_rect: egui::Rect,
@@ -1624,17 +1288,8 @@ pub(crate) fn waveform_playhead_ui(
     );
 }
 
-/// One draggable vertical marker line at normalized position `*pos`
-/// (`0.0..=1.0` across `plot_rect`'s width) — a small triangular handle
-/// at the top, the line spanning the plot's full height, `color`
-/// throughout, `label` as both a hover tooltip and (space permitting)
-/// text next to the handle. Drags update `*pos` (clamped to
-/// `0.0..=1.0`) directly and return whether it actually changed this
-/// frame, so a caller can push the new value into whatever it's backed
-/// by (a `clap.params` control, a local edit buffer, ...) only when
-/// something moved. Used for the Sampler's Loop Start/End; reusable for
-/// any other single-point marker over a waveform (a Recorder's trim
-/// handles, later).
+/// One draggable vertical marker at normalized `*pos`, with a handle and
+/// `label`. Updates `*pos` and returns whether it changed this frame.
 pub(crate) fn waveform_marker_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -1690,10 +1345,7 @@ pub(crate) fn waveform_marker_ui(
     changed
 }
 
-/// A shaded band between normalized positions `from`/`to` (either
-/// order) — the Sampler's loop-crossfade region, drawn once, under the
-/// markers/waveform bars. Also reusable for any other "highlight this
-/// span of a waveform" need.
+/// A shaded band between normalized `from`/`to` (either order).
 pub(crate) fn waveform_region_ui(
     ui: &mut egui::Ui,
     plot_rect: egui::Rect,
@@ -1712,12 +1364,8 @@ pub(crate) fn waveform_region_ui(
     ui.painter().rect_filled(rect, 0.0, color);
 }
 
-/// A dark-to-red "hot" colormap — `t` is `0.0..=1.0`, already normalized
-/// against whatever dB axis the caller is plotting. Originally the
-/// Parametric EQ's own Heatmap display mode (`ui/parametric_eq_ui.rs`);
-/// pulled out here once the Recorder's own static spectrogram needed
-/// the identical color mapping for a different kind of time/frequency
-/// grid (a whole-take STFT instead of a live scrolling one).
+/// A dark-to-red "hot" colormap over `t` in `0.0..=1.0`, shared by the
+/// EQ heatmap and the Recorder spectrogram.
 pub(crate) fn heat_color(t: f32) -> egui::Color32 {
     const STOPS: [(f32, egui::Color32); 5] = [
         (0.0, egui::Color32::from_rgb(12, 14, 26)),
@@ -1743,17 +1391,9 @@ pub(crate) fn heat_color(t: f32) -> egui::Color32 {
     STOPS[STOPS.len() - 1].1
 }
 
-/// Converts a normalized `0.0..=1.0` position across a *whole* audio
-/// file into a `0.0..=1.0` fraction of the *currently visible*
-/// zoom/scroll window (`scroll_secs..scroll_secs+visible_secs`) — the
-/// piece every marker/region/playhead call needs once a waveform plot
-/// can be zoomed/panned to show only part of the file. `total_secs <=
-/// 0.0` (nothing loaded) returns `whole_frac` unchanged, matching plain
-/// unzoomed behavior for that degenerate case. Originally the Sampler's
-/// own (`ui/sampler_ui.rs`'s loop markers/crossfade/envelope curve);
-/// pulled out here once the Recorder's own take waveform needed the same
-/// "whole-file fraction vs. on-screen fraction" conversion for its
-/// selection markers.
+/// Converts a `0.0..=1.0` position across the whole file into a
+/// fraction of the visible zoom window; `total_secs <= 0.0` returns
+/// `whole_frac` unchanged.
 pub(crate) fn whole_frac_to_visible_frac(
     whole_frac: f32,
     total_secs: f32,
@@ -1767,9 +1407,7 @@ pub(crate) fn whole_frac_to_visible_frac(
     (time_secs - scroll_secs) / visible_secs.max(0.0001)
 }
 
-/// The inverse of [`whole_frac_to_visible_frac`] — used to write a
-/// dragged marker's new on-screen position back into whichever control
-/// stores it as a fraction of the whole file.
+/// The inverse of [`whole_frac_to_visible_frac`].
 pub(crate) fn visible_frac_to_whole_frac(
     visible_frac: f32,
     total_secs: f32,
@@ -1783,15 +1421,9 @@ pub(crate) fn visible_frac_to_whole_frac(
     (time_secs / total_secs).clamp(0.0, 1.0)
 }
 
-/// Bar lines (numbered, more prominent) and beat lines (thin, unlabeled,
-/// only drawn once they're far enough apart on screen to read as
-/// separate marks rather than noise) across a waveform plot's *currently
-/// visible* window — computed fresh from `tempo_bpm`/`beats_per_bar`
-/// every call, never cached, so a live tempo change in the main
-/// transport moves this grid on the very next frame. Shared by the
-/// Sampler's own waveform view and the Recorder's take view — both are
-/// "here's a chunk of audio, here's where the beat grid falls across
-/// it," with no per-panel state of their own.
+/// Bar lines (numbered) and beat lines (only once far enough apart to
+/// read) across a plot's visible window, computed fresh every call so a
+/// tempo change moves the grid next frame.
 pub(crate) fn draw_tempo_grid(
     ui: &mut egui::Ui,
     plot_rect: egui::Rect,
@@ -1859,18 +1491,9 @@ pub(crate) fn draw_tempo_grid(
     }
 }
 
-/// One axis of a "drag a point on a mapped canvas" gesture: given the
-/// point's own current on-screen coordinate along this axis, this
-/// frame's screen-space drag delta along the same axis, the screen-
-/// space range to clamp the result into (so a fast drag can't push the
-/// point's *reprojected* position outside the canvas before the
-/// caller's own domain-side clamp ever runs), and the axis' own
-/// `screen -> domain` mapping (e.g. `parametric_eq_ui.rs`'s logarithmic
-/// `x_to_freq`, or a plain linear percentage axis), returns the new
-/// domain-space value the point should take on this frame. Correct for
-/// a nonlinear axis, unlike scaling `drag_delta` by a fixed per-pixel
-/// ratio — re-derives the domain value at the new screen position
-/// rather than trying to convert the delta itself.
+/// One axis of a "drag a point on a mapped canvas" gesture: re-derives
+/// the domain value at the new screen position (clamped to the canvas)
+/// rather than scaling the delta, so it's correct for a nonlinear axis.
 pub(crate) fn drag_axis_value(
     current_screen: f32,
     delta: f32,
@@ -1880,27 +1503,11 @@ pub(crate) fn drag_axis_value(
     to_domain((current_screen + delta).clamp(*screen_range.start(), *screen_range.end()))
 }
 
-/// Resolves what a press on a canvas of draggable points actually
-/// grabbed, and remembers it across every frame of that same press —
-/// re-hit-testing against the pointer's *current* (already-moved)
-/// position every frame would drift onto the wrong point as soon as a
-/// point that's being dragged stops being the nearest thing to where
-/// the press originally landed. The same "resolve once at press,
-/// remember it" idiom `piano_roll.rs::DragState` and `automation_ui.rs`'s
-/// own `Grabbed` enum each independently built inline; this is the
-/// shared version.
-///
-/// `candidates` yields every grabbable point's own id and current
-/// on-screen position; whichever is closest to the press origin, if
-/// within `hit_test_radius`, is what gets remembered and returned for
-/// the rest of the press. Returns `None` once nothing is pressed (or
-/// the press started outside `canvas_rect`, or nothing was within
-/// range), clearing whatever this canvas had remembered — a caller
-/// that also needs a "grabbed nothing in particular, but the press
-/// started on the canvas" fallback (e.g. bending a curve segment, or
-/// adding a new point on empty space) checks `press_origin()` itself
-/// the same way this function does, since that's cheap and doesn't
-/// need its own memory slot.
+/// Resolves what a press on a canvas of points grabbed and remembers it
+/// for the whole press (re-hit-testing every frame drifts once the
+/// dragged point stops being nearest). `candidates` yields ids and
+/// screen positions; the closest within `hit_test_radius` of the press
+/// origin wins. `None` once nothing is pressed or nothing was in range.
 pub(crate) fn drag_point_2d<T: Copy + PartialEq + Send + Sync + 'static>(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -1930,53 +1537,24 @@ pub(crate) fn drag_point_2d<T: Copy + PartialEq + Send + Sync + 'static>(
     hit
 }
 
-// ============================================================
-// Dynamics transfer-curve graph + gain-reduction meter — the Gate/
-// Compressor/Limiter panels' own shared widgets (`plans/O.Dynamics.md`
-// section 2), built on `drag_axis_value`/`drag_point_2d` above rather
-// than a fourth bespoke drag implementation (that section's own reuse
-// note). Generic over `dynamics_core::GainComputer` so the exact same
-// function draws a Compressor's above-threshold curve and a Gate's
-// below-threshold one — the same curve family under the hood (see that
-// struct's own doc comment), just a different `GainMode`.
-// ============================================================
+// Dynamics transfer-curve graph + gain-reduction meter, shared by the
+// Gate/Compressor/Limiter panels; generic over `dynamics_core::GainComputer`.
 
-/// Which of [`transfer_curve_graph`]'s two draggable handles a press
-/// grabbed — which control it adjusts, and hence which axis its drag
-/// moves along.
+/// Which of [`transfer_curve_graph`]'s handles a press grabbed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferCurveHandle {
     Threshold,
     Ratio,
 }
 
-/// Vertical screen pixels of ratio-handle drag per unit of `ratio` — a
-/// fixed sensitivity, not an analytic inverse of the curve (the curve
-/// isn't linear in ratio at a fixed screen position, so there's no
-/// single correct "pixels per ratio unit" to solve for) — the same
-/// pragmatic "good enough to feel responsive" approach a curve-handle
-/// drag gesture takes in every researched reference plugin.
+/// Vertical drag pixels per unit of `ratio`: a fixed sensitivity, since
+/// the curve isn't linear in ratio at a fixed screen position.
 const RATIO_DRAG_PIXELS_PER_UNIT: f32 = 6.0;
 
-/// Draws a static "input level (dB) on x, output level (dB) on y"
-/// transfer curve for `computer` into a `size`-sized area, with a
-/// draggable threshold marker and a draggable ratio marker — the
-/// dynamics equivalent of the Parametric EQ's own frequency-response
-/// graph (`ui/parametric_eq_ui.rs`), same underlying approach (hand-
-/// painted via `egui::Painter`, coordinate-mapping closures, draggable
-/// control points via `drag_point_2d`/`drag_axis_value`), different
-/// axes. `db_range` is the same span on both axes (a square plot,
-/// matching every reference dynamics-plugin UI researched for `plans/
-/// O.Dynamics.md`); `threshold_range`/`ratio_range` bound what a drag
-/// can push `computer.threshold_db`/`.ratio` to (matching the real
-/// `clap.params` range for each).
-///
-/// Mutates `computer` directly and returns whether either value changed
-/// this frame — the caller pushes whichever changed back into the real
-/// `clap.params` control (`computer` itself is caller-owned scratch,
-/// rebuilt fresh from the live params every frame the same way every
-/// other per-frame UI-side derived value already is, so there's nothing
-/// further to reconcile).
+/// A static input-vs-output dB transfer curve for `computer` with a
+/// draggable threshold marker and ratio marker, a square plot over
+/// `db_range`. Mutates `computer` (caller-owned scratch rebuilt from the
+/// live params every frame) and returns whether anything changed.
 pub(crate) fn transfer_curve_graph(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -1987,10 +1565,7 @@ pub(crate) fn transfer_curve_graph(
     ratio_range: std::ops::RangeInclusive<f32>,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-    // Every color pulled out as an owned `Color32` up front, rather than
-    // a long-lived `&Visuals` borrow of `ui` — `drag_point_2d` below
-    // needs `&mut ui`, which a live `ui.visuals()` reference would
-    // conflict with.
+    // Owned colors up front: `drag_point_2d` needs `&mut ui`.
     let bg_color = ui.visuals().extreme_bg_color;
     let weak_text_color = ui.visuals().weak_text_color();
     let strong_text_color = ui.visuals().strong_text_color();
@@ -2004,11 +1579,7 @@ pub(crate) fn transfer_curve_graph(
     let to_y = |db: f32| rect.bottom() - (db - db_min) / span * rect.height();
     let x_to_db = |x: f32| db_min + (x - rect.left()) / rect.width().max(1.0) * span;
 
-    // Reference gridlines every 20dB — same "skip drawing noise once
-    // lines would be closer together than they'd read as separate
-    // marks" spirit `draw_tempo_grid` already uses, just a fixed step
-    // here since a dB axis (unlike a beat grid) never needs to adapt to
-    // a live tempo.
+    // Gridlines every 20dB; a dB axis never needs to adapt to tempo.
     const GRID_STEP_DB: f32 = 20.0;
     let grid_color = weak_text_color.gamma_multiply(0.25);
     let mut grid_db = (db_min / GRID_STEP_DB).ceil() * GRID_STEP_DB;
@@ -2036,9 +1607,7 @@ pub(crate) fn transfer_curve_graph(
         egui::Stroke::new(1.0_f32, weak_text_color),
     );
 
-    // The curve itself, one segment per pixel column — cheap enough (a
-    // few hundred `gain_db` calls) to just recompute every frame, same
-    // as the EQ's own frequency-response curve.
+    // One segment per pixel column, recomputed every frame.
     let accent = theme::palette().active_note;
     let output_db = |input_db: f32| (input_db + computer.gain_db(input_db)).clamp(db_min, db_max);
     let steps = (rect.width().round() as usize).max(2);
@@ -2053,12 +1622,8 @@ pub(crate) fn transfer_curve_graph(
         egui::Stroke::new(2.0_f32, accent),
     ));
 
-    // Threshold handle sits on the curve directly above/below the
-    // threshold itself; the ratio handle sits on the curve at the far
-    // edge in whichever direction it actually bends (Compress: the loud
-    // end; Expand: the quiet end) — the point where the curve's own
-    // slope is most visibly "ratio", same place a user's eye already
-    // goes to judge how strong the effect is.
+    // The threshold handle sits on the curve at the threshold; the ratio
+    // handle at the far edge in the direction the curve bends.
     let threshold_pos = egui::pos2(
         to_x(computer.threshold_db),
         to_y(output_db(computer.threshold_db)),
@@ -2100,10 +1665,7 @@ pub(crate) fn transfer_curve_graph(
                 }
             }
             Some(TransferCurveHandle::Ratio) => {
-                // Dragging away from the diagonal (down, for a
-                // Compress curve bending down-right; up, for an Expand
-                // curve bending down-left) increases ratio — toward it
-                // decreases.
+                // Dragging away from the diagonal increases ratio.
                 let away_from_diagonal = if computer.mode == GainMode::Compress {
                     delta.y
                 } else {
@@ -2132,29 +1694,14 @@ pub(crate) fn transfer_curve_graph(
     changed
 }
 
-/// Ballistics for every [`gain_reduction_meter`] — a short hold (long
-/// enough that a brief, fast-recovering reduction is still visible for a
-/// moment) then a decay quick enough to still read as "current," same
-/// spirit as `metering::CPU_LOAD_HOLD_SECONDS`/`_DECAY_PERCENT_PER_SECOND`.
+/// Ballistics for [`gain_reduction_meter`]: a short hold, a quick decay.
 const GAIN_REDUCTION_METER_HOLD_SECONDS: f32 = 0.15;
 const GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND: f32 = 40.0;
 
-/// A small moving bar showing the current gain reduction in dB, shared
-/// verbatim across the Gate/Compressor/Limiter panels (`plans/
-/// O.Dynamics.md` section 2's own "Gain-reduction meter" — deliberately
-/// small/simple, not overthought). Reuses `metering::PeakHold`/
-/// `vu_fraction` for the ballistics/mapping rather than re-deriving
-/// hold/decay math a third time; its own `PeakHold` lives in egui's
-/// per-widget memory, keyed by `id` (same "small continuous state, no
-/// need for a dedicated struct field" idiom `ui/delay_ui.rs`'s own
-/// `time_knob` already uses for its raw drag position), so each caller
-/// just needs a stable, unique `id` rather than a field of its own to
-/// thread through. `gain_reduction_db` is the plugin's own real
-/// per-block value (`clap_host::ClapEffect::dynamics_meter`), never a
-/// display-side approximation — see `plans/O.Dynamics.md` section 4's
-/// own explicit requirement on this. `max_db` is how much reduction
-/// reads as "full" (the bar's own dB range is `0.0..=max_db`, unlike a
-/// level VU meter's dB-below-full-scale range).
+/// A small bar showing the current gain reduction in dB, shared by the
+/// Gate/Compressor/Limiter panels. `PeakHold` state lives in egui memory
+/// keyed by `id`. `gain_reduction_db` is the plugin's real per-block
+/// value, never a display-side estimate. `max_db` reads as full.
 pub(crate) fn gain_reduction_meter(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -2163,9 +1710,7 @@ pub(crate) fn gain_reduction_meter(
     max_db: f32,
     dt_seconds: f32,
 ) {
-    // `PeakHold` is built for "louder is bigger" — gain reduction is
-    // "more negative is more active," so it's held/decayed on the
-    // *positive* magnitude of the reduction instead, then mapped back.
+    // `PeakHold` is "louder is bigger", so hold the positive magnitude.
     let held_reduction_db = ui
         .memory_mut(|m| {
             let hold = m.data.get_temp_mut_or_insert_with(id, || {
@@ -2189,9 +1734,7 @@ pub(crate) fn gain_reduction_meter(
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
     );
     if fraction > 0.0 {
-        // Fills from the *top* down — a gain-reduction meter reads as
-        // "how far it's pulled down from nothing," the mirror of a
-        // level meter's own "how far it's filled up from silence."
+        // Fills from the top down: how far it's pulled down from nothing.
         let filled = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.max.x, rect.min.y + rect.height() * fraction),
@@ -2208,22 +1751,12 @@ pub(crate) fn gain_reduction_meter(
     );
 }
 
-/// How many of the most recent mono-downmixed samples a [`dynamics_
-/// waveform_overlay_ui`] plot shows — about 170ms at 48kHz, enough to
-/// read a transient's own shape without needing a scroll/zoom control
-/// for what's meant as a "what's happening right now" strip, not a
-/// Sampler-style whole-file editor.
+/// Samples shown by [`dynamics_waveform_overlay_ui`], about 170ms at
+/// 48kHz: a "what's happening right now" strip.
 const DYNAMICS_WAVEFORM_WINDOW_SAMPLES: usize = 8192;
 
-/// The dim-original + accent-processed waveform overlay `plans/
-/// O.Dynamics.md` section 2 asks for, on top of the exact same two-
-/// layer primitive the Sampler's own editor uses (`waveform_frame_ui`/
-/// `waveform_peaks_ui`) — draws `tap`'s own most recent pre- and post-
-/// processing audio (`effects::SpectrumTap`, already captured host-side
-/// by `EffectChain::process` for whichever slot opted in) so a user
-/// sees exactly what's being pulled down/gated out in context, not just
-/// an abstract meter. Same trace colors `ui/sampler_ui.rs` already
-/// established for "dim original behind an accent-color edited trace."
+/// The dim-original + accent-processed waveform overlay for a dynamics
+/// panel, from `tap`'s most recent pre/post audio.
 pub(crate) fn dynamics_waveform_overlay_ui(
     ui: &mut egui::Ui,
     height: f32,
@@ -2269,33 +1802,18 @@ pub(crate) fn dynamics_waveform_overlay_ui(
     );
 }
 
-// ============================================================
-// AHDSR envelope curve overlay — a generic capability (any
-// `resampling::AdsrParams`, not Sampler-specific) first, applied to the
-// Sampler's own waveform view in `ui/sampler_ui.rs`
-// (`plans/G.BetterSampler.md` section 5: "AHDSR-curve, incl. effect of
-// tension, is plotted accurately on the waveform").
-// ============================================================
+// AHDSR envelope curve overlay, generic over `resampling::AdsrParams`.
 
-/// One point of an amplitude envelope's shape: `x` is a normalized
-/// position (`0.0..=1.0`) across whatever reference duration the caller
-/// chose, `level` is the envelope's own `0.0..=1.0` output at that
-/// instant.
+/// One point of an envelope's shape: normalized `x`, `0.0..=1.0` level.
 pub(crate) struct EnvelopePoint {
     pub x: f32,
     pub level: f32,
 }
 
-/// Samples `params`'s own shape into `sample_count` evenly-spaced
-/// points across `[0, total_secs]` seconds, releasing at
-/// `release_at_secs` (clamped into `0.0..=total_secs`) — runs the exact
-/// same `resampling::AdsrEnvelope` state machine real playback uses
-/// (driven at a "sample rate" of `sample_count / total_secs`, i.e. one
-/// step per output point), rather than re-deriving the stage math by
-/// hand, so this can never quietly drift from what a triggered note
-/// actually does, tensions included. `total_secs <= 0.0` or
-/// `sample_count < 2` both return an empty `Vec` (nothing meaningful to
-/// plot).
+/// Samples `params` into `sample_count` points across `total_secs`,
+/// releasing at `release_at_secs`, by running the real
+/// `resampling::AdsrEnvelope` so the plot never drifts from playback.
+/// Returns empty for `total_secs <= 0.0` or fewer than 2 points.
 pub(crate) fn envelope_curve_points(
     params: resampling::AdsrParams,
     total_secs: f32,
@@ -2325,17 +1843,9 @@ pub(crate) fn envelope_curve_points(
         .collect()
 }
 
-/// Draws an envelope curve (from [`envelope_curve_points`]) as a line
-/// overlay on top of a waveform (or any other) plot rect. `points`' own
-/// `x` is allowed to fall outside `0.0..=1.0` (the caller's envelope can
-/// be shorter *or* longer than whatever window `plot_rect` currently
-/// shows — the Sampler's own AHDSR curve, plotted at the envelope's
-/// real configured duration rather than stretched to fit the sample,
-/// routinely does this: a fast envelope on a long sample ends well
-/// inside the box, a slow one on a short sample runs past its edge).
-/// Clipped to `plot_rect` (same as `draw_tempo_grid`'s own painter) so
-/// an out-of-range portion is cropped clean at the box's own edge
-/// rather than bleeding into whatever UI sits alongside it.
+/// Draws an envelope curve as a line over a plot rect; `x` may fall
+/// outside `0.0..=1.0` (the envelope can be shorter or longer than the
+/// window), clipped clean at the box's edge.
 pub(crate) fn envelope_curve_overlay_ui(
     ui: &mut egui::Ui,
     plot_rect: egui::Rect,
@@ -2359,13 +1869,8 @@ pub(crate) fn envelope_curve_overlay_ui(
         .add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
 }
 
-/// A slider over a MIDI note number, its drag handle only — no value
-/// text at all (so nothing here is click-to-type-a-number editable),
-/// with a plain, non-interactive label showing the standard note name
-/// ("C4", "D#4", ...) right after it as pure feedback from wherever the
-/// handle currently sits. First built for the Sampler's own Root Key,
-/// kept generic here for any future control that means a MIDI note (a
-/// filter's key-tracking root, an arpeggiator's range, ...).
+/// A slider over a MIDI note number, handle only, with the note name
+/// ("C4", "D#4") as a plain label beside it.
 pub(crate) fn note_name_slider_ui(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -2454,12 +1959,7 @@ mod envelope_curve_points_tests {
 mod waveform_peaks_tests {
     use super::*;
 
-    /// Thin helper matching the old, now-removed `compute_waveform_
-    /// peaks` convenience wrapper's own shape (a plain interleaved
-    /// slice) — every real call site reads through a closure instead
-    /// (an offset sub-range, or `SampleAsset::read_edited`), but these
-    /// tests are exercising the bucketing algorithm itself, which is
-    /// simplest to express against a flat slice.
+    /// A flat-slice wrapper; real call sites read through a closure.
     fn peaks_of(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
         let channels_n = channels.max(1) as usize;
         let frame_count = samples.len() / channels_n;
@@ -2535,22 +2035,10 @@ mod width_ballooning_regression_probe {
         })
     }
 
-    /// Regression guard for a real bug: `labeled_knob_control`/
-    /// `nested_knob_control` used to wrap their contents in
-    /// `vertical_centered` (`Layout::top_down(Align::Center)`) with no
-    /// explicit width bound. Center/Max cross-axis alignment needs a
-    /// reference frame to center within, and when it isn't handed one,
-    /// egui's placer "pretends" the whole *available* frame was used
-    /// (`Placer::advance_after_rects`'s own doc comment) — so this
-    /// cluster silently reported however wide its ambient container
-    /// happened to be, instead of its own ~150px content width. That's
-    /// harmless inside an already-fixed-width pane, but TriadicSynth's own
-    /// Osc cards size themselves to content (no fixed width), and this
-    /// cluster's own up-front width-measurement probe used the same
-    /// unbounded shape — so the bug stretched both the Osc cards and
-    /// the whole wrapper window out to the container's full width. Fixed
-    /// by reserving an explicit `size.px()`-wide column first
-    /// (`allocate_ui_with_layout`) before centering inside it.
+    /// `labeled_knob_control` used to center inside an unbounded frame,
+    /// so egui's placer reported the container's full width and stretched
+    /// TriadicSynth's content-sized Osc cards and window. Fixed by
+    /// reserving an explicit column first.
     #[test]
     fn adsr_cluster_does_not_balloon_in_an_ultra_wide_container() {
         let handle = synthetic_adsr_handle();
@@ -2558,10 +2046,7 @@ mod width_ballooning_regression_probe {
         let indices: Vec<usize> = (0..8).collect();
         let mut width = 0.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
-            // A deliberately huge central panel — the same shape of
-            // "unbounded available width" that an Osc card (and the
-            // envelope-width measurement probe) hand down to this
-            // cluster in `triadic_synth_ui`.
+            // A huge central panel: the unbounded width an Osc card hands down.
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 width = ui

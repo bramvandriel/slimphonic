@@ -1,57 +1,17 @@
-//! Slimphony's own Sampler — a real CLAP plugin (see
-//! `plans/G.BetterSampler.md` phase 4), hosted the same way any other
-//! bundled instrument is. Authored in Rust rather than C (this plugin
-//! used to be a plain C `sampler_clap.c` — see git history) following
-//! `plugins/slimphony_parametric_eq`'s own precedent: this plugin's
-//! scope (a stateful non-destructive edit stack, sinc interpolation,
-//! loop crossfade, a real waveform-editor GUI later) is squarely in
-//! "hand-rolled C DSP bugs are expensive" territory. See that plan's own
-//! "Implementation vehicle" section.
-//!
-//! **This phase has no GUI yet** (`plans/G.BetterSampler.md` phase 4's
-//! own explicit scope) — every parameter here is reachable through
-//! `clap.params`/a host's generic editor, and a sample is loaded either
-//! through `clap.state` (a saved project/preset already names a path)
-//! or, if none has ever been loaded, this plugin synthesizes a short
-//! default sine tone so it's never silent out of the box (the same
-//! "ships with a sensible default sound" expectation `plugins/
-//! slimphony_triadic_synth` meets by just being a waveform generator with
-//! nothing to load in the first place).
-//!
-//! Hand-rolled `#[repr(C)]` CLAP structs (no `clap-sys`/SDK crate) —
-//! transcribed field-for-field from `src/clap_host.rs`'s own, already
-//! verified against real hosted plugins, plus two extensions that
-//! crate's host side doesn't implement yet (`clap.note-ports`,
-//! `clap.voice-info` — see this file's own note on that below), for
-//! which the struct layouts come from the CLAP 1.2 spec directly
-//! instead.
+//! The bundled Sampler, a CLAP instrument in Rust built on
+//! `crates/resampling`/`sample_asset`. No native GUI: every parameter is
+//! reachable through `clap.params`, a sample is loaded through
+//! `clap.state`, and a short default sine tone plays until one is. Raw
+//! ABI structs come from `crates/clap_abi`.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_sampler.so sampler.clap
 //!
-//! Real-time safety in `process()`: every parameter is a plain atomic
-//! (`AtomicF32`, same pattern `plugins/slimphony_parametric_eq`/
-//! `src/atomic_value.rs` use), written from whichever thread a host calls
-//! `params.flush`/delivers events from and read fresh each block on the
-//! audio thread — no locks. Loading a sample file (`state_load`, or the
-//! very first `create_plugin` building the default tone) does allocate
-//! and run `symphonia`/DSP measurement passes, but both only ever run
-//! on the main thread per their own extensions' spec, never inside
-//! `process()`.
-//!
-//! **Host-side note on `clap.note-ports`/`clap.voice-info`**: `src/
-//! clap_host.rs` (this app's own CLAP host) doesn't query `clap.
-//! note-ports` at all — it hardcodes note port 0 and always sends
-//! `CLAP_EVENT_NOTE_ON`/`_OFF`/`_CHOKE` (never reads `NOTE_END`/
-//! `voice-info` back), a deliberate simplification justified by "it
-//! only ever loads its own [previously two, now three] bundled
-//! instruments" (see that file's own doc comment above
-//! `ClapInstrument`). This plugin still implements both extensions
-//! properly (any fully CLAP-compliant host benefits, and it's what
-//! `plans/G.BetterSampler.md` section 6 asks for), but hosting it in
-//! Slimphony itself won't exercise that path until the host gains
-//! matching support — a follow-up noted in that plan, not done here.
+//! Real-time safety: every parameter is a plain atomic read fresh each
+//! block; file loading (`state_load`) runs on the main thread only.
+//! `clap.note-ports`/`clap.voice-info` are implemented honestly even
+//! though Slimphony's host only partly exercises them.
 
 use resampling::{
     anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool,
@@ -61,11 +21,7 @@ use sample_asset::{
     SampleEdits,
 };
 use std::ffi::{c_char, c_void, CStr};
-// Raw FFI struct/vtable layout (including the plugin-side `AtomicF32`
-// parameter cell) lives in `crates/clap_abi` — see that crate's own
-// doc comment for why it's a separate crate rather than a module here
-// (shared, byte-for-byte, with `src/clap_host.rs` and
-// `plugins/slimphony_parametric_eq`).
+// Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
@@ -81,11 +37,7 @@ fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-// ============================================================
-// Parameter identity — a flat list (unlike the EQ's per-band-repeated
-// layout, this plugin has no repeating structure to encode ids for).
-// `plans/G.BetterSampler.md` sections 2/3/4's own controls.
-// ============================================================
+// Parameter identity: a flat list.
 
 const PARAM_ROOT_KEY: u32 = 0;
 const PARAM_KEYBOARD_TRACKING: u32 = 1;
@@ -93,11 +45,8 @@ const PARAM_COARSE_TUNE: u32 = 2;
 const PARAM_FINE_TUNE: u32 = 3;
 const PARAM_INTERP_QUALITY: u32 = 4;
 const PARAM_POLYPHONY: u32 = 5;
-// Names match `ADSR_PARAM_NAMES` in `src/ui/widgets.rs` exactly (and the
-// same AHDSR+tension shape `resampling::AdsrEnvelope` now implements,
-// ported from `plugins/common/adsr.h`) so Slimphony's existing generic
-// instrument-editor GUI picks this plugin up as an ADSR knob cluster
-// for free, the same as it already does for the bundled TriadicSynth.
+// Names match `ADSR_PARAM_NAMES` in `src/ui/widgets.rs` exactly, so the
+// generic instrument editor shows the ADSR knob cluster.
 const PARAM_ATTACK: u32 = 6;
 const PARAM_ATTACK_TENSION: u32 = 7;
 const PARAM_HOLD: u32 = 8;
@@ -115,23 +64,13 @@ const PARAM_SWAP_STEREO: u32 = 19;
 const PARAM_REMOVE_DC: u32 = 20;
 const PARAM_NORMALIZE_MODE: u32 = 21;
 const PARAM_OUTPUT_GAIN: u32 = 22;
-/// Fraction (0..1) of the loaded sample's own length that the *next*
-/// note-on should start playback from — set by the host right before a
-/// note-on event for a sample clip that's trimmed and/or being caught
-/// up on mid-playback (`src/audio.rs`, via `ClapInstrument::
-/// set_param_by_name("Start Offset", ...)` — the exact same mechanism
-/// and param name the old C Sampler used, preserved here so Sample-track
-/// clip trimming keeps working unchanged). Read once, at the moment of
-/// note-on, into that voice's own starting playhead — later changes
-/// don't retroactively move a voice already playing.
+/// Fraction (0..1) of the sample's length the next note-on starts from;
+/// set by the host right before a note-on for a trimmed or caught-up
+/// Sample clip. Read once at note-on into that voice's playhead.
 const PARAM_START_OFFSET: u32 = 23;
-/// Shows/hides the AHDSR knob cluster in the Sampler's own editor panel
-/// (`ui/sampler_ui.rs`) *and* actually enables/disables envelope shaping
-/// — off means every voice instead gets a fixed, minimal-click "gate"
-/// envelope (near-instant attack, full sustain for as long as held, a
-/// short fixed release), not just a hidden set of knobs whose values
-/// silently keep applying underneath. See `PluginInstance::
-/// envelope_params`.
+/// Shows/hides the AHDSR cluster and actually enables envelope shaping;
+/// off gives every voice a fixed minimal-click gate envelope. See
+/// `PluginInstance::envelope_params`.
 const PARAM_ENVELOPE_ACTIVE: u32 = 24;
 const PARAM_IDS: [u32; 25] = [
     PARAM_ROOT_KEY,
@@ -161,19 +100,11 @@ const PARAM_IDS: [u32; 25] = [
     PARAM_ENVELOPE_ACTIVE,
 ];
 
-/// A hard ceiling, not a default anyone is expected to reach — protects
-/// against runaway CPU cost from a pathological input (a pedal-stuck
-/// MIDI file, a buggy automation lane) rather than something a user
-/// tunes routinely. Not exposed in the Sampler's own dedicated editor
-/// panel (`ui/sampler_ui.rs`) — see `DEFAULT_POLYPHONY`'s own doc
-/// comment for why the default alone already covers ordinary use.
+/// A hard ceiling against runaway CPU from pathological input, not a
+/// default anyone reaches; not exposed in the Sampler's panel.
 const MAX_POLYPHONY: f64 = 128.0;
-/// High enough that a user should never actually notice this limit in
-/// ordinary playing — even a dense sustain-pedal piano part or a thick
-/// chord-plus-release-tails passage rarely overlaps more than a few
-/// dozen notes at once — while still bounded well below `MAX_POLYPHONY`
-/// so the common case never risks the CPU cost `MAX_POLYPHONY` itself
-/// is there to cap.
+/// High enough that ordinary playing never notices, well below
+/// `MAX_POLYPHONY`.
 const DEFAULT_POLYPHONY: f64 = 64.0;
 
 fn interp_quality_from_param(v: f32) -> InterpolationQuality {
@@ -193,20 +124,10 @@ fn loop_mode_from_param(v: f32) -> LoopMode {
     }
 }
 
-/// The largest usable crossfade length (in frames) for a loop region of
-/// `loop_len` frames — everything up to, but not including, the whole
-/// loop itself. `LoopedSampleSource`'s crossfade blends the tail
-/// `[end-crossfade_len, end)` with the head `[start,
-/// start+crossfade_len)`; those two windows only ever collapse onto the
-/// exact same underlying sample index (the genuinely degenerate case —
-/// blending a signal with itself under equal-power gains, whose *sum*
-/// isn't constant, audibly bulges output level near the fade's midpoint)
-/// when `crossfade_len == loop_len` *exactly*. Everywhere below that,
-/// including well above half the loop length, the two windows read
-/// genuinely distinct sample positions. An earlier `loop_len / 2` cap
-/// here was overly conservative and silently discarded anything a user
-/// dialed in above 50% — this is why "Crossfade" at or near 100% used
-/// to audibly do nothing beyond half.
+/// The largest usable crossfade for a loop of `loop_len` frames:
+/// everything short of the whole loop. The tail and head windows only
+/// collapse onto the same samples at `crossfade_len == loop_len`; an
+/// earlier `loop_len / 2` cap silently discarded anything above 50%.
 fn max_crossfade_len(loop_len: usize) -> usize {
     loop_len.saturating_sub(1)
 }
@@ -219,11 +140,7 @@ fn normalize_mode_from_param(v: f32) -> Option<NormalizeMode> {
     }
 }
 
-// ============================================================
-// Default built-in tone — used until a real sample is loaded via
-// `clap.state`, so this plugin is never silent out of the box (see this
-// file's own top-of-file doc comment).
-// ============================================================
+// Default built-in tone, used until a real sample is loaded.
 
 const DEFAULT_TONE_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_TONE_HZ: f32 = 440.0;
@@ -234,9 +151,7 @@ fn build_default_tone_asset() -> SampleAsset {
     let data: Vec<f32> = (0..n)
         .map(|i| {
             let t = i as f32 / DEFAULT_TONE_SAMPLE_RATE as f32;
-            // A short fade-out at the tail so the one-shot default tone
-            // doesn't end in an audible click when a voice plays it to
-            // its natural end (e.g. `LoopMode::Off`, a fast release).
+            // A short fade-out so the one-shot doesn't end in a click.
             let fade_start = n - (DEFAULT_TONE_SAMPLE_RATE as usize / 20);
             let fade = if i > fade_start {
                 1.0 - (i - fade_start) as f32 / (n - fade_start) as f32
@@ -249,12 +164,9 @@ fn build_default_tone_asset() -> SampleAsset {
     SampleAsset::new(1, DEFAULT_TONE_SAMPLE_RATE, data)
 }
 
-/// Loads any `symphonia`-supported audio file, preserving mono/stereo
-/// (3+ channel files are downmixed to their first two channels —
-/// `SampleAsset` only models up to stereo, same as `src/audio.rs`'s own
-/// decoder). Structurally the same probe/decode loop as that function;
-/// duplicated rather than shared since this plugin deliberately depends
-/// on nothing from the main `slimphony` binary.
+/// Loads any `symphonia`-supported file, preserving mono/stereo (3+
+/// channels downmix to the first two). The same loop as `src/audio.rs`,
+/// duplicated since this plugin depends on nothing from the binary.
 fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -333,27 +245,17 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
 }
 
-// ============================================================
 // Cubic anti-aliasing pre-pass cache
-// ============================================================
 
-/// How finely the required cutoff is quantized before comparing against
-/// the cache's own `cutoff_hz` — avoids rebuilding on every
-/// microscopic pitch wobble while still re-filtering promptly for any
-/// musically meaningful pitch change (a semitone at the low end of the
-/// keyboard is already a much bigger frequency-ratio step than this).
+/// Cutoff quantization before comparing against the cache, so a
+/// microscopic pitch wobble doesn't rebuild it.
 const CUTOFF_QUANTIZE_HZ: f32 = 10.0;
 
-/// See `PluginInstance::band_limit_cache`'s own doc comment. Holds a
-/// filtered *finite* copy of each channel's raw, edit-applied signal —
-/// built once via `SampleAssetChannel` (never a `LoopedSampleSource`,
-/// whose `len()` can be unbounded — see `render_segment`'s own note on
-/// why filtering has to happen before loop-wrapping is applied, not
-/// after), then wrapped in a fresh, edit-free `SampleAsset` so
-/// `LoopedSampleSource` can loop/crossfade over the *filtered* data
-/// using the exact same frame indices (`LoopSettings.start`/`end`) as
-/// the original — biquad filtering doesn't change a buffer's length or
-/// its frame alignment, so this stays correct.
+/// See `PluginInstance::band_limit_cache`. A filtered finite copy of
+/// each channel's edit-applied signal, built via `SampleAssetChannel`
+/// (never a looping source) and wrapped in an edit-free `SampleAsset`
+/// so `LoopedSampleSource` loops over the filtered data with the same
+/// frame indices.
 struct BandLimitCache {
     asset_generation: u64,
     edits: SampleEdits,
@@ -374,12 +276,8 @@ fn build_band_limited_asset(
 }
 
 /// Rebuilds `*cache` if stale, then returns `(filtered_l, filtered_r)`.
-/// A free function taking `cache`/`asset` as separate parameters
-/// (rather than a `&mut PluginInstance` method) deliberately, so a
-/// caller can borrow `inst.band_limit_cache`/`inst.asset` here while
-/// still holding a separate `&mut inst.voice_pool` borrow afterward —
-/// Rust's disjoint-field-borrow analysis only sees through direct field
-/// paths like that, not through an opaque `&mut self` method boundary.
+/// A free function over separate `cache`/`asset` parameters so a caller
+/// can hold a disjoint `&mut inst.voice_pool` borrow afterwards.
 fn ensure_band_limit_cache<'a>(
     cache: &'a mut Option<BandLimitCache>,
     asset: &SampleAsset,
@@ -413,39 +311,23 @@ fn ensure_band_limit_cache<'a>(
     (&c.filtered_l, &c.filtered_r)
 }
 
-// ============================================================
 // Plugin state
-// ============================================================
 
 struct PluginInstance {
     sample_rate: f64,
     asset: SampleAsset,
-    /// The path this instance last (successfully) loaded — persisted by
-    /// `clap.state` so a reload/preset-switch knows what to re-decode.
-    /// `None` while still playing the built-in default tone.
+    /// The path last loaded, persisted by `clap.state`; `None` while
+    /// playing the default tone.
     sample_path: Option<String>,
     voice_pool: VoicePool,
-    /// The `PARAM_POLYPHONY` value `voice_pool` was last built for — a
-    /// capacity change needs a fresh `VoicePool` (its capacity is fixed
-    /// at construction), detected once per block rather than replacing
-    /// the pool on every single `params.flush`.
+    /// The `PARAM_POLYPHONY` value `voice_pool` was built for; a change
+    /// needs a fresh pool, detected once per block.
     voice_pool_capacity: usize,
-    /// Bumped every time `asset` is replaced wholesale (a new file
-    /// loaded via `clap.state`) — part of `band_limit_cache`'s own
-    /// invalidation key, alongside the current edits and cutoff, so a
-    /// stale filtered copy is never reused after a preset/project
-    /// switches to a different sample.
+    /// Bumped whenever `asset` is replaced; part of the cache's key.
     asset_generation: u64,
-    /// Cache for the cubic anti-aliasing pre-pass
-    /// (`resampling::band_limited_copy`) — rebuilding a filtered copy of
-    /// the whole sample on *every block* would scan a potentially
-    /// multi-million-sample buffer at audio-thread rate, nowhere near
-    /// real-time safe. Rebuilt only when `asset_generation`, `edits`, or
-    /// the *rounded* cutoff frequency actually changes (see
-    /// `render_segment`'s own use of this) — a real-time-optimal version
-    /// (per-voice incremental filtering, or updating only the touched
-    /// region) is deliberately deferred, per `resampling::
-    /// band_limited_copy`'s own doc comment about this exact tradeoff.
+    /// Cache for the cubic anti-aliasing pre-pass: rebuilding a filtered
+    /// copy of the whole sample every block is nowhere near real-time
+    /// safe. Rebuilt only when the asset, edits or rounded cutoff change.
     band_limit_cache: Option<BandLimitCache>,
 
     root_key: AtomicF32,
@@ -475,15 +357,8 @@ struct PluginInstance {
     envelope_active: AtomicF32,
 }
 
-/// C5 — matches `crate::instrument`-side conventions across the whole
-/// app (`SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` in `src/audio.rs`/`src/
-/// ui/effects_ui.rs` are both 72) and the old hardcoded C Sampler's own
-/// `ROOT_NOTE`. A fresh instance defaulting anywhere else would play a
-/// dropped-in sample transposed relative to every other bundled
-/// instrument's own "root key" convention, and specifically would break
-/// Sample-track clip playback outright (that feature always triggers
-/// note 72 expecting rate 1.0 at that key — see `PARAM_START_OFFSET`'s
-/// own doc comment).
+/// C5, matching `SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` on the host side;
+/// Sample-track playback triggers note 72 expecting rate 1.0 there.
 const DEFAULT_ROOT_KEY: f32 = 72.0;
 
 impl PluginInstance {
@@ -524,28 +399,13 @@ impl PluginInstance {
         }
     }
 
-    /// `resampling::AdsrParams` is in seconds; `attack`/`hold`/`decay`/
-    /// `release` are stored in **milliseconds** here — matching the old
-    /// C Sampler's own `attack_ms`/etc. convention, which is also what
-    /// Slimphony's shared `draw_adsr_knob_cluster` widget
-    /// (`KnobFormat::SecondsFromMs`, `src/ui/widgets.rs`) assumes for
-    /// any plugin whose params match `ADSR_PARAM_NAMES` — so converted
-    /// to seconds only here, at the DSP boundary.
+    /// `AdsrParams` is in seconds; the params are stored in milliseconds
+    /// (what the shared knob cluster assumes), converted here.
     fn envelope_params(&self) -> AdsrParams {
         if self.envelope_active.get() < 0.5 {
-            // `PARAM_ENVELOPE_ACTIVE` off: ignore the user's own AHDSR
-            // knob values entirely — on essentially immediately, then
-            // full sustain forever. `release_secs`/`release_tension`
-            // are never actually reached: a note-off is sent ungated
-            // (`gate: false`) at this plugin's own `Pending::NoteOff`
-            // call site whenever this toggle is off, which skips the
-            // envelope's Release stage altogether rather than just
-            // shortening it — a note-off must not choke the sample
-            // early (reported directly); the voice keeps playing at
-            // full level until it plays off the end of the sample on
-            // its own. Kept in the struct literal anyway so this stays
-            // a real, complete `AdsrParams` rather than a half-filled
-            // one relying on a field nothing reads.
+            // Envelope off: near-instant attack, full sustain. Release is never
+            // reached (note-off is sent ungated), so a note-off can't choke the
+            // sample early; it plays to its end.
             return AdsrParams {
                 attack_secs: 0.001,
                 attack_tension: 0.0,
@@ -569,17 +429,9 @@ impl PluginInstance {
         }
     }
 
-    /// Combines the tuning-driven ratio (`resampling::playback_ratio` —
-    /// keyboard tracking + coarse/fine tune) with the *sample-rate*
-    /// ratio between the loaded asset's own native rate and this
-    /// plugin's session rate. Without the latter, a sample recorded at
-    /// any rate other than the session's own would play back
-    /// mis-pitched by exactly that ratio (e.g. a 44.1kHz sample in a
-    /// 48kHz session would come out ~9% sharp) even at its root key
-    /// with zero tuning applied — `resampling`'s own playback-ratio
-    /// math is deliberately rate-agnostic (it only knows semitones), so
-    /// this correction belongs here, at the one place that knows both
-    /// rates.
+    /// The tuning ratio combined with the ratio between the asset's native
+    /// rate and the session rate, so a 44.1kHz sample in a 48kHz session
+    /// isn't ~9% sharp. `resampling` is deliberately rate-agnostic.
     fn playback_ratio_for_note(&self, key: i32) -> f32 {
         let tuning_ratio = resampling::playback_ratio(
             key,
@@ -592,14 +444,9 @@ impl PluginInstance {
         tuning_ratio * sample_rate_ratio
     }
 
-    /// Loop settings in real frame indices, derived from the
-    /// normalized-position params (`PARAM_LOOP_START`/`_END` are
-    /// `0.0..=1.0` fractions of the *current* asset's length — see
-    /// those params' own doc comment in `params_get_info` for why:
-    /// their valid range depends on whichever sample happens to be
-    /// loaded, which a fixed CLAP param range can't express directly).
-    /// Crossfade is clamped to at most half the loop length so the fade
-    /// window can never overlap itself.
+    /// Loop settings in real frames from the normalized `PARAM_LOOP_START`/
+    /// `_END` (fractions of the current asset, since a fixed CLAP range
+    /// can't depend on which sample is loaded).
     fn loop_settings(&self) -> LoopSettings {
         let frame_count = self.asset.frame_count();
         if frame_count == 0 {
@@ -622,11 +469,8 @@ impl PluginInstance {
         }
     }
 
-    /// Applies this instance's edit-toggle params to `self.asset.edits`
-    /// and recomputes its caches — called once per block (cheap: the
-    /// whole-buffer rescan in `recompute_caches` only actually runs
-    /// when something changed, per the early-return check here) rather
-    /// than on every single param event.
+    /// Applies the edit-toggle params to `asset.edits` and recomputes
+    /// caches, once per block; the rescan only runs when something changed.
     fn sync_edits_from_params(&mut self) {
         let reverse = self.reverse.get() >= 0.5;
         let swap_stereo = self.swap_stereo.get() >= 0.5;
@@ -646,11 +490,7 @@ impl PluginInstance {
         self.asset.recompute_caches();
     }
 
-    /// Returns (rebuilding first if stale — see `BandLimitCache`'s own
-    /// doc comment) a finite, band-limited copy of each channel's raw,
-    /// edit-applied signal, filtered at `cutoff_hz`. `right_channel` is
-    /// `1` for a genuinely stereo asset, `0` for mono (matching
-    /// `render_segment`'s own channel resolution).
+    /// The current value of param `id`.
     fn param_value(&self, id: u32) -> Option<f64> {
         Some(match id {
             PARAM_ROOT_KEY => self.root_key.get() as f64,
@@ -715,9 +555,7 @@ impl PluginInstance {
     }
 }
 
-// ============================================================
 // clap_plugin vtable
-// ============================================================
 
 unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
@@ -763,14 +601,9 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
 }
 
-/// Sends a `CLAP_EVENT_NOTE_END` for `(note, note_id)` at sample offset
-/// `time` — CLAP's cooperative voice-lifetime model
-/// (`plans/G.BetterSampler.md` section 6). `note_id < 0` (this host
-/// sends `-1`/"unspecified" today, since `src/clap_host.rs` doesn't
-/// track stable note ids — see this file's top-of-file doc comment)
-/// still gets a well-formed event; a host that *does* track note ids
-/// matches on it, one that doesn't falls back to `key`/`channel`, both
-/// of which are always set correctly here regardless.
+/// Sends a `CLAP_EVENT_NOTE_END` for `(note, note_id)` at `time`. A host
+/// that tracks note ids matches on it; one that doesn't (this host sends
+/// `-1`) falls back to `key`/`channel`.
 unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8, note_id: i64) {
     if out_events.is_null() {
         return;
@@ -824,18 +657,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     out_l.fill(0.0);
     out_r.fill(0.0);
 
-    // Bucket every note/param event by its own sample offset so the
-    // block can be rendered in offset-aligned segments — sample-accurate
-    // note handling (`plans/G.BetterSampler.md` section 6): a note
-    // starts/stops exactly at its event's offset, not just at the block
-    // boundary.
+    // Bucket every event by sample offset so the block renders in
+    // offset-aligned segments: a note starts or stops at its exact sample.
     enum Pending {
-        // `velocity`: the incoming note's own normalized `0.0..=1.0`
-        // CLAP velocity, carried through to `VoicePool::note_on_at`'s
-        // own `gain` — a real, confirmed gap being fixed here: this
-        // used to be read off the event and immediately discarded, so
-        // every triggered voice played back at the same fixed level
-        // regardless of velocity.
+        // The note's normalized velocity, carried to the voice's gain (this
+        // used to be discarded).
         NoteOn {
             key: u8,
             note_id: i64,
@@ -863,11 +689,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 CLAP_EVENT_NOTE_ON => {
                     let ev = &*(header as *const ClapEventNote);
                     if ev.key >= 0 {
-                        // CLAP's own velocity is already normalized
-                        // `0.0..=1.0` — clamped defensively anyway
-                        // (FFI-sourced, never fully trusted), not
-                        // because a well-behaved host would ever send
-                        // something outside that range.
+                        // Clamped defensively: FFI-sourced.
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
                         segments.push((
                             (*header).time,
@@ -894,20 +716,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
     segments.sort_by_key(|(time, _)| *time);
 
-    // Every `PARAM_VALUE` event in this block was already applied in
-    // the scan above, before any note is processed below — so the
-    // audio segments rendered next all see this block's own final
-    // param state throughout, matching how `plugins/
-    // slimphony_parametric_eq` buckets param events ahead of its own
-    // per-block DSP work rather than applying them mid-segment.
+    // Every `PARAM_VALUE` event was applied in the scan above, so every
+    // segment sees the block's final param state.
     let interp_quality = interp_quality_from_param(inst.interp_quality.get());
     let loop_settings = inst.loop_settings();
 
     let mut cursor = 0u32;
-    // `(sample offset the voice actually finished at, note, note_id)` —
-    // the offset lets `NOTE_END` carry each voice's own real finish
-    // time instead of collapsing every one to the last sample of the
-    // block.
+    // `(finish offset, note, note_id)` so `NOTE_END` carries the real
+    // finish time.
     let mut finished_notes: Vec<(u32, u8, i64)> = Vec::new();
     for (time, pending) in segments {
         let time = time.min(frame_count as u32);
@@ -937,22 +753,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             } => {
                 let ratio = inst.playback_ratio_for_note(key as i32);
                 let envelope = inst.envelope_params();
-                // Read once, at the moment of note-on, same as the old
-                // C Sampler's identical mechanism (`PARAM_START_OFFSET`'s
-                // own doc comment) — a later change to this param
-                // doesn't retroactively move a voice already playing.
+                // Read once at note-on; a later change doesn't move a playing
+                // voice.
                 let start_frame = inst.start_offset.get().clamp(0.0, 1.0) as f64
                     * inst.asset.frame_count() as f64;
                 inst.voice_pool
                     .note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
             }
-            // Ungated (`gate: false`) whenever the "Envelope" toggle is
-            // off (see `envelope_params`'s own doc comment) -- a
-            // note-off then never chokes the sample early; it keeps
-            // playing at full level until it naturally reaches its own
-            // end. `release_started_at` is still recorded either way
-            // (`VoicePool::note_off`'s own doc comment), so `LoopMode::
-            // UntilRelease` keeps working regardless of this toggle.
+            // Ungated whenever Envelope is off, so a note-off never chokes the
+            // sample early; the release point is still recorded for
+            // `LoopMode::UntilRelease`.
             Pending::NoteOff { key } => inst
                 .voice_pool
                 .note_off(key, inst.envelope_active.get() >= 0.5),
@@ -1001,33 +811,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-/// Renders `[start, end)` of the current block for both output
-/// channels, appending any voices that finished during this segment
-/// into `finished_notes` (see [`plugin_process`]'s own `NOTE_END`
-/// handling), advancing both channels from **one shared playhead per
-/// voice** via `resampling::VoicePool::render_stereo_and_collect_finished`
-/// (calling the mono `render` twice, once per channel, against the same
-/// pool would double-advance every voice — see that method's own doc
-/// comment).
-///
-/// Anti-aliasing for the cubic path (`plans/G.BetterSampler.md` section
-/// 2: cubic interpolation at `playback_ratio > 1.0` needs its source
-/// band-limited *before* interpolation, not after) is resolved via
-/// [`PluginInstance::band_limited_channels`], which filters the raw,
-/// *finite*, edit-applied signal (never a [`LoopedSampleSource`]
-/// directly, whose `len()` is unbounded while looping — filtering has
-/// to happen before the loop-wrapping index remap, exactly the same
-/// "filter first, then read sparsely" ordering `resampling::
-/// band_limited_copy`'s own doc comment explains) and caches the
-/// result, rebuilt only when the asset/edits/cutoff actually change —
-/// see that cache's own doc comment for why rebuilding per block would
-/// be nowhere near real-time safe.
-///
-/// Uses the fastest active voice's own ratio for the shared cutoff when
-/// several voices are playing different pitches at once — a
-/// simplification (a slower-pitched voice sharing the pool gets a
-/// stricter cutoff than it strictly needs); revisit with one filtered
-/// copy per distinct ratio if that turns out to audibly matter.
+/// Renders `[start, end)` for both channels from one shared playhead per
+/// voice (`render_stereo_and_collect_finished`), appending finished
+/// voices to `finished_notes`. The cubic path's anti-aliasing filters
+/// the raw finite signal via `band_limited_channels` (never a looping
+/// source) and caches it. The fastest active voice's ratio picks the
+/// shared cutoff; a slower voice gets a stricter cutoff than it needs.
 #[allow(clippy::too_many_arguments)]
 fn render_segment(
     inst: &mut PluginInstance,
@@ -1094,9 +883,7 @@ fn render_segment(
     }
 }
 
-// ============================================================
-// clap.audio-ports — one stereo output, no input (an instrument)
-// ============================================================
+// clap.audio-ports: one stereo output, no input
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
     if is_input {
@@ -1130,11 +917,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
-// clap.note-ports — one input note port, CLAP dialect preferred, MIDI
-// as fallback. See this file's top-of-file doc comment for the honest
-// caveat that `src/clap_host.rs` doesn't query this yet.
-// ============================================================
+// clap.note-ports: one input port, CLAP dialect preferred, MIDI fallback
 
 unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
     if is_input {
@@ -1166,9 +949,7 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
     get: note_ports_get,
 };
 
-// ============================================================
 // clap.voice-info
-// ============================================================
 
 unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVoiceInfo) -> bool {
     if info.is_null() {
@@ -1186,10 +967,7 @@ static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
     get: voice_info_get,
 };
 
-// ============================================================
-// com.slimphony.sampler.playhead — see ClapPluginSamplerPlayhead's own
-// doc comment.
-// ============================================================
+// com.slimphony.sampler.playhead
 
 unsafe extern "C" fn sampler_playhead_get(
     plugin: *const ClapPlugin,
@@ -1226,9 +1004,7 @@ static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhe
     get: sampler_playhead_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_IDS.len() as u32
@@ -1273,8 +1049,7 @@ unsafe extern "C" fn params_get_info(
             0.0,
         ),
         PARAM_FINE_TUNE => ("Fine Tune", CLAP_PARAM_IS_AUTOMATABLE, -100.0, 100.0, 0.0),
-        // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc — `plans/
-        // G.BetterSampler.md` section 2's own three-way choice.
+        // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc.
         PARAM_INTERP_QUALITY => (
             "Interpolation",
             CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
@@ -1289,17 +1064,9 @@ unsafe extern "C" fn params_get_info(
             MAX_POLYPHONY,
             DEFAULT_POLYPHONY,
         ),
-        // Attack/Hold/Decay/Release are in **milliseconds**, not
-        // seconds — matching the old C Sampler's own `attack_ms`/etc.
-        // convention, which `src/ui/widgets.rs`'s shared
-        // `draw_adsr_knob_cluster` (`KnobFormat::SecondsFromMs`) also
-        // assumes for any plugin whose params match `ADSR_PARAM_NAMES`.
-        // Converted to seconds only at the DSP boundary
-        // (`PluginInstance::envelope_params`). Attack/Decay/Release top
-        // out at 32s, Hold at 4s — the knob's own reference ceilings
-        // (`widgets::ADSR_TIME_CURVE_EXPONENT`'s doc comment), not an
-        // arbitrary round number: the knob cluster's drag curve is
-        // tuned against these specific maxima.
+        // Attack/Hold/Decay/Release in milliseconds (what the shared knob
+        // cluster assumes), converted at the DSP boundary. The maxima
+        // (32s, Hold 4s) are the knob curve's reference ceilings.
         PARAM_ATTACK => ("Attack", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 5.0),
         PARAM_ATTACK_TENSION => ("Attack Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
         PARAM_HOLD => ("Hold", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 4_000.0, 0.0),
@@ -1316,14 +1083,8 @@ unsafe extern "C" fn params_get_info(
             3.0,
             0.0,
         ),
-        // Normalized 0..1 fraction of the *currently loaded* sample's
-        // length, not a raw frame index — a fixed CLAP param range can't
-        // depend on which sample happens to be loaded, so loop editing
-        // is expressed relative to the sample instead (translated to
-        // real frame indices in `PluginInstance::loop_settings`). The
-        // waveform editor GUI (phase 5) is what makes this a sensible
-        // thing for a human to drag directly; a host's generic
-        // 0.0..1.0 slider is a reasonable fallback in the meantime.
+        // A normalized fraction of the loaded sample's length, since a
+        // fixed CLAP range can't depend on which sample is loaded.
         PARAM_LOOP_START => ("Loop Start", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
         PARAM_LOOP_END => ("Loop End", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 1.0),
         PARAM_LOOP_CROSSFADE => ("Loop Crossfade", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
@@ -1348,10 +1109,7 @@ unsafe extern "C" fn params_get_info(
             1.0,
             0.0,
         ),
-        // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS) — fixed targets
-        // rather than a separate target-dB param, keeping this phase's
-        // param count reasonable; revisit if the GUI (phase 5) wants
-        // user-adjustable targets.
+        // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS), fixed targets.
         PARAM_NORMALIZE_MODE => (
             "Normalize",
             CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
@@ -1360,10 +1118,8 @@ unsafe extern "C" fn params_get_info(
             0.0,
         ),
         PARAM_OUTPUT_GAIN => ("Output Gain", CLAP_PARAM_IS_AUTOMATABLE, -12.0, 6.0, 0.0),
-        // Normally driven only by `set_param_by_name` right before a
-        // note-on (`PARAM_START_OFFSET`'s own doc comment), same as the
-        // old C Sampler's identical param — still a normal automatable
-        // continuous param from the host/CLAP-event point of view.
+        // Normally driven by `set_param_by_name` right before a note-on;
+        // still an ordinary automatable param.
         PARAM_START_OFFSET => ("Start Offset", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
         PARAM_ENVELOPE_ACTIVE => (
             "Envelope",
@@ -1502,13 +1258,8 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
-// clap.state — magic+version header, every param's f64 value in
-// `PARAM_IDS` order, then the sample path (`u32` byte length + UTF-8
-// bytes; length `0` means "no file — default tone"). Same hand-rolled,
-// dependency-free approach as `plugins/slimphony_parametric_eq`'s own
-// state format.
-// ============================================================
+// clap.state: magic+version, every param's f64 in `PARAM_IDS` order,
+// then the sample path (`u32` length + UTF-8; 0 = default tone).
 
 const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
 const STATE_VERSION: u32 = 1;
@@ -1564,20 +1315,11 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
     true
 }
 
-/// The live in-session sample-delivery format `src/clap_host.rs`'s
-/// `ClapInstrument::load_sample` actually sends — distinct from (and
-/// simpler than) `state_save`'s own versioned/magic'd format used for
-/// real project-file persistence: just `[frame_count: u32 LE][frame_
-/// count*2 interleaved stereo f32 samples]`, no magic, no version, no
-/// params, no path. Used every time a `.wav` is dropped from the
-/// Browser's Samples tab onto a track, or a Sample-track clip loads —
-/// `state_load` below has to keep recognizing this shape, not just the
-/// versioned one, or that drag-and-drop flow breaks outright. The host
-/// always pre-decodes *and* pre-resamples the file to the session's own
-/// rate before calling this (see `audio::load_audio_file_resampled`),
-/// so the resulting `SampleAsset`'s `sample_rate` is simply this
-/// plugin's own current session rate, not something the blob itself
-/// carries.
+/// The live in-session sample format `ClapInstrument::load_sample`
+/// sends: `[frame_count: u32 LE][frame_count*2 interleaved f32]`, no
+/// magic or params. Used whenever a `.wav` is dropped on a track, so
+/// `state_load` must keep recognizing it. The host pre-resamples to the
+/// session rate, so the asset's rate is the current session rate.
 unsafe fn state_load_raw_pcm(
     inst: &mut PluginInstance,
     stream: *const ClapIStream,
@@ -1650,12 +1392,8 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
                 inst.sample_path = Some(path);
                 inst.sync_edits_from_params();
             }
-            // A missing/unreadable file at load time (moved, deleted,
-            // wrong machine) shouldn't fail the whole preset/project
-            // load — keep whatever was already loaded (or the default
-            // tone) and remember the path anyway, so a later manual
-            // re-point (once the GUI, phase 5, can do that) doesn't
-            // need the user to have noticed a load error scrolled by.
+            // A missing file must not fail the whole load: keep what's
+            // loaded and remember the path for a later re-point.
             Err(_) => inst.sample_path = Some(path),
         }
     }
@@ -1692,9 +1430,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.sampler";
 const PLUGIN_NAME: &CStr = c"Slimphony Sampler";
@@ -1791,9 +1527,8 @@ unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_vo
     }
 }
 
-/// The one symbol a CLAP host looks for by name (`b"clap_entry\0"`,
-/// e.g. `src/clap_host.rs`'s own `scan_plugins`/plugin loader) in a
-/// `.clap` file — a `static`, not a function, per the CLAP spec.
+/// The one symbol a CLAP host looks for (`clap_entry`), a `static` per
+/// the spec.
 #[no_mangle]
 #[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
 static clap_entry: ClapPluginEntry = ClapPluginEntry {
@@ -1809,10 +1544,8 @@ mod tests {
 
     #[test]
     fn max_crossfade_len_allows_almost_the_whole_loop_not_just_half() {
-        // Regression test for the "Crossfade at 100% doesn't sound like
-        // 100% overlap" bug: the old `loop_len / 2` cap silently
-        // discarded everything above 50%. It should now allow up to
-        // (but not including) the whole loop.
+        // The old `loop_len / 2` cap silently discarded everything above
+        // 50%; now up to (not including) the whole loop.
         assert_eq!(max_crossfade_len(8), 7);
         assert_eq!(max_crossfade_len(100), 99);
     }

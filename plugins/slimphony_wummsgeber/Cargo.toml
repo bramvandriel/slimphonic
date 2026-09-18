@@ -5,39 +5,18 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
 [lib]
-# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
-# `clap_entry` in — same shape as every other bundled plugin, just
-# authored in Rust (see `src/lib.rs`'s own doc comment for why).
 crate-type = ["cdylib"]
 
 [dependencies]
-# The shared Wummsgeber DSP core (plans/Q.EnvelopeShaper.md) — envelope
-# shape, rate/cycle math, phase clock.
 wummsgeber_core = { path = "../../crates/wummsgeber_core" }
-# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
-# `src/clap_host.rs` and every other Rust-authored bundled plugin.
 clap_abi = { path = "../../crates/clap_abi" }
-# `OnePoleSmoother` — smooths the final gain multiplier actually
-# applied to audio (see `plugin_process`'s own `gain_smoother` doc
-# comment for why: the envelope's own curve is *deliberately* an
-# instant step at the cycle boundary, a real sample-to-sample
-# discontinuity that clicks/adds broadband harmonics if multiplied
-# straight into the signal).
 biquad = { path = "../../crates/biquad" }
 
 [profile.release]
-# Matches the main `slimphony` binary's own choice — no reason for a
-# plugin built from the same DSP code to pick a different optimization
-# tradeoff.
 opt-level = 2
 
-# Standalone workspace root — this project is intentionally *not* a
-# member of the main `slimphony` package's build (built and committed
-# as a prebuilt binary, the same way every other bundled plugin is, so
-# `cargo build`/`test` from the main project root never needs to touch
-# it). Declaring `[workspace]` here (rather than letting Cargo infer
-# one) is what lets both this crate and the main `slimphony` package
-# depend on `../../crates/wummsgeber_core`/`clap_abi` by path without
-# fighting over which workspace owns them.
+# Standalone workspace root: not part of the main binary's build.
 [workspace]

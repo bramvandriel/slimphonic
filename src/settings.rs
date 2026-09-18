@@ -1,17 +1,7 @@
-//! App-level settings that persist across restarts, independent of any
-//! one project — today, just the list of configured sample-library
-//! roots (`ui::SampleLibrary`, the "Manage sample libraries" dialog on
-//! the Samples tab). Same hand-written-schema-via-`serde_json` approach
-//! `project.rs` uses for the project file, kept as its own small file
-//! rather than folded into `project.rs` since this data is explicitly
-//! *not* part of any project — it should still be there the next time
-//! the app opens a completely different (or no) project.
-//!
-//! Lives at `$XDG_CONFIG_HOME/slimphony/settings.json`, falling back to
-//! `$HOME/.config/slimphony/settings.json` (the same fallback ALSA/most
-//! Linux desktop apps use when `XDG_CONFIG_HOME` itself isn't set) —
-//! hand-rolled rather than pulling in a directories/dirs crate, in
-//! keeping with the project's own minimal-dependency goal.
+//! App-level settings persisted across restarts, independent of any
+//! project: sample-library roots, the last MIDI port, recent projects.
+//! Lives at `$XDG_CONFIG_HOME/slimphony/settings.json` (fallback
+//! `~/.config`), hand-rolled to avoid a dirs crate.
 
 use std::path::{Path, PathBuf};
 
@@ -21,51 +11,29 @@ use serde::{Deserialize, Serialize};
 struct SettingsFile {
     #[serde(default)]
     sample_libraries: Vec<SampleLibraryData>,
-    /// The MIDI input port name last selected — by the user via the top
-    /// bar's device dropdown, or by hotplug auto-selection when a device
-    /// just appeared (`MidiManager::select_port` is the one path both go
-    /// through, and the one place this gets written). Read back at
-    /// startup (`MidiManager::auto_connect`) so a controller the user was
-    /// actually using last session gets reconnected automatically if
-    /// it's plugged back in, ahead of the generic "first real-looking
-    /// port" heuristic that otherwise applies.
+    /// The MIDI input port last selected, preferred at the next startup.
     #[serde(default)]
     last_midi_port: Option<String>,
-    /// Every project folder ever opened or saved, most-recently-
-    /// remembered first, capped at [`RECENT_PROJECTS_MAX`] — the File
-    /// menu's own "Recent" list (`ui/top_bar.rs`) reads this. Deliberately
-    /// just a bare list of paths, not a list of (path, timestamp) pairs —
-    /// display order comes from each project's own `project.json` mtime
-    /// at load time (`load_recent_projects`), not from anything this
-    /// file tracks itself, so a project saved from a different machine/
-    /// session still sorts correctly without this file knowing about it.
+    /// Project folders opened or saved, most recent first, capped at
+    /// `RECENT_PROJECTS_MAX`; display order comes from each `project.json`'s
+    /// mtime.
     #[serde(default)]
     recent_projects: Vec<String>,
 }
 
-/// The File menu's own "Recent" list never shows more than this many —
-/// also the cap `remember_recent_project` truncates the stored list to,
-/// so the file itself never grows past what's ever actually shown.
+/// Cap on the "Recent" list.
 const RECENT_PROJECTS_MAX: usize = 16;
 
-/// One entry in the File menu's "Recent" list — a remembered project
-/// folder, its display name (just the folder's own name, same as the
-/// New/Open folder picker's own listing), and its `project.json`'s
-/// current mtime (`None` if the folder or that file no longer exists —
-/// see `load_recent_projects`'s own doc comment for what happens then).
+/// One "Recent" entry; `last_saved` is `None` if the folder or its
+/// `project.json` is gone.
 pub(crate) struct RecentProject {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
     pub(crate) last_saved: Option<std::time::SystemTime>,
 }
 
-/// Descending by `last_saved`; entries with no readable mtime (the
-/// project's folder or `project.json` went missing since it was last
-/// remembered — renamed or deleted outside the app) sort to the end,
-/// keeping their existing relative order rather than being dropped —
-/// per this feature's own spec, a renamed/deleted project stays in the
-/// list until the user actually tries to open it (`draw_top_bar`'s own
-/// File-menu click handler is what surfaces that as an error).
+/// Newest first; entries with no mtime sort last but stay listed until
+/// the user tries to open them.
 fn sort_recent_by_last_saved(mut entries: Vec<RecentProject>) -> Vec<RecentProject> {
     entries.sort_by(|a, b| match (a.last_saved, b.last_saved) {
         (Some(x), Some(y)) => y.cmp(&x),
@@ -82,44 +50,23 @@ struct SampleLibraryData {
     path: String,
 }
 
-/// One configured sample-library root, as loaded from (or about to be
-/// written to) disk — pure data, no transient browsing state. `ui::
-/// SampleLibrary` wraps one of these with the Samples tab's own
-/// per-library navigation state (which subfolder it's currently
-/// showing).
+/// One configured sample-library root, pure data.
 pub(crate) struct SampleLibraryEntry {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
 }
 
-/// A settings directory tests can point `settings_dir()` at instead of
-/// the real `XDG_CONFIG_HOME`/`HOME` — see `settings_dir`'s own comment
-/// for why this exists rather than the more obvious `std::env::set_var`
-/// sandbox this replaced.
+/// Lets tests redirect `settings_dir()` without touching the real
+/// environment.
 #[cfg(test)]
 static TEST_SETTINGS_DIR_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
     std::sync::OnceLock::new();
 
 fn settings_dir() -> Option<PathBuf> {
-    // Tests sandbox this by setting `TEST_SETTINGS_DIR_OVERRIDE`
-    // (`tests::with_temp_config_home`) rather than actually mutating
-    // `XDG_CONFIG_HOME` via `std::env::set_var`, the way this used to
-    // work: `SlimphonyApp::new` (constructed by dozens of unrelated
-    // tests all over the binary, running concurrently with these)
-    // reads that same real env var on every construction, and
-    // `std::env::set_var`/`var` racing across threads — even for
-    // completely unrelated variable names — is a genuine data race at
-    // the libc `environ` level, not just a logical one (it's why
-    // `set_var` needs `unsafe` in newer Rust editions). That was
-    // observed live here: this settings file's own writes occasionally
-    // went missing under a full `cargo test` run (never under `cargo
-    // test settings::`, i.e. only once those unrelated concurrent
-    // `SlimphonyApp::new` calls were actually in the mix) despite this
-    // module's own `ENV_LOCK` correctly serializing its own test
-    // bodies against each other — that lock was never able to
-    // serialize against callers it doesn't know about. A private
-    // static only this module's own code touches sidesteps the shared
-    // OS env block entirely.
+    // Tests override this via a private static rather than
+    // `std::env::set_var`: unrelated tests construct `SlimphonyApp`
+    // concurrently and read the real env, and racing `set_var` is a data
+    // race that lost writes here.
     #[cfg(test)]
     {
         if let Some(dir) = TEST_SETTINGS_DIR_OVERRIDE
@@ -145,11 +92,8 @@ fn settings_path() -> Option<PathBuf> {
     settings_dir().map(|dir| dir.join("settings.json"))
 }
 
-/// Reads the settings file as it currently stands on disk — an empty
-/// (default) one if it doesn't exist yet (first run) or fails to parse
-/// (corrupted by hand, or from some future version); never an error the
-/// caller has to handle, since "nothing configured yet" is exactly how
-/// a fresh install should behave anyway.
+/// The settings file as on disk; a missing or unparsable file reads as
+/// defaults.
 fn read_settings_file() -> SettingsFile {
     let Some(path) = settings_path() else {
         return SettingsFile::default();
@@ -160,34 +104,9 @@ fn read_settings_file() -> SettingsFile {
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-/// Writes the settings file, creating the settings directory if needed.
-/// Every save goes through `read_settings_file` first and changes only
-/// its own field (see `save_sample_libraries`/`save_last_midi_port`) —
-/// this itself just serializes whatever `file` it's handed, so it's the
-/// read-modify-write pairing at each call site that keeps one setting's
-/// save from clobbering another's already on disk *when writes don't
-/// overlap in time*.
-///
-/// Written to a uniquely-named temp file first, then renamed over the
-/// real one — a plain `std::fs::write` straight to `settings.json`
-/// (truncate, then write) leaves a real window where a reader sees a
-/// half-written file; if that ever happens to land on the exact moment
-/// another process/thread is also mid-write (two `SlimphonyApp`s open,
-/// or several tests racing each other, since each of those does this
-/// same read-modify-write independently), the result is invalid JSON —
-/// and `read_settings_file` treats *any* parse failure as "nothing
-/// configured yet," so the next save after that silently overwrites the
-/// real file with empty defaults. A `rename()` within the same
-/// directory is a single atomic filesystem operation on Linux, so
-/// `settings.json` itself is always either the previous complete
-/// version or this call's own complete version, never a torn mix of
-/// both — the temp filename is unique per call (not a fixed `.tmp`
-/// name) so two concurrent writers never corrupt *each other's* temp
-/// file before either gets to rename it in; the two writes still race
-/// for which one's content ends up on disk (last rename wins), but
-/// "last full write wins" is a completely different, far less
-/// dangerous failure mode than "the file is unreadable and everything
-/// in it gets silently replaced with nothing."
+/// Writes the file atomically: a uniquely named temp file renamed over
+/// `settings.json`, so a reader never sees a torn file (which parsed as
+/// "empty" and let the next save wipe real settings).
 fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
     let dir = settings_dir().ok_or("No home directory found — can't save settings.".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -205,8 +124,6 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
     std::fs::rename(&tmp_path, dir.join("settings.json")).map_err(|e| e.to_string())
 }
 
-/// Loads the configured sample libraries — see `read_settings_file` for
-/// what an unreadable/missing file falls back to.
 pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
     read_settings_file()
         .sample_libraries
@@ -218,11 +135,8 @@ pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
         .collect()
 }
 
-/// Writes the given sample libraries to disk, leaving every other
-/// setting (e.g. `last_midi_port`) untouched. Silently returns `Err`
-/// with a status-message-ready reason on failure — a settings-save
-/// failure shouldn't be any more disruptive than that (unlike a project
-/// save, there's no user work at risk of being lost).
+/// Saves the sample libraries, leaving other settings untouched.
+/// Best-effort.
 pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<(), String> {
     let mut file = read_settings_file();
     file.sample_libraries = libraries
@@ -235,27 +149,20 @@ pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<
     write_settings_file(&file)
 }
 
-/// Loads the MIDI input port last selected (by the user, or by hotplug
-/// auto-select) — `None` if nothing's ever been selected yet, or the
-/// settings file doesn't exist/fails to parse.
+/// The last-selected MIDI port, if any.
 pub(crate) fn load_last_midi_port() -> Option<String> {
     read_settings_file().last_midi_port
 }
 
-/// Records `port_name` as the last-selected MIDI input port, leaving
-/// every other setting untouched. Same best-effort failure handling as
-/// `save_sample_libraries` — see its own doc comment.
+/// Saves the last-selected MIDI port, leaving other settings untouched.
 pub(crate) fn save_last_midi_port(port_name: &str) -> Result<(), String> {
     let mut file = read_settings_file();
     file.last_midi_port = Some(port_name.to_string());
     write_settings_file(&file)
 }
 
-/// The File menu's "Recent" list, ordered by each project's own
-/// `project.json` mtime (most recently saved first) — see
-/// `sort_recent_by_last_saved`. A folder that's been renamed or deleted
-/// since it was last remembered still appears (with `last_saved: None`,
-/// sorted last) rather than being silently dropped from the list.
+/// The "Recent" list, newest first; renamed or deleted projects still
+/// appear.
 pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
     let mapped = read_settings_file()
         .recent_projects
@@ -279,13 +186,8 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
     sort_recent_by_last_saved(mapped)
 }
 
-/// Records `dir` as the most recently opened/saved project, leaving
-/// every other setting untouched — called from `app_project_io.rs`'s
-/// `open_project`/`save_project` on success. Re-remembering an already-
-/// present folder (comparing canonicalized paths, so `.`-relative vs.
-/// absolute doesn't produce a duplicate) moves it to the front rather
-/// than adding a second entry; the list is then capped at
-/// [`RECENT_PROJECTS_MAX`], oldest-remembered dropped first.
+/// Moves `dir` to the front of the "Recent" list (canonicalized,
+/// deduped, capped).
 pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut file = read_settings_file();
@@ -298,32 +200,9 @@ pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     write_settings_file(&file)
 }
 
-/// `cargo test` runs every test in this binary in parallel by default,
-/// and `with_temp_config_home` below can only be used by one test at a
-/// time (it points the shared `TEST_SETTINGS_DIR_OVERRIDE` at its own
-/// temp dir for the duration of `f`) — one process-wide lock, held for
-/// the whole sandboxed section, serializes every caller against each
-/// other. See `settings_dir`'s own comment for why the override itself
-/// is a private static rather than the real `XDG_CONFIG_HOME` env var
-/// this used to mutate directly — that raced against unrelated tests
-/// elsewhere in the binary in a way this lock alone couldn't fix, since
-/// it only ever serialized this module's own callers.
-///
-/// `pub(crate)`, not test-module-private: any test anywhere in this
-/// binary that exercises a real `SlimphonyApp::save_project`/
-/// `open_project` (`app_automation.rs`/`app_samples.rs`/`app_midi.rs`
-/// all have several) must wrap itself in this too, not just this
-/// module's own tests — both of those functions call `remember_
-/// recent_project` on success, which writes the *real* settings file
-/// exactly the same way `save_sample_libraries` does. A test that
-/// skips this sandbox doesn't just risk a flaky assertion — it
-/// overwrites the user's own real `~/.config/slimphony/settings.json`
-/// with test data, observed live: a real run left `recent_projects`
-/// full of `/tmp/slimphony_..._<pid>` scratch paths and silently wiped
-/// the user's own configured `sample_libraries` down to empty, with no
-/// error anywhere (see `read_settings_file`'s own "never an error the
-/// caller has to handle" doc comment — that's exactly what let this
-/// through unnoticed).
+/// Serializes every test that touches the settings file and redirects it
+/// to a temp dir. Any test that saves or opens a project must use this:
+/// a test that skipped it once wiped the user's real settings.
 #[cfg(test)]
 pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
     use std::sync::Mutex;
@@ -405,10 +284,7 @@ mod tests {
         });
     }
 
-    /// Saving one setting must not clobber the other — both live in the
-    /// same `settings.json`, and `save_sample_libraries`/`save_last_midi_
-    /// port` each get called independently of the other (e.g. connecting
-    /// a MIDI device doesn't touch sample libraries, and vice versa).
+    /// Saving one setting must not clobber the other.
     #[test]
     fn saving_sample_libraries_and_last_midi_port_dont_clobber_each_other() {
         with_temp_config_home(|| {
@@ -435,10 +311,7 @@ mod tests {
         });
     }
 
-    /// Pure ordering logic, no filesystem/timing involved — real mtimes
-    /// (`missing_project_json_still_appears_...` below) would make a
-    /// descending-order assertion flaky if two temp files happened to
-    /// land on the same mtime tick.
+    /// Pure ordering logic, no real mtimes (which could tie).
     #[test]
     fn sort_recent_by_last_saved_puts_newest_first_and_missing_mtimes_last() {
         let now = std::time::SystemTime::now();

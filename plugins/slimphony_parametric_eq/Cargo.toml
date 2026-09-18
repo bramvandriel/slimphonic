@@ -5,35 +5,18 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
 [lib]
-# A CLAP plugin is a C ABI shared object the host `dlopen`s and looks up
-# `clap_entry` in — same shape as `plugins/slimphony_sampler`/
-# `plugins/slimphony_triadic_synth`, just authored in Rust instead of C (see
-# `src/lib.rs`'s own doc comment for why).
 crate-type = ["cdylib"]
 
 [dependencies]
 biquad = { path = "../../crates/biquad" }
-# Linear Phase mode's own block-convolution engine (phase 6) — same
-# shared FFT the host UI's spectrum analyzer uses.
 fft = { path = "../../crates/fft" }
-# The raw CLAP C ABI struct/vtable layout — shared, byte-for-byte, with
-# `src/clap_host.rs` and `plugins/slimphony_sampler`'s own build.
 clap_abi = { path = "../../crates/clap_abi" }
 
 [profile.release]
-# Matches the main `slimphony` binary's own choice (its Cargo.toml) —
-# no reason for a plugin built from the same DSP code to pick a
-# different optimization tradeoff.
 opt-level = 2
 
-# Standalone workspace root — this project is intentionally *not* a
-# member of the main `slimphony` package's build (see this crate's own
-# `src/lib.rs` doc comment: built and committed as a prebuilt binary,
-# the same way the C-based bundled plugins are, so `cargo build`/`test`
-# from the main project root never needs to touch it). Declaring
-# `[workspace]` here (rather than letting Cargo infer one) is what lets
-# both this crate and the main `slimphony` package depend on
-# `../../crates/biquad` by path without fighting over which workspace
-# owns it.
+# Standalone workspace root: not part of the main binary's build.
 [workspace]

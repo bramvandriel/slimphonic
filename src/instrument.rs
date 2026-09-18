@@ -1,8 +1,4 @@
-/// The DAW's current tempo/time-signature/transport state, rebuilt fresh
-/// from live engine state on every `render()` call — a plugin instrument
-/// (Vital, say, syncing an LFO or arpeggiator to the host) always sees
-/// up-to-date values with no separate "settings changed" notification
-/// needed, since the next audio block just carries whatever is current.
+/// The transport state for one block, rebuilt fresh on every `render()`.
 #[derive(Clone, Copy)]
 pub struct TransportInfo {
     pub tempo_bpm: f32,
@@ -13,11 +9,8 @@ pub struct TransportInfo {
     pub song_pos_beats: f64,
 }
 
-/// Anything that can be plugged into a channel's instrument slot and
-/// driven by MIDI note events. Implemented today by
-/// `clap_host::ClapInstrument` — every instrument, bundled (Sampler,
-/// TriadicSynth) or third-party, is a real CLAP plugin; there is no
-/// special-cased Rust DSP module left in this app.
+/// Anything that can be plugged into a track's instrument slot. Every
+/// instrument is a real CLAP (or VST3) plugin.
 pub trait Instrument: Send {
     /// A note-on to apply at the start of the next rendered block.
     fn note_on(&mut self, note: u8, velocity: u8);
@@ -38,20 +31,13 @@ pub trait Instrument: Send {
         let _ = offset_frames;
         self.note_off(note);
     }
-    /// A MIDI CC message (0..127 controller number, 0..127 value) —
-    /// clip-bound automation's own MIDI-native emission
-    /// (plans/D.Automation.md section 4.2) rides in alongside notes
-    /// through this, not the `ParameterId`/`Parameter` machinery. A
-    /// default no-op so every instrument doesn't have to implement it;
-    /// `clap_host::ClapInstrument` is the one real implementor that does.
+    /// A MIDI CC (clip-bound automation and hardware controllers).
+    /// Default no-op.
     fn control_change(&mut self, _cc: u8, _value: u8) {}
-    /// A pitch-bend message, 14-bit (`0..=16383`, `8192` = center) — same
-    /// reasoning as `control_change`.
+    /// A 14-bit pitch bend (8192 = center). Default no-op.
     fn pitch_bend(&mut self, _value_14bit: u16) {}
     /// Renders `output.len() / out_channels` frames, *adding* into
-    /// `output` (never overwriting) so it composes with anything else the
-    /// track mixes in. `gain_l`/`gain_r` are the track's own gain/pan,
-    /// already resolved by the mixer.
+    /// `output`. `gain_l`/`gain_r` are the track's input trim.
     fn render(
         &mut self,
         output: &mut [f32],
@@ -61,44 +47,20 @@ pub trait Instrument: Send {
         gain_r: f32,
         transport: &TransportInfo,
     );
-    /// Immediately silences every voice — used by transport Stop so
-    /// nothing keeps ringing (release tails included) after playback
-    /// stops, while leaving the instrument ready for fresh input right
-    /// away (unlike `note_off`, which lets release play out normally).
+    /// Silences every voice immediately (transport Stop), leaving the
+    /// instrument ready for input.
     fn reset(&mut self);
-    /// Lets a caller holding only `&mut dyn Instrument` recover the
-    /// concrete type when it needs a capability the shared trait doesn't
-    /// have — today, downcasting to `clap_host::ClapInstrument` to load a
-    /// sample into the bundled Sampler plugin.
+    /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
-    /// This instrument's own currently-reported `clap.latency`, in
-    /// samples — `0` (the default) for anything that doesn't implement
-    /// the extension at all. Feeds `audio::mix_callback`'s own plugin-
-    /// delay-compensation pass (see that function's own doc comment);
-    /// `clap_host::ClapInstrument` is the one real implementor that
-    /// overrides this, delegating to its own identically-named inherent
-    /// method (`clap_host.rs`'s own `latency_samples`) — a *cached*
-    /// read, never a live call into the plugin (see
-    /// `refresh_latency_cache`).
+    /// Reported latency in samples (0 by default); a cached read, called
+    /// on the audio thread every block.
     fn latency_samples(&self) -> u32 {
         0
     }
-    /// Refreshes whatever `latency_samples` reads — see
-    /// `effects::Effect::refresh_latency_cache`'s own doc comment for
-    /// why this must only ever be called from the main thread, and by
-    /// whom.
+    /// See `effects::Effect::refresh_latency_cache`.
     fn refresh_latency_cache(&self) {}
-    /// This instrument's own parameters, as `effects::ParamCell`s — the
-    /// same `value`/`user_controlled` cells its GUI-facing `EffectControl`
-    /// list already exposes (`clap_host::ClapInstrument`/`vst3_host::
-    /// Vst3Instrument` both build theirs from the exact same
-    /// `EffectControl::cell()` at load time), reachable here too because
-    /// `audio::mix_callback`'s automation-evaluation pass only ever has
-    /// `&dyn Instrument` for a track's own instrument slot — unlike an
-    /// effect-chain slot, which it reaches directly via `EffectSlot::
-    /// controls` and so never needs this trait method for. `&[]` default:
-    /// only the two real implementors above have parameters to automate
-    /// at all.
+    /// This instrument's parameters as `ParamCell`s, so the automation
+    /// pass can write through `&dyn Instrument`.
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
         &[]
     }

@@ -5,10 +5,6 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Standalone workspace root — same reasoning as `crates/sfz` (and every
-# other small crate under `crates/`): referenced by path from the main
-# `slimphony` binary (`ui/drumkit_ui.rs`'s own "Import SFZ Kit" flow,
-# for a co-located MusE `.idf` file's own nicer drum names) without
-# pulling its dependency tree into anything else, and independently
-# testable/reviewable on its own.
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
 [workspace]

@@ -1,76 +1,30 @@
-//! Slimphony's own Gate/Expander — a real CLAP plugin (`plans/
-//! O.Dynamics.md` section 3), hosted the same way every other bundled
-//! effect is. Built on `crates/dynamics_core`'s shared detector/gain-
-//! computer/envelope-follower/sidechain-filter/lookahead pieces (the
-//! same DSP core the Compressor and Limiter plugins share) plus one
-//! Gate-specific piece that lives only here: [`HysteresisGate`], the
-//! open/closed state machine hysteresis and hold are actually built
-//! from — see that struct's own doc comment for why a continuous
-//! expansion curve alone doesn't solve chattering by itself.
+//! The bundled Gate/Expander, a CLAP effect built on
+//! `crates/dynamics_core` plus one Gate-specific piece,
+//! [`HysteresisGate`]. Implements `clap.state` (params only) and
+//! `com.slimphony.dynamics.meter`, which drives `ui/gate_ui.rs`. The
+//! external-sidechain port is declared and handled honestly when
+//! unconnected (falls back to the main input).
 //!
-//! Hand-rolled `#[repr(C)]` CLAP structs live in `crates/clap_abi`, not
-//! here — see that crate's own doc comment. Rebuild after editing:
+//! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_gate.so gate.clap
 //!
-//! Implements `clap.state` (params only — no binary blob like the
-//! Sampler's loaded-sample needs, so `state_save`/`state_load` below
-//! are just a magic/version prefix plus every param as an f64) so a
-//! fully CLAP-compliant third-party host that doesn't itself track
-//! params across a save (Slimphony's own `src/project.rs`'s
-//! `EffectSlotData` already does, independent of this) doesn't lose
-//! them. Also implements `com.slimphony.dynamics.meter` (see `crates/
-//! clap_abi`'s own doc comment), which drives this plugin's dedicated
-//! GUI panel host-side (`ui/gate_ui.rs`) — the transfer-curve graph,
-//! gain-reduction meter, and waveform overlay from `plans/O.Dynamics.md`
-//! section 2.
-//!
-//! **Deliberately still out of scope**: the external-sidechain audio
-//! port is declared (`clap.audio-ports` reports 2 optional inputs) and
-//! handled honestly when unconnected (falls back to the main input),
-//! but `src/clap_host.rs` — this app's own host — only ever connects a
-//! single audio input to any effect today, so hosting this plugin in
-//! Slimphony itself won't exercise the external-sidechain path until
-//! the host gains multi-port support (`plans/O.Dynamics.md` section 6's
-//! own deferred "Routing" tab note). A fully CLAP-compliant host that
-//! *does* connect a second input gets a real, working external
-//! sidechain.
-//!
-//! Real-time safety in `process()`: every parameter is a plain atomic
-//! (`clap_abi::AtomicF32`), written from whichever thread a host calls
-//! `params.flush`/delivers events from, and read fresh each block on
-//! the audio thread — no locks, no allocation, on the audio thread's
-//! own path.
+//! Every parameter is a plain atomic read fresh each block; nothing
+//! allocates on the audio thread.
 
 use clap_abi::*;
 use dynamics_core::{DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer};
 use std::ffi::{c_char, c_void, CStr};
 
-// ============================================================
 // The Gate-specific hysteresis/hold state machine
-// ============================================================
 
-/// Decides, per sample, whether this channel is currently "open"
-/// (target gain `0.0`dB, unprocessed) or "closed" (target gain from
-/// [`GainComputer`]'s own continuous expansion curve, clamped to
-/// `-range_db`) — and feeds that decision, not the raw detected level,
-/// to [`dynamics_core::EnvelopeFollower`] (owned by the caller's
-/// [`DynamicsProcessor`]) for the actual attack/release smoothing.
-///
-/// A continuous soft-knee expansion curve alone (what [`GainComputer`]
-/// provides) still chatters right at the threshold: a signal hovering
-/// exactly at `threshold_db` rapidly crosses back and forth, and the
-/// curve dutifully computes a rapidly-oscillating target gain each
-/// time, which the envelope follower then has to chase — audible as
-/// the same stuttering artifact hysteresis exists to prevent, even
-/// though the *curve* itself has no discrete state to "chatter" in.
-/// Hysteresis fixes this the standard way: once open, stay open until
-/// the level drops a further `hysteresis_db` *below* threshold, not
-/// just below it — so a signal dithering across the bare threshold
-/// alone never flips state at all. Hold extends "open" for a further
-/// fixed time after the level actually does drop that far, so a
-/// naturally decaying signal (a snare's own tail, say) doesn't chatter
-/// against the hysteresis boundary either.
+/// Decides per sample whether this channel is open (target gain 0dB) or
+/// closed (the expansion curve, clamped to `-range_db`), feeding that to
+/// the envelope follower. A continuous curve alone chatters at the
+/// threshold: a signal hovering there produces a rapidly oscillating
+/// target. Hysteresis keeps it open until the level drops `hysteresis_db`
+/// further; hold extends "open" a fixed time after that, so a decaying
+/// tail doesn't chatter either.
 struct HysteresisGate {
     open: bool,
     hold_remaining_samples: u32,
@@ -117,9 +71,7 @@ impl HysteresisGate {
     }
 }
 
-// ============================================================
 // Parameters
-// ============================================================
 
 const PARAM_THRESHOLD: u32 = 0;
 const PARAM_RANGE: u32 = 1;
@@ -135,10 +87,8 @@ const PARAM_SIDECHAIN_LP: u32 = 10;
 const PARAM_EXTERNAL_SIDECHAIN: u32 = 11;
 const PARAM_COUNT: u32 = 12;
 
-/// One entry per parameter, in `PARAM_*` id order — everything
-/// `params_get_info`/`param_value`/`apply_param_value` need to stay in
-/// lock-step is read from this single table rather than duplicated
-/// across three separate `match`es that could silently disagree.
+/// One entry per parameter in id order, the single table every
+/// `params_*` function reads.
 struct ParamSpec {
     name: &'static str,
     min: f64,
@@ -252,14 +202,8 @@ struct PluginInstance {
     lookahead_r: LookaheadBuffer,
     sidechain_hp_applied_hz: f32,
     sidechain_lp_applied_hz: f32,
-    /// The average (L/R) smoothed gain reduction (dB) applied to the
-    /// *most recently processed* sample — an atomic (not a plain `f32`,
-    /// unlike every other per-instance field here) specifically because
-    /// this one is read from the main thread by `com.slimphony.dynamics.
-    /// meter` (see `dynamics_meter_get` below) while `process()` keeps
-    /// writing it from the audio thread; every other field here is only
-    /// ever touched from whichever thread owns this instance's own
-    /// `process()` calls.
+    /// The average (L/R) smoothed reduction on the last sample; an atomic
+    /// because the meter reads it from the main thread.
     last_gain_reduction_db: AtomicF32,
 }
 
@@ -294,12 +238,8 @@ impl PluginInstance {
         }
     }
 
-    /// Recomputes every derived bit of state (the gain computer's own
-    /// curve, the envelope follower's attack/release, the sidechain
-    /// filter corners, the lookahead delay) from the current atomics —
-    /// called once per event-timestamp sub-block in `plugin_process`,
-    /// not per sample, since none of this is cheap enough (or needs) to
-    /// recompute every single sample.
+    /// Recomputes every derived value (curve, envelope times, sidechain
+    /// corners, lookahead) from the atomics, once per event sub-block.
     fn apply_derived_state(&mut self) {
         let threshold_db = self.params[PARAM_THRESHOLD as usize].get();
         let ratio = self.params[PARAM_RATIO as usize].get();
@@ -353,9 +293,7 @@ unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
 }
 
-// ============================================================
 // clap_plugin
-// ============================================================
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
     true
@@ -404,10 +342,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-    // Every incoming param-value event, bucketed by its own sample
-    // offset — processed in segments between consecutive event
-    // timestamps (see `apply_derived_state`'s own doc comment for why
-    // that's per-segment, not per-sample).
+    // Param events bucketed by sample offset, processed in segments.
     let mut events: Vec<(u32, u32, f64)> = Vec::new();
     if !proc.in_events.is_null() {
         let ev_list = &*proc.in_events;
@@ -430,9 +365,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let latency_before = inst.current_latency_samples();
     inst.apply_derived_state();
     if inst.current_latency_samples() != latency_before && !inst.host.is_null() {
-        // Thread-safe per `clap.latency`'s own spec — see the
-        // Parametric EQ's own identical comment on this for the honest
-        // caveat that this app's own host treats it as a no-op today.
+        // Thread-safe per `clap.latency`.
         ((*inst.host).request_restart)(inst.host);
     }
 
@@ -460,13 +393,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         main_l
     };
 
-    // External sidechain — the second, optional input port. Only
-    // meaningful when both the `External Sidechain` param is on *and* a
-    // host actually connected it (`audio_inputs_count >= 2`); falls
-    // back to the main input's own level otherwise, exactly the
-    // "unconnected sidechain reflects 'no sidechain connected', not
-    // silent misbehavior" contract `plans/O.Dynamics.md` section 6
-    // calls for.
+    // The external sidechain: only when the param is on and a host actually
+    // connected it; otherwise the main input's level.
     let external_wanted = inst.params[PARAM_EXTERNAL_SIDECHAIN as usize].get() >= 0.5;
     let sidechain: Option<(&[f32], &[f32])> = if external_wanted && proc.audio_inputs_count >= 2 {
         let sc_in = &*proc.audio_inputs.add(1);
@@ -546,9 +474,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-// ============================================================
 // clap.latency
-// ============================================================
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     instance_of(plugin).current_latency_samples()
@@ -556,17 +482,8 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
-// ============================================================
-// clap.state — every param, in id order, magic-prefixed and versioned
-// the same way `plugins/slimphony_sampler`'s own `state_save`/`state_
-// load` already established (`stream_write_all`/`stream_read_exact`
-// loop-until-done helpers included). No binary blob to persist beyond
-// the params themselves (unlike the Sampler's own loaded-sample path) —
-// this plugin's own params already round-trip through `src/project.rs`'s
-// `EffectSlotData` when hosted in Slimphony itself, so this exists for
-// a fully CLAP-compliant third-party host that doesn't do that on its
-// own.
-// ============================================================
+// clap.state: every param in id order, magic-prefixed and versioned;
+// for a third-party host that doesn't track params itself
 
 const STATE_MAGIC: u32 = 0x4741_5445; // "GATE"
 const STATE_VERSION: u32 = 1;
@@ -644,11 +561,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
-// com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
-// comment. Reports `last_gain_reduction_db`, written every sample by
-// `plugin_process`.
-// ============================================================
+// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -687,12 +600,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — one main stereo in/out pair, plus one optional
-// stereo sidechain input (see this file's own top-of-file doc comment
-// for the current, honest limit on how much of that this app's own
-// host exercises today).
-// ============================================================
+// clap.audio-ports: one main stereo pair plus an optional sidechain
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -761,9 +669,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_COUNT
@@ -890,9 +796,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.gate";
 const PLUGIN_NAME: &CStr = c"Slimphony Gate";

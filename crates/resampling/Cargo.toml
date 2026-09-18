@@ -5,25 +5,13 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Standalone workspace root, deliberately: same reasoning as
-# `crates/biquad`/`crates/fft`'s own `[workspace]` declarations — this
-# crate is referenced by path from two otherwise-unrelated Cargo
-# projects (the main `slimphony` binary, once the Sampler's CLAP plugin
-# is wired into it, and `plugins/slimphony_sampler`'s own independent
-# project — see `plans/G.BetterSampler.md`'s "Implementation vehicle"
-# section). Without an explicit `[workspace]` here, Cargo would try to
-# fold this crate into whichever of those two projects references it
-# first, which breaks the moment the *other* one also does.
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
 [workspace]
 
 [dependencies]
-# The cubic interpolation path still needs a pitch-dependent low-pass
-# filter for ratio > 1 (cubic alone doesn't band-limit) — reuses the
-# same RBJ-cookbook biquad core the EQ plugin is built from rather than
-# hand-rolling a second one-off filter.
 biquad = { path = "../biquad" }
 
 [dev-dependencies]
-# Only used by the spectrum-inspection test harness (`mod tests`) to
-# verify aliasing behavior directly rather than by ear.
+# Only the spectrum-inspection test harness.
 fft = { path = "../fft" }

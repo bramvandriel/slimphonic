@@ -1,33 +1,11 @@
-//! Experimental: a minimal CLAP effect that carries its *own* native
-//! GUI with it, so it looks and works the same whether it's hosted by
-//! Slimphony or by a completely different CLAP host (Bitwig, ...).
-//!
-//! Every other bundled plugin in this project deliberately implements
-//! no `clap.gui` at all — its panel is drawn by Slimphony's own host,
-//! dispatched by plugin id, specifically to avoid a second GUI toolkit
-//! in the plugin binary (`plans/R.Saturation.md`'s own correction
-//! note, made three times now). That reasoning holds for a plugin
-//! only ever loaded by *our* host. It does not hold here: this plugin
-//! is explicitly an experiment in the other direction — "how far can
-//! we get toward a plugin that also carries a working GUI into a
-//! foreign host that knows nothing about Slimphony's own panel-
-//! dispatch trick." A foreign host has to be handed something the
-//! plugin renders itself, in its own window, via `clap.gui`'s `x11`
-//! embedding API — the *other side* of the exact technique `src/
-//! embedded_gui.rs` already uses to embed *third-party* plugins
-//! (Vital, ...) into Slimphony.
-//!
-//! GUI toolkit: `baseview` + `egui-baseview` — the standard tool real
-//! shipped Rust audio plugins use for exactly this job (a standalone,
-//! parentable native window with its own OpenGL-rendered egui
-//! surface). A deliberate, scoped exception to the "no second GUI
-//! toolkit" rule for this one experimental plugin, not a reversal of
-//! it project-wide.
-//!
-//! DSP: deliberately trivial (Drive + Output, `waveshaping::TanhSaturate`
-//! via `Adaa` — the exact same DSP core the Saturation plugin uses, not
-//! reinvented) — the point of this plugin is the GUI-portability
-//! plumbing, not new DSP work.
+//! Experimental: a minimal CLAP effect carrying its own native GUI, so
+//! it works the same in Slimphony or any other CLAP host. Every other
+//! bundled plugin has no `clap.gui` (its panel is drawn by the host);
+//! this one is the experiment in the other direction, rendering itself
+//! via `clap.gui`'s `x11` API, the other side of `src/embedded_gui.rs`.
+//! GUI toolkit: `baseview` + `egui-baseview`, a scoped exception to the
+//! no-second-toolkit rule. DSP: trivial Drive + Output through
+//! `waveshaping::TanhSaturate` via `Adaa`.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
@@ -74,15 +52,8 @@ struct PluginInstance {
     host: *const ClapHost,
     sample_rate: f64,
 
-    // `Arc`, not a plain `AtomicF32` field, specifically so the GUI
-    // (running inside `gui::PortableGainGui`, on whichever thread
-    // baseview's own event loop drives) can hold cloned handles to the
-    // exact same atomics the audio thread reads every block — no
-    // locks, no message-passing, the same "plain atomic, no command
-    // queue" shape this whole project's own real-time-safety
-    // convention already uses everywhere else, just with the GUI now
-    // living inside this same process/.so instead of a separate host
-    // app.
+    // `Arc`, so the GUI (on baseview's event loop thread) holds handles to
+    // the same atomics the audio thread reads: no locks, no queue.
     drive_db: Arc<AtomicF32>,
     output_db: Arc<AtomicF32>,
 
@@ -170,9 +141,7 @@ impl PluginInstance {
     }
 }
 
-// ============================================================
 // clap_plugin vtable
-// ============================================================
 
 unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
@@ -274,9 +243,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — one stereo input, one stereo output
-// ============================================================
+// clap.audio-ports: one stereo input, one stereo output
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -315,9 +282,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     TOTAL_PARAM_COUNT
@@ -447,9 +412,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
 // clap.state
-// ============================================================
 
 const STATE_MAGIC: u32 = 0x5047_414e; // "PGAN" (Portable GAiN)
 const STATE_VERSION: u32 = 1;
@@ -528,9 +491,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.portablegain";
 const PLUGIN_NAME: &CStr = c"Slimphony Portable Gain (experimental)";
@@ -682,10 +643,8 @@ mod tests {
             .iter()
             .cloned()
             .fold(0.0f32, |m, s| m.max(s.abs()));
-        // ADAA's finite-difference antiderivative approximation can
-        // overshoot tanh's own asymptotic ceiling by a hair right at a
-        // peak sample — expected/harmless (see `waveshaping::Adaa`'s
-        // own doc comment), not a real over-unity signal.
+        // ADAA's finite difference can overshoot tanh's ceiling by a hair at
+        // a peak sample; expected and harmless.
         assert!(
             peak > 0.85 && peak < 1.01,
             "expected the driven signal to sit near the tanh curve's own ceiling, got {peak}"

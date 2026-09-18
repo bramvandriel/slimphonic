@@ -1,35 +1,16 @@
-//! Slimphony's own Limiter — a real CLAP plugin (`plans/O.Dynamics.md`
-//! section 5), hosted the same way every other bundled effect is. The
-//! most specialized of the three Dynamics plugins: an internally fixed,
-//! near-instant-attack, extreme-ratio compression curve (there's no
-//! user-facing Attack or Ratio — see this file's own "Parameters"
-//! section below for why, matching the plan's own parameter list) with
-//! True Peak detection, lookahead, a delta-monitor mode, and dither
-//! layered on top of `crates/dynamics_core`'s shared pieces.
+//! The bundled Limiter, a CLAP effect: an internally fixed near-instant
+//! attack and extreme ratio (no user-facing Attack or Ratio) with True
+//! Peak detection, lookahead, a delta-monitor mode and dither on top of
+//! `crates/dynamics_core`. Implements `clap.state` and
+//! `com.slimphony.dynamics.meter`; `ui/limiter_ui.rs` computes LUFS
+//! host-side from the tapped output. No sidechain port.
 //!
-//! Hand-rolled `#[repr(C)]` CLAP structs live in `crates/clap_abi`, not
-//! here. Rebuild after editing:
+//! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphony_limiter.so limiter.clap
 //!
-//! Implements `clap.state` and `com.slimphony.dynamics.meter` — see
-//! `plugins/slimphony_gate/src/lib.rs`'s own top-of-file doc comment for
-//! the shared reasoning. The dedicated GUI panel (`ui/limiter_ui.rs`)
-//! reads gain reduction through that extension and computes **LUFS
-//! metering** (the plan's own section 5 item) host-side, from the
-//! plugin's own tapped post-processing audio (`effects::SpectrumTap`,
-//! reusing `metering::KWeighting`/`lufs_momentary`) — nothing extra
-//! needed on the plugin side for that. External-sidechain is N/A for a
-//! limiter per `plans/O.Dynamics.md` section 1's own note (no sidechain
-//! port declared here at all, unlike the Gate/Compressor).
-//!
-//! Real-time safety in `process()`: every parameter is a plain atomic
-//! (`clap_abi::AtomicF32`), written from whichever thread a host calls
-//! `params.flush`/delivers events from, and read fresh each block on
-//! the audio thread — no locks, no allocation, on the audio thread's
-//! own path. `TpdfDither`'s own PRNG state (`crates/dither`) is
-//! per-instance, touched only from the audio thread that owns this
-//! plugin instance.
+//! Every parameter is a plain atomic read fresh each block; the dither
+//! PRNG state is per instance, audio thread only.
 
 use clap_abi::*;
 use dither::TpdfDither;
@@ -39,13 +20,8 @@ use dynamics_core::{
 };
 use std::ffi::{c_char, c_void, CStr};
 
-// ============================================================
-// Parameters — deliberately no Attack or Ratio: a limiter's attack is
-// fixed near-instant (0.1ms) and its ratio is fixed extreme (~1000:1,
-// effectively brick-wall) internally, neither exposed, matching
-// `plans/O.Dynamics.md` section 5's own "Parameters" list, which
-// doesn't include either.
-// ============================================================
+// Parameters: deliberately no Attack (fixed 0.1ms) or Ratio (fixed
+// ~1000:1, brick-wall).
 
 const PARAM_CEILING: u32 = 0;
 const PARAM_RELEASE: u32 = 1;
@@ -164,11 +140,7 @@ struct PluginInstance {
     lookahead_r: LookaheadBuffer,
     dither_l: TpdfDither,
     dither_r: TpdfDither,
-    /// An atomic (not a plain `f32`) specifically because this is also
-    /// read from the main thread by `com.slimphony.dynamics.meter` (see
-    /// `dynamics_meter_get` below) while `process()` keeps writing it
-    /// from the audio thread — see `plugins/slimphony_gate/src/lib.rs`'s
-    /// own identically-named field for the shared reasoning.
+    /// An atomic because the meter reads it from the main thread.
     last_gain_reduction_db: AtomicF32,
 }
 
@@ -249,9 +221,7 @@ unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
     &mut *((*plugin).plugin_data as *mut PluginInstance)
 }
 
-// ============================================================
 // clap_plugin
-// ============================================================
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
     true
@@ -402,22 +372,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     CLAP_PROCESS_CONTINUE
 }
 
-// ============================================================
 // clap.latency
-// ============================================================
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     instance_of(plugin).current_latency_samples()
 }
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
-// ============================================================
-// clap.state — see `plugins/slimphony_gate/src/lib.rs`'s own
-// identically-shaped section for the full reasoning; not repeated here.
-// Note this only persists the *params* (Ceiling, Release, ...), not
-// `Dither`'s own PRNG state — a fresh dither seed on every reload is
-// fine, dither noise has no meaningful "continuity" to preserve.
-// ============================================================
+// clap.state: params only, not the dither PRNG state (a fresh seed on
+// reload is fine)
 
 const STATE_MAGIC: u32 = 0x4c49_4d54; // "LIMT"
 const STATE_VERSION: u32 = 1;
@@ -495,11 +458,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// ============================================================
-// com.slimphony.dynamics.meter — see `crates/clap_abi`'s own doc
-// comment. Reports `last_gain_reduction_db`, written every sample by
-// `plugin_process`.
-// ============================================================
+// com.slimphony.dynamics.meter: reports `last_gain_reduction_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -538,13 +497,7 @@ unsafe extern "C" fn plugin_get_extension(
 
 unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
 
-// ============================================================
-// clap.audio-ports — plain one-in/one-out stereo, no sidechain (a
-// limiter's own job is about the peaks of the signal that's about to
-// leave the chain — see `plans/O.Dynamics.md` section 1's own note on
-// why a sidechain isn't meaningful here the way it is for the Gate/
-// Compressor).
-// ============================================================
+// clap.audio-ports: one stereo in/out, no sidechain
 
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
@@ -581,9 +534,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// ============================================================
 // clap.params
-// ============================================================
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
     PARAM_COUNT
@@ -710,9 +661,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-// ============================================================
 // Descriptor, factory, entry point
-// ============================================================
 
 const PLUGIN_ID: &CStr = c"com.slimphony.limiter";
 const PLUGIN_NAME: &CStr = c"Slimphony Limiter";

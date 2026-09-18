@@ -1,8 +1,5 @@
-//! `SlimphonyApp`'s project file I/O: new/open/save, plus the sample-
-//! folder housekeeping (`cleanup_unused_samples`/`rename_sample_file`)
-//! that only ever runs as part of saving. Split out of `main.rs`
-//! (`plans/S.MainRsRefactor.md`) -- purely a file move, no behavior
-//! changed.
+//! Project file I/O (new/open/save) plus the sample-folder housekeeping
+//! that runs as part of saving.
 
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
@@ -14,9 +11,7 @@ use crate::{
     SampleLibraryClip, SlimphonyApp, TrackKind, DEFAULT_VOLUME,
 };
 
-/// A filesystem-safe stand-in for a track name, used for its `.mid`
-/// filename — track names can contain spaces and punctuation that are
-/// fine on-screen but better avoided in a filename meant to be portable.
+/// A filesystem-safe stand-in for a name, for a `.mid` filename.
 fn sanitize_filename(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -153,11 +148,7 @@ impl SlimphonyApp {
         for sld in project_file.sample_library {
             max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
             let abs_path = dir.join(sld.path);
-            // Not persisted in the project file (it's a derived cache,
-            // not real project state — see its own doc comment), so a
-            // reopened project recomputes it here, same one-time decode
-            // `find_or_create_sample_clip` does when a sample is first
-            // dropped.
+            // A derived cache, not persisted; recomputed on reopen.
             let waveform_peaks = audio::load_audio_file_resampled(&abs_path, sample_rate)
                 .map(|b| audio::compute_waveform_peaks(&b, audio::WAVEFORM_PEAK_POINTS))
                 .unwrap_or_default();
@@ -200,25 +191,15 @@ impl SlimphonyApp {
         }
         self.next_automation_clip_id = max_automation_clip_id;
 
-        // A target's owner names the track it's on by its position among
-        // `project_file.tracks` (see `project::AutomationTargetData`'s
-        // own doc comment) — a *different* track's position may not
-        // have its own `Track` created yet at the point a given track is
-        // loaded below (a target can point at a track later in the
-        // file), so every `(owning track index, requested target)` pair
-        // is only recorded here and resolved in one pass once every
-        // track below has been turned into a real `Track`.
+        // A target names its owning track by position, which may not exist
+        // yet while loading; recorded here and resolved in one pass once
+        // every track exists.
         let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> =
             Vec::new();
-        // Same "resolve by position once every track exists" reasoning
-        // as `pending_automation_targets`, for a route's own destination
-        // track.
+        // Same for a route's destination track.
         let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
-        // Same "resolve by position once every track exists" reasoning
-        // as the two above, for an effect slot's own `sidechain_source`
-        // (`plans/P.Sidechain.md`) — the slot itself (not an owning
-        // track index) is what gets resolved onto, since an effect slot
-        // has no stable index of its own the way a track does.
+        // Same for an effect slot's sidechain source, resolved onto the
+        // slot itself.
         let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, usize)> = Vec::new();
 
         for td in project_file.tracks {
@@ -340,32 +321,16 @@ impl SlimphonyApp {
         if let Some(audio) = &self.audio {
             let master_effects = audio.master_effects.clone();
             for effect_data in &project_file.master_effects {
-                // Master's own effect chain never offers the Routing tab
-                // (`ui/effects_ui.rs` — see `master_effects.process`'s
-                // own call site in `audio.rs` for why), so a project
-                // that somehow carries a sidechain source here (hand-
-                // edited, or saved by a future build that does support
-                // it) just has nothing to resolve it onto — no pending
-                // entry is pushed.
+                // Master's chain never offers a sidechain; a source here has
+                // nothing to resolve onto.
                 self.load_effect_onto_chain(&master_effects, effect_data);
             }
         }
 
-        // Resolved only now, after every track's own effect chain *and*
-        // Master's (just above) have both finished loading — a target
-        // naming a `TrackEffect`/`MasterEffect` slot needs that slot to
-        // already exist to resolve its position into a real (now
-        // freshly-assigned) `EffectSlot::id` (see `project::
-        // ParameterOwnerData`'s own doc comment); `TrackStrip`/
-        // `Instrument` targets have no such dependency but are resolved
-        // here too rather than splitting this into two passes.
+        // Resolved only now, after every chain and Master's have loaded:
+        // an effect-slot target needs its slot's fresh id.
         for (owner_idx, target) in pending_automation_targets {
-            // A plain function body here can't use `?` directly (this
-            // function returns `Result<(), String>`, not `Option`) — an
-            // immediately-invoked closure gives this its own `Option`-
-            // returning scope to short-circuit in, same reason `save_
-            // project`'s own `automation_target_data` below is a real
-            // closure rather than inline code.
+            // An immediately-invoked closure gives `?` an `Option` scope.
             let resolve_owner =
                 |owner: project::ParameterOwnerData| -> Option<parameters::ParameterOwner> {
                     match owner {
@@ -424,11 +389,8 @@ impl SlimphonyApp {
         Ok(())
     }
 
-    /// Writes the current state to `project_dir` (must already be set) as
-    /// `project.json`, copying any referenced sample not already under
-    /// `samples/` into it first, and writing a fresh `.mid` per track
-    /// that has piano-roll notes — regenerated from current data every
-    /// time rather than tracked as dirty/clean, so it's always correct.
+    /// Writes `project.json` to `project_dir`, copying referenced samples
+    /// into `samples/` first and regenerating every `.mid`.
     pub(crate) fn save_project(&mut self) -> Result<(), String> {
         let Some(dir) = self.project_dir.clone() else {
             return Err("No project folder selected yet.".to_string());
@@ -446,9 +408,7 @@ impl SlimphonyApp {
                 }
             }
         }
-        // Sample-library entries live once, project-wide (not per-track,
-        // per-instance — see `SampleLibraryClip`), so their own paths
-        // only need copying in once here too.
+        // Library entries live once project-wide, so copy each once.
         for clip in &mut self.sample_library {
             if !project::is_in_samples_dir(&dir, &clip.path) {
                 clip.path =
@@ -460,12 +420,8 @@ impl SlimphonyApp {
         std::fs::create_dir_all(&midi_dir).map_err(|e| e.to_string())?;
 
         let mut midi_library_data = Vec::with_capacity(self.midi_library.len());
-        // Every `.mid` filename this save actually (re)writes — swept
-        // against what's already on disk below, so a renamed or deleted
-        // clip's now-stale file doesn't linger forever (a `.mid` is
-        // fully regenerated from `clip.notes` every save, unlike a WAV,
-        // so there's nothing irreplaceable at risk in cleaning this up
-        // automatically rather than needing a manual button).
+        // Every `.mid` this save writes, swept against disk below so a
+        // renamed or deleted clip's file doesn't linger.
         let mut kept_midi_paths = std::collections::HashSet::new();
         for clip in &self.midi_library {
             let file_name = format!("{}_{}.mid", sanitize_filename(&clip.name), clip.id);
@@ -482,10 +438,7 @@ impl SlimphonyApp {
                 .collect();
             midi_file::write_smf(&path, &smf_notes, self.tempo_bpm, self.time_sig_num)
                 .map_err(|e| e.to_string())?;
-            // Canonicalized *after* writing — the file must already
-            // exist on disk for this to succeed, which a brand-new or
-            // just-renamed clip's target filename isn't guaranteed to
-            // before `write_smf` runs.
+            // Canonicalized after writing, so the file exists.
             kept_midi_paths.insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
             let automation_lanes = clip
                 .automation_lanes
@@ -553,13 +506,8 @@ impl SlimphonyApp {
                 length_beats: clip.length_beats,
             })
             .collect();
-        // A *runtime* track/slot id isn't itself persisted anywhere (see
-        // `project::AutomationTargetData`'s own doc comment) — resolve it
-        // to its own position in `self.tracks` (or a slot's own position
-        // in whichever effect chain it lives in) instead, which is what
-        // actually gets saved. A target whose track/slot was since
-        // removed (shouldn't happen — removal unbinds it — but cheap to
-        // guard) is just dropped rather than saving a dangling reference.
+        // Runtime ids aren't persisted: resolve to positions. A target
+        // whose track/slot is gone is dropped.
         let automation_target_data =
             |target: Option<parameters::ParameterId>| -> Option<project::AutomationTargetData> {
                 let parameters::ParameterId::PluginParam(owner, param_index) = target?;
@@ -603,9 +551,7 @@ impl SlimphonyApp {
                 owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
             };
 
-        // Same "runtime id isn't itself persisted, resolve to position
-        // in `self.tracks` instead" reasoning as `automation_target_
-        // data` above, applied to a route's own destination track.
+        // Same for a route's destination track.
         let route_targets_data = |route_targets: &[RouteEdge]| -> Vec<project::RouteEdgeData> {
             route_targets
                 .iter()
@@ -781,9 +727,8 @@ impl SlimphonyApp {
         Ok(())
     }
 
-    /// Deletes every file under `<project_dir>/samples/` that no current
-    /// track *or sample-library clip* references. Returns how many were
-    /// removed.
+    /// Deletes every file under `samples/` no track or library clip
+    /// references. Returns the count.
     pub(crate) fn cleanup_unused_samples(&self) -> usize {
         let Some(dir) = &self.project_dir else {
             return 0;
@@ -798,11 +743,8 @@ impl SlimphonyApp {
                 }
             }
         }
-        // `TrackKind::Sample` tracks never go through `InstrumentSlot::
-        // Clap` — their clips reference a `sample_library` entry
-        // directly (see `SampleClipInstance`/`create_sample_instance`),
-        // so those paths must be kept too, or this cleanup deletes WAVs
-        // that are still very much in use.
+        // Sample tracks reference `sample_library` directly, so those
+        // paths must be kept too.
         for clip in &self.sample_library {
             if let Ok(c) = clip.path.canonicalize() {
                 keep.insert(c);
@@ -811,14 +753,10 @@ impl SlimphonyApp {
         project::cleanup_unused_samples(dir, &keep)
     }
 
-    /// Renames a sample file on disk in place (`old_path`'s directory,
-    /// new file name `desired` — extension included, same as any file
-    /// manager's rename). Updates any loaded track's `sample_path`, and
-    /// any `sample_library` clip's own `path`, that currently points at
-    /// `old_path` so neither ends up referencing a now-stale path.
-    /// Leaves everything untouched and returns `Err` if `desired` is
-    /// empty, a file already exists under that name, or the actual
-    /// filesystem rename fails.
+    /// Renames a sample file in place to `desired` (extension included),
+    /// updating every `sample_path` and library `path` pointing at it.
+    /// `Err` (nothing touched) if `desired` is empty, exists, or the
+    /// rename fails.
     pub(crate) fn rename_sample_file(
         &mut self,
         old_path: &Path,

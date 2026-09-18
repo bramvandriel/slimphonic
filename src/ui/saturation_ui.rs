@@ -1,26 +1,9 @@
-//! Slimphony Saturation's own dedicated editor panel — reached via
-//! `effects_ui::draw_effect_editor_window`'s plugin-id dispatch, the
-//! same pattern `gate_ui`/`delay_ui`/`wummsgeber_ui` already use for
-//! their own bundled plugins. All 22 params (`plugins/
-//! slimphony_saturation/src/lib.rs`'s own `PARAM_*` constants) looked
-//! up by name, same reasoning `delay_ui`'s own top-of-file doc comment
-//! gives for why that beats mirroring a positional index here.
-//!
-//! The curve preview graph is genuinely new widget code (`plans/
-//! R.Saturation.md`'s own "transfer-curve widget" reuse note: `ui/
-//! widgets.rs::transfer_curve_graph` is tightly coupled to `dynamics_
-//! core::GainComputer`'s threshold/ratio model and isn't a general
-//! curve editor), built in the same spirit — hand-painted via
-//! `egui::Painter`, coordinate-mapping closures, `drag_point_2d` for
-//! the custom curve's own draggable points — rather than by extending
-//! that widget. It draws the *real* curve, not an approximation: this
-//! app's own main `Cargo.toml` depends on `crates/waveshaping`/`curve`
-//! directly (the same "GUI depends on the plugin's own shared DSP
-//! crate for an exact preview" pattern `gate_ui`'s own `dynamics_core`
-//! import already established), so [`character_preview_curve`]/the
-//! custom-curve preview below call the exact same [`waveshaping::
-//! Waveshaper`]/[`curve::evaluate_curve`] the plugin's own audio path
-//! runs, not a second hand-derived approximation.
+//! The Saturation's dedicated editor panel; params are looked up by
+//! name. The curve preview is new widget code (`transfer_curve_graph` is
+//! tied to `GainComputer`'s threshold/ratio model), built with
+//! `egui::Painter` and `drag_point_2d`. It draws the real curve: the app
+//! depends on `crates/waveshaping`/`curve` directly, so the preview runs
+//! the same `Waveshaper`/`evaluate_curve` the plugin does.
 
 use std::sync::Arc;
 
@@ -38,14 +21,8 @@ const ROW_GAP: f32 = 3.0;
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 190.0);
 const WAVEFORM_HEIGHT: f32 = 150.0;
 
-/// Mirrors `plugins/slimphony_saturation/src/dsp.rs`'s own
-/// `CUSTOM_CURVE_POINT_TIMES` exactly — duplicated rather than shared
-/// across the plugin/host crate boundary since it's six literal
-/// numbers, not behavior (the actual curve math itself, `curve::
-/// evaluate_curve`, *is* shared — see this file's own top-of-file doc
-/// comment). Must stay in sync with the plugin's own copy, same
-/// "duplicated identity constant, commented as must-match" pattern
-/// `main.rs`'s own `BUNDLED_SATURATION_ID` already uses for `PLUGIN_ID`.
+/// Mirrors the plugin's `CUSTOM_CURVE_POINT_TIMES`: six literal numbers
+/// (the curve math itself is shared). Must stay in sync.
 const CUSTOM_CURVE_POINT_TIMES: [f32; 6] = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
 
 const CHARACTER_LABELS: [&str; 6] = ["Tube", "Tape", "Transistor", "Diode", "Digital", "Crush"];
@@ -64,17 +41,10 @@ fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
         .unwrap_or(default)
 }
 
-/// The selected Character's own real curve, evaluated at `x` — mirrors
-/// `plugins/slimphony_saturation/src/dsp.rs`'s own `Character`-to-
-/// `Waveshaper` mapping table exactly (see this file's own top-of-file
-/// doc comment for why calling the *real* `waveshaping` types here,
-/// not reimplemented formulas, is safe/correct to do from the host).
-/// `character_index` 5 (Crush) has no single-sample transfer curve at
-/// all (its own effect depends on time via hold/downsample, not just
-/// the current sample) — approximated here as pure bit-depth
-/// quantization (ignoring the hold/downsample time-domain behavior),
-/// good enough to *read* as "digital staircase" in a small preview
-/// graph without claiming to be the literal per-sample output.
+/// The selected Character's real curve at `x`, mirroring the plugin's
+/// Character-to-`Waveshaper` table. Crush (5) has no per-sample curve
+/// (hold/downsample are time-domain); approximated as bit-depth
+/// quantization, enough to read as a staircase.
 fn character_preview_curve(character_index: i32, drive_db: f32, x: f32) -> f32 {
     match character_index {
         0 => waveshaping::AsymmetricTube::default().eval(x),
@@ -115,9 +85,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     .size()
 }
 
-/// The curve preview graph plus the Character selector directly above
-/// it — grouped together since the graph is a direct, live reflection
-/// of whichever Character (or Custom Curve) is currently picked.
+/// The curve preview plus the Character selector above it.
 fn draw_graph_and_character(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     ui.vertical(|ui| {
         if let Some(ctrl) = find(c, "Character") {
@@ -127,12 +95,9 @@ fn draw_graph_and_character(ui: &mut egui::Ui, c: &[effects::EffectControl], sal
     });
 }
 
-/// The curve preview/editor — draws the selected Character's own real
-/// transfer curve (`character_preview_curve`) when Custom Curve mode
-/// is off, or the live, directly-editable custom curve (drag a point's
-/// height, click a point to flip Smooth/Corner) when it's on. See this
-/// file's own top-of-file doc comment for why this is new widget code
-/// rather than an extension of `widgets::transfer_curve_graph`.
+/// The curve preview/editor: the Character's real curve, or the
+/// editable custom curve (drag a point's height, click to flip
+/// Smooth/Corner) when Custom Curve is on.
 fn saturation_curve_graph(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -238,11 +203,7 @@ fn saturation_curve_graph(
                     }
                 }
             } else if response.clicked() {
-                // A plain click (no drag) on a grabbed point flips its
-                // own Smooth/Corner kind — the same "click a vector-
-                // tool anchor point to toggle its own corner-ness"
-                // interaction `plans/R.Saturation.md`'s own Custom
-                // curve mode section calls for.
+                // A plain click on a grabbed point flips Smooth/Corner.
                 if let Some(ctrl) = find(c, &format!("Curve Point {} Kind", point_index + 1)) {
                     let was_corner = ctrl.value.get() >= 0.5;
                     ctrl.value.set(if was_corner { 0.0 } else { 1.0 });
@@ -253,9 +214,7 @@ fn saturation_curve_graph(
         for i in 0..6 {
             let pos = egui::pos2(to_x(CUSTOM_CURVE_POINT_TIMES[i]), to_y(values[i]));
             if kinds[i] {
-                // A small square marks a Corner point — a visibly
-                // different shape from the circle every Smooth point
-                // gets, so the distinction reads at a glance.
+                // A square marks a Corner point, a circle a Smooth one.
                 let half = 4.5;
                 ui.painter().rect_filled(
                     egui::Rect::from_center_size(pos, egui::Vec2::splat(half * 2.0)),
@@ -388,9 +347,7 @@ fn draw_advanced_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
     });
 }
 
-/// This panel's real content size, same "measured, not hand-typed"
-/// technique `delay_ui::measure_panel_size`/`gate_ui::measure_panel_
-/// size` already use for their own wrapper windows.
+/// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     *MEASURED.get_or_init(|| {
@@ -408,10 +365,8 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
-/// Mirrors `plugins/slimphony_saturation/src/lib.rs`'s own
-/// `params_get_info` ranges/defaults — used only for this probe pass's
-/// layout measurement, per `gate_ui::probe_controls`'s own doc comment
-/// ("layout only depends on which named params exist").
+/// Mirrors the plugin's `params_get_info` ranges/defaults, for the
+/// layout probe only.
 fn probe_controls() -> Vec<effects::EffectControl> {
     let mut controls = vec![
         ("Character", 0.0, 5.0, 1.0),
@@ -453,9 +408,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         .collect()
 }
 
-/// A throwaway `EffectSlot` wrapping `controls`, purely so `measure_
-/// panel_size`'s probe pass can call the real `draw_panel` — same
-/// reasoning `gate_ui::probe_slot`'s own doc comment gives.
+/// A throwaway `EffectSlot` so the probe can call the real `draw_panel`.
 fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         "Saturation".to_string(),
@@ -483,15 +436,8 @@ const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 mod tests {
     use super::*;
 
-    /// A headless smoke test for this panel's own drawing code —
-    /// `measure_panel_size` already runs a real, full `draw_panel` pass
-    /// (see its own doc comment), so this mainly exists to catch a
-    /// startup panic (a divide-by-zero, an out-of-range index into
-    /// `CUSTOM_CURVE_POINT_TIMES`, ...) before a user opens the real
-    /// panel live, since this bundled effect's default state
-    /// (`probe_controls`) has Custom Curve *off* — a second pass below
-    /// exercises the Custom Curve *on* branch too, which the default
-    /// probe state doesn't reach on its own.
+    /// A headless smoke test catching startup panics; the default probe
+    /// state has Custom Curve off, so a second pass exercises it on.
     #[test]
     fn measure_panel_size_does_not_panic_and_returns_a_sane_size() {
         let size = measure_panel_size();
@@ -503,10 +449,8 @@ mod tests {
     fn draw_panel_does_not_panic_with_custom_curve_mode_enabled() {
         let controls = probe_controls();
         find(&controls, "Custom Curve").unwrap().value.set(1.0);
-        // Give the points a non-flat, non-default shape (including a
-        // Corner point) so the custom-curve rendering branch actually
-        // exercises `curve::evaluate_curve` on real data, not just the
-        // flat default.
+        // A non-flat shape with a Corner point, so the custom-curve branch
+        // evaluates real data.
         find(&controls, "Curve Point 3 Value")
             .unwrap()
             .value
