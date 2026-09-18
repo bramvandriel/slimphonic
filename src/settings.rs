@@ -208,7 +208,7 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
     use std::sync::Mutex;
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("slimphony_settings_test_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("slimphonic_settings_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
@@ -342,7 +342,7 @@ mod tests {
 
     fn temp_project_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "slimphony_recent_projects_test_{}_{name}",
+            "slimphonic_recent_projects_test_{}_{name}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

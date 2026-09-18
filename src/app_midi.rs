@@ -846,7 +846,7 @@ mod midi_orphan_cleanup_tests {
 
     pub(crate) fn temp_project_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "slimphony_midi_orphan_{name}_{}",
+            "slimphonic_midi_orphan_{name}_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

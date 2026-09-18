@@ -365,7 +365,7 @@ independently `cargo test`-able:
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
   UI all actually edit.
-- `saturation` (lowercase — not `plugins/slimphony_saturation`) — an
+- `saturation` (lowercase — not `plugins/slimphonic_saturation`) — an
   older, small tape-warmth waveshaper; `waveshaping` (below) is the
   newer, bigger library the actual Saturation plugin is built from —
   the two coexist deliberately, see that plugin's own doc comment for
@@ -377,12 +377,12 @@ independently `cargo test`-able:
   the same "core crate + thin CLAP wrapper" shape as `dynamics_core`.
 
 **`plugins/`** — one Cargo project per bundled CLAP plugin (except
-`slimphony_triadic_synth`, a raw C source file + prebuilt `.clap`, no
+`slimphonic_triadic_synth`, a raw C source file + prebuilt `.clap`, no
 Cargo project at all — `plugins/common/adsr.h` is a small shared C
 header for it), each building a `.clap` binary that's *committed to
 the repo*, not built as part of the main `cargo build` — see any one
 plugin's own `Cargo.toml` doc comment for that convention:
-`slimphony_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
+`slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
 `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`, `_saturation`,
 `_wummsgeber` (all Rust, all effects except Sampler), `_triadic_synth`
 (C, instrument), and `_portable_gain` (an experimental effect that
@@ -396,7 +396,7 @@ own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
 `reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
 `triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
 id from `effects_ui.rs`'s `is_gate`/`is_compressor`/... branches (a
-hosted third-party plugin, or `slimphony_portable_gain`, falls back to
+hosted third-party plugin, or `slimphonic_portable_gain`, falls back to
 a generic slider panel instead of getting one of these). Plus
 `automation_ui.rs` (the automation-lane editor, not a plugin panel)
 and `timeline.rs` (the shared waveform/timeline-view widget the

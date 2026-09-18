@@ -381,7 +381,7 @@ mod automation_persistence_tests {
 
     pub(crate) fn temp_project_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "slimphony_automation_persist_{name}_{}",
+            "slimphonic_automation_persist_{name}_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -560,7 +560,7 @@ mod automation_persistence_tests {
     }
     pub(crate) fn temp_wav(name: &str, sample_rate: u32, frames: u32) -> std::path::PathBuf {
         let path =
-            std::env::temp_dir().join(format!("slimphony_test_{name}_{}.wav", std::process::id()));
+            std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
         write_test_wav(&path, sample_rate, frames);
         path
     }

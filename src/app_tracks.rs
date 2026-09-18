@@ -1326,7 +1326,7 @@ mod track_kind_tests {
     }
 
     #[test]
-    pub(crate) fn strip_slim_prefix_trims_only_a_leading_slimphony() {
+    pub(crate) fn strip_slim_prefix_trims_only_a_leading_slimphonic() {
         assert_eq!(
             SlimphonicApp::strip_slim_prefix("Slim Parametric EQ"),
             "Parametric EQ"
@@ -1345,12 +1345,12 @@ mod track_kind_tests {
     }
 
     #[test]
-    pub(crate) fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphony_prefix() {
+    pub(crate) fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphonic_prefix() {
         let Some(eq_info) = clap_host::scan_plugins()
             .into_iter()
             .find(|p| p.name == "Slim Parametric EQ")
         else {
-            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphony_parametric_eq first)");
+            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
             return;
         };
         let ctx = egui::Context::default();
@@ -1369,13 +1369,13 @@ mod track_kind_tests {
     }
 
     #[test]
-    pub(crate) fn adding_a_bundled_instrument_track_by_discovery_names_it_without_the_slimphony_prefix(
+    pub(crate) fn adding_a_bundled_instrument_track_by_discovery_names_it_without_the_slimphonic_prefix(
     ) {
         let Some(info) = clap_host::scan_plugins()
             .into_iter()
             .find(|p| p.is_instrument && p.name == "Slim Drum Kit")
         else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphony_drumkit first)");
+            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
             return;
         };
         let ctx = egui::Context::default();

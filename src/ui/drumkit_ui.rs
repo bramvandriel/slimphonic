@@ -16,7 +16,7 @@ use super::widgets::{right_aligned_knob, styled_pane, KnobFormat, KnobSize};
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
-/// Must match `plugins/slimphony_drumkit/src/lib.rs`'s own
+/// Must match `plugins/slimphonic_drumkit/src/lib.rs`'s own
 /// `FIRST_PAD_NOTE` exactly.
 const FIRST_PAD_NOTE: u8 = 36;
 const PAD_SIZE: f32 = 56.0;

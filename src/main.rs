@@ -338,12 +338,12 @@ enum RecorderPanelAction {
 /// distributed build would resolve these relative to the install.
 const BUNDLED_SAMPLER_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphony_sampler/sampler.clap"
+    "/plugins/slimphonic_sampler/sampler.clap"
 );
 const BUNDLED_SAMPLER_ID: &str = "com.slimphony.sampler";
 const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphony_triadic_synth/triadic_synth.clap"
+    "/plugins/slimphonic_triadic_synth/triadic_synth.clap"
 );
 // Unchanged from the old "TriWave" name: a display rename doesn't move a
 // stable id.

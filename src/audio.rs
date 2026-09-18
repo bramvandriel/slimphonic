@@ -2712,7 +2712,7 @@ mod multi_format_decode_tests {
     #[test]
     fn write_wav_stereo_f32_round_trips_through_decode_audio_file() {
         let path = std::env::temp_dir().join(format!(
-            "slimphony_test_write_wav_{}.wav",
+            "slimphonic_test_write_wav_{}.wav",
             std::process::id()
         ));
         let interleaved: Vec<f32> = vec![0.0, 0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25];

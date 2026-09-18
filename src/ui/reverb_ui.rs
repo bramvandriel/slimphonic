@@ -3,7 +3,7 @@
 //! Damping (with a decay-vs-frequency graph), Output. Same conventions
 //! as `delay_ui`, but no pane forces another's size, so no in-frame
 //! probes. The graph's formula and damping constants are a verbatim
-//! mirror of `plugins/slimphony_reverb/src/dsp.rs` (a cdylib can't be
+//! mirror of `plugins/slimphonic_reverb/src/dsp.rs` (a cdylib can't be
 //! imported); change both together.
 
 use std::sync::Arc;

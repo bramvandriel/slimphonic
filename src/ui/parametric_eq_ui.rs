@@ -55,7 +55,7 @@ const SPECTRUM_DECAY_DB_PER_SECOND: f32 = 20.0;
 const BAND_ZONE_NAMES: [&str; BAND_COUNT] = [
     "Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air",
 ];
-/// Must match `FILTER_KIND_ORDER` in `plugins/slimphony_parametric_eq/
+/// Must match `FILTER_KIND_ORDER` in `plugins/slimphonic_parametric_eq/
 /// src/lib.rs` exactly — see this module's own doc comment.
 const FILTER_KIND_ORDER: [FilterKind; 7] = [
     FilterKind::LowPass,

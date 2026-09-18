@@ -441,7 +441,7 @@ pub(crate) fn draw_panel(
     // plugin's temp default, the same fallback used for exports below.
     let output_dir = match project_dir {
         Some(dir) => dir.join("samples"),
-        None => std::env::temp_dir().join("slimphony_recordings"),
+        None => std::env::temp_dir().join("slimphonic_recordings"),
     };
     // `try_`: a frame where the audio thread holds the plugin just
     // re-sends the (unchanged) directory next frame.

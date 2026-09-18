@@ -8,7 +8,7 @@ set -euo pipefail
 # and /usr/lib/clap, the standard Linux locations from the CLAP spec).
 # Any CLAP-compatible host (Bitwig, REAPER, ...) that follows the same
 # spec'd search path will discover them there the same way our own
-# host already does from plugins/slimphony_*/ directly.
+# host already does from plugins/slimphonic_*/ directly.
 #
 # Symlinked, not copied: rebuilding a plugin after an edit (each
 # plugin's own documented "cargo build --release && cp .../libX.so
@@ -33,24 +33,24 @@ mkdir -p "$CLAP_DIR"
 # shipped .clap name (see each plugin's own top-of-file "Rebuild after
 # editing" doc comment for the authoritative mapping). so_name empty
 # means "no self-contained rebuild here, just (re)link the already-
-# committed .clap as-is" — currently only slimphony_triadic_synth, the one
+# committed .clap as-is" — currently only slimphonic_triadic_synth, the one
 # C-authored (not Cargo) bundled plugin, whose own rebuild needs a
 # system-installed CLAP SDK header (`clap/clap.h`) this repo doesn't
 # vendor, so guessing an -I path here could silently build against the
 # wrong SDK version rather than fail loudly.
 PLUGINS=(
-  "slimphony_compressor:libslimphony_compressor.so:compressor.clap"
-  "slimphony_delay:libslimphony_delay.so:delay.clap"
-  "slimphony_drumkit:libslimphony_drumkit.so:drumkit.clap"
-  "slimphony_gate:libslimphony_gate.so:gate.clap"
-  "slimphony_limiter:libslimphony_limiter.so:limiter.clap"
-  "slimphony_parametric_eq:libslimphony_parametric_eq.so:parametric_eq.clap"
-  "slimphony_recorder:libslimphony_recorder.so:recorder.clap"
-  "slimphony_reverb:libslimphony_reverb.so:reverb.clap"
-  "slimphony_sampler:libslimphony_sampler.so:sampler.clap"
-  "slimphony_saturation:libslimphony_saturation.so:saturation.clap"
-  "slimphony_triadic_synth::triadic_synth.clap"
-  "slimphony_wummsgeber:libslimphony_wummsgeber.so:wummsgeber.clap"
+  "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
+  "slimphonic_delay:libslimphonic_delay.so:delay.clap"
+  "slimphonic_drumkit:libslimphonic_drumkit.so:drumkit.clap"
+  "slimphonic_gate:libslimphonic_gate.so:gate.clap"
+  "slimphonic_limiter:libslimphonic_limiter.so:limiter.clap"
+  "slimphonic_parametric_eq:libslimphonic_parametric_eq.so:parametric_eq.clap"
+  "slimphonic_recorder:libslimphonic_recorder.so:recorder.clap"
+  "slimphonic_reverb:libslimphonic_reverb.so:reverb.clap"
+  "slimphonic_sampler:libslimphonic_sampler.so:sampler.clap"
+  "slimphonic_saturation:libslimphonic_saturation.so:saturation.clap"
+  "slimphonic_triadic_synth::triadic_synth.clap"
+  "slimphonic_wummsgeber:libslimphonic_wummsgeber.so:wummsgeber.clap"
 )
 
 echo "Installing bundled Slimphonic CLAP plugins into $CLAP_DIR"

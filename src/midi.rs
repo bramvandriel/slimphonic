@@ -165,7 +165,7 @@ impl MidiManager {
         let connection = input
             .connect(
                 &port,
-                "slimphony-input",
+                "slimphonic-input",
                 move |_stamp, message, _| {
                     handle_midi_message(message, &active_track, &last_event, &ctx)
                 },
