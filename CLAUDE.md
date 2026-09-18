@@ -8,8 +8,9 @@ several plugin-hosting decisions below (hand-rolled CLAP/LADSPA hosts
 instead of SDK crates) exist specifically to keep that true.
 
 > This file describes the current architecture. Feature-level design
-> docs live in `plans/`, lettered in the order they were written
-> (`A.`, `B.`, ...; finished ones move to `plans/done/`). `plans/` is
+> docs live in `plans/`: the first ones lettered `A.`–`Z.` in the order
+> they were written, everything after that prefixed with its date
+> (`20260918.`). Finished ones move to `plans/done/`. `plans/` is
 > gitignored on purpose: working notes, local to whoever is working on
 > the project. Because a fresh clone has none of them, the "Design
 > notes" section near the end of this file summarizes what each plan
@@ -463,38 +464,46 @@ Letters are chronological. **Done** (`plans/done/`):
 - **V. Mid-stream changes** — a plugin's latency change now re-runs
   compensation, and note scheduling remembers the tempo it was
   scheduled at.
-
-**Open or partly built:**
-
-- **C. Audio quality** — the master oversampled clipper, the CPU-load
-  light and the mixer cable animation shipped; its dither request was
-  later reverted (float output). Its code-reuse questions (Clip/Note
-  shared behavior, a generic routing-line widget, one routing matrix)
-  are still open.
 - **D. Automation** — the design behind `parameters.rs`/`automation.rs`:
   one `ParameterId` for every automatable value, summed-then-clipped
   targets, manual drag wins over automation, and two never-merged
-  binding mechanisms (track-bound vs clip-bound). Built.
+  binding mechanisms (track-bound vs clip-bound).
+- **P. Sidechain** — real sidechain routing for CLAP effects (a tap, not
+  a route; the Routing tab; a deletion warning). Deferred: VST3 and
+  Master-chain sidechain.
+- **Q. Wummsgeber** — single band, Sync and Audio trigger. Deferred: the
+  free-draw "Advanced view" and multiband.
+- **T./U. Threading review** — the checklist and the audit; every
+  finding fixed except the process-wide VST3 library dedupe (harmless).
+- **Y. Mixer Volume/Pan as plugin parameters** — the addressing change
+  shipped (`ParameterOwner::TrackStrip`).
+- **Z. Architecture review 2026-09-17** — best-practice research plus a
+  code review; everything in its work order shipped in v0.5.0 except
+  the TriadicSynth rebuild (needs an un-vendored `clap/clap.h`) and CI.
+- `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
+
+**Open:**
+
+- **C. Audio quality** — the master oversampled clipper, the CPU-load
+  light and the mixer cable animation shipped; the dither request was
+  later reverted (float output). Still open: its code-reuse questions
+  (Clip/Note shared behavior, a generic routing-line widget, one
+  routing matrix).
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
-- **L. CLAP extensions review** — latency/PDC, tail, note-ports,
-  preset-load, undo and context-menu were built from it; track-info and
-  voice-info remain.
-- **P. Sidechain** — real sidechain routing for CLAP effects (tap, not a
-  route; Routing tab; deletion warning) is built; VST3 sidechain and
-  Master-chain sidechain are not.
-- **Q. Wummsgeber** — v1 shipped (single band, Sync and Audio trigger);
-  the free-draw "Advanced view" and multiband are not.
-- **T./U. Threading review** — the checklist and the audit; every
-  finding was fixed except the process-wide VST3 library dedupe.
-- **W./X./Y. Plugin parameter sync** — research on catching parameter
-  changes made inside a plugin's own GUI (poll with a dirty flag) and on
-  treating the mixer's Volume/Pan as plugin parameters; Y's addressing
-  change shipped (`ParameterOwner::TrackStrip`), the polling did not.
-- **Z. Architecture review 2026-09-17** — best-practice research plus a
-  code review; everything in its work order shipped in v0.5.0 except
-  the TriadicSynth rebuild and CI.
+- **L. CLAP extensions review** — a menu; latency/PDC, tail, note-ports,
+  preset-load, undo and context-menu were built from it. Remaining:
+  track-info, voice-info, log, param-indication, render, and the
+  multi-I/O port configs.
+- **W./X. Plugin parameter sync** — research on catching parameter
+  changes made inside a plugin's own GUI (poll with a per-instance
+  dirty flag). Not built.
+- **20260918. Rename to Slimphonic** — the folder and remote are already
+  `slimphonic`; the code, crate/plugin names, `com.slimphony.*` ids and
+  the settings dir are not. Three staged commits: strings and docs,
+  then crate/directory names, then ids and settings dir (the only
+  persisted change) last.
 
 ## Established conventions
 
