@@ -147,15 +147,14 @@ pub struct InputSource {
     /// Backend-stable id (a Pulse source name).
     pub id: String,
     pub display_name: String,
-    /// The hardware's own short product name, when the source's property
-    /// list actually has one (PulseAudio's standard `device.product.name`
-    /// — what an external interface's own USB/driver descriptor reports,
-    /// e.g. "M4" for a MOTU M4). Usually shorter and more specific than
-    /// `display_name` (PulseAudio's own "MOTU M4 Analog Stereo"-style
-    /// description, which appends the port/channel config); `None` when
-    /// the source has no such property (common for a generic onboard
-    /// audio codec, which typically has no separate product name from
-    /// its own driver-reported description either).
+    /// The hardware's own short name, when one can be found (`pulse_
+    /// backend::short_hardware_name`'s own doc comment has the full
+    /// priority order and why it differs for USB vs. PCI/onboard
+    /// devices) — usually shorter and more specific than `display_name`
+    /// (PulseAudio's own "MOTU M4 Analog Stereo"-style description,
+    /// which appends the port/channel config). `None` only when the
+    /// source's property list has none of the properties that priority
+    /// order checks at all.
     pub product_name: Option<String>,
     /// The source's own channel count.
     pub channels: u8,

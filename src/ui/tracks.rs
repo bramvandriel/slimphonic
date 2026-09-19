@@ -1434,6 +1434,12 @@ impl SlimphonicApp {
                                     Some(InputDialogAction::Disconnect) => {
                                         disconnect_input_for = Some(i);
                                     }
+                                    Some(InputDialogAction::SetArm(arm)) => {
+                                        set_arm_action = Some((i, arm));
+                                    }
+                                    Some(InputDialogAction::RecordNow) => {
+                                        record_now_for = Some(i);
+                                    }
                                     None => {}
                                 }
                                 draw_track_context_menu(

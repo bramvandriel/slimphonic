@@ -152,14 +152,7 @@ fn input_source_from(info: &pulse::context::introspect::SourceInfo) -> Option<In
         .map(|d| d.to_string())
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| id.clone());
-    // The standard `device.product.name` property, when the source's own
-    // property list has one -- see `InputSource::product_name`'s own doc
-    // comment for what this is and why it's usually shorter/better than
-    // `display_name` for an external interface.
-    let product_name = info
-        .proplist
-        .get_str(pulse::proplist::properties::DEVICE_PRODUCT_NAME)
-        .filter(|p| !p.is_empty());
+    let product_name = short_hardware_name(&info.proplist);
     Some(InputSource {
         id,
         display_name,
@@ -167,6 +160,39 @@ fn input_source_from(info: &pulse::context::introspect::SourceInfo) -> Option<In
         channels: info.sample_spec.channels,
         kind: InputSourceKind::Interface,
     })
+}
+
+/// The source's own short, human hardware name, when one can be found --
+/// see `InputSource::product_name`'s own doc comment for what this feeds.
+///
+/// A USB interface reports an accurate product name through its own USB
+/// descriptor (the standard `device.product.name` property, e.g. "M4"
+/// for a MOTU M4) -- trust it. A PCI-attached (typically onboard) codec's
+/// `device.product.name`/`device.description` instead come from udev's
+/// PCI ID database entry for the *controller chip*, not the actual audio
+/// codec, and read as a long, generic mouthful ("Family 17h/19h HD Audio
+/// Controller") -- for that case `alsa.mixer_name` (vendor + codec chip,
+/// straight from ALSA's own probe of the codec, e.g. "Realtek ALC285")
+/// is the shorter, more specific name.
+///
+/// Confirmed against a real onboard codec and a real USB interface
+/// (`pactl list sources`), not guessed: a USB device's own
+/// `alsa.mixer_name` is itself generic ("USB Mixer") -- which is exactly
+/// why the priority flips on `device.bus` rather than always preferring
+/// one property.
+fn short_hardware_name(proplist: &pulse::proplist::Proplist) -> Option<String> {
+    let get = |key: &str| proplist.get_str(key).filter(|p| !p.is_empty());
+    let product_name = get(pulse::proplist::properties::DEVICE_PRODUCT_NAME);
+    let is_usb = proplist
+        .get_str(pulse::proplist::properties::DEVICE_BUS)
+        .as_deref()
+        == Some("usb");
+    if is_usb {
+        return product_name.or_else(|| get("alsa.card_name"));
+    }
+    get("alsa.mixer_name")
+        .or(product_name)
+        .or_else(|| get("alsa.card_name"))
 }
 
 /// Connects just long enough to list sources, then disconnects. Returns
@@ -423,6 +449,64 @@ fn capture_thread_body(
         }
     }
     capture.alive.store(false, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod short_hardware_name_tests {
+    use super::*;
+
+    fn proplist(pairs: &[(&str, &str)]) -> pulse::proplist::Proplist {
+        let mut p = pulse::proplist::Proplist::new().unwrap();
+        for (k, v) in pairs {
+            p.set_str(k, v).unwrap();
+        }
+        p
+    }
+
+    /// A real onboard codec (measured via `pactl list sources` on an AMD
+    /// desktop): `device.product.name`/`device.description` are just the
+    /// PCI controller's own long name, but `alsa.mixer_name` names the
+    /// actual codec chip concisely -- and PCI is exactly the case
+    /// `device.bus` says to prefer it in.
+    #[test]
+    fn a_pci_codec_prefers_the_alsa_mixer_name_over_the_long_controller_name() {
+        let p = proplist(&[
+            ("device.bus", "pci"),
+            ("device.product.name", "Family 17h/19h HD Audio Controller"),
+            ("alsa.mixer_name", "Realtek ALC285"),
+            ("alsa.card_name", "HD-Audio Generic"),
+        ]);
+        assert_eq!(short_hardware_name(&p).as_deref(), Some("Realtek ALC285"));
+    }
+
+    /// A real USB interface (measured the same way, a MOTU M4): its own
+    /// `alsa.mixer_name` is a generic USB-class label ("USB Mixer"), so
+    /// the priority has to flip back to `device.product.name` -- which a
+    /// USB descriptor reports accurately -- for `device.bus == "usb"`.
+    #[test]
+    fn a_usb_interface_prefers_its_own_product_name_over_the_generic_usb_mixer_label() {
+        let p = proplist(&[
+            ("device.bus", "usb"),
+            ("device.product.name", "M4"),
+            ("alsa.mixer_name", "USB Mixer"),
+            ("alsa.card_name", "M4"),
+        ]);
+        assert_eq!(short_hardware_name(&p).as_deref(), Some("M4"));
+    }
+
+    #[test]
+    fn falls_back_to_alsa_card_name_when_nothing_else_is_present() {
+        let p = proplist(&[
+            ("device.bus", "pci"),
+            ("alsa.card_name", "HD-Audio Generic"),
+        ]);
+        assert_eq!(short_hardware_name(&p).as_deref(), Some("HD-Audio Generic"));
+    }
+
+    #[test]
+    fn returns_none_when_the_property_list_has_nothing_useful() {
+        assert_eq!(short_hardware_name(&proplist(&[])), None);
+    }
 }
 
 #[cfg(test)]
