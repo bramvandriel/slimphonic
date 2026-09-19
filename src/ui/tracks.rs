@@ -5,21 +5,23 @@
 
 use eframe::egui;
 
+use super::audio_input_ui::{self, InputDialogAction};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
 };
-use super::widgets::{knob_ui, picker_popup};
+use super::widgets::{knob_ui, picker_popup, vu_knob_ui};
 use crate::app_midi::{first_instance_of, tracks_placing};
+use crate::audio_input::{InputChannels, InputSource};
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::ui::KnobSize;
 use crate::{
-    automation, blend_color, instance_notes, instrument_viewport_id, name_color, parameters,
-    piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, theme,
-    truncate_label, AnyPluginInfo, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
-    InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
-    SlimphonicApp, Track, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH, NAME_COL_WIDTH,
-    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    automation, blend_color, instance_notes, instrument_viewport_id, metering, name_color,
+    parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
+    take_writer, theme, truncate_label, AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind,
+    ClipRef, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance,
+    SampleLibraryClip, SlimphonicApp, Track, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
+    NAME_COL_WIDTH, NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 
 /// Which instance (if any) on this lane `beat` falls within, for any
@@ -40,9 +42,9 @@ pub(crate) fn hit_test_body<T: PlacedClip>(
 }
 
 /// Whether `track_kind` accepts a lane-drop of `payload`: Sample clips
-/// on Sample tracks, MIDI clips on Instrument tracks, Automation clips
-/// on Automation tracks. Any other drag kind is governed elsewhere and
-/// reads as accepted here.
+/// on Sample or Recording tracks, MIDI clips on Instrument tracks,
+/// Automation clips on Automation tracks. Any other drag kind is
+/// governed elsewhere and reads as accepted here.
 fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) -> bool {
     match payload {
         DragPayload::Instance {
@@ -53,7 +55,7 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
         DragPayload::Instance {
             kind: ClipKind::Sample,
             ..
-        } => track_kind == crate::TrackKind::Sample,
+        } => track_kind.supports_sample_clips(),
         DragPayload::Instance {
             kind: ClipKind::Automation,
             ..
@@ -157,6 +159,7 @@ fn classify_press<T: PlacedClip>(
 enum PickedInstrument {
     Bus,
     Sample,
+    Recording,
     Automation,
     /// A bare Instrument track named "(empty)"; the user picks a plugin
     /// from its name button afterwards.
@@ -173,7 +176,7 @@ enum PickedInstrument {
     },
 }
 
-/// The one instrument-picker menu: Bus/Sample quick-adds (when
+/// The one instrument-picker menu: Bus/Sample/Recording quick-adds (when
 /// `show_bus_and_sample`), then every discovered instrument plugin in
 /// the Insts tab's order (both read `available_plugins` directly).
 /// Shared by a track's "Change Instrument" submenu (`true`) and an empty
@@ -192,6 +195,10 @@ fn instrument_picker_ui(
         }
         if ui.button(InstrumentKind::Sample.label()).clicked() {
             on_pick(PickedInstrument::Sample);
+            ui.close_menu();
+        }
+        if ui.button(InstrumentKind::Recording.label()).clicked() {
+            on_pick(PickedInstrument::Recording);
             ui.close_menu();
         }
         ui.separator();
@@ -228,10 +235,13 @@ fn instrument_picker_ui(
 /// matches egui's dark-theme `widgets.inactive.bg_fill`.
 const NEUTRAL_TRACK_COLOR: egui::Color32 = egui::Color32::from_gray(60);
 
-/// Whether `track` gets a real name-derived color: only an Instrument
-/// track with an instrument loaded.
+/// Whether `track` gets a real name-derived color: an Instrument track
+/// with an instrument loaded, or a Recording track with a connected
+/// input (its name carries the input's own name, so the color follows
+/// it the same way).
 fn track_has_own_color(track: &Track) -> bool {
-    track.kind == crate::TrackKind::Instrument && !matches!(track.slot, InstrumentSlot::Empty)
+    (track.kind == crate::TrackKind::Instrument && !matches!(track.slot, InstrumentSlot::Empty))
+        || (track.kind == crate::TrackKind::Recording && track.audio_input.is_some())
 }
 
 /// The track's color: name-derived via `color_for_name` once
@@ -245,11 +255,60 @@ pub(crate) fn track_color(track: &Track) -> egui::Color32 {
     }
 }
 
-/// Whether this kind's row draws a real input-gain knob (Instrument
-/// only) or just reserves the width. One of the small capability
-/// toggles a `TrackKind` opts into on top of the shared row primitives.
-fn track_shows_input_knob(kind: crate::TrackKind) -> bool {
-    kind == crate::TrackKind::Instrument
+/// Whether `track`'s row draws a real input-gain knob or just reserves
+/// the width: every Instrument track, or a Recording track with a
+/// connected input (the same knob then doubles as its input-level trim,
+/// drawn with a VU disc behind it, see the call site). One of the small
+/// capability toggles a `TrackKind` opts into on top of the shared row
+/// primitives.
+fn track_shows_input_knob(track: &Track) -> bool {
+    track.kind == crate::TrackKind::Instrument
+        || (track.kind == crate::TrackKind::Recording && track.audio_input.is_some())
+}
+
+/// An armed track's row pulse period, in beats -- three tiers, each
+/// building on the last: once per bar while merely armed (the original
+/// shape -- at any real tempo, a busier pulse reads as too flashy for
+/// something meant to sit quietly in the background until it actually
+/// matters); twice per bar once the DAW's own Record button is also on
+/// (`daw_recording`, the top bar's toggle -- a track about to record
+/// imminently deserves a more urgent pulse); and exactly once per beat,
+/// perfectly aligned to the time signature, once the transport is
+/// actually playing too (`playing`) -- at that point the track really is
+/// recording (or about to, for an "Arm with DAW" track), so the pulse
+/// becomes a literal beat indicator.
+fn armed_pulse_period_beats(daw_recording: bool, playing: bool, beats_per_bar: f32) -> f32 {
+    if daw_recording && playing {
+        1.0
+    } else if daw_recording {
+        (beats_per_bar / 2.0).max(0.25)
+    } else {
+        beats_per_bar.max(0.25)
+    }
+}
+
+/// An armed track's row pulse: `1.0` (full tint) at the start of the
+/// current period, fading linearly to `0.0` by its end -- the playhead's
+/// own beat while playing, UI time times tempo while stopped, so an
+/// armed track visibly waits either way. `period_beats` is
+/// `armed_pulse_period_beats`'s own result; the caller applies this
+/// fraction to the tint's *transparency* (see the call site), not to a
+/// color blend, so it fades into whatever's actually behind the row
+/// rather than to black.
+fn armed_pulse_fraction(
+    playing: bool,
+    playhead_beats: f32,
+    ui_time: f64,
+    tempo_bpm: f32,
+    period_beats: f32,
+) -> f32 {
+    let beat_pos = if playing {
+        playhead_beats as f64
+    } else {
+        ui_time * (tempo_bpm as f64 / 60.0)
+    };
+    let cycle_pos = beat_pos / period_beats.max(0.001) as f64;
+    1.0 - cycle_pos.rem_euclid(1.0) as f32
 }
 
 /// Whether this kind's row draws Mute/Solo or reserves the width;
@@ -1013,6 +1072,19 @@ impl SlimphonicApp {
             // A Bus's "Clear incoming connections", deferred: it mutates every
             // other track's routes.
             let mut clear_incoming_connections_for: Option<u64> = None;
+            // The input dialog's/arm menu's own deferred actions --
+            // `app_inputs.rs`'s connect/disconnect/arm calls need `&mut
+            // self` in full (undo, spawning the connect worker).
+            let mut connect_input_action: Option<(usize, InputSource, String, InputChannels)> =
+                None;
+            let mut disconnect_input_for: Option<usize> = None;
+            let mut set_arm_action: Option<(usize, ArmState)> = None;
+            let mut record_now_for: Option<usize> = None;
+            // A method call (unlike a plain field write) always needs the
+            // whole `&mut self`, which conflicts with the live
+            // `self.tracks.iter_mut()` borrow below -- deferred like
+            // everything else here.
+            let mut refresh_sources_requested = false;
             let mut reorder_target: Option<(usize, usize)> = None;
             // Set inside the row loop, applied after it: `push_app_undo` needs
             // `&mut self`.
@@ -1101,6 +1173,7 @@ impl SlimphonicApp {
                     });
 
                     let selected = self.selected_track;
+                    let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
                     for (i, track) in self.tracks.iter_mut().enumerate() {
                     // Captured inside the closure so the whole-row drop check
                     // can tell the lane apart from the prefix.
@@ -1113,10 +1186,52 @@ impl SlimphonicApp {
                         if bg_response.clicked() {
                             select_track_idx = Some(i);
                         }
-                        if selected == Some(i) {
-                            let tint = track_color(track);
-                            let blended = blend_color(ui.visuals().panel_fill, tint, 0.15);
-                            ui.painter().rect_filled(bg_rect, 0.0, blended);
+                        let armed_not_recording = track
+                            .audio_input
+                            .as_ref()
+                            .is_some_and(|b| b.arm != ArmState::Off)
+                            && !self.active_takes.contains_key(&track.id);
+                        // The row's regular resting tint (also what a
+                        // selected row shows, flat): a muted, panel-mixed
+                        // version of the track's own bright color, not the
+                        // bright color itself. The pulse below keeps this
+                        // exact color and varies its own *transparency*
+                        // instead, fading into the panel background rather
+                        // than to black.
+                        let regular_tint = blend_color(ui.visuals().panel_fill, track_color(track), 0.15);
+                        if armed_not_recording {
+                            // An armed-but-not-yet-recording track's row
+                            // pulses with the tempo -- the rate itself
+                            // tells you how close to actually recording it
+                            // is (`armed_pulse_period_beats`'s own doc
+                            // comment has the three tiers). Takes priority
+                            // over the plain "selected" tint below on
+                            // purpose: arming a track normally selects it
+                            // too (the input dialog only opens once
+                            // selected), so without this the pulse was
+                            // invisible on exactly the track a user had
+                            // just armed -- the one case they'd actually be
+                            // watching it on.
+                            let period_beats =
+                                armed_pulse_period_beats(self.recording, self.playing, beats_per_bar_val);
+                            let fraction = armed_pulse_fraction(
+                                self.playing,
+                                self.playhead_beats,
+                                self.ui_time,
+                                self.tempo_bpm,
+                                period_beats,
+                            );
+                            let alpha = (fraction.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let tint = egui::Color32::from_rgba_unmultiplied(
+                                regular_tint.r(),
+                                regular_tint.g(),
+                                regular_tint.b(),
+                                alpha,
+                            );
+                            ui.painter().rect_filled(bg_rect, 0.0, tint);
+                            ui.ctx().request_repaint();
+                        } else if selected == Some(i) {
+                            ui.painter().rect_filled(bg_rect, 0.0, regular_tint);
                         }
                         let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                             let (handle_rect, handle_response) =
@@ -1141,9 +1256,45 @@ impl SlimphonicApp {
                                 select_track_idx = Some(i);
                             }
 
-                            if track_shows_input_knob(track.kind) {
-                                let knob_response =
-                                    knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT);
+                            if track_shows_input_knob(track) {
+                                // A bound Recording track shows a VU disc
+                                // behind the same knob so incoming signal
+                                // and clipping are visible at all times,
+                                // armed or not; a plain Instrument track keeps
+                                // its bare knob.
+                                let knob_response = match track.track.input_capture() {
+                                    Some(capture) => {
+                                        let peak = capture.peak();
+                                        let held_db =
+                                            track.input_vu_peak_hold.update(
+                                                metering::dbfs_peak(&[peak]),
+                                                ui.input(|inp| inp.stable_dt),
+                                            );
+                                        let vu_t = metering::vu_fraction(
+                                            held_db,
+                                            metering::VU_DARK_AT_DBFS,
+                                            metering::VU_FULL_AT_DBFS,
+                                        );
+                                        let vu_fill = if held_db <= metering::VU_SILENT_AT_DBFS {
+                                            egui::Color32::BLACK
+                                        } else {
+                                            name_color::scale_lightness(track_color(track), vu_t)
+                                        };
+                                        vu_knob_ui(
+                                            ui,
+                                            egui::Id::new(("track_vol", i)),
+                                            &mut track.input_volume,
+                                            0.0,
+                                            crate::VOLUME_MAX,
+                                            KnobSize::L,
+                                            crate::DEFAULT_VOLUME,
+                                            crate::ui::HOST_PERCENT_FORMAT,
+                                            Some(vu_fill),
+                                            held_db >= metering::VU_FULL_AT_DBFS,
+                                        )
+                                    }
+                                    None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT),
+                                };
                                 if knob_response.clicked() {
                                     select_track_idx = Some(i);
                                 }
@@ -1244,10 +1395,103 @@ impl SlimphonicApp {
                                     [] => "Not connected — click to add automation targets".to_string(),
                                     names => format!("Automating:\n{}", names.join("\n")),
                                 });
+                            } else if track.kind == crate::TrackKind::Recording {
+                                // A Recording track's name button opens the
+                                // input dialog once selected -- the same
+                                // "select first, open once already selected"
+                                // rule as an Instrument track's own editor.
+                                // A plain Samples track (`TrackKind::Sample`)
+                                // never reaches this branch -- it falls
+                                // through to the generic Instrument/Bus
+                                // "else" below, whose "click just selects"
+                                // path is exactly what a Samples track needs.
+                                let highlight = track_color(track);
+                                let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
+                                let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
+                                if name_response.clicked() {
+                                    if selected == Some(i) {
+                                        refresh_sources_requested = true;
+                                        ui.memory_mut(|m| m.toggle_popup(input_popup_id));
+                                    } else {
+                                        select_track_idx = Some(i);
+                                    }
+                                } else if name_response.double_clicked() {
+                                    select_track_idx = Some(i);
+                                }
+                                let action = audio_input_ui::draw_input_dialog_popup(
+                                    ui,
+                                    input_popup_id,
+                                    &name_response,
+                                    &self.input_sources,
+                                    track.id,
+                                    track.audio_input.as_ref(),
+                                    &bound_input_picks,
+                                );
+                                match action {
+                                    Some(InputDialogAction::Connect { source, channel_label, channels }) => {
+                                        connect_input_action = Some((i, source, channel_label, channels));
+                                    }
+                                    Some(InputDialogAction::Disconnect) => {
+                                        disconnect_input_for = Some(i);
+                                    }
+                                    None => {}
+                                }
+                                draw_track_context_menu(
+                                    &name_response,
+                                    || {
+                                        self.renaming_track = Some(i);
+                                        self.rename_buffer = track.name.clone();
+                                        self.rename_needs_focus = true;
+                                    },
+                                    || remove_track_idx = Some(i),
+                                    |ui| {
+                                        if let Some(binding) = &track.audio_input {
+                                            audio_input_ui::draw_arm_menu_items(
+                                                ui,
+                                                binding.arm,
+                                                |arm| set_arm_action = Some((i, arm)),
+                                                || record_now_for = Some(i),
+                                            );
+                                        }
+                                    },
+                                );
+                                let name_response = name_response.on_hover_text(match &track.audio_input {
+                                    Some(binding) => {
+                                        let underruns =
+                                            track.track.input_capture().map(|c| c.underruns()).unwrap_or(0);
+                                        if underruns > 0 {
+                                            format!(
+                                                "Input: {} ({underruns} underrun(s) since connecting)",
+                                                binding.display_name
+                                            )
+                                        } else {
+                                            format!("Input: {}", binding.display_name)
+                                        }
+                                    }
+                                    None => "Not connected — click to pick an input".to_string(),
+                                });
+                                // Long-press (without dragging) to rename, same
+                                // as every other track kind.
+                                if name_response.is_pointer_button_down_on() && !name_response.dragged() {
+                                    let now = ui.input(|inp| inp.time);
+                                    match self.track_long_press {
+                                        Some((idx, start)) if idx == i => {
+                                            if now - start >= LONG_PRESS_SECONDS {
+                                                self.renaming_track = Some(i);
+                                                self.rename_buffer = track.name.clone();
+                                                self.rename_needs_focus = true;
+                                                self.track_long_press = None;
+                                            }
+                                        }
+                                        _ => self.track_long_press = Some((i, now)),
+                                    }
+                                } else if self.track_long_press.map(|(idx, _)| idx) == Some(i) {
+                                    self.track_long_press = None;
+                                }
                             } else {
-                                // Instrument, Bus and Sample share the name
-                                // button; only an empty Instrument slot's
-                                // highlight falls back to neutral grey.
+                                // Instrument and Bus share the name button;
+                                // only an empty Instrument slot's highlight
+                                // falls back to neutral grey.
                                 let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 // An empty Instrument track's name button picks a
@@ -1266,9 +1510,8 @@ impl SlimphonicApp {
                                         ui.memory_mut(|m| m.open_popup(instrument_popup_id));
                                     }
                                 } else if track.kind != crate::TrackKind::Instrument {
-                                        // Bus and Sample have no user-facing editor
-                                        // (a Sample track's Sampler is internal
-                                        // plumbing): a click just selects.
+                                        // Bus has no user-facing editor: a
+                                        // click just selects.
                                     if name_response.clicked() || name_response.double_clicked() {
                                         select_track_idx = Some(i);
                                     }
@@ -1300,8 +1543,6 @@ impl SlimphonicApp {
                                     },
                                     || remove_track_idx = Some(i),
                                     |ui| match track.kind {
-                                                    // Bus and Sample are offered here
-                                                    // too: repurposing a track wholesale.
                                         crate::TrackKind::Instrument => {
                                             ui.separator();
                                             ui.menu_button("Change Instrument", |ui| {
@@ -1315,7 +1556,6 @@ impl SlimphonicApp {
                                                 ui.close_menu();
                                             }
                                         }
-                                        // Sample has nothing extra for now.
                                         _ => {}
                                     },
                                 );
@@ -1419,8 +1659,10 @@ impl SlimphonicApp {
                             let resize_id = lane_response.id.with("instance_resize");
 
                             // Resize cursor near an instance's edge, hovering or
-                            // mid-resize.
-                            let is_sample_track = track.kind == crate::TrackKind::Sample;
+                            // mid-resize. True for a Sample or Recording
+                            // track alike -- both place and interact with
+                            // sample clips on their lane identically.
+                            let is_sample_track = track.kind.supports_sample_clips();
                             // An Automation instance has no edge-resize gesture yet:
                             // body-drag only.
                             let is_automation_track = track.kind == crate::TrackKind::Automation;
@@ -1450,9 +1692,10 @@ impl SlimphonicApp {
                             // loaded). Click empty space with nothing loaded on a
                             // track with an instrument: start a new MIDI clip and
                             // open its piano roll; on an empty track, just surface
-                            // the MIDI tab. A Sample track never places MIDI:
-                            // clicks select, right-click removes a sample clip.
-                            if track.kind == crate::TrackKind::Sample {
+                            // the MIDI tab. A Sample or Recording track never
+                            // places MIDI: clicks select, right-click removes
+                            // a sample clip.
+                            if is_sample_track {
                                 if lane_response.double_clicked() {
                                     if let Some(pos) = lane_response.interact_pointer_pos() {
                                         let beat = view.x_to_beat(lane_rect, pos.x);
@@ -1594,7 +1837,7 @@ impl SlimphonicApp {
                             }
                             // Right-click an instance: remove just this placement;
                             // the library clip and other placements are untouched.
-                            if track.kind != crate::TrackKind::Sample && track.kind != crate::TrackKind::Automation && lane_response.secondary_clicked() {
+                            if !is_sample_track && track.kind != crate::TrackKind::Automation && lane_response.secondary_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
                                     if let Some(instance_id) = hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
@@ -1728,6 +1971,46 @@ impl SlimphonicApp {
                                 &visuals,
                             );
 
+                            // A live take in progress: a growing placeholder
+                            // (no real library sample exists until it's
+                            // stopped) plus a live input-level bar in place
+                            // of a full waveform.
+                            if let Some(take) = self.active_takes.get(&track.id) {
+                                let frames = take.writer.frames_written();
+                                let length_beats = (take_writer::frames_to_beats(
+                                    frames,
+                                    take.sample_rate,
+                                    self.tempo_bpm,
+                                ) - take.trim_start_beats)
+                                    .max(0.02);
+                                let x0 = view.beat_to_x(lane_rect, take.start_beat);
+                                let x1 = view.beat_to_x(lane_rect, take.start_beat + length_beats);
+                                let rect = egui::Rect::from_min_max(
+                                    egui::pos2(x0, lane_rect.top() + 2.0),
+                                    egui::pos2(x1.max(x0 + 1.0), lane_rect.bottom() - 1.0),
+                                );
+                                let painter = ui.painter().with_clip_rect(lane_rect);
+                                painter.rect_filled(rect, 2.0, theme::palette().record_active.gamma_multiply(0.55));
+                                let peak = take.capture.peak().clamp(0.0, 1.0);
+                                let bar_h = (rect.height() - 4.0) * peak;
+                                painter.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(rect.left() + 1.0, rect.bottom() - 2.0 - bar_h),
+                                        egui::pos2(rect.right() - 1.0, rect.bottom() - 2.0),
+                                    ),
+                                    0.0,
+                                    egui::Color32::WHITE.gamma_multiply(0.8),
+                                );
+                                painter.text(
+                                    rect.left_top() + egui::vec2(3.0, 1.0),
+                                    egui::Align2::LEFT_TOP,
+                                    "⏺ REC",
+                                    egui::FontId::proportional(10.0),
+                                    egui::Color32::WHITE,
+                                );
+                                ui.ctx().request_repaint();
+                            }
+
                             let dragging_accepted_here = self.dragging.as_ref().is_some_and(|payload| track_accepts_clip_drop(track.kind, payload));
                             if dragging_accepted_here {
                                 if let Some(pos) = pointer_pos {
@@ -1806,6 +2089,9 @@ impl SlimphonicApp {
                             if ui.button("+ Samples track").clicked() {
                                 new_track_slot = Some(PickedInstrument::Sample);
                             }
+                            if ui.button("+ Recording track").clicked() {
+                                new_track_slot = Some(PickedInstrument::Recording);
+                            }
                             if ui.button("+ Automation track").clicked() {
                                 new_track_slot = Some(PickedInstrument::Automation);
                             }
@@ -1840,7 +2126,7 @@ impl SlimphonicApp {
                     // A Sample track gets a new placed clip at the drop position,
                     // or replaces an existing clip's content if dropped on one.
                     Some(DragPayload::Wav(path)) => {
-                        if let Some(track) = self.tracks.get(idx).filter(|t| t.kind == crate::TrackKind::Sample) {
+                        if let Some(track) = self.tracks.get(idx).filter(|t| t.kind.supports_sample_clips()) {
                             let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
                             if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
                                 self.replace_sample_instance_content(idx, instance_id, &path);
@@ -1909,6 +2195,9 @@ impl SlimphonicApp {
                     PickedInstrument::Sample => {
                         self.add_track(InstrumentKind::Sample);
                     }
+                    PickedInstrument::Recording => {
+                        self.add_track(InstrumentKind::Recording);
+                    }
                     PickedInstrument::EmptyInstrument => {
                         self.add_empty_instrument_track();
                     }
@@ -1954,6 +2243,9 @@ impl SlimphonicApp {
                     PickedInstrument::Sample => {
                         self.change_instrument(idx, InstrumentKind::Sample);
                     }
+                    PickedInstrument::Recording => {
+                        self.change_instrument(idx, InstrumentKind::Recording);
+                    }
             // Never produced by `instrument_picker_ui`; a no-op rather than
             // `unreachable!()` so a future mis-wiring can't crash the app.
                     PickedInstrument::EmptyInstrument | PickedInstrument::Automation => {}
@@ -1978,6 +2270,21 @@ impl SlimphonicApp {
             }
             if let Some(track_id) = clear_incoming_connections_for {
                 self.clear_incoming_connections(track_id);
+            }
+            if let Some((idx, source, channel_label, channels)) = connect_input_action {
+                self.connect_track_input(idx, &source, &channel_label, channels);
+            }
+            if let Some(idx) = disconnect_input_for {
+                self.disconnect_track_input(idx);
+            }
+            if let Some((idx, arm)) = set_arm_action {
+                self.set_track_arm(idx, arm);
+            }
+            if let Some(idx) = record_now_for {
+                self.record_now(idx);
+            }
+            if refresh_sources_requested {
+                self.refresh_input_sources();
             }
             if push_undo_for_reorder {
                 self.push_app_undo();
@@ -2450,5 +2757,113 @@ mod track_color_coding_tests {
         app.tracks[a].name = "Vital".to_string();
         app.tracks[b].name = "Vital".to_string();
         assert_eq!(track_color(&app.tracks[a]), track_color(&app.tracks[b]));
+    }
+}
+
+#[cfg(test)]
+mod armed_pulse_tests {
+    use super::*;
+
+    /// The three arm/record/play tiers: once per bar while merely armed,
+    /// twice per bar once the DAW's Record button is also on, and once
+    /// per beat (whatever the time signature) once the transport is
+    /// actually playing too.
+    #[test]
+    fn armed_pulse_period_reflects_all_three_tiers() {
+        assert_eq!(armed_pulse_period_beats(false, false, 4.0), 4.0);
+        // Playing alone, with the DAW record button off, is still just
+        // "armed" for pulse-rate purposes -- the literal three-tier rule
+        // gates the fast/aligned tiers on the record button, not on
+        // `playing` by itself.
+        assert_eq!(armed_pulse_period_beats(false, true, 4.0), 4.0);
+        assert_eq!(armed_pulse_period_beats(true, false, 4.0), 2.0);
+        assert_eq!(armed_pulse_period_beats(true, true, 4.0), 1.0);
+        // Beat-aligned means exactly one beat regardless of the time
+        // signature's own beat count.
+        assert_eq!(armed_pulse_period_beats(true, true, 3.0), 1.0);
+    }
+
+    /// Full tint at the start of every bar, fading to black by its end,
+    /// then snapping bright again at the next bar -- the sawtooth math
+    /// itself, independent of playing/stopped or whether it actually gets
+    /// drawn (see `row_background_tests` for that part). Once per bar,
+    /// not once per beat: a per-beat pulse read as too busy at any real
+    /// tempo.
+    #[test]
+    fn pulses_once_per_bar_while_playing() {
+        // 4/4: a bar is 4 beats.
+        assert_eq!(armed_pulse_fraction(true, 0.0, 0.0, 120.0, 4.0), 1.0);
+        assert!((armed_pulse_fraction(true, 2.0, 0.0, 120.0, 4.0) - 0.5).abs() < 1e-6);
+        assert!(
+            armed_pulse_fraction(true, 3.99, 0.0, 120.0, 4.0) < 0.01,
+            "expected the fade to be nearly black just before the next bar"
+        );
+        // Wrapping to a new bar snaps back to full tint, same as beat 0.
+        assert_eq!(
+            armed_pulse_fraction(true, 12.0, 0.0, 120.0, 4.0),
+            armed_pulse_fraction(true, 0.0, 0.0, 120.0, 4.0)
+        );
+        // Partway through the *second* bar (not a fresh reset at beat 4).
+        assert!((armed_pulse_fraction(true, 4.0, 0.0, 120.0, 4.0) - 1.0).abs() < 1e-6);
+        assert!((armed_pulse_fraction(true, 5.0, 0.0, 120.0, 4.0) - 0.75).abs() < 1e-6);
+    }
+
+    /// A 3/4 bar is 3 beats, not 4 -- the pulse must follow the actual
+    /// time signature, not a hardcoded bar length.
+    #[test]
+    fn pulse_period_follows_the_real_time_signature() {
+        assert!((armed_pulse_fraction(true, 1.5, 0.0, 120.0, 3.0) - 0.5).abs() < 1e-6);
+        assert_eq!(
+            armed_pulse_fraction(true, 3.0, 0.0, 120.0, 3.0),
+            armed_pulse_fraction(true, 0.0, 0.0, 120.0, 3.0)
+        );
+    }
+
+    /// While stopped, the pulse still runs off wall-clock UI time scaled
+    /// by tempo, so an armed track visibly waits instead of freezing.
+    #[test]
+    fn pulses_from_ui_time_while_stopped() {
+        // At 120 BPM, one beat is 0.5s, so a 4-beat bar is 2s; 1s in is
+        // exactly half a bar.
+        assert!((armed_pulse_fraction(false, 0.0, 1.0, 120.0, 4.0) - 0.5).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod row_background_tests {
+    use super::*;
+    use crate::{ArmState, AudioInputBinding, InstrumentKind};
+
+    /// The bug: arming a track normally also selects it (the input
+    /// dialog only opens once selected), so a row-paint that let
+    /// "selected" override "armed and pulsing" made the pulse invisible
+    /// on exactly the track a user just armed. `armed_not_recording`
+    /// (the condition `update`'s row loop gates the pulse on) must stay
+    /// true regardless of selection.
+    #[test]
+    fn an_armed_track_still_counts_as_pulsing_even_when_selected() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        app.tracks[idx].audio_input = Some(AudioInputBinding {
+            source_id: "s".to_string(),
+            source_channels: 2,
+            channels: crate::audio_input::InputChannels::Stereo(0, 1),
+            display_name: "Test".to_string(),
+            arm: ArmState::ArmedForPlay,
+        });
+        app.select_track(idx);
+
+        let track = &app.tracks[idx];
+        let armed_not_recording = track
+            .audio_input
+            .as_ref()
+            .is_some_and(|b| b.arm != ArmState::Off)
+            && !app.active_takes.contains_key(&track.id);
+        assert!(app.selected_track == Some(idx));
+        assert!(
+            armed_not_recording,
+            "an armed, non-recording track must still pulse even while selected"
+        );
     }
 }

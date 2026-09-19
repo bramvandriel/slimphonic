@@ -1,0 +1,591 @@
+//! Model glue for a Recording track's external input: connect/disconnect,
+//! the auto-rename/color on connect, and the async plumbing that keeps
+//! `AudioInputBackend::open`/`list_sources` off the GUI thread (`plans/
+//! 20260919.AudioInput.md`). The UI dialog (`ui/tracks.rs`) only ever
+//! calls into this file; it never touches `audio_input::
+//! PulseInputBackend` directly, so a future backend swap doesn't touch
+//! the UI.
+
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+
+use crate::app_midi::make_unique_name;
+#[cfg(test)]
+use crate::audio_input::InputSourceKind;
+use crate::audio_input::{
+    self, AudioInputBackend, InputCapture, InputChannels, InputPick, InputSource,
+};
+use crate::take_writer::{self, TakeWriter};
+use crate::{ArmState, AudioInputBinding, SampleClipInstance, SlimphonicApp, TrackKind};
+
+/// One track's in-progress take: the writer thread draining `capture`'s
+/// take ring into a file, plus enough placement info (frozen at start,
+/// same as `TrackHandle::scheduled_off_sample` freezes a note-off) to
+/// grow the lane's live placeholder and place the finished clip.
+pub(crate) struct ActiveTake {
+    pub(crate) writer: Arc<TakeWriter>,
+    pub(crate) capture: Arc<dyn InputCapture>,
+    pub(crate) start_beat: f32,
+    pub(crate) trim_start_beats: f32,
+    pub(crate) sample_rate: u32,
+}
+
+/// Only backend today; a Windows one would plug in here (`plans/
+/// 20260919.AudioInput.md`'s "Windows alternative" -- not built).
+fn backend() -> audio_input::PulseInputBackend {
+    audio_input::PulseInputBackend::new()
+}
+
+/// One in-flight `AudioInputBackend::open` call.
+pub(crate) struct PendingInputConnect {
+    track_id: u64,
+    rx: Receiver<Result<Arc<dyn InputCapture>, String>>,
+}
+
+/// The short device name a connected input's binding is displayed/
+/// renamed with: the first word of the source's own product name when
+/// it has one (`InputSource::product_name`, PulseAudio's standard
+/// `device.product.name` -- what the hardware itself reports, e.g. "M4"
+/// for a MOTU M4), else the first word of its display description
+/// ("MOTU M4 Analog Surround 4.0" -> "MOTU"). A generic onboard audio
+/// codec (e.g. "Family 17h/19h HD Audio Controller Analog Stereo") has
+/// no separate product name to fall back on -- that's the hardware's own
+/// driver-reported name, not something this app can shorten further.
+fn short_source_name(source: &InputSource) -> &str {
+    let name = source
+        .product_name
+        .as_deref()
+        .unwrap_or(&source.display_name);
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+/// A `channel_picks` label's own short suffix for a track name: "In
+/// 1+2" becomes "1+2" (the generic "In " prefix dropped); the
+/// two-channel case's "L"/"R"/"L+R" already read fine as-is.
+fn channel_name_suffix(channel_label: &str) -> &str {
+    channel_label.strip_prefix("In ").unwrap_or(channel_label)
+}
+
+impl SlimphonicApp {
+    /// Kicks a background source listing for the input dialog; `poll_
+    /// input_sources` picks up the result on a later frame. Safe to call
+    /// on every dialog open -- a listing already in flight is left
+    /// alone rather than doubled up.
+    pub(crate) fn refresh_input_sources(&mut self) {
+        if self.input_sources_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("audio-input-list".to_string())
+            .spawn(move || {
+                let _ = tx.send(backend().list_sources());
+            });
+        if spawned.is_ok() {
+            self.input_sources_rx = Some(rx);
+        }
+    }
+
+    /// Drains a finished listing into `input_sources`; called once per
+    /// frame from `update()`.
+    pub(crate) fn poll_input_sources(&mut self) {
+        let Some(rx) = &self.input_sources_rx else {
+            return;
+        };
+        if let Ok(sources) = rx.try_recv() {
+            self.input_sources = sources;
+            self.input_sources_rx = None;
+        }
+    }
+
+    /// Starts connecting `track_idx` to `source`/`channels`. The track's
+    /// name, color (via the name, see `ui::tracks::track_has_own_color`)
+    /// and binding update immediately -- the dialog closes onto a track
+    /// that already looks connected -- while the actual `Simple::new`
+    /// call runs on a worker and `poll_pending_input_connects` picks up
+    /// the result once it lands.
+    pub(crate) fn connect_track_input(
+        &mut self,
+        track_idx: usize,
+        source: &InputSource,
+        channel_label: &str,
+        channels: InputChannels,
+    ) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        if track.kind != TrackKind::Recording {
+            return;
+        }
+        let track_id = track.id;
+        self.push_app_undo();
+        // "M4_1+2"-style: short device name, an underscore, then the
+        // channel pick's own short suffix -- `TrackKind::Recording`
+        // already gives this track its own distinct look (name-button
+        // behavior, input knob, the armed pulse), so the name itself no
+        // longer needs a leading icon glyph to read as "this one records".
+        let desired = format!(
+            "{}_{}",
+            short_source_name(source),
+            channel_name_suffix(channel_label)
+        );
+        let unique = make_unique_name(&desired, |n| self.tracks.iter().any(|t| t.name == n))
+            .unwrap_or(desired);
+
+        let pick = InputPick {
+            source_id: source.id.clone(),
+            source_channels: source.channels,
+            channels,
+        };
+        let output_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        self.status_message = Some(format!("Connecting to {}…", source.display_name));
+
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.name = unique;
+            track.audio_input = Some(AudioInputBinding {
+                source_id: source.id.clone(),
+                source_channels: source.channels,
+                channels,
+                display_name: format!("{} ({channel_label})", source.display_name),
+                // "Arm with DAW" by default, not Disarmed: connecting an
+                // input is the one moment a user is actively setting a
+                // Recording track up, so it should already be ready to
+                // record alongside the DAW's own Record button rather
+                // than silently doing nothing until a second, separate
+                // arm step.
+                arm: ArmState::WithDaw,
+            });
+        }
+        self.spawn_connect(track_id, pick, output_rate);
+    }
+
+    /// Re-opens an already-known binding (project load, undo/redo): the
+    /// name/color/binding are already in place, only the live capture is
+    /// missing. A device that's vanished since just leaves the binding
+    /// unconnected with a status message -- `poll_pending_input_connects`
+    /// doesn't distinguish the two cases.
+    pub(crate) fn reconnect_track_input(&mut self, track_idx: usize) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        let Some(binding) = track.audio_input.clone() else {
+            return;
+        };
+        let track_id = track.id;
+        let pick = InputPick {
+            source_id: binding.source_id,
+            source_channels: binding.source_channels,
+            channels: binding.channels,
+        };
+        let output_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        self.spawn_connect(track_id, pick, output_rate);
+    }
+
+    fn spawn_connect(&mut self, track_id: u64, pick: InputPick, output_rate: u32) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("audio-input-connect".to_string())
+            .spawn(move || {
+                let _ = tx.send(backend().open(&pick, output_rate));
+            });
+        match spawned {
+            Ok(_) => self
+                .pending_input_connects
+                .push(PendingInputConnect { track_id, rx }),
+            Err(_) => {
+                self.status_message = Some("Failed to start the input connection.".to_string())
+            }
+        }
+    }
+
+    /// Drains any finished connect attempts (success or failure) into
+    /// `TrackHandle::input`; called once per frame from `update()`.
+    pub(crate) fn poll_pending_input_connects(&mut self) {
+        if self.pending_input_connects.is_empty() {
+            return;
+        }
+        let mut landed = Vec::new();
+        for (i, pending) in self.pending_input_connects.iter().enumerate() {
+            if let Ok(result) = pending.rx.try_recv() {
+                landed.push((i, pending.track_id));
+                let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
+                match (track, result) {
+                    (Some(track), Ok(capture)) => {
+                        track.track.set_input(Some(capture));
+                        self.status_message = Some(format!("{} connected", track.name));
+                    }
+                    (Some(track), Err(e)) => {
+                        self.status_message = Some(format!("Couldn't connect {}: {e}", track.name));
+                    }
+                    (None, _) => {}
+                }
+            }
+        }
+        for (i, _) in landed.into_iter().rev() {
+            self.pending_input_connects.remove(i);
+        }
+    }
+
+    /// Disconnects `track_idx`'s input: clears both the model binding and
+    /// the live capture. The track's name/color stand as they are -- a
+    /// later rename by the user, or a later reconnect, both start from
+    /// whatever the name already is.
+    pub(crate) fn disconnect_track_input(&mut self, track_idx: usize) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        if track.audio_input.is_none() {
+            return;
+        }
+        let track_id = track.id;
+        // A take in progress is finished (and its audio kept) rather
+        // than silently dropped out from under the user.
+        if self.active_takes.contains_key(&track_id) {
+            self.finish_take(track_id);
+        }
+        self.push_app_undo();
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.audio_input = None;
+            track.track.set_input(None);
+        }
+    }
+
+    /// Sets `track_idx`'s arm mode (from the name pill's right-click
+    /// menu). Not undo-able: arm state is transient, never persisted.
+    pub(crate) fn set_track_arm(&mut self, track_idx: usize, arm: ArmState) {
+        if let Some(binding) = self
+            .tracks
+            .get_mut(track_idx)
+            .and_then(|t| t.audio_input.as_mut())
+        {
+            binding.arm = arm;
+        }
+    }
+
+    /// "Record now": arms `track_idx` and always starts the transport,
+    /// playing or not (`plans/20260919.AudioInput.md`'s Decided
+    /// section). The take itself starts the moment `update_recording`
+    /// next sees this track playing and armed, on the very next frame.
+    pub(crate) fn record_now(&mut self, track_idx: usize) {
+        self.set_track_arm(track_idx, ArmState::ArmedForPlay);
+        self.start_transport_for_recording();
+    }
+
+    /// Starts the transport unconditionally, without `toggle_playback`'s
+    /// stop-side reset-to-zero: "Record now"/an Arm-with-DAW take starts
+    /// wherever the playhead already is, playing or not. A metronome-on
+    /// count-in gates this exactly like `toggle_playback`'s own start
+    /// branch -- the take itself only actually starts once `playing`
+    /// flips true after the count-in finishes, via the arm state already
+    /// set before this call and `update_recording`'s own per-frame check.
+    pub(crate) fn start_transport_for_recording(&mut self) {
+        if let Some(audio) = &self.audio {
+            if self.playing || audio.is_counting_in() {
+                return;
+            }
+            if self.metronome_enabled {
+                audio.start_count_in();
+            } else {
+                audio.set_playing(true);
+                self.playing = true;
+            }
+        }
+    }
+
+    /// Starts/stops each armed track's take as the transport and the
+    /// record button demand, grows every running take's `frames_
+    /// written` readout, and ends a take whose input has died (a
+    /// vanished device). Called once per frame from `update()`. A take
+    /// runs on the capture clock, not the song's -- it never stops on a
+    /// song loop and may outgrow the song (`plans/20260919.AudioInput.md`).
+    pub(crate) fn update_recording(&mut self) {
+        let playing = self.playing;
+        let recording_button = self.recording;
+
+        let mut to_start: Vec<usize> = Vec::new();
+        let mut to_stop: Vec<u64> = Vec::new();
+        for (idx, track) in self.tracks.iter().enumerate() {
+            let Some(binding) = &track.audio_input else {
+                continue;
+            };
+            let wants = match binding.arm {
+                ArmState::Off => false,
+                ArmState::WithDaw => playing && recording_button,
+                ArmState::ArmedForPlay => playing,
+            };
+            let active = self.active_takes.contains_key(&track.id);
+            if wants && !active {
+                to_start.push(idx);
+            } else if !wants && active {
+                to_stop.push(track.id);
+            }
+        }
+        for idx in to_start {
+            self.start_take(idx);
+        }
+        for track_id in to_stop {
+            self.finish_take(track_id);
+        }
+
+        // A capture that died mid-take (a vanished device) ends its take
+        // rather than spinning forever with nothing feeding it.
+        let died: Vec<u64> = self
+            .active_takes
+            .iter()
+            .filter(|(_, t)| !t.capture.is_alive())
+            .map(|(id, _)| *id)
+            .collect();
+        for track_id in died {
+            self.status_message = Some("Recording input disconnected — take stopped".to_string());
+            self.finish_take(track_id);
+        }
+    }
+
+    fn start_take(&mut self, track_idx: usize) {
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        let Some(capture) = track.track.input_capture() else {
+            self.status_message = Some(format!("{}: no input connected yet", track.name));
+            return;
+        };
+        let Some(channels) = track.audio_input.as_ref().map(|b| b.channels.count()) else {
+            return;
+        };
+        let track_id = track.id;
+        let track_name = track.name.clone();
+        // What the performer heard ran one output buffer behind the
+        // playhead, and what the mic heard reaches us one capture latency
+        // later: the take sits both behind its transport position.
+        let output_latency = self
+            .audio
+            .as_ref()
+            .and_then(|a| a.buffer_size_frames)
+            .unwrap_or(0);
+        let latency = capture.latency_frames().saturating_add(output_latency);
+        let (start_beat, trim_start_beats) = take_writer::take_start_placement(
+            self.playhead_beats,
+            latency,
+            sample_rate,
+            self.tempo_bpm,
+        );
+
+        let dir = match &self.project_dir {
+            Some(p) => p.join("samples"),
+            None => std::env::temp_dir(),
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let take_number = take_writer::next_take_number(
+            self.sample_library.iter().map(|c| c.name.as_str()),
+            &track_name,
+        );
+        let date = take_writer::format_date(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        );
+        // A second, independent guard against ever overwriting a real
+        // earlier take -- see `first_unused_take_number`'s own doc
+        // comment for why the sample-library count above isn't trusted
+        // alone.
+        let take_number =
+            take_writer::first_unused_take_number(take_number, &track_name, &date, |name| {
+                dir.join(name).exists()
+            });
+        let path = dir.join(take_writer::take_file_name(&track_name, take_number, &date));
+
+        capture.set_recording(true);
+        match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
+            Ok(writer) => {
+                self.status_message = Some(format!("Recording {track_name}…"));
+                self.active_takes.insert(
+                    track_id,
+                    ActiveTake {
+                        writer,
+                        capture,
+                        start_beat,
+                        trim_start_beats,
+                        sample_rate,
+                    },
+                );
+            }
+            Err(e) => {
+                capture.set_recording(false);
+                self.status_message = Some(e);
+            }
+        }
+    }
+
+    /// Ends a running take: stops the writer, registers the file through
+    /// `find_or_create_sample_clip` and places it as an ordinary sample
+    /// clip -- unless the track itself is gone (`app_tracks::
+    /// finish_remove_track`), in which case the audio is still kept in
+    /// the sample library, just not placed anywhere.
+    pub(crate) fn finish_take(&mut self, track_id: u64) {
+        let Some(take) = self.active_takes.remove(&track_id) else {
+            return;
+        };
+        take.capture.set_recording(false);
+        take.writer.stop_and_join();
+        let frames = take.writer.frames_written();
+        let path = take.writer.path().to_path_buf();
+        if frames == 0 {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        let Some(track_idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        self.push_app_undo();
+        let sample_id = match self.find_or_create_sample_clip(&path) {
+            Ok(id) => id,
+            Err(e) => {
+                self.status_message = Some(e);
+                self.app_undo_stack.pop();
+                return;
+            }
+        };
+        let total_length_beats =
+            take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm);
+        let visible_length_beats = (total_length_beats - take.trim_start_beats).max(0.01);
+        let id = self.next_sample_instance_id;
+        self.next_sample_instance_id += 1;
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.sample_instances.push(SampleClipInstance {
+                id,
+                sample_id,
+                placement: crate::clip_placement::Placement {
+                    start_beat: take.start_beat,
+                    trim_start: take.trim_start_beats,
+                    length: crate::clip_placement::PlacementLength::Pinned(visible_length_beats),
+                },
+            });
+        }
+        self.status_message = Some(format!(
+            "Recording finished: {} ({}ch, {frames} frames)",
+            path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            take.writer.channels(),
+        ));
+    }
+}
+
+#[cfg(test)]
+mod arm_tests {
+    use super::*;
+    use eframe::egui;
+
+    #[test]
+    fn set_track_arm_only_touches_the_named_track() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        app.tracks[idx].audio_input = Some(AudioInputBinding {
+            source_id: "s".to_string(),
+            source_channels: 2,
+            channels: InputChannels::Stereo(0, 1),
+            display_name: "Test".to_string(),
+            arm: ArmState::Off,
+        });
+        app.set_track_arm(idx, ArmState::WithDaw);
+        assert_eq!(
+            app.tracks[idx].audio_input.as_ref().unwrap().arm,
+            ArmState::WithDaw
+        );
+    }
+
+    #[test]
+    fn connect_track_input_is_a_no_op_on_a_plain_samples_track() {
+        // A Samples track structurally never gets an input -- only the UI
+        // wiring (Recording's own name-button dialog) can offer this
+        // action, but the model-level guard is what actually enforces it.
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(crate::InstrumentKind::Sample);
+        let source = crate::audio_input::InputSource {
+            id: "s".to_string(),
+            display_name: "Test Interface".to_string(),
+            product_name: None,
+            channels: 2,
+            kind: crate::audio_input::InputSourceKind::Interface,
+        };
+
+        app.connect_track_input(idx, &source, "1+2", InputChannels::Stereo(0, 1));
+
+        assert!(
+            app.tracks[idx].audio_input.is_none(),
+            "a Samples track must never accept an input binding"
+        );
+    }
+
+    #[test]
+    fn connecting_an_input_defaults_to_armed_with_daw() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        let source = crate::audio_input::InputSource {
+            id: "s".to_string(),
+            display_name: "Test Interface".to_string(),
+            product_name: None,
+            channels: 2,
+            kind: crate::audio_input::InputSourceKind::Interface,
+        };
+
+        app.connect_track_input(idx, &source, "1+2", InputChannels::Stereo(0, 1));
+
+        assert_eq!(
+            app.tracks[idx].audio_input.as_ref().unwrap().arm,
+            ArmState::WithDaw,
+            "a freshly connected Recording track should already be armed with the DAW, not need a separate arm step"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_source_name_prefers_the_product_name_over_the_description() {
+        let source = |product_name: Option<&str>, display_name: &str| InputSource {
+            id: "s".to_string(),
+            display_name: display_name.to_string(),
+            product_name: product_name.map(str::to_string),
+            channels: 2,
+            kind: InputSourceKind::Interface,
+        };
+        // Product name present (a real external interface): just its
+        // first word, ignoring the fuller description entirely.
+        assert_eq!(
+            short_source_name(&source(Some("M4"), "MOTU M4 Analog Surround 4.0")),
+            "M4"
+        );
+        assert_eq!(
+            short_source_name(&source(
+                Some("Scarlett 2i2 USB"),
+                "Focusrite Scarlett 2i2 Analog Stereo"
+            )),
+            "Scarlett"
+        );
+        // No product name (a generic onboard codec): first word of the
+        // description instead.
+        assert_eq!(
+            short_source_name(&source(
+                None,
+                "Family 17h/19h HD Audio Controller Analog Stereo"
+            )),
+            "Family"
+        );
+    }
+
+    #[test]
+    fn channel_name_suffix_drops_the_generic_in_prefix_but_not_l_r_labels() {
+        assert_eq!(channel_name_suffix("In 1+2"), "1+2");
+        assert_eq!(channel_name_suffix("In 3"), "3");
+        assert_eq!(channel_name_suffix("L"), "L");
+        assert_eq!(channel_name_suffix("L+R"), "L+R");
+    }
+}

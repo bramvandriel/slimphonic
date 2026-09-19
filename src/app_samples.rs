@@ -18,8 +18,13 @@ pub(crate) fn sample_display_name(path: &Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    // Digits only, never letters: `is_alphanumeric()` here was the bug --
+    // it stripped a real, meaningful leading word too (a take named
+    // "M4_1 take 1 (...)" lost "M4" and came out "_1 take 1 (...)",
+    // exactly like a Freesound-style numeric id prefix would strip
+    // "265998" but must never touch "bootstrap193").
     let stripped = file_name.trim_start_matches(|c: char| {
-        c.is_alphanumeric() || c.is_whitespace() || c == '.' || c == '-'
+        c.is_ascii_digit() || c.is_whitespace() || c == '.' || c == '-'
     });
     let stem = Path::new(stripped)
         .file_stem()
@@ -53,11 +58,11 @@ impl SlimphonicApp {
             .unwrap_or_else(|| "sample clip".to_string())
     }
 
-    /// Places a sample dropped on a Sample track at `start_beat` (already
-    /// snapped), sized to its real duration at the current tempo. A no-op
-    /// with a status message on the wrong track kind or a decode failure.
-    /// Returns the library `sample_id` so the drop handler can load the
-    /// cursor.
+    /// Places a sample dropped on a Sample or Recording track at
+    /// `start_beat` (already snapped), sized to its real duration at the
+    /// current tempo. A no-op with a status message on the wrong track
+    /// kind or a decode failure. Returns the library `sample_id` so the
+    /// drop handler can load the cursor.
     pub(crate) fn create_sample_instance(
         &mut self,
         track_idx: usize,
@@ -65,8 +70,8 @@ impl SlimphonicApp {
         start_beat: f32,
     ) -> Option<u64> {
         let track = self.tracks.get(track_idx)?;
-        if track.kind != TrackKind::Sample {
-            self.status_message = Some(format!("{} isn't a sample track — drop a sample on a sample track's lane, or an instrument track's Sampler.", track.name));
+        if !track.kind.supports_sample_clips() {
+            self.status_message = Some(format!("{} isn't a sample or recording track — drop a sample on one of those, or an instrument track's Sampler.", track.name));
             return None;
         }
         self.push_app_undo();
@@ -400,7 +405,7 @@ impl SlimphonicApp {
         if track.kind != TrackKind::Instrument {
             self.status_message = Some(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
-                TrackKind::Sample => format!("Sample clips on {} aren't supported yet — drop on an instrument track's Sampler, or the + slot, for now.", track.name),
+                TrackKind::Sample | TrackKind::Recording => format!("Sample clips on {} aren't supported yet — drop on that track's own lane, or an instrument track's Sampler, or the + slot, for now.", track.name),
                 TrackKind::Automation => format!("{} is an automation track — it has no instrument to load a sample into.", track.name),
                 TrackKind::Instrument => unreachable!("excluded by the `!= TrackKind::Instrument` check above"),
             });
@@ -478,10 +483,25 @@ mod sample_display_name_tests {
     }
 
     #[test]
-    pub(crate) fn strips_a_short_alphanumeric_prefix_before_an_underscore() {
+    pub(crate) fn never_strips_a_leading_letter_even_before_a_digit() {
+        // A real, meaningful leading word (here starting with a letter
+        // immediately followed by a digit) must survive intact -- only a
+        // leading *digit* run is a strippable "numeric id prefix".
         assert_eq!(
             sample_display_name(Path::new("c5_synth_tone.wav")),
-            "_synth_tone"
+            "c5_synth_tone"
+        );
+    }
+
+    #[test]
+    pub(crate) fn a_recorded_takes_device_name_prefix_survives() {
+        // The exact bug report: a Recording track named "M4_1" produced
+        // a take file "M4_1 take 1 (2026-09-19).wav", and the old
+        // alphanumeric-strip predicate ate "M4", leaving "_1 take 1
+        // (2026-09-19)".
+        assert_eq!(
+            sample_display_name(Path::new("M4_1 take 1 (2026-09-19).wav")),
+            "M4_1 take 1 (2026-09-19)"
         );
     }
 
@@ -553,6 +573,27 @@ mod sample_clip_instance_tests {
             (length - 2.0).abs() < 0.01,
             "expected ~2 beats for a 1-second sample at 120 BPM, got {length}"
         );
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    pub(crate) fn dropping_a_sample_on_a_recording_track_creates_a_clip_the_same_as_a_sample_track()
+    {
+        // The structural guarantee from `TrackKind::supports_sample_clips`:
+        // a Recording track must accept a sample-clip drop exactly like a
+        // plain Samples track, with no separate code path to fall out of
+        // sync with it.
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        let path = temp_wav("recording_track_ok", 44100, 44100);
+
+        app.create_sample_instance(idx, &path, 2.0);
+
+        assert_eq!(app.tracks[idx].kind, TrackKind::Recording);
+        assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+        assert_eq!(app.tracks[idx].sample_instances[0].start_beat, 2.0);
 
         std::fs::remove_file(&path).ok();
     }

@@ -14,7 +14,7 @@ use crate::{
     BUNDLED_PARAMETRIC_EQ_ID, BUNDLED_SAMPLER_ID, BUNDLED_SATURATION_ID, BUNDLED_WUMMSGEBER_ID,
 };
 #[cfg(test)]
-use crate::{ui, ClipRef, RouteEdge};
+use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
 #[cfg(test)]
 use eframe::egui;
 
@@ -81,8 +81,8 @@ impl SlimphonicApp {
     /// track: applies `params` by name and loads `sample_path` via
     /// `clap.state`. Shared by the add/change menus, project-open and undo
     /// restore. `force_instrument_kind` stamps the track
-    /// `TrackKind::Instrument`; `false` only for a Sample track's hidden
-    /// Sampler, which must stay a Sample track.
+    /// `TrackKind::Instrument`; `false` only for a Sample or Recording
+    /// track's hidden Sampler, which must stay that track's own kind.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_clap_instrument_onto_track(
         &mut self,
@@ -426,12 +426,18 @@ impl SlimphonicApp {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.kind = TrackKind::Bus;
             }
-        } else if kind == InstrumentKind::Sample {
+        } else if kind == InstrumentKind::Sample || kind == InstrumentKind::Recording {
             if let Some(track) = self.tracks.get_mut(idx) {
-                track.kind = TrackKind::Sample;
+                track.kind = if kind == InstrumentKind::Recording {
+                    TrackKind::Recording
+                } else {
+                    TrackKind::Sample
+                };
             }
-            // A Sample track's hidden Sampler, loaded up front so the track
-            // plays whatever gets placed on it.
+            // A Sample or Recording track's hidden Sampler, loaded up front
+            // so the track plays whatever gets placed on it -- the same
+            // load for both, since Recording is a Samples track plus the
+            // recording workflow, never a separate playback path.
             let (sampler_path, sampler_id) = InstrumentKind::Sampler.bundled_path_and_id();
             self.load_clap_instrument_onto_track(
                 idx,
@@ -496,6 +502,27 @@ impl SlimphonicApp {
     /// Swaps a track's instrument and renames it to match ("Change
     /// Instrument").
     pub(crate) fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
+        // Leaving Recording for anything else: a Samples track (or any
+        // other kind) structurally has no bound input, so tear down a
+        // live one first, finishing any take in progress rather than
+        // silently orphaning its writer thread -- same shape as
+        // `finish_remove_track`'s own teardown, inlined (not
+        // `disconnect_track_input`) so this doesn't push a second undo
+        // snapshot for one user action.
+        if kind != InstrumentKind::Recording {
+            if let Some(track) = self.tracks.get(idx) {
+                if track.kind == TrackKind::Recording {
+                    let track_id = track.id;
+                    if self.active_takes.contains_key(&track_id) {
+                        self.finish_take(track_id);
+                    }
+                    if let Some(track) = self.tracks.get_mut(idx) {
+                        track.audio_input = None;
+                        track.track.set_input(None);
+                    }
+                }
+            }
+        }
         self.push_app_undo();
         let name = self.unique_instrument_name(kind.track_name());
         if kind == InstrumentKind::Bus {
@@ -508,12 +535,16 @@ impl SlimphonicApp {
             }
             return;
         }
-        if kind == InstrumentKind::Sample {
+        if kind == InstrumentKind::Sample || kind == InstrumentKind::Recording {
             if let Some(track) = self.tracks.get_mut(idx) {
-                track.kind = TrackKind::Sample;
+                track.kind = if kind == InstrumentKind::Recording {
+                    TrackKind::Recording
+                } else {
+                    TrackKind::Sample
+                };
             }
-            // Every Sample track gets a hidden Sampler; the load replaces the
-            // old slot wholesale.
+            // Every Sample/Recording track gets a hidden Sampler; the load
+            // replaces the old slot wholesale.
             let (sampler_path, sampler_id) = InstrumentKind::Sampler.bundled_path_and_id();
             self.load_clap_instrument_onto_track(
                 idx,
@@ -652,6 +683,13 @@ impl SlimphonicApp {
     pub(crate) fn finish_remove_track(&mut self, idx: usize) {
         if idx >= self.tracks.len() {
             return;
+        }
+        // A running take's writer thread outlives the track otherwise --
+        // nothing else would ever stop it (`update_recording` only checks
+        // whether the capture itself died).
+        let removed_id = self.tracks[idx].id;
+        if self.active_takes.contains_key(&removed_id) {
+            self.finish_take(removed_id);
         }
         let mut track = self.tracks.remove(idx);
         // A merely hidden editor still has a live `embedded_gui`; dropping
@@ -1482,7 +1520,38 @@ mod track_kind_tests {
             matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)),
             "expected a Sample track to have its own hidden Sampler loaded"
         );
-        assert_eq!(app.tracks[idx].name, "Sample", "the track's own name must stay independent of the hidden Sampler's plugin display name");
+        assert_eq!(app.tracks[idx].name, "Samples", "the track's own name must stay independent of the hidden Sampler's plugin display name");
+    }
+
+    #[test]
+    pub(crate) fn adding_a_recording_track_sets_recording_kind_with_a_hidden_sampler() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        assert!(app.tracks[idx].kind == TrackKind::Recording);
+        // Recording is a Samples track plus the recording workflow: it
+        // gets the identical hidden Sampler a plain Samples track does.
+        assert!(
+            matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)),
+            "expected a Recording track to have its own hidden Sampler loaded"
+        );
+        assert_eq!(app.tracks[idx].name, "Record");
+        assert!(
+            app.tracks[idx].audio_input.is_none(),
+            "a fresh Recording track starts unconnected"
+        );
+    }
+
+    #[test]
+    pub(crate) fn recording_track_supports_sample_clips_the_same_as_a_samples_track() {
+        // The structural guarantee behind the two-kind split: anything
+        // gated on `supports_sample_clips` must treat Sample and
+        // Recording identically.
+        assert!(TrackKind::Sample.supports_sample_clips());
+        assert!(TrackKind::Recording.supports_sample_clips());
+        assert!(!TrackKind::Instrument.supports_sample_clips());
+        assert!(!TrackKind::Bus.supports_sample_clips());
+        assert!(!TrackKind::Automation.supports_sample_clips());
     }
 
     #[test]
@@ -1497,6 +1566,28 @@ mod track_kind_tests {
         assert!(
             app.tracks[idx].kind == TrackKind::Instrument,
             "loading a real instrument onto a former sample track must clear its Sample kind"
+        );
+    }
+
+    #[test]
+    pub(crate) fn changing_a_recording_track_away_disconnects_its_input() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        app.tracks[idx].audio_input = Some(AudioInputBinding {
+            source_id: "s".to_string(),
+            source_channels: 2,
+            channels: crate::audio_input::InputChannels::Stereo(0, 1),
+            display_name: "Test".to_string(),
+            arm: ArmState::Off,
+        });
+
+        app.change_instrument(idx, InstrumentKind::Sampler);
+
+        assert!(app.tracks[idx].kind == TrackKind::Instrument);
+        assert!(
+            app.tracks[idx].audio_input.is_none(),
+            "a Samples/Instrument/Bus track must never carry a stale input binding from a former Recording track"
         );
     }
 
@@ -1520,7 +1611,7 @@ mod track_kind_tests {
         let bus_idx = app.add_track(InstrumentKind::Bus);
         let sample_idx = app.add_track(InstrumentKind::Sample);
         assert_eq!(app.tracks[bus_idx].name, "Bus");
-        assert_eq!(app.tracks[sample_idx].name, "Sample");
+        assert_eq!(app.tracks[sample_idx].name, "Samples");
     }
 
     #[test]

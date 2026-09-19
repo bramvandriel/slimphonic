@@ -69,8 +69,10 @@ impl SlimphonicApp {
         // The transport and a clip preview never run at once.
         self.stop_clip_preview();
         if let Some(audio) = &self.audio {
-            if self.playing {
-                // Stop hard-resets every instrument, release tails included.
+            if self.playing || audio.is_counting_in() {
+                // Stop hard-resets every instrument, release tails
+                // included, and cancels a count-in in progress too (see
+                // `AudioEngine::stop`).
                 audio.stop();
                 self.playing = false;
                 self.playhead_beats = 0.0;
@@ -79,6 +81,12 @@ impl SlimphonicApp {
                     track.vu_peak_hold.reset();
                 }
                 self.master_vu_peak_hold.reset();
+            } else if self.metronome_enabled {
+                // One bar of audible click before the song (and any armed
+                // Recording track) actually starts -- see `AudioEngine::
+                // start_count_in`; `update()`'s own `take_count_in_
+                // finished` poll is what flips `playing` once it's done.
+                audio.start_count_in();
             } else {
                 audio.set_playing(true);
                 self.playing = true;

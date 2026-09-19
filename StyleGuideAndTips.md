@@ -104,6 +104,23 @@ headless-measured wrapper window out from under it, because TriWave's
 slack anywhere shows up as visible extra window space. Every caller
 picks its own factor from its own measured labels.
 
+**"Measure, don't guess" applies to glyph *choice*, not just size.**
+egui bundles a small, curated icon font (the same glyphs its own demo
+widgets use — `⏹`/`▶`/`⏺` and similar), not full Unicode coverage. A
+plausible-looking symbol picked from memory (a plain "●" for a record
+dot, a geometric triangle for a metronome) can render as a missing-glyph
+tofu box even though it's a perfectly normal character — this has
+happened for real (the record-dot prefix on a bound Recording track's
+name, `app_inputs.rs`). Before using a new icon glyph, check it with
+`ctx.fonts(|f| f.has_glyph(&FontId::default(), c))` inside the same
+`ctx.run(...)`-primed probe pattern above, the same way a width gets
+measured before being trusted — `top_bar.rs`'s own
+`transport_button_glyph_tests` is the reusable shape for this. Basic
+musical notes (`♩♪♫♬`), transport glyphs (`⏹⏵⏸⏺`), and a handful of
+clock/bell/hourglass emoji are covered; plain geometric shapes (`▲△▴`)
+and several clock variants are not — don't assume either way without
+checking.
+
 ## 3. Probes in the same frame need their own salt
 
 **The bug, freshly re-discovered this session:** any invisible
@@ -732,3 +749,29 @@ in a plugin's own signal path rather than the GUI layer above.
   point above — smooth the *applied* gain value itself (not just the
   knob that sets its target), so the signal the plugin actually
   multiplies by never has a same-sample step discontinuity.
+
+## 16. A method call inside `ui/tracks.rs`'s per-row loop always needs the whole `&mut self`, even when a field write right next to it doesn't
+
+`ui/tracks.rs`'s row loop (`for (i, track) in self.tracks.iter_mut().
+enumerate() { ... }`) holds a live mutable borrow of `self.tracks` for
+the whole loop body. Rust 2021's disjoint closure capture lets a
+closure *literal* inside that body — `|| { self.renaming_track =
+Some(i); ... }`, passed straight to `draw_track_context_menu` — borrow
+only the specific `self` fields it writes (`renaming_track`, `rename_
+buffer`, ...), which don't overlap `self.tracks` and so compile fine
+right next to `track: &mut Track` from the same loop. A *method* call
+written the same way — `self.refresh_input_sources()` — does not get
+this treatment: a method always needs `&mut self` as a whole, which
+conflicts with the loop's own borrow of `self.tracks` regardless of
+what the method's body actually touches. The fix used throughout this
+file already (`select_track_idx`, `change_instrument_action`,
+`remove_track_idx`, ...): never call a `&mut self` method from inside
+the row loop; set a plain local flag/`Option` instead and apply it in
+one pass after the loop ends. Recognize the error by its shape, not
+just its text: `cannot borrow *self as mutable more than once at a
+time`, with the *first* borrow pointing at the `for` loop's own `.iter_
+mut()` and the *second* at a method call several hundred lines lower,
+inside what looks like an ordinary closure. Swapping the method call
+for a direct field write, if the method is a one-liner, also works,
+but only if every field it reads/writes is truly disjoint from
+`self.tracks` — the deferred-flag pattern is the safe default.

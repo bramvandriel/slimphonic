@@ -161,6 +161,11 @@ Three layers, cleanly separated:
    - `app_samples.rs` — the same library/instance lifecycle for Sample-
      track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
      Sampler/Recorder loading paths that create or reload one.
+   - `app_inputs.rs` — a Sample track's external input (a "Recording
+     track"): connect/disconnect through `audio_input.rs`'s backend
+     trait (never on the GUI thread — a worker, polled), the auto-
+     rename/color on connect, and `update_recording` (arm/record-button
+     state to a running take, via `take_writer.rs`).
    - `app_automation.rs` — both automation binding mechanisms' own
      session-model glue (track-bound clips, and a MIDI clip's own
      clip-bound lanes), plus resolving both into the audio thread's
@@ -204,16 +209,22 @@ Two patterns repeat throughout the codebase; reach for them first before
 inventing a third way to shape new state.
 
 - **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
-  `Sample`, `Automation`) — not four separate track types. Each kind
-  turns specific pieces on or off (an Automation track has no volume
-  knob or mute/solo, a Bus has no instrument, ...) inside shared
+  `Sample`, `Recording`, `Automation`) — not five separate track types.
+  Each kind turns specific pieces on or off (an Automation track has no
+  volume knob or mute/solo, a Bus has no instrument, ...) inside shared
   rendering/drag/reorder code, rather than duplicating that code per
   kind. `ui/tracks.rs`'s `draw_track_name_button`/`track_shows_input_
   knob`/`track_shows_mute_solo` are the concrete "capability" seams this
   pattern is built from. This was a deliberate correction mid-project —
   an earlier automation-track implementation started as a parallel,
   bespoke type and was reverted specifically for duplicating logic the
-  unified `Track` already had.
+  unified `Track` already had. `Recording` is itself a second
+  correction of the same kind (`20260919.RecordingTrackSplit` in the
+  Design notes below): it started as a Sample track with a bound input
+  hanging off it, which read to users as one track that unpredictably
+  grew recording controls, and was split into its own kind — a
+  structural superset of `Sample` via `TrackKind::supports_sample_clips`,
+  not a parallel reimplementation.
 - **Library clip / instance split**, the same shape for MIDI clips,
   sample clips, and automation clips: a *library* entry (the actual
   content — `piano_roll::MidiClip`, `SampleLibraryClip`,
@@ -445,7 +456,15 @@ two core plugin-hosting abstractions everything else in this list
 implements — start there for "how does a hosted effect/instrument
 actually plug in" questions. Smaller, single-purpose modules:
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
-in "Audio engine" above), `clip_placement.rs` (the shared `Placement`/
+in "Audio engine" above), `audio_input.rs` (a Sample track's external
+input: the `AudioInputBackend`/`InputCapture` traits, `SpscRing`, and
+the libpulse backend — `crates/`-style DSP-adjacent code, but small
+enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
+rs`/`ui/audio_input_ui.rs`), `take_writer.rs` (the crash-safe WAV
+writer thread a running take drains its capture into — the same
+periodic-header-flush pattern as `plugins/slimphonic_recorder`'s own
+writer, copied rather than shared, plus the pure latency/pre-zero-trim
+placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll and
 automation editor share), `lock.rs` (`LockIgnorePoison`),
@@ -536,6 +555,32 @@ Letters are chronological. **Done** (`plans/done/`):
   "Automation" above (X's Strategy 3 folded into W; Strategy 1 — acting
   on the event payload itself on the audio thread — and 2 rejected).
   Deferred with it: VST3 polling, which needs a VST3 GUI path first.
+- **20260919. Recording track (audio input)** — a track can bind one
+  external input (`audio_input.rs`'s `AudioInputBackend`/`InputCapture`
+  traits, a libpulse backend — introspection + `Simple` record streams,
+  no bindgen): same lane, same placed-clip behavior as a Samples track,
+  plus live monitoring mixed into `mix_callback` and, armed, a take
+  written by `take_writer.rs` and placed as an ordinary sample clip on
+  Stop, latency- and pre-zero-trim-corrected. Default name "Record";
+  "Record now" always starts the transport; a take never stops on a
+  song loop. Desktop/application audio (a step 6 the plan documents but
+  doesn't build) is still open, as are a real live waveform while
+  recording (a level bar for now) and status-bar underrun reporting.
+- **20260919.RecordingTrackSplit** — `TrackKind::Recording` split out
+  from `TrackKind::Sample` into its own kind, instead of a Sample track
+  that grows recording controls once an input happens to be bound. The
+  earlier shape read as one confusing track type to users (a single
+  "+ Sample / Recording track" menu item; every Sample track defaulted
+  to the name "Record" whether or not it was ever going to record).
+  `TrackKind::supports_sample_clips()` is the one predicate every
+  sample-clip-related call site (lane hit-testing, drag/drop, the
+  hidden Sampler, project-load/undo instrument-kind restore, ...) is
+  written against instead of comparing to `TrackKind::Sample` directly
+  — that's what makes Recording a structural superset of Samples rather
+  than a second place to remember to update. A plain Samples track has
+  no input gain knob and no recording UI at all; `app_inputs.rs`'s
+  connect/arm/take machinery, and `ui/tracks.rs`'s name-button input
+  dialog, are gated on `TrackKind::Recording` specifically.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

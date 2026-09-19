@@ -468,7 +468,7 @@ pub(crate) fn draw_panel(
             }
             let state = status.map(|s| s.state).unwrap_or(0);
             let (label, color) = match state {
-                2 => ("● Recording", colors.status_error),
+                2 => ("⏺ Recording", colors.status_error),
                 1 => ("Armed — waiting for playback", colors.playhead),
                 _ => ("Idle", ui.visuals().weak_text_color()),
             };

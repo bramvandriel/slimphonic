@@ -94,11 +94,15 @@ impl SlimphonicApp {
                     } else {
                         "Play (Space)"
                     };
-                    // A fixed width: "⏹" and "▶" differ, and the button resized on
-                    // every toggle.
-                    let play_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
+                    // One fixed width shared by Play/Record/Metronome: each
+                    // toggles between two glyphs of different natural width
+                    // ("⏹"/"▶", the record dot's fill color alone, "♩" on/
+                    // off), and without a shared size they'd each resize
+                    // slightly on every toggle and drift out of alignment
+                    // with each other.
+                    let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
                     if ui
-                        .add_sized(play_button_size, egui::Button::new(icon))
+                        .add_sized(transport_button_size, egui::Button::new(icon))
                         .on_hover_text(hover)
                         .clicked()
                         || space_toggled
@@ -111,11 +115,36 @@ impl SlimphonicApp {
                         ui.visuals().widgets.inactive.bg_fill
                     });
                     if ui
-                        .add(record_button)
-                        .on_hover_text("Recording not implemented yet")
+                        .add_sized(transport_button_size, record_button)
+                        .on_hover_text(
+                            "Record on armed tracks (Arm with DAW) whenever the transport plays",
+                        )
                         .clicked()
                     {
                         self.recording = !self.recording;
+                    }
+                    // "♩" (a quarter note, the standard tempo-marking glyph
+                    // — "♩ = 120" — rather than a generic music note): a
+                    // metronome-shaped icon isn't in egui's bundled font
+                    // (confirmed by probing `Fonts::has_glyph` before
+                    // picking this one; see `StyleGuideAndTips.md` section
+                    // 2's "measure, don't guess" for why that matters after
+                    // the earlier tofu-glyph bug on this same row). Toggle
+                    // styling matches Snap's own "on" color (`daw_accent`,
+                    // the DAW's global `selection.bg_fill`) rather than
+                    // Record's red, so two lit buttons side by side still
+                    // read as two different things.
+                    let metronome_button = egui::Button::new("♩").fill(if self.metronome_enabled {
+                        theme::palette().daw_accent
+                    } else {
+                        ui.visuals().widgets.inactive.bg_fill
+                    });
+                    if ui
+                        .add_sized(transport_button_size, metronome_button)
+                        .on_hover_text("Metronome click while the transport plays")
+                        .clicked()
+                    {
+                        self.metronome_enabled = !self.metronome_enabled;
                     }
 
                     ui.separator();
@@ -703,5 +732,33 @@ impl SlimphonicApp {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod transport_button_glyph_tests {
+    use eframe::egui;
+
+    /// Every glyph the Play/Record/Metronome row draws must actually be
+    /// covered by egui's own bundled font -- an uncovered codepoint draws
+    /// as a missing-glyph tofu box instead of an icon, which is exactly
+    /// what happened once already on this same row (the record-dot prefix
+    /// on a Recording track's name, `app_inputs.rs`). Caught here instead
+    /// of by looking at a screenshot.
+    #[test]
+    fn every_transport_glyph_has_real_font_coverage() {
+        let ctx = egui::Context::default();
+        let glyphs = ['⏹', '▶', '⏺', '♩'];
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |_ui| {
+                for c in glyphs {
+                    assert!(
+                        ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                        "glyph {c:?} (U+{:04X}) has no covering font -- it will render as a tofu box",
+                        c as u32
+                    );
+                }
+            });
+        });
     }
 }

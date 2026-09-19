@@ -6,9 +6,9 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use crate::{
-    audio, automation, parameters, piano_roll, AutomationClipInstance, InstrumentSlot,
-    MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip, SlimphonicApp, Track,
-    TrackKind,
+    audio, automation, parameters, piano_roll, AudioInputBinding, AutomationClipInstance,
+    InstrumentSlot, MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip,
+    SlimphonicApp, Track, TrackKind,
 };
 
 #[derive(Serialize)]
@@ -85,6 +85,7 @@ struct TrackSnap {
     sample_instances: Vec<SampleClipInstance>,
     automation_targets: Vec<parameters::ParameterId>,
     automation_instances: Vec<AutomationClipInstance>,
+    audio_input: Option<AudioInputBinding>,
 }
 
 enum SlotSnap {
@@ -149,6 +150,7 @@ impl SlimphonicApp {
                     sample_instances: c.sample_instances.clone(),
                     automation_targets: c.automation_targets.clone(),
                     automation_instances: c.automation_instances.clone(),
+                    audio_input: c.audio_input.clone(),
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
@@ -186,6 +188,7 @@ impl SlimphonicApp {
         self.master_selected = false;
 
         let mut max_id = self.next_track_id;
+        let mut pending_input_reconnects: Vec<usize> = Vec::new();
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
             let track = match &self.audio {
@@ -204,8 +207,15 @@ impl SlimphonicApp {
             track.sample_instances = cs.sample_instances;
             track.automation_targets = cs.automation_targets;
             track.automation_instances = cs.automation_instances;
+            track.audio_input = cs.audio_input;
             self.tracks.push(track);
             let idx = self.tracks.len() - 1;
+            // A bound track's `Simple::new` reconnect must never happen
+            // on this (GUI) thread -- queued, kicked off once every
+            // track exists (`app_inputs::reconnect_track_input`).
+            if self.tracks[idx].audio_input.is_some() {
+                pending_input_reconnects.push(idx);
+            }
 
             match cs.slot {
                 SlotSnap::Empty => {}
@@ -223,7 +233,7 @@ impl SlimphonicApp {
                         &display_name,
                         &params,
                         &sample_path,
-                        cs.kind != TrackKind::Sample,
+                        !cs.kind.supports_sample_clips(),
                     );
                 }
                 SlotSnap::Vst3 {
@@ -288,6 +298,11 @@ impl SlimphonicApp {
         }
         self.next_automation_clip_id = max_automation_clip_id;
         self.automation_library = snapshot.automation_library;
+
+        for idx in pending_input_reconnects {
+            self.reconnect_track_input(idx);
+        }
+
         // `daw_muted` isn't in the snapshot; recompute from the restored
         // `solo` flags.
         self.recompute_daw_mutes();

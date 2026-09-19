@@ -1,4 +1,5 @@
 mod audio;
+mod audio_input;
 mod automation;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
@@ -7,6 +8,7 @@ mod alloc_tracking;
 mod app_automation;
 mod app_clip_preview;
 mod app_clips;
+mod app_inputs;
 mod app_midi;
 mod app_project_io;
 mod app_samples;
@@ -34,6 +36,7 @@ mod plugin_readouts;
 mod project;
 mod sample_preview;
 mod settings;
+mod take_writer;
 mod theme;
 mod thread_pool;
 mod ui;
@@ -206,10 +209,10 @@ struct SampleLibraryClip {
     waveform_peaks: Vec<(f32, f32)>,
 }
 
-/// One placement of a library sample on a Sample track's lane, played
-/// through the track's hidden Sampler; `trim_start` becomes its "Start
-/// Offset". Its length is pinned from the drop (the sample's natural
-/// length), never following the library entry.
+/// One placement of a library sample on a Sample or Recording track's
+/// lane, played through the track's hidden Sampler; `trim_start` becomes
+/// its "Start Offset". Its length is pinned from the drop (the sample's
+/// natural length), never following the library entry.
 #[derive(Clone)]
 struct SampleClipInstance {
     id: u64,
@@ -421,7 +424,12 @@ enum InstrumentKind {
     #[allow(dead_code)]
     TriadicSynth,
     Bus,
+    /// The basic Samples track: sample-clip playback, no input.
     Sample,
+    /// A Samples track plus a bound external input and the recording
+    /// workflow -- see `TrackKind::Recording`/`TrackKind::supports_
+    /// sample_clips`.
+    Recording,
 }
 
 impl InstrumentKind {
@@ -435,6 +443,9 @@ impl InstrumentKind {
             InstrumentKind::Sample => unreachable!(
                 "Sample has no bundled plugin -- callers must special-case it before calling this"
             ),
+            InstrumentKind::Recording => unreachable!(
+                "Recording has no bundled plugin -- callers must special-case it before calling this"
+            ),
         }
     }
     fn label(self) -> &'static str {
@@ -442,14 +453,19 @@ impl InstrumentKind {
             InstrumentKind::Sampler => "Sampler",
             InstrumentKind::TriadicSynth => "Triadic Synth",
             InstrumentKind::Bus => "Bus (no instrument)",
-            InstrumentKind::Sample => "Sample track",
+            InstrumentKind::Sample => "Samples track",
+            InstrumentKind::Recording => "Recording track",
         }
     }
     /// The short name a track gets when named after this kind.
     fn track_name(self) -> &'static str {
         match self {
             InstrumentKind::Bus => "Bus",
-            InstrumentKind::Sample => "Sample",
+            InstrumentKind::Sample => "Samples",
+            // An unconnected Recording track's default name; a connected
+            // input renames it to "<icon> <input name>" instead
+            // (`app_inputs::connect_track_input`).
+            InstrumentKind::Recording => "Record",
             other => other.label(),
         }
     }
@@ -506,12 +522,24 @@ struct RouteEdge {
 }
 
 /// The kind of a `Track`. Automation is a kind, not a parallel type, so
-/// it shares the row machinery (reorder, lane grid, "+ Add").
+/// it shares the row machinery (reorder, lane grid, "+ Add"). `Recording`
+/// is deliberately its own kind rather than a Sample track with a bound
+/// input hanging off it (that was the pre-`20260919.RecordingTrack`
+/// split, and it read to a user as one confusing track that sometimes
+/// grew recording controls) -- see `TrackKind::supports_sample_clips`
+/// for how it still shares every bit of Sample's own behavior.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TrackKind {
     Instrument,
     Bus,
+    /// Plain sample-clip playback: no input gain knob, no recording
+    /// workflow. The basic form both this and `Recording` build on.
     Sample,
+    /// Everything `Sample` does, plus a bound external input and the
+    /// recording workflow (`app_inputs.rs`) -- see `supports_sample_
+    /// clips` for the rule that keeps it a superset in code, not just
+    /// in intent.
+    Recording,
     Automation,
 }
 
@@ -522,6 +550,7 @@ impl TrackKind {
             TrackKind::Instrument => "instrument",
             TrackKind::Bus => "bus",
             TrackKind::Sample => "sample",
+            TrackKind::Recording => "recording",
             TrackKind::Automation => "automation",
         }
     }
@@ -530,10 +559,54 @@ impl TrackKind {
         match s {
             "bus" => TrackKind::Bus,
             "sample" => TrackKind::Sample,
+            "recording" => TrackKind::Recording,
             "automation" => TrackKind::Automation,
             _ => TrackKind::Instrument,
         }
     }
+    /// Whether this kind places/plays sample clips on its lane: true for
+    /// `Sample` and `Recording` alike. Every call site that gates
+    /// sample-clip behavior (lane hit-testing, drag/drop, the hidden
+    /// Sampler, ...) goes through this predicate instead of comparing
+    /// against `TrackKind::Sample` directly -- that's what makes a
+    /// Recording track a structural superset of a Samples track rather
+    /// than a promise to remember to update it twice: new Sample-track
+    /// functionality that's written against this predicate covers
+    /// Recording for free.
+    fn supports_sample_clips(self) -> bool {
+        matches!(self, TrackKind::Sample | TrackKind::Recording)
+    }
+}
+
+/// A Recording track's bound external input, 1:1 (`plans/
+/// 20260919.AudioInput.md`). Only a Recording track has one -- a plain
+/// Samples track never does. `arm` is deliberately not persisted (see
+/// `project::TrackData::audio_input`) -- a project never opens armed.
+#[derive(Clone)]
+struct AudioInputBinding {
+    source_id: String,
+    /// The source's own raw channel count, needed to reopen the same
+    /// pick after a reload.
+    source_channels: u8,
+    channels: audio_input::InputChannels,
+    /// As the dialog showed it; kept even if the device later vanishes
+    /// so the track can still be recognized and re-picked.
+    display_name: String,
+    arm: ArmState,
+}
+
+/// How a Recording track responds to Play -- see `app_inputs.rs` and
+/// `plans/20260919.AudioInput.md`'s "Recording" section. Never
+/// persisted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum ArmState {
+    #[default]
+    Off,
+    /// Records whenever the top bar's record button is on and the
+    /// transport plays.
+    WithDaw,
+    /// Records from the very next Play, DAW record button or not.
+    ArmedForPlay,
 }
 
 struct Track {
@@ -585,10 +658,13 @@ struct Track {
     cached_effect_slots: Vec<Arc<effects::EffectSlot>>,
     /// VU-meter ballistics for the mixer strip.
     vu_peak_hold: metering::PeakHold,
+    /// VU-meter ballistics for a bound Recording track's input knob (see
+    /// `ui::tracks::track_shows_input_knob`).
+    input_vu_peak_hold: metering::PeakHold,
 
     /// Placements of library MIDI clips on this lane.
     midi_instances: Vec<MidiClipInstance>,
-    /// Placements of library samples (Sample tracks only).
+    /// Placements of library samples (Sample and Recording tracks only).
     sample_instances: Vec<SampleClipInstance>,
     /// Which library sample the hidden Sampler currently has loaded, so
     /// reloads happen only on change.
@@ -598,6 +674,9 @@ struct Track {
     automation_targets: Vec<parameters::ParameterId>,
     /// Placements of library automation clips (Automation tracks only).
     automation_instances: Vec<AutomationClipInstance>,
+    /// This track's bound external input (Recording tracks only) -- see
+    /// `AudioInputBinding`.
+    audio_input: Option<AudioInputBinding>,
 }
 
 impl Track {
@@ -628,11 +707,16 @@ impl Track {
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
             ),
+            input_vu_peak_hold: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             loaded_sample_id: None,
             automation_targets: Vec::new(),
             automation_instances: Vec::new(),
+            audio_input: None,
         }
     }
 
@@ -740,6 +824,10 @@ struct SlimphonicApp {
     master_chart_smoother: metering::AsymmetricSmoother,
     playing: bool,
     recording: bool,
+    /// The top-bar metronome toggle. Not persisted, not undo-tracked --
+    /// same treatment as `recording`/`playing`, pure transient session
+    /// state.
+    metronome_enabled: bool,
     playhead_beats: f32,
 
     tracks: Vec<Track>,
@@ -796,6 +884,18 @@ struct SlimphonicApp {
     sample_libraries: Vec<ui::SampleLibrary>,
     /// The "Manage sample libraries" dialog, if open.
     sample_library_manager: Option<ui::SampleLibraryManager>,
+    /// In-flight `AudioInputBackend::open` calls, polled from `update()`
+    /// (`app_inputs::poll_pending_input_connects`) so the actual Pulse
+    /// connect never happens on the GUI thread.
+    pending_input_connects: Vec<app_inputs::PendingInputConnect>,
+    /// The input dialog's source list, refreshed on a worker
+    /// (`app_inputs::refresh_input_sources`); empty until the first
+    /// refresh lands.
+    input_sources: Vec<audio_input::InputSource>,
+    input_sources_rx: Option<std::sync::mpsc::Receiver<Vec<audio_input::InputSource>>>,
+    /// One entry per track currently recording a take -- see
+    /// `app_inputs::update_recording`/`take_writer.rs`.
+    active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
     left_tab_prev: ui::LeftTab,
@@ -975,6 +1075,7 @@ impl SlimphonicApp {
             ),
             playing: false,
             recording: false,
+            metronome_enabled: false,
             playhead_beats: 0.0,
             tracks: Vec::new(),
             next_track_id: 0,
@@ -1007,6 +1108,10 @@ impl SlimphonicApp {
                 .map(|e| ui::SampleLibrary::new(e.name, e.path))
                 .collect(),
             sample_library_manager: None,
+            pending_input_connects: Vec::new(),
+            input_sources: Vec::new(),
+            input_sources_rx: None,
+            active_takes: std::collections::HashMap::new(),
             status_message: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
@@ -1209,6 +1314,9 @@ impl eframe::App for SlimphonicApp {
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();
         self.midi.poll_hotplug(self.ui_time);
+        self.poll_input_sources();
+        self.poll_pending_input_connects();
+        self.update_recording();
         self.destroy_long_hidden_editors(self.ui_time);
         // Resolve a pending last-touched-parameter signal (see
         // `parameters.rs`).
@@ -1242,6 +1350,14 @@ impl eframe::App for SlimphonicApp {
             audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
+            audio.set_metronome_enabled(self.metronome_enabled);
+            // A count-in (see `toggle_playback`/`start_transport_for_
+            // recording`) just finished its one bar: start playback for
+            // real now, the same way either of those would have if the
+            // metronome hadn't gated them.
+            if audio.take_count_in_finished() {
+                audio.set_playing(true);
+            }
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
             // On a loop wrap send note-offs, not a full instrument reset: a
@@ -1438,7 +1554,7 @@ impl eframe::App for SlimphonicApp {
                     .collect(),
             );
 
-            if track.kind == TrackKind::Sample {
+            if track.kind.supports_sample_clips() {
                 // Keep the hidden Sampler loaded with what the playhead needs
                 // next; skipped while its editor is open so auto-swapping
                 // doesn't fight the user.

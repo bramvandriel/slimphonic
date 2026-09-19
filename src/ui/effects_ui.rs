@@ -1566,17 +1566,25 @@ impl SlimphonicApp {
                 } else {
                     match shown_track.and_then(|i| self.tracks.get(i)) {
                         Some(track) => {
-                            let inputs: Vec<String> = self
-                                .tracks
-                                .iter()
-                                .filter(|c| c.id != track.id)
-                                .filter_map(|c| {
-                                    c.route_targets
-                                        .iter()
-                                        .find(|e| e.target == RouteTarget::Track(track.id))
-                                        .map(|e| format!("{} ({:.0}%)", c.name, e.gain))
-                                })
+                            // A bound Recording track's own external input
+                            // reads alongside whatever else routes into it.
+                            let mut inputs: Vec<String> = track
+                                .audio_input
+                                .as_ref()
+                                .map(|b| b.display_name.clone())
+                                .into_iter()
                                 .collect();
+                            inputs.extend(
+                                self.tracks
+                                    .iter()
+                                    .filter(|c| c.id != track.id)
+                                    .filter_map(|c| {
+                                        c.route_targets
+                                            .iter()
+                                            .find(|e| e.target == RouteTarget::Track(track.id))
+                                            .map(|e| format!("{} ({:.0}%)", c.name, e.gain))
+                                    }),
+                            );
                             let inputs = if inputs.is_empty() {
                                 "(none)".to_string()
                             } else {

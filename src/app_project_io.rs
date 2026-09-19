@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    audio, automation, effects, midi_file, parameters, piano_roll, project, AutomationClipInstance,
-    InstrumentSlot, MidiClipInstance, RouteEdge, RouteTarget, SampleClipInstance,
-    SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
+    audio, audio_input, automation, effects, midi_file, parameters, piano_roll, project, ArmState,
+    AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance, RouteEdge,
+    RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
 };
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
@@ -32,6 +32,54 @@ fn placement_from_data(d: project::PlacementData) -> crate::clip_placement::Plac
             Some(v) => crate::clip_placement::PlacementLength::Pinned(v),
             None => crate::clip_placement::PlacementLength::FollowsClip,
         },
+    }
+}
+
+/// `AudioInputBinding`/`InputChannels` to and from their on-disk record.
+fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInputData {
+    let Some(binding) = binding else {
+        return project::AudioInputData::None;
+    };
+    project::AudioInputData::Bound {
+        source_id: binding.source_id.clone(),
+        source_channels: binding.source_channels,
+        channels: match binding.channels {
+            audio_input::InputChannels::Mono(ch) => {
+                project::AudioInputChannelsData::Mono { channel: ch }
+            }
+            audio_input::InputChannels::Stereo(l, r) => {
+                project::AudioInputChannelsData::Stereo { left: l, right: r }
+            }
+        },
+        display_name: binding.display_name.clone(),
+    }
+}
+
+fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
+    match data {
+        project::AudioInputData::None => None,
+        project::AudioInputData::Bound {
+            source_id,
+            source_channels,
+            channels,
+            display_name,
+        } => {
+            Some(AudioInputBinding {
+                source_id,
+                source_channels,
+                channels: match channels {
+                    project::AudioInputChannelsData::Mono { channel } => {
+                        audio_input::InputChannels::Mono(channel)
+                    }
+                    project::AudioInputChannelsData::Stereo { left, right } => {
+                        audio_input::InputChannels::Stereo(left, right)
+                    }
+                },
+                display_name,
+                // Never saved -- a project never opens armed.
+                arm: ArmState::Off,
+            })
+        }
     }
 }
 
@@ -229,8 +277,13 @@ impl SlimphonicApp {
         // Same for an effect slot's sidechain source, resolved onto the
         // slot itself.
         let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, usize)> = Vec::new();
+        // A bound track's `Simple::new` reconnect must never happen on
+        // this (GUI) thread -- queued here, kicked off in one pass once
+        // every track exists (`app_inputs::reconnect_track_input`).
+        let mut pending_input_reconnects: Vec<usize> = Vec::new();
 
         for td in project_file.tracks {
+            let audio_input_data = td.audio_input;
             let idx = self.add_track_with_name(td.name);
             match td.instrument {
                 project::InstrumentData::Empty => {}
@@ -250,7 +303,7 @@ impl SlimphonicApp {
                         &display_name,
                         &params,
                         &sample_path_abs,
-                        TrackKind::from_project_str(&td.kind) != TrackKind::Sample,
+                        !TrackKind::from_project_str(&td.kind).supports_sample_clips(),
                     );
                 }
                 project::InstrumentData::Vst3 {
@@ -277,6 +330,10 @@ impl SlimphonicApp {
             track.muted = td.muted;
             track.solo = td.solo;
             track.kind = TrackKind::from_project_str(&td.kind);
+            track.audio_input = audio_input_from_data(audio_input_data);
+            if track.audio_input.is_some() {
+                pending_input_reconnects.push(idx);
+            }
 
             for mid in td.midi_instances {
                 let id = self.next_midi_instance_id;
@@ -404,6 +461,10 @@ impl SlimphonicApp {
             if let Some(track) = self.tracks.get(track_index) {
                 slot.set_sidechain_source(Some(track.id));
             }
+        }
+
+        for idx in pending_input_reconnects {
+            self.reconnect_track_input(idx);
         }
 
         self.recompute_daw_mutes();
@@ -725,6 +786,7 @@ impl SlimphonicApp {
                 instrument,
                 effects: effect_chain_data(&track.track.effects),
                 route_targets: route_targets_data(&track.route_targets),
+                audio_input: audio_input_to_data(track.audio_input.as_ref()),
             });
         }
 

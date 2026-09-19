@@ -1,11 +1,12 @@
 //! The automation clip editor window, one native OS window per open
 //! library clip (mirroring `draw_piano_roll_windows`): a beat ruler and
 //! grid with the shared zoom/scroll machinery, a fixed `0..100%` grid in
-//! place of piano keys. Click empty space to add a point; drag a point
-//! to move it (clamped between its neighbors; the first/last point only
-//! move in value); double-click an interior point to delete it; drag on
-//! the curve itself to bend that segment's tension. The row UI lives in
-//! `ui/tracks.rs` like every other track kind.
+//! place of piano keys. Double-click the curve itself to add a point
+//! there; drag a point to move it (clamped between its neighbors; the
+//! first/last point only move in value); right-click an interior point
+//! to delete it; drag on the curve (not on a point) to bend that
+//! segment's tension. The row UI lives in `ui/tracks.rs` like every
+//! other track kind.
 
 use eframe::egui;
 
@@ -229,16 +230,7 @@ fn draw_automation_clip_editor(
         // The curve, sampled densely enough per segment to read as
         // smooth at any tension.
         for w in clip.points.windows(2) {
-            let (a, b) = (&w[0], &w[1]);
-            let pts: Vec<egui::Pos2> = (0..=CURVE_SAMPLES_PER_SEGMENT)
-                .map(|i| {
-                    let t = a.time_beats
-                        + (b.time_beats - a.time_beats)
-                            * (i as f32 / CURVE_SAMPLES_PER_SEGMENT as f32);
-                    let v = automation::evaluate_curve(&[*a, *b], t).unwrap_or(a.value);
-                    egui::pos2(view.beat_to_x(grid_rect, t), value_to_y(v))
-                })
-                .collect();
+            let pts = segment_screen_points(&w[0], &w[1], &view, grid_rect, &value_to_y);
             painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
         }
         for point in &clip.points {
@@ -304,9 +296,11 @@ fn handle_point_and_curve_interaction(
         // too; `press_origin()` is already `None` there). Only the segment
         // memory is this function's own to clear.
         ui.memory_mut(|m| m.data.remove::<u64>(id.with("grabbed_segment")));
-        // Still handle a plain click (no drag at all) for "add a point"
-        // below, via `response.clicked()`'s own interact_pointer_pos.
-        if response.clicked() {
+        // Double-click *on the line itself* adds a point there; a
+        // double-click on an existing point, or anywhere else empty, does
+        // nothing (no ambiguity with adding a point on top of one that's
+        // already there).
+        if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let near_point = clip.points.iter().any(|p| {
                     egui::pos2(view.beat_to_x(grid_rect, p.time_beats), value_to_y(p.value))
@@ -315,15 +309,19 @@ fn handle_point_and_curve_interaction(
                 });
                 let near_line =
                     curve_distance(clip, view, grid_rect, &value_to_y, pos) <= LINE_HIT_DISTANCE;
-                if !near_point && !near_line {
+                if near_line && !near_point {
                     clip.history.push(clip.points.clone());
                     let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
                     let value = snap_value(y_to_value(pos.y), snap_step.is_some());
                     insert_point(clip, time, value);
                 }
             }
-        }
-        if response.double_clicked() {
+        } else if response.secondary_clicked() {
+            // Right-click on a point removes it; removing it from
+            // `clip.points` is the whole fix -- the curve is drawn fresh
+            // from consecutive pairs every frame (`segment_screen_points`),
+            // so the line to its former neighbors reconnects for free,
+            // nothing to patch up separately.
             if let Some(pos) = response.interact_pointer_pos() {
                 let before = clip.points.clone();
                 if delete_point_near(clip, view, grid_rect, &value_to_y, pos) {
@@ -374,7 +372,7 @@ fn handle_point_and_curve_interaction(
 }
 
 /// Distance (screen pixels) from `pos` to the curve itself, sampling
-/// each segment the same way it's drawn.
+/// each segment the same way it's drawn (`segment_screen_points`).
 fn curve_distance(
     clip: &AutomationLibraryClip,
     view: &TimelineView,
@@ -384,20 +382,51 @@ fn curve_distance(
 ) -> f32 {
     let mut best = f32::INFINITY;
     for w in clip.points.windows(2) {
-        let (a, b) = (&w[0], &w[1]);
-        let mut prev: Option<egui::Pos2> = None;
-        for i in 0..=CURVE_SAMPLES_PER_SEGMENT {
-            let t = a.time_beats
-                + (b.time_beats - a.time_beats) * (i as f32 / CURVE_SAMPLES_PER_SEGMENT as f32);
-            let v = automation::evaluate_curve(&[*a, *b], t).unwrap_or(a.value);
-            let p = egui::pos2(view.beat_to_x(grid_rect, t), value_to_y(v));
-            if let Some(prev) = prev {
-                best = best.min(distance_point_to_segment(pos, prev, p));
-            }
-            prev = Some(p);
+        let pts = segment_screen_points(&w[0], &w[1], view, grid_rect, value_to_y);
+        for pair in pts.windows(2) {
+            best = best.min(distance_point_to_segment(pos, pair[0], pair[1]));
         }
     }
     best
+}
+
+/// One curve segment's on-screen polyline: normally `CURVE_SAMPLES_PER_
+/// SEGMENT + 1` points densely sampling the tension curve, smooth enough
+/// to read as a curve at any tension and shared verbatim between drawing
+/// and hit-testing (`curve_distance`) so the two can't drift apart.
+///
+/// A genuine vertical jump -- two points at the same `time_beats` (an
+/// instant value change, e.g. two clicks landing on the same snapped
+/// time) -- is a special case, not just a very steep curve:
+/// `evaluate_curve`'s own segment lookup treats `time <= first.time` and
+/// `time >= last.time` as "past the segment, clamp to that end", and
+/// with `a.time_beats == b.time_beats` *every* sampled `t` satisfies
+/// both simultaneously, so every sample collapsed onto `a`'s own value
+/// -- a degenerate, all-identical-point path that drew (and hit-tested)
+/// as nothing at all. Drawn directly as a two-point vertical line
+/// instead.
+fn segment_screen_points(
+    a: &AutomationPoint,
+    b: &AutomationPoint,
+    view: &TimelineView,
+    grid_rect: egui::Rect,
+    value_to_y: &impl Fn(f32) -> f32,
+) -> Vec<egui::Pos2> {
+    if (b.time_beats - a.time_beats).abs() < 1e-4 {
+        let x = view.beat_to_x(grid_rect, a.time_beats);
+        return vec![
+            egui::pos2(x, value_to_y(a.value)),
+            egui::pos2(x, value_to_y(b.value)),
+        ];
+    }
+    (0..=CURVE_SAMPLES_PER_SEGMENT)
+        .map(|i| {
+            let t = a.time_beats
+                + (b.time_beats - a.time_beats) * (i as f32 / CURVE_SAMPLES_PER_SEGMENT as f32);
+            let v = automation::evaluate_curve(&[*a, *b], t).unwrap_or(a.value);
+            egui::pos2(view.beat_to_x(grid_rect, t), value_to_y(v))
+        })
+        .collect()
 }
 
 fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
@@ -507,4 +536,145 @@ fn delete_point_near(
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(id: u64, time_beats: f32, value: f32) -> AutomationPoint {
+        AutomationPoint {
+            id,
+            time_beats,
+            value,
+            tension: 0.0,
+        }
+    }
+
+    fn grid() -> (TimelineView, egui::Rect) {
+        (
+            TimelineView::new(4.0, 0.0, 4.0),
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0)),
+        )
+    }
+
+    /// The actual bug: two points at the same time drew (and hit-tested)
+    /// as nothing, because `evaluate_curve`'s clamped-at-both-ends lookup
+    /// degenerates when a segment has zero time width. Must come out as
+    /// a real two-point vertical line instead.
+    #[test]
+    fn coincident_times_draw_a_vertical_line_not_a_degenerate_point() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let a = point(1, 2.0, 20.0);
+        let b = point(2, 2.0, 80.0);
+        let pts = segment_screen_points(&a, &b, &view, rect, &value_to_y);
+        assert_eq!(
+            pts.len(),
+            2,
+            "a coincident-time segment should be a plain two-point line"
+        );
+        assert_eq!(
+            pts[0].x, pts[1].x,
+            "both ends must be at the same x (same time)"
+        );
+        assert!(
+            (pts[0].y - value_to_y(20.0)).abs() < 0.01
+                && (pts[1].y - value_to_y(80.0)).abs() < 0.01,
+            "the line must actually span both points' values, got {:?}",
+            pts
+        );
+    }
+
+    #[test]
+    fn coincident_times_are_hit_testable_along_the_vertical_line() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+        clip.points = vec![point(1, 2.0, 20.0), point(2, 2.0, 80.0)];
+        // A point on the vertical line, halfway between the two values.
+        let x = view.beat_to_x(rect, 2.0);
+        let pos = egui::pos2(x, value_to_y(50.0));
+        let dist = curve_distance(&clip, &view, rect, &value_to_y, pos);
+        assert!(
+            dist < 1.0,
+            "expected a near-zero distance on the line itself, got {dist}"
+        );
+    }
+
+    #[test]
+    fn ordinary_segment_still_starts_and_ends_at_its_own_points() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let a = point(1, 0.0, 0.0);
+        let b = point(2, 4.0, 100.0);
+        let pts = segment_screen_points(&a, &b, &view, rect, &value_to_y);
+        assert_eq!(pts.len(), CURVE_SAMPLES_PER_SEGMENT + 1);
+        assert!((pts.first().unwrap().x - view.beat_to_x(rect, 0.0)).abs() < 0.01);
+        assert!((pts.last().unwrap().x - view.beat_to_x(rect, 4.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn insert_point_keeps_the_list_sorted_by_time() {
+        let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+        insert_point(&mut clip, 3.0, 40.0);
+        insert_point(&mut clip, 1.0, 10.0);
+        let times: Vec<f32> = clip.points.iter().map(|p| p.time_beats).collect();
+        let mut sorted = times.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        assert_eq!(times, sorted);
+        assert_eq!(
+            clip.points.len(),
+            4,
+            "the original two endpoints plus the two new ones"
+        );
+    }
+
+    /// Right-click's whole delete story: removing a middle point must
+    /// leave its former neighbors as an ordinary adjacent pair -- since
+    /// the curve is drawn fresh from consecutive pairs every frame, nothing
+    /// else needs to happen for the line to "reconnect".
+    #[test]
+    fn delete_point_near_removes_only_the_targeted_middle_point() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+        clip.points = vec![
+            point(1, 0.0, 0.0),
+            point(2, 3.0, 60.0),
+            point(3, 8.0, 100.0),
+        ];
+        let middle_pos = egui::pos2(view.beat_to_x(rect, 3.0), value_to_y(60.0));
+        assert!(delete_point_near(
+            &mut clip,
+            &view,
+            rect,
+            &value_to_y,
+            middle_pos
+        ));
+        assert_eq!(
+            clip.points.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![1, 3],
+            "only the middle point should be gone; the endpoints are untouched"
+        );
+    }
+
+    /// `delete_point_near`'s own stated rule: the first and last points
+    /// never come out, even if the press happens to land right on them.
+    #[test]
+    fn delete_point_near_never_removes_the_first_or_last_point() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+        clip.points = vec![point(1, 0.0, 0.0), point(2, 8.0, 100.0)];
+        let first_pos = egui::pos2(view.beat_to_x(rect, 0.0), value_to_y(0.0));
+        assert!(!delete_point_near(
+            &mut clip,
+            &view,
+            rect,
+            &value_to_y,
+            first_pos
+        ));
+        assert_eq!(clip.points.len(), 2);
+    }
 }

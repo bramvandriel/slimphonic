@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::{
-    clap_host, ladspa, name_color, settings, truncate_label, AnyPluginInfo, DragPayload,
-    SlimphonicApp, LONG_PRESS_SECONDS,
+    clap_host, ladspa, name_color, settings, AnyPluginInfo, DragPayload, SlimphonicApp,
+    LONG_PRESS_SECONDS,
 };
 
 /// One row of a folder-plus-items browser's flattened keyboard-nav
@@ -574,13 +574,13 @@ fn plugin_row_ui(
     } else {
         "🔌"
     };
-    let label = truncate_label(plugin.name(), 24);
     let bg_idx = ui.painter().add(egui::Shape::Noop);
     let response = ui
         .add(
-            egui::Label::new(format!("{icon} {label}"))
+            egui::Label::new(format!("{icon} {}", plugin.name()))
                 .sense(egui::Sense::click_and_drag())
-                .selectable(false),
+                .selectable(false)
+                .truncate(),
         )
         .on_hover_text(plugin.hover_text());
     if selected {
@@ -759,9 +759,15 @@ impl SlimphonicApp {
             let row = ui.horizontal(|ui| {
                 ui.add_space(indent);
                 let arrow = if is_expanded { "▼" } else { "▶" };
-                let label = format!("{arrow} 📁 {}", truncate_label(&name, 22));
+                let label = format!("{arrow} 📁 {name}");
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
-                let response = ui.selectable_label(false, label).on_hover_text(&name);
+                let response = ui
+                    .add(
+                        egui::Label::new(label)
+                            .sense(egui::Sense::click())
+                            .truncate(),
+                    )
+                    .on_hover_text(&name);
                 if is_selected {
                     ui.painter().set(
                         bg_idx,
@@ -860,14 +866,15 @@ impl SlimphonicApp {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let label = format!("🎵 {}", truncate_label(display, 28));
+            let label = format!("🎵 {display}");
             let is_selected = self.browser_selected_sample.as_deref() == Some(wav);
             let bg_idx = ui.painter().add(egui::Shape::Noop);
             let response = ui
                 .add(
                     egui::Label::new(&label)
                         .sense(egui::Sense::click_and_drag())
-                        .selectable(false),
+                        .selectable(false)
+                        .truncate(),
                 )
                 .on_hover_text(hover_text);
             if is_selected {
@@ -1037,10 +1044,16 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("📁 {}", truncate_label(&name, 22));
+                    let label = format!("📁 {name}");
                     let is_selected = selected_dir == Some(dir.as_path());
                     let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = ui.selectable_label(false, label).on_hover_text(name);
+                    let response = ui
+                        .add(
+                            egui::Label::new(label)
+                                .sense(egui::Sense::click())
+                                .truncate(),
+                        )
+                        .on_hover_text(name);
                     if is_selected {
                         ui.painter().set(
                             bg_idx,
@@ -1120,10 +1133,16 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("📁 {}", truncate_label(&name, 22));
+                    let label = format!("📁 {name}");
                     let is_selected = selected == Some(dir.as_path());
                     let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = ui.selectable_label(false, label).on_hover_text(name);
+                    let response = ui
+                        .add(
+                            egui::Label::new(label)
+                                .sense(egui::Sense::click())
+                                .truncate(),
+                        )
+                        .on_hover_text(name);
                     if is_selected {
                         ui.painter().set(
                             bg_idx,
@@ -1149,12 +1168,18 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("🎼 {}", truncate_label(&name, 22));
+                    let label = format!("🎼 {name}");
                     let is_selected = selected == Some(file.as_path());
                     let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = ui.selectable_label(false, label).on_hover_text(
-                        "Click to import into the MIDI library and open its piano roll",
-                    );
+                    let response = ui
+                        .add(
+                            egui::Label::new(label)
+                                .sense(egui::Sense::click())
+                                .truncate(),
+                        )
+                        .on_hover_text(
+                            "Click to import into the MIDI library and open its piano roll",
+                        );
                     if is_selected {
                         ui.painter().set(
                             bg_idx,
@@ -1620,7 +1645,7 @@ impl SlimphonicApp {
                                     let is_selected = self.browser_selected_midi_clip == Some(midi_id);
                                     let bg_idx = ui.painter().add(egui::Shape::Noop);
                                     let response = ui
-                                        .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
+                                        .add(egui::Label::new(&name).sense(egui::Sense::click_and_drag()).selectable(false).truncate())
                                         .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
                                     if is_selected {
                                         ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
@@ -1745,7 +1770,7 @@ impl SlimphonicApp {
                                 let is_selected = self.browser_selected_automation_clip == Some(clip_id);
                                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                                 let response = ui
-                                    .add(egui::Label::new(truncate_label(&name, 20)).sense(egui::Sense::click_and_drag()).selectable(false))
+                                    .add(egui::Label::new(&name).sense(egui::Sense::click_and_drag()).selectable(false).truncate())
                                     .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Long-press, shift-click, or right-click: rename.");
                                 if is_selected {
                                     ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));

@@ -1,6 +1,6 @@
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -39,32 +39,17 @@ pub struct AudioBuffer {
 /// whatever is still in the ring -- the Browser cursor moved on. The
 /// consumer side touches only atomics and its own `head`.
 pub struct PreviewStream {
-    slots: Box<[std::cell::UnsafeCell<f32>]>,
-    /// Next slot to read; written by the consumer (audio thread) only.
-    head: AtomicUsize,
-    /// Next slot to write; written by the producer (streamer) only.
-    tail: AtomicUsize,
+    ring: crate::audio_input::SpscRing,
     finished: AtomicBool,
     cancelled: AtomicBool,
 }
-
-// The consumer reads slots strictly below `tail`, the producer writes
-// slots at or above `tail` and never catches up to `head`, so no slot is
-// ever touched from both threads at once.
-unsafe impl Sync for PreviewStream {}
-unsafe impl Send for PreviewStream {}
 
 impl PreviewStream {
     /// `capacity` in samples (frames x 2); one slot stays empty to tell
     /// full from empty.
     pub fn new(capacity: usize) -> Self {
-        let slots: Vec<std::cell::UnsafeCell<f32>> = (0..capacity.max(2))
-            .map(|_| std::cell::UnsafeCell::new(0.0))
-            .collect();
         Self {
-            slots: slots.into_boxed_slice(),
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
+            ring: crate::audio_input::SpscRing::new(capacity),
             finished: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
         }
@@ -74,44 +59,18 @@ impl PreviewStream {
     /// it took; the caller waits (checking `is_cancelled`) and retries
     /// with the rest.
     pub fn push(&self, samples: &[f32]) -> usize {
-        let cap = self.slots.len();
-        let head = self.head.load(Ordering::Acquire);
-        let tail = self.tail.load(Ordering::Relaxed);
-        let free = cap - 1 - (tail.wrapping_sub(head) % cap);
-        let n = samples.len().min(free);
-        for (i, &v) in samples[..n].iter().enumerate() {
-            // SAFETY: slot `(tail + i) % cap` is at or above `tail` and
-            // below `head + cap - 1`, which only this producer writes.
-            unsafe { *self.slots[(tail + i) % cap].get() = v };
-        }
-        self.tail.store(tail.wrapping_add(n), Ordering::Release);
-        n
+        self.ring.push(samples)
     }
 
     /// Consumer: moves up to `out.len()` samples into `out`, returning how
     /// many were available.
     fn pop(&self, out: &mut [f32]) -> usize {
-        let cap = self.slots.len();
-        let head = self.head.load(Ordering::Relaxed);
-        let tail = self.tail.load(Ordering::Acquire);
-        let available = tail.wrapping_sub(head) % cap;
-        let n = out.len().min(available);
-        for (i, slot) in out[..n].iter_mut().enumerate() {
-            // SAFETY: slot `(head + i) % cap` is strictly below `tail`,
-            // which the producer no longer touches.
-            *slot = unsafe { *self.slots[(head + i) % cap].get() };
-        }
-        self.head.store(head.wrapping_add(n), Ordering::Release);
-        n
+        self.ring.pop(out)
     }
 
     /// Samples queued but not yet played.
     pub fn queued(&self) -> usize {
-        let cap = self.slots.len();
-        self.tail
-            .load(Ordering::Acquire)
-            .wrapping_sub(self.head.load(Ordering::Acquire))
-            % cap
+        self.ring.queued()
     }
 
     /// Producer: no more samples are coming.
@@ -256,6 +215,81 @@ fn mix_preview_frame(output: &mut [f32], channels: usize, frame: usize, l: f32, 
     }
 }
 
+/// The accented-downbeat and regular-beat click frequencies, and the
+/// click's own total length. No single spec exists for "what a metronome
+/// click sounds like" -- researched rather than guessed: a plain fast-
+/// attack/exponential-decay sine burst is the most common simple shape
+/// software metronomes actually use (what separates a "click" from a
+/// "beep" is almost entirely the decay time, not the waveform), with the
+/// downbeat's own pitch noticeably higher (roughly 1.25-1.5x) rather
+/// than a specific musical interval.
+const METRONOME_ACCENT_HZ: f32 = 1200.0;
+const METRONOME_REGULAR_HZ: f32 = 800.0;
+const METRONOME_CLICK_SECONDS: f32 = 0.02;
+/// Peak linear gain of a click, mixed straight onto the master bus
+/// alongside every track (see `mix_callback`'s own "Mixed in first"
+/// comment on `PreviewPlayer` for the identical pattern) -- audible
+/// over a normal mix without dominating it. Not user-adjustable yet.
+const METRONOME_GAIN: f32 = 0.35;
+
+/// The master bus's own metronome click generator: a one-shot fast-
+/// attack/exponential-decay sine burst, retriggered on every beat
+/// boundary while playing (`mix_callback`'s per-block beat scan) or
+/// during a pre-roll count-in (`AudioEngine::start_count_in`). Only
+/// tracks "how much of the current click is still ringing" -- unlike a
+/// sustained MIDI note, a click has nothing to catch up *to* across a
+/// block boundary or a seek, so no other cross-block state is needed:
+/// each beat's own trigger sample position is a fixed point in time that
+/// an ordinary forward-playing per-block scan visits at most once.
+struct Metronome {
+    remaining: usize,
+    total: usize,
+    freq_hz: f32,
+    phase: f32,
+}
+
+impl Metronome {
+    fn new() -> Self {
+        Self {
+            remaining: 0,
+            total: 0,
+            freq_hz: METRONOME_REGULAR_HZ,
+            phase: 0.0,
+        }
+    }
+
+    /// Starts a fresh click, discarding whatever's left of any previous
+    /// one -- moot at any real tempo/buffer size (a click is always far
+    /// shorter than the shortest realistic beat), but correct regardless
+    /// of how it's called.
+    fn trigger(&mut self, accent: bool, sample_rate: u32) {
+        self.total = ((METRONOME_CLICK_SECONDS * sample_rate as f32) as usize).max(1);
+        self.remaining = self.total;
+        self.freq_hz = if accent {
+            METRONOME_ACCENT_HZ
+        } else {
+            METRONOME_REGULAR_HZ
+        };
+        self.phase = 0.0;
+    }
+
+    /// One more sample of whatever's currently ringing (0.0 once the
+    /// click has finished), with its own exponential decay applied.
+    fn next_sample(&mut self, sample_rate: u32) -> f32 {
+        if self.remaining == 0 {
+            return 0.0;
+        }
+        let pos = self.total - self.remaining;
+        // Decays to roughly -60dB by the click's own end (exp(-6.9) ~
+        // 1e-3): audibly gone, not an abrupt cutoff.
+        let decay = (-6.9 * pos as f32 / self.total.max(1) as f32).exp();
+        let sample = self.phase.sin() * decay * METRONOME_GAIN;
+        self.phase += std::f32::consts::TAU * self.freq_hz / sample_rate.max(1) as f32;
+        self.remaining -= 1;
+        sample
+    }
+}
+
 /// A piano-roll note as the audio thread sees it (absolute song beats).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedMidiNote {
@@ -302,7 +336,8 @@ pub struct TrackHandle {
     muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Mutex<Vec<PlacedMidiNote>>,
-    /// Placed sample clips (Sample tracks only; empty elsewhere).
+    /// Placed sample clips (Sample and Recording tracks only; empty
+    /// elsewhere).
     pub sample_notes: Mutex<Vec<PlacedSampleNote>>,
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
@@ -385,6 +420,11 @@ pub struct TrackHandle {
     /// read once in `set_instrument` so the editor doesn't lock
     /// `instrument` every frame to ask.
     instrument_preset_load_supported: AtomicBool,
+    /// This track's bound external input (Recording tracks only, `plans/
+    /// 20260919.AudioInput.md`), if connected. GUI-swapped on
+    /// connect/disconnect; the audio thread only `try_lock`s it, same as
+    /// `instrument`.
+    input: Mutex<Option<Arc<dyn crate::audio_input::InputCapture>>>,
 }
 
 /// Tears down the `clap.gui` resources while `instrument` (declared
@@ -453,7 +493,24 @@ impl TrackHandle {
             midi_notes_shadow: Mutex::new(Vec::new()),
             sample_notes_shadow: Mutex::new(Vec::new()),
             route_targets_shadow: Mutex::new(Vec::new()),
+            input: Mutex::new(None),
         })
+    }
+
+    /// GUI-side: binds (or clears, with `None`) this track's external
+    /// input. The audio thread only ever reads through `try_lock`.
+    pub fn set_input(&self, capture: Option<Arc<dyn crate::audio_input::InputCapture>>) {
+        // Dropping the last handle to a capture joins its thread (up to
+        // one blocking read), so that happens after the lock is released:
+        // the audio thread's `try_lock` must not miss for that long.
+        let previous = std::mem::replace(&mut *self.input.lock_ignore_poison(), capture);
+        drop(previous);
+    }
+
+    /// A clone of the current binding, for the GUI's own meter/status
+    /// reads (never for the audio thread, which locks `input` directly).
+    pub fn input_capture(&self) -> Option<Arc<dyn crate::audio_input::InputCapture>> {
+        self.input.lock_ignore_poison().clone()
     }
 
     pub fn mark_note_on(&self, note: u8) {
@@ -957,6 +1014,20 @@ pub struct AudioEngine {
     loop_wrapped: Arc<AtomicBool>,
     /// The Browser's sample-audition voice.
     preview: Arc<PreviewPlayer>,
+    /// Whether the top bar's metronome toggle is on -- clicked on every
+    /// beat while playing (`mix_callback`'s own scan), independent of
+    /// the count-in below.
+    metronome_enabled: Arc<AtomicBool>,
+    /// A pre-roll count-in in progress: nonzero while one bar's worth of
+    /// samples remain (see `start_count_in`). `playing` stays `false`
+    /// throughout, so nothing else (note scheduling, playhead advance,
+    /// recording) starts early; only the click itself sounds.
+    count_in_target_samples: Arc<AtomicU32>,
+    count_in_elapsed_samples: Arc<AtomicU32>,
+    /// Set once by the callback when a count-in finishes; the GUI polls
+    /// and clears it (`take_count_in_finished`), then starts playback for
+    /// real -- same shape as `loop_wrapped`.
+    count_in_finished: Arc<AtomicBool>,
 }
 
 impl AudioEngine {
@@ -1001,6 +1072,10 @@ impl AudioEngine {
         let heartbeat = Arc::new(AtomicU64::new(0));
         let loop_wrapped = Arc::new(AtomicBool::new(false));
         let preview = Arc::new(PreviewPlayer::new());
+        let metronome_enabled = Arc::new(AtomicBool::new(false));
+        let count_in_target_samples = Arc::new(AtomicU32::new(0));
+        let count_in_elapsed_samples = Arc::new(AtomicU32::new(0));
+        let count_in_finished = Arc::new(AtomicBool::new(false));
 
         // 512 frames by default: responsive, and clear of the sizes that
         // crackle.
@@ -1031,6 +1106,10 @@ impl AudioEngine {
             pending_seek.clone(),
             loop_wrapped.clone(),
             preview.clone(),
+            metronome_enabled.clone(),
+            count_in_target_samples.clone(),
+            count_in_elapsed_samples.clone(),
+            count_in_finished.clone(),
         )?;
 
         Ok(Self {
@@ -1063,6 +1142,10 @@ impl AudioEngine {
             heartbeat,
             loop_wrapped,
             preview,
+            metronome_enabled,
+            count_in_target_samples,
+            count_in_elapsed_samples,
+            count_in_finished,
         })
     }
 
@@ -1170,6 +1253,10 @@ impl AudioEngine {
             self.pending_seek.clone(),
             self.loop_wrapped.clone(),
             self.preview.clone(),
+            self.metronome_enabled.clone(),
+            self.count_in_target_samples.clone(),
+            self.count_in_elapsed_samples.clone(),
+            self.count_in_finished.clone(),
         )?;
 
         self._stream = stream;
@@ -1207,9 +1294,55 @@ impl AudioEngine {
 
     pub fn stop(&self) {
         self.playing.store(false, Ordering::Relaxed);
+        // A count-in in progress (metronome-on Play, not yet actually
+        // playing) is cancelled the same way -- see `start_count_in`.
+        self.count_in_target_samples.store(0, Ordering::Relaxed);
+        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
+        self.count_in_finished.store(false, Ordering::Relaxed);
         // Posted for the callback to apply — see `pending_seek`.
         *self.pending_seek.lock_ignore_poison() = Some(0);
         self.reset_all_instruments();
+    }
+
+    pub fn set_metronome_enabled(&self, enabled: bool) {
+        self.metronome_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Whether a pre-roll count-in is currently running (see
+    /// `start_count_in`) -- `toggle_playback`/`start_transport_for_
+    /// recording` treat this the same as "already playing" so pressing
+    /// Play/Record again mid-count-in stops it instead of stacking a
+    /// second one.
+    pub fn is_counting_in(&self) -> bool {
+        self.count_in_target_samples.load(Ordering::Relaxed) > 0
+    }
+
+    /// Starts a one-bar count-in at the current tempo/time signature:
+    /// `playing` stays `false` (so nothing else starts early) while
+    /// `mix_callback` clicks out the bar and counts down; once it
+    /// finishes, `take_count_in_finished` reports it so the GUI can
+    /// start playback for real. Ignores whatever `metronome_enabled` does
+    /// after this point -- once started, a count-in always finishes on
+    /// schedule rather than getting stuck if the toggle changes mid-way.
+    pub fn start_count_in(&self) {
+        let time_sig_num = self.time_sig_num.load(Ordering::Relaxed).max(1);
+        let tempo = load_f32(&self.tempo_bpm_bits).max(1.0) as f64;
+        let bar_samples =
+            beats_to_sample(time_sig_num as f64, tempo, self.sample_rate as f64).max(1) as u32;
+        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
+        self.count_in_finished.store(false, Ordering::Relaxed);
+        // Set last: this is what `is_counting_in` checks, so a concurrent
+        // reader never sees a nonzero target before elapsed/finished are
+        // already reset.
+        self.count_in_target_samples
+            .store(bar_samples, Ordering::Release);
+    }
+
+    /// Whether a count-in just finished, cleared on read -- same shape as
+    /// `take_loop_wrapped`. The GUI's response is simply to start
+    /// playback for real (`set_playing(true)`).
+    pub fn take_count_in_finished(&self) -> bool {
+        self.count_in_finished.swap(false, Ordering::Relaxed)
     }
 
     /// Hard-silences every instrument (see `TrackHandle::reset_instrument`).
@@ -1439,6 +1572,10 @@ fn build_stream(
     pending_seek: Arc<Mutex<Option<u64>>>,
     loop_wrapped: Arc<AtomicBool>,
     preview: Arc<PreviewPlayer>,
+    metronome_enabled: Arc<AtomicBool>,
+    count_in_target_samples: Arc<AtomicU32>,
+    count_in_elapsed_samples: Arc<AtomicU32>,
+    count_in_finished: Arc<AtomicBool>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -1460,6 +1597,7 @@ fn build_stream(
 
     let mut track_scratch: Vec<f32> = Vec::new();
     let mut sidechain_scratch: Vec<f32> = Vec::new();
+    let mut input_scratch: Vec<f32> = Vec::new();
     let mut routing_scratch = RoutingScratch::new();
     // One weighting filter per channel: an IIR has memory, so one filter
     // over interleaved L/R would mix the channels' histories.
@@ -1474,6 +1612,7 @@ fn build_stream(
     let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels)
         .map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES))
         .collect();
+    let mut metronome = Metronome::new();
     let mut priority_tid_sent = false;
     // Priority escalation happens on the helper thread; here it's one
     // syscall and a channel send.
@@ -1518,6 +1657,7 @@ fn build_stream(
                         &master_effects,
                         &mut track_scratch,
                         &mut sidechain_scratch,
+                        &mut input_scratch,
                         &mut routing_scratch,
                         &mut master_a_weighting,
                         &mut master_k_weighting,
@@ -1528,6 +1668,11 @@ fn build_stream(
                         &pending_seek,
                         &loop_wrapped,
                         &preview,
+                        &metronome_enabled,
+                        &count_in_target_samples,
+                        &count_in_elapsed_samples,
+                        &count_in_finished,
+                        &mut metronome,
                     );
                 }));
                 if mixed.is_err() {
@@ -1863,6 +2008,9 @@ fn mix_callback(
     track_scratch: &mut Vec<f32>,
     // Reused sidechain-lookup scratch (see the closure below).
     sidechain_scratch: &mut Vec<f32>,
+    // Reused live-input scratch (stereo-interleaved), see the bound-input
+    // mixing step below.
+    input_scratch: &mut Vec<f32>,
     // See `RoutingScratch`.
     routing_scratch: &mut RoutingScratch,
     master_a_weighting: &mut [crate::metering::AWeighting],
@@ -1874,6 +2022,11 @@ fn mix_callback(
     pending_seek: &Mutex<Option<u64>>,
     loop_wrapped: &AtomicBool,
     preview: &PreviewPlayer,
+    metronome_enabled: &AtomicBool,
+    count_in_target_samples: &AtomicU32,
+    count_in_elapsed_samples: &AtomicU32,
+    count_in_finished: &AtomicBool,
+    metronome: &mut Metronome,
 ) {
     // CPU load = wall-clock used against this block's real-time budget,
     // measured across the whole function.
@@ -1921,6 +2074,67 @@ fn mix_callback(
         playing: is_playing,
         song_pos_beats,
     };
+
+    // The metronome: find at most one beat trigger for this block (a
+    // count-in bar takes priority over ordinary per-beat clicking while
+    // playing -- `playing` stays false throughout a count-in, so the two
+    // never actually overlap), then render one continuous pass over the
+    // whole block so a click still ringing from a previous block (with
+    // or without a new trigger landing in this one) carries through
+    // cleanly instead of getting silently dropped.
+    let mut metronome_trigger: Option<(usize, bool)> = None;
+    let count_in_left = count_in_target_samples.load(Ordering::Relaxed);
+    if count_in_left > 0 {
+        let time_sig_num_val = time_sig_num.load(Ordering::Relaxed).max(1);
+        let elapsed_before = count_in_elapsed_samples.load(Ordering::Relaxed);
+        let elapsed_after = (elapsed_before + frame_count as u32).min(count_in_left);
+        // One bar, beats 0..time_sig_num counted from the count-in's own
+        // start (not the song's playhead) -- beat 0 is the accented
+        // "downbeat" of the count-in bar, same as any real bar's beat 1.
+        for beat in 0..time_sig_num_val {
+            let beat_sample = beats_to_sample(beat as f64, tempo64, sr64).max(0) as u32;
+            if beat_sample >= elapsed_before && beat_sample < elapsed_after {
+                metronome_trigger = Some(((beat_sample - elapsed_before) as usize, beat == 0));
+                break;
+            }
+        }
+        if elapsed_after >= count_in_left {
+            count_in_target_samples.store(0, Ordering::Relaxed);
+            count_in_elapsed_samples.store(0, Ordering::Relaxed);
+            count_in_finished.store(true, Ordering::Relaxed);
+        } else {
+            count_in_elapsed_samples.store(elapsed_after, Ordering::Relaxed);
+        }
+    } else if is_playing && metronome_enabled.load(Ordering::Relaxed) {
+        let time_sig_num_val = time_sig_num.load(Ordering::Relaxed).max(1) as i64;
+        let block_end = base_sample + frame_count as u64;
+        let mut beat = song_pos_beats.floor() as i64;
+        // Bounded: a block is always far shorter than one beat at any
+        // real tempo, so this finds at most one boundary in practice.
+        loop {
+            let beat_sample = beats_to_sample(beat as f64, tempo64, sr64).max(0) as u64;
+            if beat_sample >= block_end {
+                break;
+            }
+            if beat_sample >= base_sample {
+                let accent = beat.rem_euclid(time_sig_num_val) == 0;
+                metronome_trigger = Some(((beat_sample - base_sample) as usize, accent));
+                break;
+            }
+            beat += 1;
+        }
+    }
+    if metronome_trigger.is_some() || metronome.remaining > 0 {
+        for frame in 0..frame_count {
+            if let Some((offset, accent)) = metronome_trigger {
+                if frame == offset {
+                    metronome.trigger(accent, sample_rate);
+                }
+            }
+            let s = metronome.next_sample(sample_rate);
+            mix_preview_frame(output, out_channels, frame, s, s);
+        }
+    }
 
     if track_scratch.len() != output.len() {
         track_scratch.resize(output.len(), 0.0);
@@ -2383,6 +2597,29 @@ fn mix_callback(
                 } else {
                     // No instrument: 0%, not a stale reading.
                     store_f32(&track.instrument_cpu_load_bits, 0.0);
+                }
+            }
+
+            // Live external input (a bound Recording track, `plans/
+            // 20260919.AudioInput.md`): mixed in on top of
+            // whatever the hidden Sampler already rendered above, at the
+            // same input-gain knob an Instrument track's own knob reads.
+            // `try_lock` only, like every other per-block read here: a
+            // miss is silence for this block, never a stall.
+            if out_channels >= 2 {
+                if let Ok(input) = track.input.try_lock_ignore_poison() {
+                    if let Some(capture) = input.as_ref() {
+                        let frames = track_scratch.len() / out_channels;
+                        if input_scratch.len() < frames * 2 {
+                            input_scratch.resize(frames * 2, 0.0);
+                        }
+                        let popped = capture.pop_monitor_stereo(&mut input_scratch[..frames * 2]);
+                        for f in 0..popped {
+                            track_scratch[f * out_channels] += input_scratch[f * 2] * in_gain;
+                            track_scratch[f * out_channels + 1] +=
+                                input_scratch[f * 2 + 1] * in_gain;
+                        }
+                    }
                 }
             }
 
@@ -3231,9 +3468,15 @@ mod bus_routing_tests {
         pending_seek: Mutex<Option<u64>>,
         loop_wrapped: AtomicBool,
         preview: PreviewPlayer,
+        metronome_enabled: AtomicBool,
+        count_in_target_samples: AtomicU32,
+        count_in_elapsed_samples: AtomicU32,
+        count_in_finished: AtomicBool,
         /// Persisted across blocks like the real callback's, so the
-        /// allocation test exercises the reuse.
+        /// allocation test exercises the reuse (and so a metronome click
+        /// can be tested continuing to ring across a `render_block` call).
         routing_scratch: Mutex<RoutingScratch>,
+        metronome: Mutex<Metronome>,
     }
 
     impl MixHarness {
@@ -3260,7 +3503,12 @@ mod bus_routing_tests {
                 pending_seek: Mutex::new(None),
                 loop_wrapped: AtomicBool::new(false),
                 preview: PreviewPlayer::new(),
+                metronome_enabled: AtomicBool::new(false),
+                count_in_target_samples: AtomicU32::new(0),
+                count_in_elapsed_samples: AtomicU32::new(0),
+                count_in_finished: AtomicBool::new(false),
                 routing_scratch: Mutex::new(RoutingScratch::new()),
+                metronome: Mutex::new(Metronome::new()),
             }
         }
 
@@ -3269,6 +3517,7 @@ mod bus_routing_tests {
             let mut output = vec![0.0f32; 256 * 2];
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
+            let mut input_scratch = Vec::new();
             let mut routing_scratch = self.routing_scratch.lock_ignore_poison();
             let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2)
                 .map(|_| crate::metering::AWeighting::new(48000.0))
@@ -3299,6 +3548,7 @@ mod bus_routing_tests {
                 &self.master_effects,
                 &mut track_scratch,
                 &mut sidechain_scratch,
+                &mut input_scratch,
                 &mut routing_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
@@ -3309,6 +3559,11 @@ mod bus_routing_tests {
                 &self.pending_seek,
                 &self.loop_wrapped,
                 &self.preview,
+                &self.metronome_enabled,
+                &self.count_in_target_samples,
+                &self.count_in_elapsed_samples,
+                &self.count_in_finished,
+                &mut self.metronome.lock_ignore_poison(),
             );
             output
         }
@@ -3374,6 +3629,74 @@ mod bus_routing_tests {
         assert_eq!(
             *events.lock_ignore_poison(),
             vec![(60, true, 100), (60, false, 180)]
+        );
+    }
+
+    /// A fixed-tone stand-in for a real Pulse capture, for the input-
+    /// mixing test below: no rings, no thread, just a constant value on
+    /// every `pop_monitor_stereo`.
+    struct ToneCapture {
+        level: f32,
+    }
+    impl crate::audio_input::InputCapture for ToneCapture {
+        fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
+            out.fill(self.level);
+            out.len() / 2
+        }
+        fn pop_take(&self, _out: &mut [f32]) -> usize {
+            0
+        }
+        fn set_recording(&self, _recording: bool) {}
+        fn peak(&self) -> f32 {
+            self.level
+        }
+        fn latency_frames(&self) -> u32 {
+            0
+        }
+        fn underruns(&self) -> u32 {
+            0
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    /// A Recording track's bound input (`TrackHandle::input`) is a live
+    /// signal path, distinct from its Sampler-driven clip playback: even
+    /// with the transport stopped and no clips placed, a bound track's
+    /// live input must still reach Master (this is the "monitor" a
+    /// Recording track's input knob shows a VU meter for).
+    #[test]
+    fn a_bound_track_s_live_input_reaches_master() {
+        let track = TrackHandle::new(1);
+        track.set_input_gain(100.0);
+        track.set_input(Some(Arc::new(ToneCapture { level: 0.25 })));
+        track.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![track]);
+        // No playback at all -- this is monitoring, not clip playback.
+        harness.playing.store(false, Ordering::Relaxed);
+        let output = harness.render_block();
+        assert!(
+            output.iter().any(|&s| s.abs() > 0.01),
+            "a bound track's live input should reach master even while stopped, got silence"
+        );
+    }
+
+    /// Muting a bound track silences its live input exactly like
+    /// everything else on it -- the monitor "switch" is just mute, per
+    /// `plans/20260919.AudioInput.md`.
+    #[test]
+    fn muting_a_bound_track_silences_its_live_input() {
+        let track = TrackHandle::new(1);
+        track.set_input_gain(100.0);
+        track.set_input(Some(Arc::new(ToneCapture { level: 0.25 })));
+        track.set_routes_to_master(true);
+        track.set_muted(true);
+        let harness = MixHarness::new(vec![track]);
+        let output = harness.render_block();
+        assert!(
+            output.iter().all(|&s| s.abs() < 1e-6),
+            "a muted bound track's live input must not reach master"
         );
     }
 
@@ -3949,6 +4272,7 @@ mod bus_routing_tests {
         let mut output = vec![0.0f32; 256 * 2];
         let mut track_scratch = Vec::new();
         let mut sidechain_scratch = Vec::new();
+        let mut input_scratch = Vec::new();
         let mut routing_scratch = RoutingScratch::new();
         let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2)
             .map(|_| crate::metering::AWeighting::new(48000.0))
@@ -3959,6 +4283,7 @@ mod bus_routing_tests {
         let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2)
             .map(|_| crate::oversampling::ChannelOversampler::new(256))
             .collect();
+        let mut metronome = Metronome::new();
 
         let mut run_one_block = || {
             mix_callback(
@@ -3981,6 +4306,7 @@ mod bus_routing_tests {
                 &harness.master_effects,
                 &mut track_scratch,
                 &mut sidechain_scratch,
+                &mut input_scratch,
                 &mut routing_scratch,
                 &mut a_weighting,
                 &mut k_weighting,
@@ -3991,6 +4317,11 @@ mod bus_routing_tests {
                 &harness.pending_seek,
                 &harness.loop_wrapped,
                 &harness.preview,
+                &harness.metronome_enabled,
+                &harness.count_in_target_samples,
+                &harness.count_in_elapsed_samples,
+                &harness.count_in_finished,
+                &mut metronome,
             );
         };
 
@@ -4148,6 +4479,113 @@ mod bus_routing_tests {
             control.value.get(),
             100.0,
             "automation should resume driving the control once the manual edit ends"
+        );
+    }
+
+    #[test]
+    fn metronome_click_decays_to_near_silence_by_its_own_end() {
+        let mut click = Metronome::new();
+        click.trigger(false, 48_000);
+        assert_eq!(click.remaining, click.total);
+        let mut peak = 0.0f32;
+        let mut last = 0.0f32;
+        for _ in 0..click.total {
+            last = click.next_sample(48_000);
+            peak = peak.max(last.abs());
+        }
+        // A sine starting at phase 0 begins at a zero-crossing, not a
+        // peak (no discontinuous jump at onset) -- the real amplitude
+        // check is that it reaches close to full scale early on (a touch
+        // under, since the decay is already acting during the ramp-up to
+        // the sine's own first peak), then decays from there.
+        assert!(
+            peak > 0.8 * METRONOME_GAIN,
+            "expected the click to reach close to its full gain, got peak {peak}"
+        );
+        assert!(
+            last.abs() < 0.05,
+            "expected the click to have decayed to near-silence by its own end, got {last}"
+        );
+        assert_eq!(click.remaining, 0, "the click must report itself finished");
+        assert_eq!(click.next_sample(48_000), 0.0, "silent once finished");
+    }
+
+    #[test]
+    fn metronome_accent_and_regular_beats_use_different_frequencies() {
+        let mut click = Metronome::new();
+        click.trigger(true, 48_000);
+        assert_eq!(click.freq_hz, METRONOME_ACCENT_HZ);
+        click.trigger(false, 48_000);
+        assert_eq!(click.freq_hz, METRONOME_REGULAR_HZ);
+        assert_ne!(METRONOME_ACCENT_HZ, METRONOME_REGULAR_HZ);
+    }
+
+    #[test]
+    fn metronome_stays_silent_while_playing_if_not_enabled() {
+        let harness = MixHarness::new(Vec::new());
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.metronome_enabled.store(false, Ordering::Relaxed);
+        let output = harness.render_block();
+        assert!(
+            output.iter().all(|&s| s == 0.0),
+            "no click should sound with the metronome toggle off"
+        );
+    }
+
+    #[test]
+    fn metronome_clicks_on_the_downbeat_when_enabled_and_playing() {
+        let harness = MixHarness::new(Vec::new());
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.metronome_enabled.store(true, Ordering::Relaxed);
+        // The playhead starts at sample 0, exactly the downbeat: the very
+        // first block must contain an audible click.
+        let output = harness.render_block();
+        assert!(
+            output.iter().any(|&s| s.abs() > 0.05),
+            "expected an audible click right at the downbeat"
+        );
+    }
+
+    #[test]
+    fn count_in_clicks_without_advancing_the_playhead_or_flipping_playing() {
+        let harness = MixHarness::new(Vec::new());
+        // `AudioEngine::start_count_in`'s own arithmetic, inlined: one
+        // 4/4 bar at 120 BPM, 48kHz.
+        harness.time_sig_num.store(4, Ordering::Relaxed);
+        harness
+            .tempo_bpm_bits
+            .store(120f32.to_bits(), Ordering::Relaxed);
+        let bar_samples = beats_to_sample(4.0, 120.0, 48_000.0) as u32;
+        harness
+            .count_in_target_samples
+            .store(bar_samples, Ordering::Relaxed);
+
+        let mut heard_a_click = false;
+        let mut blocks_rendered = 0;
+        while harness.count_in_target_samples.load(Ordering::Relaxed) > 0 {
+            let output = harness.render_block();
+            if output.iter().any(|&s| s.abs() > 0.05) {
+                heard_a_click = true;
+            }
+            assert!(
+                !harness.playing.load(Ordering::Relaxed),
+                "a count-in must never flip `playing` itself -- only the GUI does, once it sees `take_count_in_finished`"
+            );
+            assert_eq!(
+                harness.playhead_samples.load(Ordering::Relaxed),
+                0,
+                "the playhead must not advance during a count-in"
+            );
+            blocks_rendered += 1;
+            assert!(blocks_rendered < 1000, "count-in never finished");
+        }
+        assert!(
+            heard_a_click,
+            "expected at least one audible click during the count-in"
+        );
+        assert!(
+            harness.count_in_finished.load(Ordering::Relaxed),
+            "the finished flag must be set once the bar completes"
         );
     }
 }

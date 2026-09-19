@@ -63,6 +63,9 @@ pub struct TrackData {
     /// Every destination this track's output goes to — see
     /// `RouteEdgeData`.
     pub route_targets: Vec<RouteEdgeData>,
+    /// Only ever `Bound` for a `"recording"`-kind track — see
+    /// `AudioInputData`.
+    pub audio_input: AudioInputData,
 }
 
 /// One loaded effect plugin in a chain. `plugin_path` is absolute: a
@@ -135,6 +138,32 @@ pub enum RouteTargetData {
 pub struct RouteEdgeData {
     pub target: RouteTargetData,
     pub gain: f32,
+}
+
+/// Which raw channel(s) of a source a binding reads — mirrors
+/// `audio_input::InputChannels`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(tag = "kind")]
+pub enum AudioInputChannelsData {
+    Mono { channel: u8 },
+    Stereo { left: u8, right: u8 },
+}
+
+/// A Recording track's external input, or the lack of one — mirrors
+/// `AudioInputBinding`. Required, not `#[serde(default)]`-guarded: this
+/// project is pre-1.0 (see CLAUDE.md's "Established conventions"), and
+/// every Recording track has an opinion on this one way or the other. Arm
+/// state is never saved -- a project never opens armed.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum AudioInputData {
+    None,
+    Bound {
+        source_id: String,
+        source_channels: u8,
+        channels: AudioInputChannelsData,
+        display_name: String,
+    },
 }
 
 /// A named sample in the project's shared library — see
@@ -501,6 +530,12 @@ mod tests {
                         target: RouteTargetData::Master,
                         gain: 100.0,
                     }],
+                    audio_input: AudioInputData::Bound {
+                        source_id: "alsa_input.usb-MOTU_M4".to_string(),
+                        source_channels: 4,
+                        channels: AudioInputChannelsData::Stereo { left: 0, right: 1 },
+                        display_name: "MOTU M4 (In 1+2)".to_string(),
+                    },
                 },
                 TrackData {
                     name: "Automation".to_string(),
@@ -532,6 +567,7 @@ mod tests {
                         target: RouteTargetData::Master,
                         gain: 100.0,
                     }],
+                    audio_input: AudioInputData::None,
                 },
             ],
         };
@@ -568,6 +604,26 @@ mod tests {
             8.0
         );
         assert!(read_back.tracks[0].muted);
+        match &read_back.tracks[0].audio_input {
+            AudioInputData::Bound {
+                source_id,
+                source_channels,
+                channels,
+                ..
+            } => {
+                assert_eq!(source_id, "alsa_input.usb-MOTU_M4");
+                assert_eq!(*source_channels, 4);
+                assert_eq!(
+                    *channels,
+                    AudioInputChannelsData::Stereo { left: 0, right: 1 }
+                );
+            }
+            AudioInputData::None => panic!("expected a bound input to round-trip"),
+        }
+        assert!(matches!(
+            read_back.tracks[1].audio_input,
+            AudioInputData::None
+        ));
         assert_eq!(read_back.tracks[0].midi_instances.len(), 1);
         assert_eq!(read_back.tracks[0].midi_instances[0].midi_id, 1);
         assert!(
