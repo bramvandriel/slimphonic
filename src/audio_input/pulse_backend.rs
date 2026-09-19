@@ -162,33 +162,35 @@ fn input_source_from(info: &pulse::context::introspect::SourceInfo) -> Option<In
     })
 }
 
+/// A `device.product.name` this long or shorter is trusted as-is; past
+/// it, `short_hardware_name` falls back to `alsa.mixer_name` instead.
+/// Deliberately just a length check, not a USB-vs-PCI heuristic (an
+/// earlier version of this function branched on `device.bus` instead --
+/// simpler to reason about, and just as effective in practice: a USB
+/// interface's own product name is normally well under this anyway, e.g.
+/// "M4" for a MOTU M4, so it's never affected by the threshold).
+const MAX_TRUSTED_PRODUCT_NAME_CHARS: usize = 30;
+
 /// The source's own short, human hardware name, when one can be found --
 /// see `InputSource::product_name`'s own doc comment for what this feeds.
-///
-/// A USB interface reports an accurate product name through its own USB
-/// descriptor (the standard `device.product.name` property, e.g. "M4"
-/// for a MOTU M4) -- trust it. A PCI-attached (typically onboard) codec's
-/// `device.product.name`/`device.description` instead come from udev's
-/// PCI ID database entry for the *controller chip*, not the actual audio
-/// codec, and read as a long, generic mouthful ("Family 17h/19h HD Audio
-/// Controller") -- for that case `alsa.mixer_name` (vendor + codec chip,
-/// straight from ALSA's own probe of the codec, e.g. "Realtek ALC285")
-/// is the shorter, more specific name.
-///
-/// Confirmed against a real onboard codec and a real USB interface
-/// (`pactl list sources`), not guessed: a USB device's own
-/// `alsa.mixer_name` is itself generic ("USB Mixer") -- which is exactly
-/// why the priority flips on `device.bus` rather than always preferring
-/// one property.
+/// The standard `device.product.name` property is trusted up to
+/// [`MAX_TRUSTED_PRODUCT_NAME_CHARS`]; past that it's usually a PCI-
+/// attached (typically onboard) codec's udev-derived *controller chip*
+/// name, not the actual audio codec, and reads as a long, generic
+/// mouthful ("Family 17h/19h HD Audio Controller" -- confirmed via a
+/// real `pactl list sources`, not guessed). `alsa.mixer_name` (vendor +
+/// codec chip, straight from ALSA's own probe of the codec, e.g.
+/// "Realtek ALC285") is the shorter, more specific name for that case.
+/// The final row label is truncated to fit one line regardless (`ui/
+/// audio_input_ui.rs`'s own `source_row_label`) -- this function's own
+/// job is just picking the best *candidate*, not guaranteeing a length.
 fn short_hardware_name(proplist: &pulse::proplist::Proplist) -> Option<String> {
     let get = |key: &str| proplist.get_str(key).filter(|p| !p.is_empty());
     let product_name = get(pulse::proplist::properties::DEVICE_PRODUCT_NAME);
-    let is_usb = proplist
-        .get_str(pulse::proplist::properties::DEVICE_BUS)
-        .as_deref()
-        == Some("usb");
-    if is_usb {
-        return product_name.or_else(|| get("alsa.card_name"));
+    if let Some(name) = &product_name {
+        if name.chars().count() <= MAX_TRUSTED_PRODUCT_NAME_CHARS {
+            return product_name;
+        }
     }
     get("alsa.mixer_name")
         .or(product_name)
@@ -464,14 +466,12 @@ mod short_hardware_name_tests {
     }
 
     /// A real onboard codec (measured via `pactl list sources` on an AMD
-    /// desktop): `device.product.name`/`device.description` are just the
-    /// PCI controller's own long name, but `alsa.mixer_name` names the
-    /// actual codec chip concisely -- and PCI is exactly the case
-    /// `device.bus` says to prefer it in.
+    /// desktop): `device.product.name` is 35 chars, past the trusted
+    /// threshold, so it falls back to `alsa.mixer_name`, which names the
+    /// actual codec chip concisely.
     #[test]
-    fn a_pci_codec_prefers_the_alsa_mixer_name_over_the_long_controller_name() {
+    fn a_too_long_product_name_falls_back_to_the_alsa_mixer_name() {
         let p = proplist(&[
-            ("device.bus", "pci"),
             ("device.product.name", "Family 17h/19h HD Audio Controller"),
             ("alsa.mixer_name", "Realtek ALC285"),
             ("alsa.card_name", "HD-Audio Generic"),
@@ -480,13 +480,12 @@ mod short_hardware_name_tests {
     }
 
     /// A real USB interface (measured the same way, a MOTU M4): its own
-    /// `alsa.mixer_name` is a generic USB-class label ("USB Mixer"), so
-    /// the priority has to flip back to `device.product.name` -- which a
-    /// USB descriptor reports accurately -- for `device.bus == "usb"`.
+    /// `device.product.name` ("M4") is well under the trusted length, so
+    /// it's kept as-is -- never reaching its own generic `alsa.mixer_
+    /// name` ("USB Mixer") at all.
     #[test]
-    fn a_usb_interface_prefers_its_own_product_name_over_the_generic_usb_mixer_label() {
+    fn a_short_product_name_is_kept_as_is() {
         let p = proplist(&[
-            ("device.bus", "usb"),
             ("device.product.name", "M4"),
             ("alsa.mixer_name", "USB Mixer"),
             ("alsa.card_name", "M4"),
@@ -495,12 +494,32 @@ mod short_hardware_name_tests {
     }
 
     #[test]
+    fn a_product_name_exactly_at_the_threshold_is_kept() {
+        let name = "x".repeat(MAX_TRUSTED_PRODUCT_NAME_CHARS);
+        let p = proplist(&[("device.product.name", &name), ("alsa.mixer_name", "short")]);
+        assert_eq!(short_hardware_name(&p).as_deref(), Some(name.as_str()));
+    }
+
+    #[test]
+    fn one_character_past_the_threshold_falls_back() {
+        let name = "x".repeat(MAX_TRUSTED_PRODUCT_NAME_CHARS + 1);
+        let p = proplist(&[("device.product.name", &name), ("alsa.mixer_name", "short")]);
+        assert_eq!(short_hardware_name(&p).as_deref(), Some("short"));
+    }
+
+    #[test]
     fn falls_back_to_alsa_card_name_when_nothing_else_is_present() {
-        let p = proplist(&[
-            ("device.bus", "pci"),
-            ("alsa.card_name", "HD-Audio Generic"),
-        ]);
+        let p = proplist(&[("alsa.card_name", "HD-Audio Generic")]);
         assert_eq!(short_hardware_name(&p).as_deref(), Some("HD-Audio Generic"));
+    }
+
+    /// A missing `device.product.name` isn't a length problem, but it's
+    /// still "not usable" the same way an over-length one is -- falls
+    /// through to `alsa.mixer_name` exactly the same.
+    #[test]
+    fn a_missing_product_name_also_falls_back_to_the_alsa_mixer_name() {
+        let p = proplist(&[("alsa.mixer_name", "Realtek ALC285")]);
+        assert_eq!(short_hardware_name(&p).as_deref(), Some("Realtek ALC285"));
     }
 
     #[test]

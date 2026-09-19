@@ -497,6 +497,33 @@ mod arm_tests {
         );
     }
 
+    /// Disconnecting clears the whole binding, not just the source id --
+    /// this is what the input dialog's Arm column relies on to fall back
+    /// to Disarm and disable itself (no binding left to read an `arm`
+    /// off), and what the Tracks pane's armed-row pulse relies on to stop
+    /// (`ui/tracks.rs`'s own `.is_some_and(|b| b.arm != ArmState::Off)`
+    /// is `false` on `None` regardless of what `arm` last held).
+    #[test]
+    fn disconnecting_an_armed_track_clears_the_whole_binding() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        app.tracks[idx].audio_input = Some(AudioInputBinding {
+            source_id: "s".to_string(),
+            source_channels: 2,
+            channels: InputChannels::Stereo(0, 1),
+            display_name: "Test".to_string(),
+            arm: ArmState::ArmedForPlay,
+        });
+
+        app.disconnect_track_input(idx);
+
+        assert!(
+            app.tracks[idx].audio_input.is_none(),
+            "no binding left at all -- not one reset to ArmState::Off"
+        );
+    }
+
     #[test]
     fn connect_track_input_is_a_no_op_on_a_plain_samples_track() {
         // A Samples track structurally never gets an input -- only the UI

@@ -10,12 +10,21 @@ use eframe::egui;
 
 use super::widgets::picker_popup_with;
 use crate::audio_input::{channel_picks, InputChannels, InputSource, InputSourceKind};
-use crate::{ArmState, AudioInputBinding};
+use crate::{truncate_label, ArmState, AudioInputBinding};
 
 /// Width of each of the dialog's two columns, same shape as
 /// `automation_targets_ui::COLUMN_WIDTH` (the analogous two-column
 /// dialog this one was widened to match).
 const COLUMN_WIDTH: f32 = 220.0;
+
+/// Same length limit `pulse_backend::short_hardware_name` treats a
+/// `device.product.name` as still trustworthy at -- chosen together,
+/// intentionally the same number: this is the actual "fits on one line"
+/// guarantee that limit exists to serve, a belt-and-braces truncation
+/// for whichever candidate name `short_hardware_name` picked, however
+/// long it still turned out to be (e.g. a long `alsa.mixer_name` on some
+/// other device this app hasn't been tested against).
+const SOURCE_LABEL_MAX_CHARS: usize = 30;
 
 /// What the user asked the input dialog to do.
 #[derive(Clone, Debug)]
@@ -35,13 +44,16 @@ pub(crate) enum InputDialogAction {
 /// name`'s own doc comment — e.g. "Realtek ALC285" rather than
 /// PulseAudio's full "Family 17h/19h HD Audio Controller Analog Stereo"
 /// description), falling back to the full description only when no
-/// shorter name exists at all. The full description is still available
-/// on hover, so nothing is actually lost by shortening the row itself.
-fn source_row_label(source: &InputSource) -> &str {
-    source
+/// shorter name exists at all, then truncated to [`SOURCE_LABEL_MAX_
+/// CHARS`] either way so it always fits on one line. The full
+/// description is still available on hover, so nothing is actually lost
+/// by shortening the row itself.
+fn source_row_label(source: &InputSource) -> String {
+    let name = source
         .product_name
         .as_deref()
-        .unwrap_or(&source.display_name)
+        .unwrap_or(&source.display_name);
+    truncate_label(name, SOURCE_LABEL_MAX_CHARS)
 }
 
 /// Every source/channel-pick already bound to some track, keyed so a
@@ -200,11 +212,14 @@ fn draw_arm_column(
         if ui.radio(arm == ArmState::Off, "Disarm").clicked() {
             action = Some(InputDialogAction::SetArm(ArmState::Off));
         }
-        if ui.radio(arm == ArmState::WithDaw, "Arm with DAW").clicked() {
+        if ui
+            .radio(arm == ArmState::WithDaw, "Arm when DAW is armed")
+            .clicked()
+        {
             action = Some(InputDialogAction::SetArm(ArmState::WithDaw));
         }
         if ui
-            .radio(arm == ArmState::ArmedForPlay, "Record on Play")
+            .radio(arm == ArmState::ArmedForPlay, "Go rogue: record on play")
             .clicked()
         {
             action = Some(InputDialogAction::SetArm(ArmState::ArmedForPlay));
@@ -212,7 +227,7 @@ fn draw_arm_column(
     });
     ui.separator();
     if ui
-        .add_enabled(connected, egui::Button::new("Record now"))
+        .add_enabled(connected, egui::Button::new("Go wild: record now!"))
         .clicked()
     {
         action = Some(InputDialogAction::RecordNow);
