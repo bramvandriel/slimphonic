@@ -29,6 +29,16 @@ const CURVE_SAMPLES_PER_SEGMENT: usize = 24;
 /// grid, the horizontal one being the beat grid.
 const VALUE_GRID_STEPS: u32 = 10;
 
+/// The Tracks-pane lane's own, much tighter hit radius for grabbing a
+/// point (`ui/tracks.rs`'s gesture code): a lane clip's box shares its
+/// pixels with drag/resize/remove gestures on the *placement* itself, so
+/// a point only wins a press that lands almost exactly on it (`plans/
+/// 20260919.WaveformLodAndInlineAutomation.md` Part B).
+pub(crate) const LANE_POINT_HIT_RADIUS: f32 = 3.0;
+/// The lane's own tight curve-hit distance, same reasoning as
+/// `LANE_POINT_HIT_RADIUS`.
+pub(crate) const LANE_LINE_HIT_DISTANCE: f32 = 3.0;
+
 impl SlimphonicApp {
     /// Draws every currently-open automation clip editor as its own
     /// native OS window — mirrors `draw_piano_roll_windows`.
@@ -273,6 +283,9 @@ fn handle_point_and_curve_interaction(
     if response.drag_started() {
         clip.history.push(clip.points.clone());
     }
+    // Shared with the lane's own preview/hit-testing (`ui/tracks.rs`), just
+    // bound to this editor's own zoomed/scrolled grid.
+    let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
 
     // Which point this press grabbed, resolved once and remembered by
     // `drag_point_2d`.
@@ -303,13 +316,11 @@ fn handle_point_and_curve_interaction(
         // already there).
         if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let near_point = clip.points.iter().any(|p| {
-                    egui::pos2(view.beat_to_x(grid_rect, p.time_beats), value_to_y(p.value))
-                        .distance(pos)
-                        <= POINT_HIT_RADIUS
-                });
+                let near_point =
+                    point_near(&clip.points, &beat_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
+                        .is_some();
                 let near_line =
-                    curve_distance(clip, view, grid_rect, &value_to_y, pos) <= LINE_HIT_DISTANCE;
+                    curve_distance(clip, &beat_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
                 if near_line && !near_point {
                     clip.history.push(clip.points.clone());
                     let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
@@ -318,15 +329,25 @@ fn handle_point_and_curve_interaction(
                 }
             }
         } else if response.secondary_clicked() {
-            // Right-click on a point removes it; removing it from
+            // Right-click on a point removes it; find-then-delete over the
+            // two shared pieces (`interior_point_near`, `delete_point`) the
+            // lane's own right-click uses too. Removing it from
             // `clip.points` is the whole fix -- the curve is drawn fresh
             // from consecutive pairs every frame (`segment_screen_points`),
             // so the line to its former neighbors reconnects for free,
             // nothing to patch up separately.
             if let Some(pos) = response.interact_pointer_pos() {
-                let before = clip.points.clone();
-                if delete_point_near(clip, view, grid_rect, &value_to_y, pos) {
-                    clip.history.push(before);
+                if let Some(point_id) = interior_point_near(
+                    &clip.points,
+                    &beat_to_x,
+                    &value_to_y,
+                    pos,
+                    POINT_HIT_RADIUS,
+                ) {
+                    let before = clip.points.clone();
+                    if delete_point(clip, point_id) {
+                        clip.history.push(before);
+                    }
                 }
             }
         }
@@ -374,17 +395,18 @@ fn handle_point_and_curve_interaction(
 
 /// Distance (screen pixels) from `pos` to the curve itself, sampling
 /// each segment the same way it's drawn (`segment_screen_points`).
-fn curve_distance(
+/// `beat_to_x` is a plain closure, like `segment_screen_points`'s own,
+/// so both the editor's zoomed/scrolled grid and the Tracks-pane lane's
+/// clip-local mapping (`ui/tracks.rs`) can share this unchanged.
+pub(crate) fn curve_distance(
     clip: &AutomationLibraryClip,
-    view: &TimelineView,
-    grid_rect: egui::Rect,
+    beat_to_x: &impl Fn(f32) -> f32,
     value_to_y: &impl Fn(f32) -> f32,
     pos: egui::Pos2,
 ) -> f32 {
     let mut best = f32::INFINITY;
-    let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
     for w in clip.points.windows(2) {
-        let pts = segment_screen_points(&w[0], &w[1], &beat_to_x, value_to_y);
+        let pts = segment_screen_points(&w[0], &w[1], beat_to_x, value_to_y);
         for pair in pts.windows(2) {
             best = best.min(distance_point_to_segment(pos, pair[0], pair[1]));
         }
@@ -448,8 +470,10 @@ fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32
 }
 
 /// Inserts a new point at `(time_beats, value)`, clamped inside the
-/// clip's own span, sorted into place by time.
-fn insert_point(clip: &mut AutomationLibraryClip, time_beats: f32, value: f32) {
+/// clip's own span, sorted into place by time. Shared by the editor's
+/// own double-click-on-the-curve gesture and the lane's identical one
+/// (`ui/tracks.rs`).
+pub(crate) fn insert_point(clip: &mut AutomationLibraryClip, time_beats: f32, value: f32) {
     let time_beats = time_beats.clamp(0.0, clip.length_beats);
     let id = clip.next_point_id;
     clip.next_point_id += 1;
@@ -464,8 +488,9 @@ fn insert_point(clip: &mut AutomationLibraryClip, time_beats: f32, value: f32) {
 }
 
 /// A point's value on the value grid while snapping (the same Snap
-/// toggle, and Alt bypass, as the time grid).
-fn snap_value(value: f32, snapping: bool) -> f32 {
+/// toggle, and Alt bypass, as the time grid). Shared with the lane's own
+/// value-grid snap, which reuses the same ten-step grid.
+pub(crate) fn snap_value(value: f32, snapping: bool) -> f32 {
     if !snapping {
         return value;
     }
@@ -473,8 +498,10 @@ fn snap_value(value: f32, snapping: bool) -> f32 {
     ((value / step).round() * step).clamp(0.0, 100.0)
 }
 
-/// A point's time on the snap grid, if there is one.
-fn snap_time(time_beats: f32, snap_step: Option<u32>) -> f32 {
+/// A point's time on the snap grid, if there is one. Shared with the
+/// lane's own time snap (against `SlimphonicApp::grid_division` instead
+/// of the editor's own).
+pub(crate) fn snap_time(time_beats: f32, snap_step: Option<u32>) -> f32 {
     match snap_step {
         Some(division) => snap_beat(time_beats, division, true),
         None => time_beats,
@@ -484,8 +511,17 @@ fn snap_time(time_beats: f32, snap_step: Option<u32>) -> f32 {
 /// Moves point `point_id` to `(time_beats, value)`, clamped so it can't
 /// cross its neighbors. The first point only moves in value (it pins
 /// beat 0); the last point is the clip's end: dragging it in time
-/// lengthens or shortens the clip itself.
-fn move_point(clip: &mut AutomationLibraryClip, point_id: u64, time_beats: f32, value: f32) {
+/// lengthens or shortens the clip itself. The lane never drives this for
+/// the first or last point (`ui/tracks.rs` excludes both from its own
+/// point-drag entirely, see `plans/20260919.
+/// WaveformLodAndInlineAutomation.md` Part B), only for an interior one,
+/// where this behaves exactly as the editor's own drag.
+pub(crate) fn move_point(
+    clip: &mut AutomationLibraryClip,
+    point_id: u64,
+    time_beats: f32,
+    value: f32,
+) {
     let Some(index) = clip.points.iter().position(|p| p.id == point_id) else {
         return;
     };
@@ -516,34 +552,116 @@ fn move_point(clip: &mut AutomationLibraryClip, point_id: u64, time_beats: f32, 
     }
 }
 
-/// Deletes the interior point within `POINT_HIT_RADIUS` of `pos`, if
-/// any; the first and last stay. Whether one was deleted.
-fn delete_point_near(
-    clip: &mut AutomationLibraryClip,
-    view: &TimelineView,
-    grid_rect: egui::Rect,
+/// The first point (any index, including the first and last) within
+/// `radius` screen pixels of `pos`. The base hit test every point-radius
+/// check in this module builds on: the editor's and the lane's own
+/// "don't add a point on top of an existing one" double-click check use
+/// it directly (a point right at either end should still block an add),
+/// while `interior_point_near` restricts it to the draggable/deletable
+/// middle ones.
+fn point_near(
+    points: &[AutomationPoint],
+    beat_to_x: &impl Fn(f32) -> f32,
     value_to_y: &impl Fn(f32) -> f32,
     pos: egui::Pos2,
-) -> bool {
+    radius: f32,
+) -> Option<u64> {
+    points
+        .iter()
+        .find(|p| egui::pos2(beat_to_x(p.time_beats), value_to_y(p.value)).distance(pos) <= radius)
+        .map(|p| p.id)
+}
+
+/// The interior point (never the first or last) within `radius` of
+/// `pos`, if any -- the shared hit test behind `delete_point`, used by
+/// both the editor's own right-click (`handle_point_and_curve_
+/// interaction`) and the lane's (`ui/tracks.rs`), and by the lane's
+/// point-drag priority check (`classify_automation_press`). Closure-
+/// mapped so the editor's zoomed/scrolled grid and the lane's clip-local
+/// window can share it without either owning a `TimelineView`.
+pub(crate) fn interior_point_near(
+    points: &[AutomationPoint],
+    beat_to_x: &impl Fn(f32) -> f32,
+    value_to_y: &impl Fn(f32) -> f32,
+    pos: egui::Pos2,
+    radius: f32,
+) -> Option<u64> {
+    if points.len() <= 2 {
+        return None;
+    }
+    point_near(
+        &points[1..points.len() - 1],
+        beat_to_x,
+        value_to_y,
+        pos,
+        radius,
+    )
+}
+
+/// Deletes point `point_id`, refusing the first and last -- the mutation
+/// half of `interior_point_near`'s hit test. Whether one was deleted.
+pub(crate) fn delete_point(clip: &mut AutomationLibraryClip, point_id: u64) -> bool {
     if clip.points.len() <= 2 {
         return false;
     }
-    let hit = clip
-        .points
-        .iter()
-        .enumerate()
-        .skip(1)
-        .take(clip.points.len().saturating_sub(2))
-        .find(|(_, p)| {
-            egui::pos2(view.beat_to_x(grid_rect, p.time_beats), value_to_y(p.value)).distance(pos)
-                <= POINT_HIT_RADIUS
-        })
-        .map(|(i, _)| i);
-    if let Some(index) = hit {
-        clip.points.remove(index);
-        return true;
+    let Some(index) = clip.points.iter().position(|p| p.id == point_id) else {
+        return false;
+    };
+    if index == 0 || index == clip.points.len() - 1 {
+        return false;
     }
-    false
+    clip.points.remove(index);
+    true
+}
+
+/// What a lane press grabbed, before the generic edge/body classifier
+/// (`ui/tracks.rs`'s `classify_press`) even runs -- gesture priority 1 of
+/// 3 in `plans/20260919.WaveformLodAndInlineAutomation.md` Part B.
+pub(crate) struct LanePointHit {
+    pub(crate) point_id: u64,
+}
+
+/// The interior point (if any) within `LANE_POINT_HIT_RADIUS` of a lane
+/// press, restricted to `window` (the placement's own clip-relative
+/// reach, `trim_start..=trim_start + effective_length`): a point outside
+/// it is unreachable from the lane by design, even if its mapped screen
+/// position would otherwise land inside the radius (a degenerate case at
+/// the very edge of a tightly trimmed clip).
+pub(crate) fn classify_automation_press(
+    points: &[AutomationPoint],
+    window: (f32, f32),
+    beat_to_x: &impl Fn(f32) -> f32,
+    value_to_y: &impl Fn(f32) -> f32,
+    press_pos: Option<egui::Pos2>,
+) -> Option<LanePointHit> {
+    let pos = press_pos?;
+    let point_id = interior_point_near(points, beat_to_x, value_to_y, pos, LANE_POINT_HIT_RADIUS)?;
+    let point = points.iter().find(|p| p.id == point_id)?;
+    let (start, end) = window;
+    (point.time_beats >= start && point.time_beats <= end).then_some(LanePointHit { point_id })
+}
+
+/// Whether a lane double-click at `pos` should add a point on the curve:
+/// within `LANE_LINE_HIT_DISTANCE` of it and not within `LANE_POINT_HIT_
+/// RADIUS` of any existing point (first, last or interior alike -- an add
+/// must never land on top of one). `false` routes the lane's double-click
+/// to its other meaning, opening the full editor, same as landing
+/// anywhere else that isn't "on the curve, off a point."
+pub(crate) fn should_add_point_on_double_click(
+    clip: &AutomationLibraryClip,
+    beat_to_x: &impl Fn(f32) -> f32,
+    value_to_y: &impl Fn(f32) -> f32,
+    pos: egui::Pos2,
+) -> bool {
+    point_near(
+        &clip.points,
+        beat_to_x,
+        value_to_y,
+        pos,
+        LANE_POINT_HIT_RADIUS,
+    )
+    .is_none()
+        && curve_distance(clip, beat_to_x, value_to_y, pos) <= LANE_LINE_HIT_DISTANCE
 }
 
 #[cfg(test)]
@@ -599,12 +717,13 @@ mod tests {
     fn coincident_times_are_hit_testable_along_the_vertical_line() {
         let (view, rect) = grid();
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
         let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
         clip.points = vec![point(1, 2.0, 20.0), point(2, 2.0, 80.0)];
         // A point on the vertical line, halfway between the two values.
         let x = view.beat_to_x(rect, 2.0);
         let pos = egui::pos2(x, value_to_y(50.0));
-        let dist = curve_distance(&clip, &view, rect, &value_to_y, pos);
+        let dist = curve_distance(&clip, &beat_to_x, &value_to_y, pos);
         assert!(
             dist < 1.0,
             "expected a near-zero distance on the line itself, got {dist}"
@@ -640,14 +759,17 @@ mod tests {
         );
     }
 
-    /// Right-click's whole delete story: removing a middle point must
-    /// leave its former neighbors as an ordinary adjacent pair -- since
-    /// the curve is drawn fresh from consecutive pairs every frame, nothing
-    /// else needs to happen for the line to "reconnect".
+    /// Right-click's whole delete story, now split across the two shared
+    /// pieces: find via `interior_point_near`, then `delete_point`.
+    /// Removing a middle point must leave its former neighbors as an
+    /// ordinary adjacent pair -- since the curve is drawn fresh from
+    /// consecutive pairs every frame, nothing else needs to happen for the
+    /// line to "reconnect".
     #[test]
-    fn delete_point_near_removes_only_the_targeted_middle_point() {
+    fn interior_point_near_then_delete_point_removes_only_the_targeted_middle_point() {
         let (view, rect) = grid();
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
         let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
         clip.points = vec![
             point(1, 0.0, 0.0),
@@ -655,13 +777,15 @@ mod tests {
             point(3, 8.0, 100.0),
         ];
         let middle_pos = egui::pos2(view.beat_to_x(rect, 3.0), value_to_y(60.0));
-        assert!(delete_point_near(
-            &mut clip,
-            &view,
-            rect,
+        let hit = interior_point_near(
+            &clip.points,
+            &beat_to_x,
             &value_to_y,
-            middle_pos
-        ));
+            middle_pos,
+            POINT_HIT_RADIUS,
+        );
+        assert_eq!(hit, Some(2));
+        assert!(delete_point(&mut clip, hit.unwrap()));
         assert_eq!(
             clip.points.iter().map(|p| p.id).collect::<Vec<_>>(),
             vec![1, 3],
@@ -669,22 +793,139 @@ mod tests {
         );
     }
 
-    /// `delete_point_near`'s own stated rule: the first and last points
-    /// never come out, even if the press happens to land right on them.
+    /// `interior_point_near`'s own stated rule: the first and last points
+    /// are never found, even if the press happens to land right on them --
+    /// and `delete_point` refuses them too, even given their real id
+    /// directly (belt and suspenders, since it's the shared piece the
+    /// lane's `Delete` action calls without going through the hit test
+    /// again).
     #[test]
-    fn delete_point_near_never_removes_the_first_or_last_point() {
+    fn interior_point_near_and_delete_point_never_touch_the_first_or_last_point() {
         let (view, rect) = grid();
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
         let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
         clip.points = vec![point(1, 0.0, 0.0), point(2, 8.0, 100.0)];
         let first_pos = egui::pos2(view.beat_to_x(rect, 0.0), value_to_y(0.0));
-        assert!(!delete_point_near(
-            &mut clip,
-            &view,
-            rect,
-            &value_to_y,
-            first_pos
-        ));
+        assert_eq!(
+            interior_point_near(
+                &clip.points,
+                &beat_to_x,
+                &value_to_y,
+                first_pos,
+                POINT_HIT_RADIUS
+            ),
+            None
+        );
+        assert!(!delete_point(&mut clip, 1));
+        assert!(!delete_point(&mut clip, 2));
         assert_eq!(clip.points.len(), 2);
+    }
+
+    /// `classify_automation_press`'s own priority-1 job: an interior point
+    /// is found within `LANE_POINT_HIT_RADIUS`, but the first/last points
+    /// never are, even sitting right under the press.
+    #[test]
+    fn classify_automation_press_only_grabs_an_interior_point() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+        let points = vec![
+            point(1, 0.0, 0.0),
+            point(2, 4.0, 50.0),
+            point(3, 8.0, 100.0),
+        ];
+        let window = (0.0, 8.0);
+        let mid_pos = egui::pos2(view.beat_to_x(rect, 4.0), value_to_y(50.0));
+        let hit =
+            classify_automation_press(&points, window, &beat_to_x, &value_to_y, Some(mid_pos));
+        assert_eq!(hit.map(|h| h.point_id), Some(2));
+
+        let first_pos = egui::pos2(view.beat_to_x(rect, 0.0), value_to_y(0.0));
+        assert!(classify_automation_press(
+            &points,
+            window,
+            &beat_to_x,
+            &value_to_y,
+            Some(first_pos)
+        )
+        .is_none());
+        let last_pos = egui::pos2(view.beat_to_x(rect, 8.0), value_to_y(100.0));
+        assert!(classify_automation_press(
+            &points,
+            window,
+            &beat_to_x,
+            &value_to_y,
+            Some(last_pos)
+        )
+        .is_none());
+    }
+
+    /// A point outside the placement's own window is unreachable, even if
+    /// its mapped screen position would otherwise be within radius --
+    /// the "reach" rule from Part B's review additions.
+    #[test]
+    fn classify_automation_press_ignores_a_point_outside_the_window() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+        let points = vec![
+            point(1, 0.0, 0.0),
+            point(2, 4.0, 50.0),
+            point(3, 8.0, 100.0),
+        ];
+        // A window that trims the interior point away.
+        let window = (5.0, 8.0);
+        let mid_pos = egui::pos2(view.beat_to_x(rect, 4.0), value_to_y(50.0));
+        assert!(
+            classify_automation_press(&points, window, &beat_to_x, &value_to_y, Some(mid_pos))
+                .is_none()
+        );
+    }
+
+    /// `should_add_point_on_double_click`'s own rule: near the curve and
+    /// away from every point says yes; near a point (interior, first or
+    /// last) says no even if the curve also passes right through there.
+    #[test]
+    fn should_add_point_on_double_click_only_near_the_curve_and_off_every_point() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+        let clip_from = |points: Vec<AutomationPoint>| {
+            let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+            clip.points = points;
+            clip
+        };
+        let clip = clip_from(vec![point(1, 0.0, 0.0), point(2, 8.0, 100.0)]);
+        let on_curve = egui::pos2(view.beat_to_x(rect, 4.0), value_to_y(50.0));
+        assert!(should_add_point_on_double_click(
+            &clip,
+            &beat_to_x,
+            &value_to_y,
+            on_curve
+        ));
+
+        let on_first_point = egui::pos2(view.beat_to_x(rect, 0.0), value_to_y(0.0));
+        assert!(!should_add_point_on_double_click(
+            &clip,
+            &beat_to_x,
+            &value_to_y,
+            on_first_point
+        ));
+        let on_last_point = egui::pos2(view.beat_to_x(rect, 8.0), value_to_y(100.0));
+        assert!(!should_add_point_on_double_click(
+            &clip,
+            &beat_to_x,
+            &value_to_y,
+            on_last_point
+        ));
+
+        let far_away = egui::pos2(rect.left() + 5.0, rect.top() + 5.0);
+        assert!(!should_add_point_on_double_click(
+            &clip,
+            &beat_to_x,
+            &value_to_y,
+            far_away
+        ));
     }
 }

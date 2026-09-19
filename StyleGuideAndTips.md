@@ -775,3 +775,25 @@ inside what looks like an ordinary closure. Swapping the method call
 for a direct field write, if the method is a one-liner, also works,
 but only if every field it reads/writes is truly disjoint from
 `self.tracks` — the deferred-flag pattern is the safe default.
+
+## 17. A bare `return` inside the per-row closure skips the rest of that row's own UI, not just the current `if`
+
+While adding the automation lane's point-drag priority check (Part B of
+`20260919.WaveformLodAndInlineAutomation`) to the `lane_response.drag_
+started()` block, an early draft short-circuited the "priority 1 already
+won, skip the generic edge/body classifier" case with a bare `return;`
+inside that `if`. It compiled fine — the surrounding code is itself a
+closure body (the per-row rendering closure passed to whatever lays out
+one track's row), so `return` is perfectly legal Rust there — but its
+effect is to bail out of the *entire rest of that row*: `draw_lane`, the
+live-take overlay, everything after the drag-handling block for that
+track, silently never runs for the row where the drag started. Nothing
+panics and nothing warns; the symptom would have been "the row you're
+dragging on flickers/vanishes mid-drag," easy to misdiagnose as an egui
+layout or state bug rather than stray control flow. The fix: never
+`return` out of a mid-row conditional to skip "the rest of this branch"
+— wrap the code that should still run in its own `if`/`else` (as
+`ui/tracks.rs`'s `drag_started` handling now does: `if point_press.is_
+none() { /* generic classifier */ } else { /* just record no resize
+state */ }`) so control always falls back out to the row's own
+remaining code.

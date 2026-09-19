@@ -5,6 +5,7 @@
 use crate::app_midi::make_unique_name;
 #[cfg(test)]
 use crate::lock::LockIgnorePoison;
+use crate::ui::automation_ui;
 use crate::{
     automation, piano_roll, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind,
 };
@@ -384,6 +385,70 @@ impl SlimphonicApp {
     /// Removes one placement; the library clip is untouched.
     pub(crate) fn remove_automation_instance(&mut self, track_idx: usize, instance_id: u64) {
         self.remove_placed_clip(|t| &mut t.automation_instances, track_idx, instance_id);
+    }
+
+    /// Adds a point to `clip_id`'s curve from a Tracks-pane lane
+    /// double-click (`ui/tracks.rs`'s `AutomationPointEdit::Insert`) --
+    /// the app-level undo stack push this needs `&mut self` for, plus one
+    /// entry on the clip's own editor history so an open editor undoes the
+    /// lane edit in order too (`plans/20260919.
+    /// WaveformLodAndInlineAutomation.md` Part B), then straight through
+    /// to the same `insert_point` the editor's own double-click uses.
+    pub(crate) fn insert_automation_point(&mut self, clip_id: u64, time_beats: f32, value: f32) {
+        self.push_app_undo();
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            clip.history.push(clip.points.clone());
+            automation_ui::insert_point(clip, time_beats, value);
+        }
+    }
+
+    /// Moves point `point_id` on `clip_id`'s curve from a lane drag.
+    /// `first_frame` (the drag's first frame, `lane_response.drag_
+    /// started()`) is the only frame that pushes undo/history, mirroring
+    /// the editor's own "push once at drag start" convention -- every
+    /// later frame of the same drag calls straight through to `move_
+    /// point` with no snapshot.
+    pub(crate) fn move_automation_point(
+        &mut self,
+        clip_id: u64,
+        point_id: u64,
+        time_beats: f32,
+        value: f32,
+        first_frame: bool,
+    ) {
+        if first_frame {
+            self.push_app_undo();
+        }
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            if first_frame {
+                clip.history.push(clip.points.clone());
+            }
+            automation_ui::move_point(clip, point_id, time_beats, value);
+        }
+    }
+
+    /// Deletes point `point_id` from `clip_id`'s curve from a lane
+    /// right-click, straight through to the shared `delete_point`
+    /// mutation (which itself refuses the first and last point). Pushes
+    /// undo first, like every app-undo-guarded action here, and pops it
+    /// back off if `delete_point` turned out to be a no-op (mirrors
+    /// `rename_automation_clip`'s own push-then-pop-on-failure shape).
+    pub(crate) fn delete_automation_point(&mut self, clip_id: u64, point_id: u64) {
+        self.push_app_undo();
+        let deleted = match self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            Some(clip) => {
+                let before = clip.points.clone();
+                let deleted = automation_ui::delete_point(clip, point_id);
+                if deleted {
+                    clip.history.push(before);
+                }
+                deleted
+            }
+            None => false,
+        };
+        if !deleted {
+            self.app_undo_stack.pop();
+        }
     }
 }
 

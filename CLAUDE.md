@@ -585,23 +585,45 @@ Letters are chronological. **Done** (`plans/done/`):
   no input gain knob and no recording UI at all; `app_inputs.rs`'s
   connect/arm/take machinery, and `ui/tracks.rs`'s name-button input
   dialog, are gated on `TrackKind::Recording` specifically.
-- **20260919.WaveformLodAndInlineAutomation, Part A** — the Tracks-pane
-  sample-clip waveform became a fixed-density, per-channel overview
-  (`waveform_overview.rs`'s `WaveformOverview`, 256 buckets/sec, coarsened
-  instead of exceeding a 1M-bucket cap) computed off the GUI thread by a
-  small worker shaped like `sample_preview.rs`'s `PreviewDecoder`, and
-  drawn per pixel column (`ui/tracks.rs`'s `columns_for`-based
-  `draw_waveform_columns`/`draw_clip_waveform`: min/max-merged when
-  zoomed out, each bucket repeated across its own span when zoomed in —
-  no interpolation either way) instead of the old fixed 200-point mono
-  overview that combed apart past ~200px. Stereo draws as a shared
-  centre line, left rectified up and right rectified down; mono stays a
-  symmetric envelope. The three synchronous decodes it replaced (drop,
-  project open, a finished take) are gone: a take's overview is instead
-  folded live by `take_writer.rs` as it writes, block by block, which
-  also gives a growing take a real live waveform in place of the old
-  level bar. Part B (inline automation editing in the lane) is a
-  separate, not-yet-built piece of the same plan.
+- **20260919.WaveformLodAndInlineAutomation** — two independent pieces.
+  Part A: the Tracks-pane sample-clip waveform became a fixed-density,
+  per-channel overview (`waveform_overview.rs`'s `WaveformOverview`, 256
+  buckets/sec, coarsened instead of exceeding a 1M-bucket cap) computed
+  off the GUI thread by a small worker shaped like `sample_preview.rs`'s
+  `PreviewDecoder`, and drawn per pixel column (`ui/tracks.rs`'s
+  `columns_for`-based `draw_waveform_columns`/`draw_clip_waveform`:
+  min/max-merged when zoomed out, each bucket repeated across its own
+  span when zoomed in — no interpolation either way) instead of the old
+  fixed 200-point mono overview that combed apart past ~200px. Stereo
+  draws as a shared centre line, left rectified up and right rectified
+  down; mono stays a symmetric envelope. The three synchronous decodes it
+  replaced (drop, project open, a finished take) are gone: a take's
+  overview is instead folded live by `take_writer.rs` as it writes,
+  block by block, which also gives a growing take a real live waveform
+  in place of the old level bar. Part B: a placed automation clip's lane
+  box is now editable in place — an interior point's tiny 3px hit zones
+  (`LANE_POINT_HIT_RADIUS`/`LANE_LINE_HIT_DISTANCE`, deliberately far
+  tighter than the editor's own) win a press ahead of the existing edge/
+  body gestures, drag to move (never the first or last point — that stays
+  the existing edge-drag's job), double-click near the curve to add one,
+  right-click one to delete it; every other double-click still opens the
+  full editor, the deliberate escape hatch for anything the tight zones
+  make awkward. The three mutations (`insert_point`/`move_point`/
+  `delete_point`) and their shared hit tests (`interior_point_near`,
+  `curve_distance`, both closure-mapped like `segment_screen_points`)
+  live in `ui/automation_ui.rs`, `pub(crate)` so `ui/tracks.rs`'s lane
+  code and the editor's own `handle_point_and_curve_interaction` call the
+  same functions rather than each having its own copy; the lane's own
+  coordinate mapping (`ui/tracks.rs`'s `AutomationLaneMap`) and gesture
+  priority (`classify_automation_press`, evaluated before the generic,
+  kind-agnostic `classify_press`) stay lane-local. A lane edit is applied
+  through the deferred-action pattern every other lane mutation in this
+  file already uses (`StyleGuideAndTips.md` section 16) and pushes both
+  the app undo stack and the edited clip's own editor history, so an open
+  editor on the same clip undoes it in order; because the lane redraws
+  every placement from the library each frame, editing a point from one
+  placement is visibly live on every other placement of the same clip
+  with no extra code.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
