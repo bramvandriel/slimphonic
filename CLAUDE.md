@@ -474,10 +474,14 @@ VU-meter ballistics), `midi.rs` (device I/O via `midir`, separate from
 `midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
 last MIDI port, etc. — separate from `project.rs`'s per-project one),
-`theme.rs` (the OKLCH color palette), and `thread_pool.rs` (the host
+`theme.rs` (the OKLCH color palette), `thread_pool.rs` (the host
 side of `clap.thread-pool`, see "Audio engine" above for why its
 workers are raised to the same real-time priority the callback thread
-itself uses).
+itself uses), and `waveform_overview.rs` (the off-thread, fixed-density
+per-channel waveform overview behind a placed sample clip's own drawing
+in `ui/tracks.rs` — ordinary thread priority, never touches app state
+directly; see the Design notes' `20260919.WaveformLodAndInlineAutomation`
+entry below).
 
 ## Design notes (`plans/`, local only)
 
@@ -581,6 +585,23 @@ Letters are chronological. **Done** (`plans/done/`):
   no input gain knob and no recording UI at all; `app_inputs.rs`'s
   connect/arm/take machinery, and `ui/tracks.rs`'s name-button input
   dialog, are gated on `TrackKind::Recording` specifically.
+- **20260919.WaveformLodAndInlineAutomation, Part A** — the Tracks-pane
+  sample-clip waveform became a fixed-density, per-channel overview
+  (`waveform_overview.rs`'s `WaveformOverview`, 256 buckets/sec, coarsened
+  instead of exceeding a 1M-bucket cap) computed off the GUI thread by a
+  small worker shaped like `sample_preview.rs`'s `PreviewDecoder`, and
+  drawn per pixel column (`ui/tracks.rs`'s `columns_for`-based
+  `draw_waveform_columns`/`draw_clip_waveform`: min/max-merged when
+  zoomed out, each bucket repeated across its own span when zoomed in —
+  no interpolation either way) instead of the old fixed 200-point mono
+  overview that combed apart past ~200px. Stereo draws as a shared
+  centre line, left rectified up and right rectified down; mono stays a
+  symmetric envelope. The three synchronous decodes it replaced (drop,
+  project open, a finished take) are gone: a take's overview is instead
+  folded live by `take_writer.rs` as it writes, block by block, which
+  also gives a growing take a real live waveform in place of the old
+  level bar. Part B (inline automation editing in the lane) is a
+  separate, not-yet-built piece of the same plan.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

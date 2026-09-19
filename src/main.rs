@@ -41,6 +41,7 @@ mod theme;
 mod thread_pool;
 mod ui;
 mod vst3_host;
+mod waveform_overview;
 
 use crate::clip_placement::{PlacedClip, Placement};
 #[cfg(test)]
@@ -203,10 +204,18 @@ struct SampleLibraryClip {
     name: String,
     path: PathBuf,
     /// Real playback duration in beats at the tempo it was first dropped
-    /// at; an instance may be resized past it (silence follows).
+    /// at; an instance may be resized past it (silence follows). An
+    /// exact decode from the container's own header when it reports a
+    /// frame count (WAV/AIFF/MP4); otherwise a placeholder corrected
+    /// once `overview` lands (`app_samples::poll_waveform_overviews`) --
+    /// already-placed instances keep whatever length they were pinned
+    /// at, so this correction never resizes anything on screen.
     natural_length_beats: f32,
-    /// Cached waveform overview drawn inside each placed instance.
-    waveform_peaks: Vec<(f32, f32)>,
+    /// The fixed-density per-channel overview drawn inside each placed
+    /// instance (`plans/20260919.WaveformLodAndInlineAutomation.md` Part
+    /// A); `None` until the background worker's reply lands -- the clip
+    /// still draws its box, border and name meanwhile.
+    overview: Option<waveform_overview::WaveformOverview>,
 }
 
 /// One placement of a library sample on a Sample or Recording track's
@@ -1027,6 +1036,8 @@ struct SlimphonicApp {
     sample_dir_cache: ui::SampleDirCache,
     /// The Samples tab's off-thread preview decoder; see `sample_preview.rs`.
     preview_decoder: sample_preview::PreviewDecoder,
+    /// The off-thread waveform-overview worker; see `waveform_overview.rs`.
+    waveform_overview_worker: waveform_overview::WaveformOverviewWorker,
     /// A directory browser for importing `.mid` files.
     midi_browser: ui::FileBrowser,
     /// The MIDI port from settings, read once at startup.
@@ -1190,6 +1201,7 @@ impl SlimphonicApp {
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
             sample_dir_cache: ui::SampleDirCache::default(),
             preview_decoder: sample_preview::PreviewDecoder::new(),
+            waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),
             midi_browser: ui::FileBrowser::new(),
             preferred_midi_port,
         }
@@ -1313,6 +1325,8 @@ impl eframe::App for SlimphonicApp {
         self.step_clip_preview(ctx);
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();
+        self.waveform_overview_worker.set_context(ctx);
+        self.poll_waveform_overviews();
         self.midi.poll_hotplug(self.ui_time);
         self.poll_input_sources();
         self.poll_pending_input_connects();

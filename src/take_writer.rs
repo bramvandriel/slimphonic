@@ -10,11 +10,12 @@
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::audio_input::InputCapture;
 use crate::lock::LockIgnorePoison;
+use crate::waveform_overview::{self, OverviewFoldState, WaveformOverview};
 
 const WAV_HEADER_LEN: u64 = 44;
 const WAV_BITS_PER_SAMPLE: u16 = 32;
@@ -119,6 +120,22 @@ pub(crate) struct TakeWriter {
     frames_written: AtomicU64,
     stop: AtomicBool,
     handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The overview folded so far, appended by the writer thread as it
+    /// writes and read by the GUI thread once per frame for the growing
+    /// clip's own live waveform (`ui/tracks.rs`) -- never the audio
+    /// thread. See `waveform_overview.rs`'s own doc comment for why this
+    /// is safe to share as a plain snapshot rather than the live fold
+    /// state itself.
+    buckets_so_far: Mutex<Vec<[f32; 4]>>,
+    /// `OverviewFoldState::buckets_per_second`, mirrored alongside
+    /// `buckets_so_far` so a very long take that triggers the fold's own
+    /// cap-coarsening still reports a live waveform at the right time
+    /// scale.
+    buckets_per_second_bits: AtomicU32,
+    /// Set once, right before the writer thread exits: the finished
+    /// take's own overview, no decode needed (`register_take_sample_
+    /// clip`).
+    finished_overview: Mutex<Option<WaveformOverview>>,
 }
 
 impl TakeWriter {
@@ -140,6 +157,11 @@ impl TakeWriter {
             frames_written: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             handle: Mutex::new(None),
+            buckets_so_far: Mutex::new(Vec::new()),
+            buckets_per_second_bits: AtomicU32::new(
+                (waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32).to_bits(),
+            ),
+            finished_overview: Mutex::new(None),
         });
         let thread_writer = writer.clone();
         let spawned = std::thread::Builder::new()
@@ -166,6 +188,24 @@ impl TakeWriter {
         self.channels
     }
 
+    /// Reads the overview folded so far under its lock (see `buckets_so_
+    /// far`'s own doc comment) -- GUI-thread only. A borrow rather than a
+    /// clone: a long take's overview is megabytes, and the writer thread
+    /// can afford to wait out one frame's column reduction.
+    pub(crate) fn with_buckets_so_far<R>(&self, f: impl FnOnce(&[[f32; 4]]) -> R) -> R {
+        f(&self.buckets_so_far.lock_ignore_poison())
+    }
+
+    pub(crate) fn buckets_per_second(&self) -> f32 {
+        f32::from_bits(self.buckets_per_second_bits.load(Ordering::Relaxed))
+    }
+
+    /// The finished take's own overview, folded live as it was written;
+    /// only meaningful (and always `Some`) after `stop_and_join` returns.
+    pub(crate) fn take_overview(&self) -> Option<WaveformOverview> {
+        self.finished_overview.lock_ignore_poison().clone()
+    }
+
     /// Signals the writer to drain whatever's left, finalize the file
     /// and stop; blocks until it has. GUI-thread only -- never called
     /// from `mix_callback`.
@@ -186,6 +226,14 @@ fn run_writer(
     let mut scratch = vec![0.0f32; POLL_CHUNK_FRAMES * channels.max(1) as usize];
     let mut bytes_scratch = Vec::new();
     let mut since_flush = std::time::Instant::now();
+    let overview_channels = if channels <= 1 { 1 } else { 2 };
+    let mut fold_state = OverviewFoldState::new(file.sample_rate, overview_channels);
+    // How much of `fold_state.completed()` the shared copy already holds,
+    // and at which rate: publishing is append-only per block (a long take
+    // must not re-copy its whole overview every 40 ms), except after a
+    // cap-coarsening, when the completed list was rewritten wholesale.
+    let mut published = 0usize;
+    let mut published_rate = fold_state.buckets_per_second();
     loop {
         let n = capture.pop_take(&mut scratch);
         if n > 0 {
@@ -198,6 +246,31 @@ fn run_writer(
             writer
                 .frames_written
                 .store(file.frames_written, Ordering::Relaxed);
+            // Fold this same block into the overview as it's written, so
+            // the finished take needs no decode at all and the growing
+            // clip has a real live waveform meanwhile.
+            let stereo = waveform_overview::upmix_to_stereo(&scratch[..n], channels);
+            waveform_overview::fold_chunk(&mut fold_state, &stereo);
+            let completed = fold_state.completed();
+            let rate = fold_state.buckets_per_second();
+            {
+                let mut shared = writer.buckets_so_far.lock_ignore_poison();
+                if rate != published_rate {
+                    published = 0;
+                    published_rate = rate;
+                }
+                // The partial bucket published last time sits past
+                // `published`; drop it before appending.
+                shared.truncate(published);
+                shared.extend_from_slice(&completed[published..]);
+                published = completed.len();
+                if let Some(partial) = fold_state.partial() {
+                    shared.push(partial);
+                }
+            }
+            writer
+                .buckets_per_second_bits
+                .store(rate.to_bits(), Ordering::Relaxed);
         }
         if since_flush.elapsed() >= HEADER_FLUSH_INTERVAL {
             let _ = file.flush_header();
@@ -211,6 +284,7 @@ fn run_writer(
         }
     }
     file.finalize();
+    *writer.finished_overview.lock_ignore_poison() = Some(fold_state.finish());
 }
 
 /// Where a take's clip starts and how much of its front is trimmed, in
@@ -330,6 +404,86 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A synthetic `InputCapture` for the live-fold test below: `pop_take`
+    /// just hands out whatever's left of a pre-loaded buffer, no rings or
+    /// real capture thread involved.
+    struct SyntheticCapture {
+        remaining: Mutex<Vec<f32>>,
+    }
+    impl InputCapture for SyntheticCapture {
+        fn pop_monitor_stereo(&self, _out: &mut [f32]) -> usize {
+            0
+        }
+        fn pop_take(&self, out: &mut [f32]) -> usize {
+            let mut buf = self.remaining.lock_ignore_poison();
+            let n = out.len().min(buf.len());
+            out[..n].copy_from_slice(&buf[..n]);
+            buf.drain(..n);
+            n
+        }
+        fn set_recording(&self, _recording: bool) {}
+        fn peak(&self) -> f32 {
+            0.0
+        }
+        fn latency_frames(&self) -> u32 {
+            0
+        }
+        fn underruns(&self) -> u32 {
+            0
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    /// `run_writer` folds every block it writes as it goes; a one-shot
+    /// fold of the exact same samples must land on the same overview,
+    /// proving the live, chunk-by-chunk fold isn't losing or misplacing
+    /// anything relative to folding the finished file whole.
+    #[test]
+    fn the_live_folded_overview_matches_a_one_shot_fold_of_the_same_audio() {
+        let sample_rate = 8_000;
+        let channels = 2u8;
+        let frames = 4_000;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let t = i as f32 / frames as f32;
+                [t * 2.0 - 1.0, -(t * 2.0 - 1.0)]
+            })
+            .collect();
+        let capture = Arc::new(SyntheticCapture {
+            remaining: Mutex::new(samples.clone()),
+        });
+        let path = std::env::temp_dir().join(format!(
+            "slimphonic_take_writer_fold_test_{}.wav",
+            std::process::id()
+        ));
+        let writer =
+            TakeWriter::start(capture, path.clone(), channels, sample_rate).expect("start failed");
+        for _ in 0..400 {
+            if writer.frames_written() as usize >= frames {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        writer.stop_and_join();
+        let live = writer
+            .take_overview()
+            .expect("finished_overview missing after stop_and_join");
+
+        let mut one_shot = OverviewFoldState::new(sample_rate, 2);
+        waveform_overview::fold_chunk(&mut one_shot, &samples);
+        let expected = one_shot.finish();
+
+        assert_eq!(live.buckets.len(), expected.buckets.len());
+        for (a, b) in live.buckets.iter().zip(expected.buckets.iter()) {
+            for i in 0..4 {
+                assert!((a[i] - b[i]).abs() < 1e-5, "{a:?} vs {b:?}");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn take_starting_after_the_song_began_gets_no_trim() {

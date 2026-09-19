@@ -542,37 +542,40 @@ fn draw_lane(
 
         // The portion of the overview this instance's trim window plays,
         // cropped at the sample's natural length so a stretch past the
-        // content stays visibly bare.
+        // content stays visibly bare. `None` until the background worker
+        // (`waveform_overview.rs`) has an answer -- the clip still draws
+        // its box, border and name meanwhile.
         if let Some(lib_clip) = lib_clip {
-            let n = lib_clip.waveform_peaks.len();
-            if n > 0 && lib_clip.natural_length_beats > 0.0 {
-                let content_end_beats = lib_clip
-                    .natural_length_beats
-                    .min(inst.trim_start + inst.length_beats(sample_library));
-                if content_end_beats > inst.trim_start {
-                    // The border hue lightened partway toward white.
-                    let wave_color = name_color::lighten_toward_white(border, 0.55);
-                    let mid_y = clip_rect.center().y;
-                    let half_h = (clip_rect.height() * 0.5 - 2.0).max(1.0);
-                    let start_idx = ((inst.trim_start / lib_clip.natural_length_beats) * n as f32)
-                        .floor()
-                        .max(0.0) as usize;
-                    let end_idx = ((content_end_beats / lib_clip.natural_length_beats) * n as f32)
-                        .ceil()
-                        .min(n as f32) as usize;
-                    for i in start_idx..end_idx.max(start_idx) {
-                        let (lo, hi) = lib_clip.waveform_peaks[i];
-                        let peak_beat = (i as f32 / n as f32) * lib_clip.natural_length_beats;
-                        let x =
-                            view.beat_to_x(rect, inst.start_beat + (peak_beat - inst.trim_start));
-                        if x < clip_rect.left() || x > clip_rect.right() {
-                            continue;
-                        }
-                        let y0 = mid_y - hi.clamp(-1.0, 1.0) * half_h;
-                        let y1 = (mid_y - lo.clamp(-1.0, 1.0) * half_h).max(y0 + 0.5);
-                        painter.line_segment(
-                            [egui::pos2(x, y0), egui::pos2(x, y1)],
-                            egui::Stroke::new(1.0_f32, wave_color),
+            if let Some(overview) = &lib_clip.overview {
+                if !overview.buckets.is_empty() && lib_clip.natural_length_beats > 0.0 {
+                    let content_end_beats = lib_clip
+                        .natural_length_beats
+                        .min(inst.trim_start + inst.length_beats(sample_library));
+                    if content_end_beats > inst.trim_start {
+                        let wave_color = name_color::lighten_toward_white(border, 0.55);
+                        // The overview's own real duration vs. the library
+                        // clip's beats gives seconds-per-beat without
+                        // needing the current tempo at all -- both sides
+                        // of the ratio were captured together, whatever
+                        // the tempo was at the time (see `app_samples::
+                        // duration_beats_from_overview`).
+                        let total_secs =
+                            overview.buckets.len() as f32 / overview.buckets_per_second.max(0.0001);
+                        let secs_per_beat = total_secs / lib_clip.natural_length_beats;
+                        draw_clip_waveform(
+                            &painter,
+                            view,
+                            rect,
+                            clip_rect,
+                            inst.start_beat,
+                            inst.trim_start,
+                            inst.trim_start,
+                            content_end_beats,
+                            secs_per_beat,
+                            &overview.buckets,
+                            overview.buckets_per_second,
+                            overview.channels,
+                            wave_color,
                         );
                     }
                 }
@@ -635,8 +638,10 @@ fn draw_lane(
         }
     }
 
-    // Placed automation clips: an opaque name-colored box (a named
-    // library item, like a MIDI clip) with a mini-preview of the curve.
+    // Placed automation clips: a dimmed, name-colored box (translucent
+    // like a placed sample clip's own background, so the beat grid still
+    // shows through) with a solid-color border, and a mini-preview of the
+    // curve.
     for inst in automation_instances {
         let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else {
             continue;
@@ -654,30 +659,52 @@ fn draw_lane(
             egui::pos2(x0, rect.top() + 2.0),
             egui::pos2(x1, rect.bottom() - 1.0),
         );
-        painter.rect_filled(clip_rect, 2.0, fill);
+        // Same treatment as a placed sample clip's own background
+        // (`sample_instances` above): the *fill* dimmed/translucent, the
+        // border stroke left at full strength for contrast.
+        painter.rect_filled(clip_rect, 2.0, fill.gamma_multiply(0.35));
+        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, fill));
         if clip_rect.width() > 6.0 {
-            // The preview shows the placement's own window, as the audio
-            // thread plays it: trimmed from `trim_start`, and past the
-            // curve's end holding its last value. Sampling the whole
-            // curve across the box stretched it instead of clipping it.
-            const PREVIEW_SAMPLES: usize = 16;
-            let window_length = inst.effective_length(automation_library);
-            let preview_pts: Vec<egui::Pos2> = (0..=PREVIEW_SAMPLES)
-                .map(|i| {
-                    let frac = i as f32 / PREVIEW_SAMPLES as f32;
-                    let t = inst.trim_start + frac * window_length;
-                    let v = automation::evaluate_curve(&clip.points, t).unwrap_or(0.0);
-                    let x = clip_rect.left() + frac * clip_rect.width();
-                    let y = clip_rect.bottom()
-                        - 2.0
-                        - (v / 100.0).clamp(0.0, 1.0) * (clip_rect.height() - 4.0).max(1.0);
-                    egui::pos2(x, y)
-                })
-                .collect();
-            painter.add(egui::Shape::line(
-                preview_pts,
-                egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
-            ));
+            // The exact curve, not an approximation: the placement's own
+            // window (trimmed from `trim_start`, holding its last value
+            // past the curve's end) mapped through `segment_screen_
+            // points` -- the same segment math the automation editor
+            // itself draws and hit-tests with -- instead of a fixed
+            // sample count spread evenly across the box. That fixed-
+            // count resampling is what made the preview's shape visibly
+            // shift as a clip was stretched or trimmed: the same 16
+            // samples landed at different points along the curve every
+            // time the window length changed, rather than showing the
+            // real points/segments cropped to whatever's visible.
+            // Clipped to the box since, unlike the editor's own full
+            // grid, a segment can run off either edge once trimmed.
+            let window_length = inst.effective_length(automation_library).max(0.0001);
+            let beat_to_x = |t: f32| {
+                clip_rect.left() + ((t - inst.trim_start) / window_length) * clip_rect.width()
+            };
+            let value_to_y = |v: f32| {
+                clip_rect.bottom()
+                    - 2.0
+                    - (v / 100.0).clamp(0.0, 1.0) * (clip_rect.height() - 4.0).max(1.0)
+            };
+            let preview_color = theme::palette().waveform_selected;
+            let clipped = painter.with_clip_rect(clip_rect);
+            for w in clip.points.windows(2) {
+                let pts = super::automation_ui::segment_screen_points(
+                    &w[0],
+                    &w[1],
+                    &beat_to_x,
+                    &value_to_y,
+                );
+                clipped.add(egui::Shape::line(
+                    pts,
+                    egui::Stroke::new(1.0_f32, preview_color),
+                ));
+            }
+            for point in &clip.points {
+                let center = egui::pos2(beat_to_x(point.time_beats), value_to_y(point.value));
+                clipped.circle_filled(center, 1.5, preview_color);
+            }
         }
         if clip_rect.width() > 24.0 {
             painter.text(
@@ -691,6 +718,128 @@ fn draw_lane(
     }
 
     draw_playhead(&painter, rect, playhead_beats, view, playing);
+}
+
+/// Draws a placed sample clip's waveform (a library overview, or a
+/// growing take's own live buckets -- both share this) into `clip_rect`,
+/// clipped to `lane_rect`'s own visible columns
+/// (`plans/20260919.WaveformLodAndInlineAutomation.md` Part A). `start_
+/// beat`/`trim_start` place the clip on the timeline the same way an
+/// instance's own placement does; `content_start_beat`/`content_end_
+/// beat` bound the clip-relative window actually being played (already
+/// cropped at the sample's natural length, or the take's own length);
+/// `seconds_per_beat` is the caller's own beat-to-content-seconds ratio
+/// -- a stored overview derives it from its own measured duration versus
+/// the library clip's beats (tempo-independent once both are captured),
+/// a live take derives it directly from the current tempo instead (see
+/// each call site).
+#[allow(clippy::too_many_arguments)]
+fn draw_clip_waveform(
+    painter: &egui::Painter,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    clip_rect: egui::Rect,
+    start_beat: f32,
+    trim_start: f32,
+    content_start_beat: f32,
+    content_end_beat: f32,
+    seconds_per_beat: f32,
+    buckets: &[[f32; 4]],
+    buckets_per_second: f32,
+    channels: u8,
+    color: egui::Color32,
+) {
+    let vis_left = clip_rect.left().max(lane_rect.left());
+    let vis_right = clip_rect.right().min(lane_rect.right());
+    if vis_right <= vis_left || buckets.is_empty() {
+        return;
+    }
+    let clip_beat_at = |x: f32| {
+        (view.x_to_beat(lane_rect, x) - start_beat + trim_start)
+            .clamp(content_start_beat, content_end_beat)
+    };
+    let first_beat = clip_beat_at(vis_left);
+    let last_beat = clip_beat_at(vis_right);
+    if last_beat <= first_beat {
+        return;
+    }
+    let wave_rect = egui::Rect::from_min_max(
+        egui::pos2(vis_left, clip_rect.top() + 2.0),
+        egui::pos2(vis_right, clip_rect.bottom() - 2.0),
+    );
+    draw_waveform_columns(
+        painter,
+        wave_rect,
+        buckets,
+        buckets_per_second,
+        channels,
+        first_beat * seconds_per_beat,
+        last_beat * seconds_per_beat,
+        color,
+    );
+}
+
+/// Reduces `buckets`' own `[first_second, last_second)` range to one
+/// pixel column per unit of `rect`'s width (`waveform_overview::
+/// columns_for` -- min/max merged when zoomed out, each bucket repeated
+/// across its own span when zoomed in past the overview's own
+/// resolution) and paints them: stereo shares a centre line, the left
+/// channel rectified upward in the upper half, the right channel
+/// rectified downward in the lower half; mono is one symmetric envelope,
+/// full height. Never assumes the waveform fills `rect`.
+#[allow(clippy::too_many_arguments)]
+fn draw_waveform_columns(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    buckets: &[[f32; 4]],
+    buckets_per_second: f32,
+    channels: u8,
+    first_second: f32,
+    last_second: f32,
+    color: egui::Color32,
+) {
+    if buckets.is_empty() || rect.width() < 1.0 {
+        return;
+    }
+    let columns = rect.width().round().max(1.0) as usize;
+    let cols = crate::waveform_overview::columns_for(
+        buckets,
+        buckets_per_second,
+        first_second,
+        last_second,
+        columns,
+    );
+    let mid_y = rect.center().y;
+    let half_h = (rect.height() * 0.5 - 1.0).max(0.0);
+    for (i, bucket) in cols.iter().enumerate() {
+        let x0 = rect.left() + i as f32;
+        let x1 = (x0 + 1.0).min(rect.right());
+        if channels <= 1 {
+            let y_top = mid_y - bucket[1].clamp(-1.0, 1.0) * half_h;
+            let y_bot = mid_y - bucket[0].clamp(-1.0, 1.0) * half_h;
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x0, y_top.min(y_bot)),
+                    egui::pos2(x1, y_top.max(y_bot).max(y_top.min(y_bot) + 0.5)),
+                ),
+                0.0,
+                color,
+            );
+        } else {
+            let l = bucket[1].max(bucket[0].abs()).clamp(0.0, 1.0);
+            let r = bucket[3].max(bucket[2].abs()).clamp(0.0, 1.0);
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x0, mid_y - l * half_h), egui::pos2(x1, mid_y)),
+                0.0,
+                color,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x0, mid_y), egui::pos2(x1, mid_y + r * half_h)),
+                0.0,
+                color,
+            );
+        }
+    }
 }
 
 impl SlimphonicApp {
@@ -1979,8 +2128,11 @@ impl SlimphonicApp {
 
                             // A live take in progress: a growing placeholder
                             // (no real library sample exists until it's
-                            // stopped) plus a live input-level bar in place
-                            // of a full waveform.
+                            // stopped) with its own live waveform, folded
+                            // by the take writer as it writes (`plans/
+                            // 20260919.WaveformLodAndInlineAutomation.md`
+                            // Part A) -- the same column drawing a placed
+                            // sample clip's stored overview uses.
                             if let Some(take) = self.active_takes.get(&track.id) {
                                 let frames = take.writer.frames_written();
                                 let length_beats = (take_writer::frames_to_beats(
@@ -1997,16 +2149,24 @@ impl SlimphonicApp {
                                 );
                                 let painter = ui.painter().with_clip_rect(lane_rect);
                                 painter.rect_filled(rect, 2.0, theme::palette().record_active.gamma_multiply(0.55));
-                                let peak = take.capture.peak().clamp(0.0, 1.0);
-                                let bar_h = (rect.height() - 4.0) * peak;
-                                painter.rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(rect.left() + 1.0, rect.bottom() - 2.0 - bar_h),
-                                        egui::pos2(rect.right() - 1.0, rect.bottom() - 2.0),
-                                    ),
-                                    0.0,
-                                    egui::Color32::WHITE.gamma_multiply(0.8),
-                                );
+                                let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
+                                take.writer.with_buckets_so_far(|buckets| {
+                                    draw_clip_waveform(
+                                        &painter,
+                                        view,
+                                        lane_rect,
+                                        rect,
+                                        take.start_beat,
+                                        take.trim_start_beats,
+                                        take.trim_start_beats,
+                                        take.trim_start_beats + length_beats,
+                                        60.0 / self.tempo_bpm.max(1.0),
+                                        buckets,
+                                        take.writer.buckets_per_second(),
+                                        channels,
+                                        egui::Color32::WHITE.gamma_multiply(0.8),
+                                    )
+                                });
                                 painter.text(
                                     rect.left_top() + egui::vec2(3.0, 1.0),
                                     egui::Align2::LEFT_TOP,

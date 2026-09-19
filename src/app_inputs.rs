@@ -439,14 +439,20 @@ impl SlimphonicApp {
             return;
         };
         self.push_app_undo();
-        let sample_id = match self.find_or_create_sample_clip(&path) {
-            Ok(id) => id,
-            Err(e) => {
-                self.status_message = Some(e);
-                self.app_undo_stack.pop();
-                return;
+        // The writer already folded this file's overview live, block by
+        // block, as it wrote -- register it with that overview directly
+        // rather than routing through the background worker for a
+        // decode it doesn't need (`plans/20260919.
+        // WaveformLodAndInlineAutomation.md` Part A).
+        let overview = take.writer.take_overview().unwrap_or_else(|| {
+            let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
+            crate::waveform_overview::WaveformOverview {
+                channels,
+                buckets_per_second: crate::waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32,
+                buckets: Vec::new(),
             }
-        };
+        });
+        let sample_id = self.register_take_sample_clip(&path, overview);
         let total_length_beats =
             take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm);
         let visible_length_beats = (total_length_beats - take.trim_start_beats).max(0.01);

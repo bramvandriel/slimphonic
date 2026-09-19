@@ -3001,6 +3001,16 @@ pub(crate) struct AudioFileDecoder {
     /// up front); `sample_rate()` falls back to the track's own header.
     sample_rate: Option<u32>,
     header_sample_rate: Option<u32>,
+    /// Same two-stage shape as `sample_rate`/`header_sample_rate`:
+    /// `channels()` is the source track's real channel count (not the
+    /// 2-channel shape `next_chunk` always hands back), used by
+    /// `waveform_overview.rs` to know whether a file is mono.
+    channels: Option<u16>,
+    header_channels: Option<u16>,
+    /// The container's own frame count, when it says one up front (WAV/
+    /// AIFF/MP4 do; a plain MP3/OGG stream usually doesn't) -- lets a
+    /// caller get a file's duration without decoding it at all.
+    frame_count: Option<u64>,
 }
 
 impl AudioFileDecoder {
@@ -3036,6 +3046,8 @@ impl AudioFileDecoder {
             .ok_or("no supported audio track found in this file")?;
         let track_id = track.id;
         let header_sample_rate = track.codec_params.sample_rate;
+        let header_channels = track.codec_params.channels.map(|c| c.count() as u16);
+        let frame_count = track.codec_params.n_frames;
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| e.to_string())?;
@@ -3045,12 +3057,28 @@ impl AudioFileDecoder {
             track_id,
             sample_rate: None,
             header_sample_rate,
+            channels: None,
+            header_channels,
+            frame_count,
         })
     }
 
     /// The file's own rate, once known (see the field's doc comment).
     pub(crate) fn sample_rate(&self) -> Option<u32> {
         self.sample_rate.or(self.header_sample_rate)
+    }
+
+    /// The file's own channel count, once known (see the field's doc
+    /// comment) -- 1 for mono, 2+ for anything `next_chunk` reduces to
+    /// stereo.
+    pub(crate) fn channels(&self) -> Option<u16> {
+        self.channels.or(self.header_channels)
+    }
+
+    /// The container's own reported frame count, if it has one (see the
+    /// field's doc comment); `None` when only a full decode would know.
+    pub(crate) fn frame_count(&self) -> Option<u64> {
+        self.frame_count
     }
 
     /// The next packet's worth of interleaved stereo frames; `Ok(None)`
@@ -3079,6 +3107,7 @@ impl AudioFileDecoder {
             };
             let spec = *decoded.spec();
             self.sample_rate.get_or_insert(spec.rate);
+            self.channels.get_or_insert(spec.channels.count() as u16);
             let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sample_buf.copy_interleaved_ref(decoded);
             let samples = sample_buf.samples();
@@ -3205,34 +3234,6 @@ pub(crate) fn write_wav_stereo_f32(
         w.write_all(&s.to_le_bytes())?;
     }
     w.flush()
-}
-
-/// Resolution of a cached waveform overview — computed once per library
-/// clip, coarse but still reads as a waveform across a clip box.
-pub const WAVEFORM_PEAK_POINTS: usize = 200;
-
-/// `num_points` (min, max) pairs of the mono-summed signal, the usual
-/// clip-box waveform overview.
-pub fn compute_waveform_peaks(buffer: &AudioBuffer, num_points: usize) -> Vec<(f32, f32)> {
-    if buffer.frames == 0 || num_points == 0 {
-        return Vec::new();
-    }
-    let mut peaks = Vec::with_capacity(num_points);
-    for i in 0..num_points {
-        let start = i * buffer.frames / num_points;
-        let end = ((i + 1) * buffer.frames / num_points)
-            .max(start + 1)
-            .min(buffer.frames);
-        let mut lo = 0.0f32;
-        let mut hi = 0.0f32;
-        for frame in start..end {
-            let mono = (buffer.samples[frame * 2] + buffer.samples[frame * 2 + 1]) * 0.5;
-            lo = lo.min(mono);
-            hi = hi.max(mono);
-        }
-        peaks.push((lo, hi));
-    }
-    peaks
 }
 
 /// `test_fixtures/` holds one self-generated tone in every supported

@@ -6,9 +6,40 @@ use std::path::Path;
 
 use crate::app_midi::make_unique_name;
 use crate::{
-    audio, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction, SampleClipInstance,
-    SampleLibraryClip, SlimphonicApp, TrackKind,
+    audio, waveform_overview, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction,
+    SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
 };
+
+/// A dropped/opened file's duration in beats at `tempo_bpm`, from the
+/// container header alone (no decode): exact when the format reports a
+/// frame count (WAV/AIFF/MP4), a placeholder otherwise, corrected once
+/// the worker's overview measures the real duration (`poll_waveform_
+/// overviews`) -- any already-placed instance's pinned length is
+/// unaffected either way (`clip_placement::PlacementLength::Pinned`
+/// ignores the library clip's own length entirely).
+fn natural_length_beats_from_header(decoder: &audio::AudioFileDecoder, tempo_bpm: f32) -> f32 {
+    match (decoder.frame_count(), decoder.sample_rate()) {
+        (Some(frames), Some(sample_rate)) if sample_rate > 0 => {
+            ((frames as f32 / sample_rate as f32) * tempo_bpm / 60.0).max(0.01)
+        }
+        _ => 0.01,
+    }
+}
+
+/// A landed overview's own real duration (buckets / rate), in beats at
+/// `tempo_bpm` -- what corrects `natural_length_beats` once folding
+/// actually measures the file, regardless of whether the header-based
+/// guess above needed correcting or not.
+fn duration_beats_from_overview(
+    overview: &waveform_overview::WaveformOverview,
+    tempo_bpm: f32,
+) -> f32 {
+    if overview.buckets_per_second <= 0.0 || overview.buckets.is_empty() {
+        return 0.01;
+    }
+    let duration_secs = overview.buckets.len() as f32 / overview.buckets_per_second;
+    (duration_secs * tempo_bpm / 60.0).max(0.01)
+}
 
 /// A track name from a sample's file name: strips the numeric-id-and-
 /// punctuation prefix many sample packs use and the extension; falls
@@ -206,25 +237,70 @@ impl SlimphonicApp {
     }
 
     /// Finds an existing library entry for `path` by canonical path (so a
-    /// re-dropped file reuses its entry and name) or decodes and adds one,
-    /// deduped by name. `Err` with a status message on decode failure.
+    /// re-dropped file reuses its entry and name) or adds one, deduped by
+    /// name. Never decodes: only opens the container header (for a frame
+    /// count/sample rate, if it reports one) and requests the real
+    /// overview from the background worker (`plans/20260919.
+    /// WaveformLodAndInlineAutomation.md` Part A) -- `poll_waveform_
+    /// overviews` applies the reply once it lands. `Err` with a status
+    /// message if the file can't even be opened.
     pub(crate) fn find_or_create_sample_clip(
         &mut self,
         path: &std::path::Path,
     ) -> Result<u64, String> {
+        if let Some(id) = self.existing_sample_clip_id(path) {
+            return Ok(id);
+        }
+        let decoder = audio::AudioFileDecoder::open(path)
+            .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        let natural_length_beats = natural_length_beats_from_header(&decoder, self.tempo_bpm);
+        let id = self.push_new_sample_library_entry(path, natural_length_beats);
+        self.waveform_overview_worker
+            .request(id, path.to_path_buf());
+        Ok(id)
+    }
+
+    /// Registers a finished take's file exactly like a dropped sample,
+    /// except the overview it already folded live as it wrote
+    /// (`TakeWriter::take_overview`) is handed straight to the library
+    /// entry -- no decode, and no redundant worker request for a file the
+    /// writer already measured start to finish.
+    pub(crate) fn register_take_sample_clip(
+        &mut self,
+        path: &std::path::Path,
+        overview: waveform_overview::WaveformOverview,
+    ) -> u64 {
+        let natural_length_beats = duration_beats_from_overview(&overview, self.tempo_bpm);
+        let id = match self.existing_sample_clip_id(path) {
+            // A take's path is always freshly generated (`take_writer::
+            // take_file_name` bakes in a timestamp and take number), so
+            // this branch shouldn't run in practice -- kept only so a
+            // second call for the same path still ends up correct rather
+            // than silently discarding the fresher overview.
+            Some(id) => id,
+            None => self.push_new_sample_library_entry(path, natural_length_beats),
+        };
+        if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == id) {
+            entry.natural_length_beats = natural_length_beats;
+            entry.overview = Some(overview);
+        }
+        self.waveform_overview_worker.cancel(id);
+        id
+    }
+
+    fn existing_sample_clip_id(&self, path: &std::path::Path) -> Option<u64> {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if let Some(existing) = self
-            .sample_library
+        self.sample_library
             .iter()
             .find(|c| c.path.canonicalize().unwrap_or_else(|_| c.path.clone()) == canonical)
-        {
-            return Ok(existing.id);
-        }
-        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let buffer = audio::load_audio_file_resampled(path, sample_rate)
-            .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
-        let duration_secs = buffer.frames as f32 / sample_rate as f32;
-        let natural_length_beats = (duration_secs * self.tempo_bpm / 60.0).max(0.01);
+            .map(|c| c.id)
+    }
+
+    fn push_new_sample_library_entry(
+        &mut self,
+        path: &std::path::Path,
+        natural_length_beats: f32,
+    ) -> u64 {
         let desired = sample_display_name(path);
         let name = make_unique_name(&desired, |n| {
             self.sample_library.iter().any(|c| c.name == n)
@@ -232,15 +308,42 @@ impl SlimphonicApp {
         .unwrap_or(desired);
         let id = self.next_sample_clip_id;
         self.next_sample_clip_id += 1;
-        let waveform_peaks = audio::compute_waveform_peaks(&buffer, audio::WAVEFORM_PEAK_POINTS);
         self.sample_library.push(SampleLibraryClip {
             id,
             name,
             path: path.to_path_buf(),
             natural_length_beats,
-            waveform_peaks,
+            overview: None,
         });
-        Ok(id)
+        id
+    }
+
+    /// Applies every waveform-overview reply that landed this frame:
+    /// corrects the library entry's `natural_length_beats` to the real,
+    /// measured duration (a no-op past float noise for a header that
+    /// already knew it; the actual correction for one that didn't -- see
+    /// `natural_length_beats_from_header`) and stores the overview
+    /// itself. A missing entry (deleted mid-flight) is just skipped, the
+    /// same shape `poll_pending_input_connects` uses. Called once per
+    /// frame from `update()`.
+    pub(crate) fn poll_waveform_overviews(&mut self) {
+        let tempo_bpm = self.tempo_bpm;
+        for (sample_id, result) in self.waveform_overview_worker.poll() {
+            match result {
+                Ok(overview) => {
+                    if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == sample_id)
+                    {
+                        entry.natural_length_beats =
+                            duration_beats_from_overview(&overview, tempo_bpm);
+                        entry.overview = Some(overview);
+                    }
+                }
+                Err(e) => {
+                    self.status_message =
+                        Some(format!("Failed to compute a waveform overview: {e}"));
+                }
+            }
+        }
     }
 
     /// The rename logic without an undo entry, mirroring

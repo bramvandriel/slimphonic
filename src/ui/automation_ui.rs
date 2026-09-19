@@ -229,8 +229,9 @@ fn draw_automation_clip_editor(
 
         // The curve, sampled densely enough per segment to read as
         // smooth at any tension.
+        let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
         for w in clip.points.windows(2) {
-            let pts = segment_screen_points(&w[0], &w[1], &view, grid_rect, &value_to_y);
+            let pts = segment_screen_points(&w[0], &w[1], &beat_to_x, &value_to_y);
             painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
         }
         for point in &clip.points {
@@ -381,8 +382,9 @@ fn curve_distance(
     pos: egui::Pos2,
 ) -> f32 {
     let mut best = f32::INFINITY;
+    let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
     for w in clip.points.windows(2) {
-        let pts = segment_screen_points(&w[0], &w[1], view, grid_rect, value_to_y);
+        let pts = segment_screen_points(&w[0], &w[1], &beat_to_x, value_to_y);
         for pair in pts.windows(2) {
             best = best.min(distance_point_to_segment(pos, pair[0], pair[1]));
         }
@@ -393,7 +395,14 @@ fn curve_distance(
 /// One curve segment's on-screen polyline: normally `CURVE_SAMPLES_PER_
 /// SEGMENT + 1` points densely sampling the tension curve, smooth enough
 /// to read as a curve at any tension and shared verbatim between drawing
-/// and hit-testing (`curve_distance`) so the two can't drift apart.
+/// and hit-testing (`curve_distance`) *and* the Tracks-pane lane's own
+/// clip preview (`ui/tracks.rs`'s `draw_automation_clip_preview`) so all
+/// three read the identical shape rather than three separate
+/// approximations that can drift apart -- `beat_to_x` is a plain
+/// closure rather than a `TimelineView`/`grid_rect` pair specifically so
+/// the lane preview (which maps clip-relative time into a small on-lane
+/// rect, not the editor's own zoomed/scrolled timeline) can reuse this
+/// unchanged.
 ///
 /// A genuine vertical jump -- two points at the same `time_beats` (an
 /// instant value change, e.g. two clicks landing on the same snapped
@@ -405,15 +414,14 @@ fn curve_distance(
 /// -- a degenerate, all-identical-point path that drew (and hit-tested)
 /// as nothing at all. Drawn directly as a two-point vertical line
 /// instead.
-fn segment_screen_points(
+pub(crate) fn segment_screen_points(
     a: &AutomationPoint,
     b: &AutomationPoint,
-    view: &TimelineView,
-    grid_rect: egui::Rect,
+    beat_to_x: &impl Fn(f32) -> f32,
     value_to_y: &impl Fn(f32) -> f32,
 ) -> Vec<egui::Pos2> {
     if (b.time_beats - a.time_beats).abs() < 1e-4 {
-        let x = view.beat_to_x(grid_rect, a.time_beats);
+        let x = beat_to_x(a.time_beats);
         return vec![
             egui::pos2(x, value_to_y(a.value)),
             egui::pos2(x, value_to_y(b.value)),
@@ -424,7 +432,7 @@ fn segment_screen_points(
             let t = a.time_beats
                 + (b.time_beats - a.time_beats) * (i as f32 / CURVE_SAMPLES_PER_SEGMENT as f32);
             let v = automation::evaluate_curve(&[*a, *b], t).unwrap_or(a.value);
-            egui::pos2(view.beat_to_x(grid_rect, t), value_to_y(v))
+            egui::pos2(beat_to_x(t), value_to_y(v))
         })
         .collect()
 }
@@ -568,7 +576,8 @@ mod tests {
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
         let a = point(1, 2.0, 20.0);
         let b = point(2, 2.0, 80.0);
-        let pts = segment_screen_points(&a, &b, &view, rect, &value_to_y);
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+        let pts = segment_screen_points(&a, &b, &beat_to_x, &value_to_y);
         assert_eq!(
             pts.len(),
             2,
@@ -608,7 +617,8 @@ mod tests {
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
         let a = point(1, 0.0, 0.0);
         let b = point(2, 4.0, 100.0);
-        let pts = segment_screen_points(&a, &b, &view, rect, &value_to_y);
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+        let pts = segment_screen_points(&a, &b, &beat_to_x, &value_to_y);
         assert_eq!(pts.len(), CURVE_SAMPLES_PER_SEGMENT + 1);
         assert!((pts.first().unwrap().x - view.beat_to_x(rect, 0.0)).abs() < 0.01);
         assert!((pts.last().unwrap().x - view.beat_to_x(rect, 4.0)).abs() < 0.01);

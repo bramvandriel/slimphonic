@@ -630,6 +630,15 @@ fn draw_plugin_list_section(
     ui.label(egui::RichText::new(header).weak());
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
+        // Default `auto_shrink` is `true` on both axes: the area (and so
+        // its content's own `available_width()`, and where the vertical
+        // scrollbar actually sits) shrinks to whatever's currently the
+        // *widest row*, not the panel's real width -- so widening the
+        // resizable Browser pane never gave a row's own `.truncate()`
+        // any more room to work with, and the scrollbar drifted off the
+        // panel's real right edge. Never shrink horizontally; still
+        // shrink vertically, same as any ordinary scrollable list.
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             for plugin in filtered {
                 order.push(NavItem::Item(plugin.clone()));
@@ -1036,6 +1045,9 @@ impl SlimphonicApp {
         };
         egui::ScrollArea::vertical()
             .id_salt(scroll_salt)
+            // See the sibling comment on the Insts/Effects list's own
+            // `ScrollArea` for why this matters.
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 for dir in &dirs {
                     order.push(NavItem::Dir(dir.clone()));
@@ -1125,6 +1137,9 @@ impl SlimphonicApp {
         .collect();
         egui::ScrollArea::vertical()
             .id_salt("midi_browse_scroll")
+            // See the sibling comment on the Insts/Effects list's own
+            // `ScrollArea` for why this matters.
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 for dir in &dirs {
                     order.push(ClipsNavItem::Dir(dir.clone()));
@@ -1287,7 +1302,10 @@ impl SlimphonicApp {
                             let mut order: Vec<PathBuf> = Vec::new();
                         // The one scrollbar for every library. Not animated: a
                         // keyboard step should land instantly, not slide.
-                            egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").animated(false).show(ui, |ui| {
+                            // `auto_shrink([false, true])`: see the sibling
+                            // comment on the Insts/Effects list's own
+                            // `ScrollArea` for why this matters.
+                            egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").animated(false).auto_shrink([false, true]).show(ui, |ui| {
                                 for i in 0..self.sample_libraries.len() {
                                     let name = self.sample_libraries[i].name.clone();
                                     egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
@@ -1610,7 +1628,10 @@ impl SlimphonicApp {
                     // The flattened keyboard-nav order for the whole tab.
                         let mut order: Vec<ClipsNavItem> = Vec::new();
 
-                        egui::ScrollArea::vertical().show(ui, |ui| {
+                        // `auto_shrink([false, true])`: see the sibling
+                        // comment on the Insts/Effects list's own
+                        // `ScrollArea` for why this matters.
+                        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                             for midi_id in sorted_ids {
                                 order.push(ClipsNavItem::Midi(midi_id));
                                 let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };

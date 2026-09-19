@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    audio, audio_input, automation, effects, midi_file, parameters, piano_roll, project, ArmState,
+    audio_input, automation, effects, midi_file, parameters, piano_roll, project, ArmState,
     AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance, RouteEdge,
     RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
 };
@@ -216,21 +216,23 @@ impl SlimphonicApp {
         self.next_midi_clip_id = max_clip_id;
 
         let mut max_sample_clip_id = self.next_sample_clip_id;
-        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         for sld in project_file.sample_library {
             max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
             let abs_path = dir.join(sld.path);
-            // A derived cache, not persisted; recomputed on reopen.
-            let waveform_peaks = audio::load_audio_file_resampled(&abs_path, sample_rate)
-                .map(|b| audio::compute_waveform_peaks(&b, audio::WAVEFORM_PEAK_POINTS))
-                .unwrap_or_default();
             self.sample_library.push(SampleLibraryClip {
                 id: sld.id,
                 name: sld.name,
-                path: abs_path,
+                path: abs_path.clone(),
                 natural_length_beats: sld.natural_length_beats,
-                waveform_peaks,
+                // A derived cache, not persisted; recomputed off-thread
+                // (plans/20260919.WaveformLodAndInlineAutomation.md Part
+                // A) rather than decoded synchronously here, so opening a
+                // project with large samples doesn't block the first
+                // frame on decoding and sinc-resampling every one of
+                // them.
+                overview: None,
             });
+            self.waveform_overview_worker.request(sld.id, abs_path);
         }
         self.next_sample_clip_id = max_sample_clip_id;
 
