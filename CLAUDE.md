@@ -522,9 +522,11 @@ Letters are chronological. **Done** (`plans/done/`):
 - **Y. Mixer Volume/Pan as plugin parameters** — the addressing change
   shipped (`ParameterOwner::TrackStrip`).
 - **Z. Architecture review 2026-09-17** — best-practice research plus a
-  code review; everything in its work order shipped in v0.5.0 except
-  CI (the TriadicSynth rebuild followed on 2026-09-19 once `clap.h`
-  was vendored).
+  code review; everything in its work order shipped in v0.5.0, the
+  TriadicSynth rebuild followed on 2026-09-19 once `clap.h` was
+  vendored, and CI (`.github/workflows/ci.yml`: the before-commit
+  ritual minus the smoke run, for the app, every `crates/*` and every
+  `plugins/*` on its own) the same day.
 - **20260918. Rename to Slimphonic** — done in three commits (strings
   and docs; crate/directory names; `com.slimphonic.*` ids and the
   settings dir), tagged v0.6.0. Bundled plugin display names are
@@ -566,7 +568,11 @@ Letters are chronological. **Done** (`plans/done/`):
   (`timeout 20 cargo run --release --quiet`, redirected to a file rather
   than piped through another command — piping alongside `timeout` has
   silently dropped buffered stdout in practice). All four clean before
-  considering a change done.
+  considering a change done. CI (`.github/workflows/ci.yml`) reruns the
+  first three with `RUSTFLAGS=-D warnings` plus `cargo fmt --check`, for
+  the app and for each `crates/*` and `plugins/*` project separately —
+  so a crate's own tests must keep compiling even when only the app
+  uses it (the sample_asset tests had silently rotted that way).
 - **Formatting:** `rustfmt` with `max_width = 100` (`rustfmt.toml`);
   run `cargo fmt` in the main project and in every crate/plugin you
   touched. Comments say *why*, briefly; no history narration.

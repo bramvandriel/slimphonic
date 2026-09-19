@@ -30,6 +30,12 @@ timeout 20 cargo run --release --quiet > /tmp/smoke.log 2>&1
 Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 
+CI (`.github/workflows/ci.yml`) runs the first three on every push and
+pull request with warnings denied, plus `cargo fmt --check`, and does
+the same for each crate under `crates/` and each plugin under `plugins/`
+as its own project. The smoke run stays local: it needs a display and
+an audio device.
+
 Formatting is `rustfmt` with `max_width = 100` (`rustfmt.toml`); run
 `cargo fmt` in the main project and in any crate or plugin you touched.
 

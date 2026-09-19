@@ -1024,7 +1024,7 @@ mod tests {
             release_secs: 0.0,
             ..Default::default()
         };
-        pool.note_on(60, 0, 1.0, sustained);
+        pool.note_on(60, 0, 1.0, sustained, 1.0);
         let mut out = vec![0.0f32; 100];
         pool.render(&source, InterpolationQuality::None, &mut out);
         assert_eq!(

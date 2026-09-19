@@ -1,0 +1,109 @@
+# The before-commit ritual from CONTRIBUTING.md, minus the 20-second
+# smoke run (it needs an audio device and a display). Three jobs so a
+# DSP crate failure is reported separately from the app's own.
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  app:
+    name: App (fmt, build, test, clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries (ALSA for cpal/midir, X11/Wayland for eframe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo build --quiet
+      - run: cargo test --quiet
+      - run: cargo clippy --quiet --all-targets
+
+  crates:
+    name: DSP crates (fmt, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/biquad
+            crates/clap_abi
+            crates/compressor
+            crates/curve
+            crates/delay_line
+            crates/dither
+            crates/dynamics_core
+            crates/fft
+            crates/idf
+            crates/mix_law
+            crates/resampling
+            crates/sample_asset
+            crates/saturation
+            crates/sfz
+            crates/vst3_abi
+            crates/waveshaping
+            crates/wummsgeber_core
+      - name: Test every crate on its own
+        run: |
+          set -euo pipefail
+          for dir in crates/*/; do
+            echo "::group::$dir"
+            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets)
+            echo "::endgroup::"
+          done
+
+  plugins:
+    name: Bundled plugins (build, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            plugins/slimphonic_compressor
+            plugins/slimphonic_delay
+            plugins/slimphonic_drumkit
+            plugins/slimphonic_gate
+            plugins/slimphonic_limiter
+            plugins/slimphonic_parametric_eq
+            plugins/slimphonic_portable_gain
+            plugins/slimphonic_recorder
+            plugins/slimphonic_reverb
+            plugins/slimphonic_sampler
+            plugins/slimphonic_saturation
+            plugins/slimphonic_wummsgeber
+      - name: Build and test every Rust plugin on its own
+        run: |
+          set -euo pipefail
+          for dir in plugins/slimphonic_*/; do
+            [ -f "$dir/Cargo.toml" ] || continue
+            echo "::group::$dir"
+            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets)
+            echo "::endgroup::"
+          done
+      - name: Build the C synth against the vendored CLAP headers
+        working-directory: plugins/slimphonic_triadic_synth
+        run: gcc -shared -fPIC -O2 -Wall -I../../third_party/clap/include -o /tmp/triadic_synth.clap triadic_synth_clap.c -lm

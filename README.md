@@ -1,5 +1,7 @@
 # Slimphonic
 
+[![CI](https://github.com/bramvandriel/slimphonic/actions/workflows/ci.yml/badge.svg)](https://github.com/bramvandriel/slimphonic/actions/workflows/ci.yml)
+
 A lightweight digital audio workstation for Linux, written in Rust with a
 native [egui](https://github.com/emilk/egui) GUI. No GTK or Qt: the
 whole app needs only X11/Wayland, OpenGL and ALSA (PipeWire's ALSA layer
