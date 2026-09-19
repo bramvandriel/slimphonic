@@ -231,6 +231,12 @@ fn draw_arm_column(
         .clicked()
     {
         action = Some(InputDialogAction::RecordNow);
+        // Unlike every other action in this dialog (a source/channel
+        // pick, an arm-mode radio), this one actually starts the
+        // transport -- closing the dialog behind it, rather than
+        // leaving it open to be dismissed separately, matches what a
+        // user expects a "go" button to do.
+        ui.memory_mut(|m| m.close_popup());
     }
     if !connected {
         ui.weak("Connect a source first");
