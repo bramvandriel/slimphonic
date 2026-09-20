@@ -86,6 +86,25 @@ pub(crate) const MAX_CHOKE_GROUPS: u8 = 16;
 /// must still read as its color.
 const CHOKE_GROUP_DIM: f32 = 0.55;
 
+/// `choke_group_color`'s own OKLCH lightness/chroma — deliberately
+/// *not* `BASE_LIGHTNESS`/`BASE_CHROMA` (shared with name-derived
+/// coloring elsewhere, out of scope here). The hue math itself was
+/// already a full 360°/`MAX_CHOKE_GROUPS` rotation keyed by the group's
+/// own numeric id (never its letter) — reported live as "hues sit too
+/// close together," but the actual cause, confirmed empirically rather
+/// than guessed, was sRGB gamut clipping: at `BASE_LIGHTNESS`/`BASE_
+/// CHROMA` several adjacent hues (e.g. groups 2 and 3, both deep reds)
+/// clip to within single RGB units of each other, since a fixed chroma
+/// that's in-gamut for some hues can exceed it for others. A brute-force
+/// search over lightness/chroma, maximizing the *minimum* pairwise RGB
+/// distance across all 16 resulting swatches, found lightness 0.70/
+/// chroma 0.16 at ~21.6 (vs. ~3.6 at the shared constants) — six times
+/// better worst-case separation, `CHOKE_GROUP_DIM` held fixed since it's
+/// an unrelated design choice (how dim a swatch reads), not part of the
+/// separation problem.
+const CHOKE_GROUP_LIGHTNESS: f32 = 0.70;
+const CHOKE_GROUP_CHROMA: f32 = 0.16;
+
 /// The color for choke group `group`: 0 ("no group") is a neutral dark
 /// gray matching `styled_pane`; every other group gets one of
 /// `MAX_CHOKE_GROUPS` evenly spaced hues (a hash can't guarantee
@@ -97,7 +116,7 @@ pub(crate) fn choke_group_color(group: u8) -> Color32 {
     let slot = (group - 1) % MAX_CHOKE_GROUPS;
     let hue = (slot as f32) * (360.0 / MAX_CHOKE_GROUPS as f32);
     scale_lightness(
-        oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue)),
+        oklch_to_color32(Oklch::new(CHOKE_GROUP_LIGHTNESS, CHOKE_GROUP_CHROMA, hue)),
         CHOKE_GROUP_DIM,
     )
 }
@@ -417,6 +436,43 @@ mod tests {
     #[test]
     fn same_group_always_gives_the_same_color() {
         assert_eq!(choke_group_color(3), choke_group_color(3));
+    }
+
+    /// Regression test for a real, reported bug: `assert_ne` alone (the
+    /// test above) only ever caught two colors landing on the exact same
+    /// byte values, so two swatches only 1-2 RGB units apart -- entirely
+    /// indistinguishable by eye -- passed it, as the previous shared
+    /// `BASE_LIGHTNESS`/`BASE_CHROMA` did in practice for several
+    /// neighboring groups (sRGB gamut clipping, `CHOKE_GROUP_LIGHTNESS`/
+    /// `CHOKE_GROUP_CHROMA`'s own doc comment has the full story). This
+    /// checks the actual worst-case pairwise separation across every one
+    /// of the 16 groups is a real, meaningfully visible distance, not
+    /// just a technically-nonzero one.
+    #[test]
+    fn every_pair_of_choke_group_colors_is_meaningfully_separated() {
+        let colors: Vec<Color32> = (1..=MAX_CHOKE_GROUPS).map(choke_group_color).collect();
+        let mut min_dist = f32::MAX;
+        let mut worst_pair = (0, 0);
+        for i in 0..colors.len() {
+            for j in (i + 1)..colors.len() {
+                let (a, b) = (colors[i], colors[j]);
+                let d = ((a.r() as f32 - b.r() as f32).powi(2)
+                    + (a.g() as f32 - b.g() as f32).powi(2)
+                    + (a.b() as f32 - b.b() as f32).powi(2))
+                .sqrt();
+                if d < min_dist {
+                    min_dist = d;
+                    worst_pair = (i + 1, j + 1);
+                }
+            }
+        }
+        assert!(
+            min_dist > 15.0,
+            "groups {} and {} are only {min_dist:.1} RGB units apart -- \
+             too close to tell apart at a glance",
+            worst_pair.0,
+            worst_pair.1
+        );
     }
 
     #[test]
