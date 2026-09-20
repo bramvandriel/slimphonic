@@ -54,4 +54,14 @@ pub(crate) trait NativeGui: Send {
     fn as_clap_gui_mut(&mut self) -> Option<&mut crate::clap_host::ClapGuiState> {
         None
     }
+
+    /// The mirror image of `as_clap_gui_mut`: `poll_plugin_params`'
+    /// catch-all needs `Vst3Gui::live_param_value` (a read straight off
+    /// the controller, independent of whether a view is even open --
+    /// CLAP's own catch-all reaches this through `ClapInstrument`/
+    /// `ClapEffect` directly instead, since it has no separate GUI
+    /// object at all). Only `Vst3Gui` overrides it.
+    fn as_vst3_gui_mut(&mut self) -> Option<&mut crate::vst3_host::Vst3Gui> {
+        None
+    }
 }

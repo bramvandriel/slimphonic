@@ -1967,6 +1967,45 @@ mod host_object_tests {
         // `gui`'s own `Drop` releases `controller_obj` (and calls
         // `setComponentHandler(null)` on it, which this fake no-ops).
     }
+
+    // ---- poll_plugin_params' catch-all: the adoption guard --------------
+
+    #[test]
+    fn adopt_plugin_param_value_adopts_a_genuine_plugin_side_change() {
+        let atomics = [Arc::new(AtomicF32::new(0.3))];
+        let mut last_values = [0.3f32];
+        // The plugin's own controller now reports 0.7; nothing local is
+        // still pending (the atomic still equals what was last sent).
+        let adopted = adopt_plugin_param_value(0.7, &atomics, &mut last_values, 0, 1e-6);
+        assert_eq!(adopted, Some(0.7));
+        assert_eq!(atomics[0].get(), 0.7);
+        assert_eq!(last_values[0], 0.7);
+    }
+
+    #[test]
+    fn adopt_plugin_param_value_declines_when_a_local_write_is_still_pending() {
+        let atomics = [Arc::new(AtomicF32::new(0.9))]; // e.g. a knob drag or automation write
+        let mut last_values = [0.3f32]; // ...not yet delivered to the plugin
+        let stale_live = 0.3; // the plugin still reports the pre-write value
+        let adopted = adopt_plugin_param_value(stale_live, &atomics, &mut last_values, 0, 1e-6);
+        assert_eq!(
+            adopted, None,
+            "must not clobber a local write the plugin hasn't processed yet"
+        );
+        assert_eq!(
+            atomics[0].get(),
+            0.9,
+            "the pending local value must survive untouched"
+        );
+    }
+
+    #[test]
+    fn adopt_plugin_param_value_is_a_no_op_when_nothing_actually_changed() {
+        let atomics = [Arc::new(AtomicF32::new(0.5))];
+        let mut last_values = [0.5f32];
+        let adopted = adopt_plugin_param_value(0.5, &atomics, &mut last_values, 0, 1e-6);
+        assert_eq!(adopted, None);
+    }
 }
 
 // ============================================================
@@ -2169,6 +2208,23 @@ impl Vst3Gui {
             }
         }
     }
+
+    /// The controller's own current value for `index`, `[main-thread]`,
+    /// independent of whether a view is even open -- `poll_plugin_
+    /// params`' catch-all (`app_tracks.rs`) uses this to notice a
+    /// parameter the plugin changed on its own while its editor is
+    /// closed, the one case `sync_controls_to_editor`/`Vst3Gui::pump`
+    /// can't reach (both only run while a view exists and is being
+    /// pumped). `None` only when this instance never had a controller
+    /// at all (no parameters were ever found, so nothing to poll).
+    pub(crate) fn live_param_value(&self, index: usize) -> Option<f64> {
+        let param_id = *self.param_ids.get(index)?;
+        let controller = self.controller_obj?;
+        unsafe {
+            let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+            Some((controller_vtbl.get_param_normalized)(controller, param_id))
+        }
+    }
 }
 
 impl crate::plugin_gui::NativeGui for Vst3Gui {
@@ -2259,6 +2315,10 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 
     fn destroy(&mut self) {
         unsafe { self.destroy_view() }
+    }
+
+    fn as_vst3_gui_mut(&mut self) -> Option<&mut Vst3Gui> {
+        Some(self)
     }
 }
 
@@ -2585,6 +2645,37 @@ pub fn instantiate(
     }
 }
 
+/// See `clap_host`'s own function of the same name and shape -- a
+/// parallel copy of the same pure logic (`vst3_host.rs` and
+/// `clap_host.rs` stay independent below the `Effect`/`Instrument`
+/// trait line), shared by `Vst3Effect`/`Vst3Instrument`'s own `adopt_
+/// plugin_param_value`. Adopts `live` (the plugin's own current value)
+/// only if the plugin changed it on its own: `live` differs from what
+/// was last delivered (`last_values`) by more than `epsilon`, and
+/// nothing local is still waiting to be delivered (the atomic still
+/// equals `last_values`) -- otherwise a stale poll would clobber a
+/// fresh, not-yet-processed write. Both the atomic and `last_values`
+/// take the live value on adoption, so the next block doesn't send the
+/// old one back.
+fn adopt_plugin_param_value(
+    live: f32,
+    param_atomics: &[Arc<AtomicF32>],
+    last_values: &mut [f32],
+    index: usize,
+    epsilon: f32,
+) -> Option<f32> {
+    let sent = *last_values.get(index)?;
+    if (param_atomics[index].get() - sent).abs() > epsilon {
+        return None;
+    }
+    if (live - sent).abs() <= epsilon {
+        return None;
+    }
+    param_atomics[index].set(live);
+    last_values[index] = live;
+    Some(live)
+}
+
 // ============================================================
 // Vst3Effect — the audio-thread side of one instantiated VST3 effect.
 // ============================================================
@@ -2622,6 +2713,27 @@ unsafe impl Send for Vst3Effect {}
 impl Vst3Effect {
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
+    }
+
+    /// See `ClapEffect::adopt_plugin_param_value` (the two host files
+    /// stay independent below the `Effect`/`Instrument` trait line, so
+    /// this is a parallel copy of the same pure logic, not a shared
+    /// call -- see `vst3_host.rs`'s own top-of-file doc comment on why).
+    /// `live` comes from `Vst3Gui::live_param_value`, read separately
+    /// (the controller lives there now, not on `Vst3Effect` itself).
+    pub(crate) fn adopt_plugin_param_value(
+        &mut self,
+        index: usize,
+        live: f32,
+        epsilon: f32,
+    ) -> Option<f32> {
+        adopt_plugin_param_value(
+            live,
+            &self.param_atomics,
+            &mut self.last_values,
+            index,
+            epsilon,
+        )
     }
 }
 
@@ -3050,6 +3162,22 @@ unsafe impl Send for Vst3Instrument {}
 impl Vst3Instrument {
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
+    }
+
+    /// See `Vst3Effect::adopt_plugin_param_value`.
+    pub(crate) fn adopt_plugin_param_value(
+        &mut self,
+        index: usize,
+        live: f32,
+        epsilon: f32,
+    ) -> Option<f32> {
+        adopt_plugin_param_value(
+            live,
+            &self.param_atomics,
+            &mut self.last_values,
+            index,
+            epsilon,
+        )
     }
 }
 

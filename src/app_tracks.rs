@@ -941,20 +941,30 @@ impl SlimphonicApp {
         polled
     }
 
-    /// Every hosted CLAP instance, in a stable order.
+    /// Every hosted CLAP or VST3 instance, in a stable order. LADSPA is
+    /// never included: it has no native GUI or plugin-side self-changing
+    /// capability at all, so there's nothing for a catch-all poll to
+    /// ever catch (`CLAUDE.md`'s own "LADSPA has no GUI at all").
     fn param_poll_targets(&self) -> Vec<ParamPollTarget> {
         let mut targets = Vec::new();
         for (track_index, track) in self.tracks.iter().enumerate() {
-            if let InstrumentSlot::Clap(handle) = &track.slot {
+            let control_count = match &track.slot {
+                InstrumentSlot::Clap(handle) => Some(handle.controls.len()),
+                InstrumentSlot::Vst3(handle) => Some(handle.controls.len()),
+                InstrumentSlot::Empty => None,
+            };
+            if let Some(control_count) = control_count {
                 targets.push(ParamPollTarget {
                     owner: ParamPollOwner::Instrument { track_index },
                     readouts: track.track.instrument_readouts(),
-                    control_count: handle.controls.len(),
+                    control_count,
                 });
             }
             if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
                 for slot in slots.iter() {
-                    if slot.source.plugin_id().is_some() {
+                    if slot.source.plugin_id().is_some()
+                        || matches!(slot.source, effects::EffectSource::Vst3 { .. })
+                    {
                         targets.push(ParamPollTarget {
                             owner: ParamPollOwner::TrackEffect {
                                 track_index,
@@ -970,7 +980,9 @@ impl SlimphonicApp {
         if let Some(audio) = &self.audio {
             if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
                 for slot in slots.iter() {
-                    if slot.source.plugin_id().is_some() {
+                    if slot.source.plugin_id().is_some()
+                        || matches!(slot.source, effects::EffectSource::Vst3 { .. })
+                    {
                         targets.push(ParamPollTarget {
                             owner: ParamPollOwner::MasterEffect { slot: slot.clone() },
                             readouts: slot.readouts.clone(),
@@ -984,7 +996,17 @@ impl SlimphonicApp {
     }
 
     /// One `adopt_plugin_param_value` call; outer `None` means the
-    /// instance lock was busy, inner `Some` the value adopted.
+    /// instance lock was busy (or, for VST3, its `Vst3Gui` read of the
+    /// live value came back empty -- treated the same as busy: ask
+    /// again next frame), inner `Some` the value adopted.
+    ///
+    /// VST3's own read is two separate locks, not one: `Vst3Gui::live_
+    /// param_value` (the controller, behind `native_gui`, a plain
+    /// blocking lock only this thread ever takes) supplies the live
+    /// value, and `Vst3Effect`/`Vst3Instrument::adopt_plugin_param_value`
+    /// (behind `processor`/`instrument`, `try_lock`'d since the audio
+    /// thread also wants it) applies the same three-way guard CLAP's
+    /// own version uses. Never blocks the audio thread either way.
     fn poll_plugin_param(&self, target: &ParamPollTarget, index: usize) -> Option<Option<f32>> {
         let epsilon = |controls: &[effects::EffectControl]| {
             let ctl = &controls[index];
@@ -993,17 +1015,44 @@ impl SlimphonicApp {
         match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
                 let track = &self.tracks[*track_index];
-                let InstrumentSlot::Clap(handle) = &track.slot else {
-                    return Some(None);
-                };
-                let eps = epsilon(&handle.controls);
-                track
-                    .track
-                    .try_with_clap_instrument_mut(|i| i.adopt_plugin_param_value(index, eps))
+                match &track.slot {
+                    InstrumentSlot::Clap(handle) => {
+                        let eps = epsilon(&handle.controls);
+                        track.track.try_with_clap_instrument_mut(|i| {
+                            i.adopt_plugin_param_value(index, eps)
+                        })
+                    }
+                    InstrumentSlot::Vst3(handle) => {
+                        let eps = epsilon(&handle.controls);
+                        let live = track
+                            .track
+                            .with_native_gui_mut(|gui| {
+                                gui.as_vst3_gui_mut()
+                                    .and_then(|g| g.live_param_value(index))
+                            })
+                            .flatten()?;
+                        track.track.try_with_vst3_instrument_mut(|i| {
+                            i.adopt_plugin_param_value(index, live as f32, eps)
+                        })
+                    }
+                    InstrumentSlot::Empty => Some(None),
+                }
             }
             ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
                 let eps = epsilon(&slot.controls);
-                slot.try_with_clap_effect_mut(|e| e.adopt_plugin_param_value(index, eps))
+                if matches!(slot.source, effects::EffectSource::Vst3 { .. }) {
+                    let live = slot
+                        .with_native_gui_mut(|gui| {
+                            gui.as_vst3_gui_mut()
+                                .and_then(|g| g.live_param_value(index))
+                        })
+                        .flatten()?;
+                    slot.try_with_vst3_effect_mut(|e| {
+                        e.adopt_plugin_param_value(index, live as f32, eps)
+                    })
+                } else {
+                    slot.try_with_clap_effect_mut(|e| e.adopt_plugin_param_value(index, eps))
+                }
             }
         }
     }
@@ -1013,15 +1062,17 @@ impl SlimphonicApp {
         let (id, name) = match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
                 let track = &self.tracks[*track_index];
-                let InstrumentSlot::Clap(handle) = &track.slot else {
-                    return;
+                let control_name = match &track.slot {
+                    InstrumentSlot::Clap(handle) => &handle.controls[index].name,
+                    InstrumentSlot::Vst3(handle) => &handle.controls[index].name,
+                    InstrumentSlot::Empty => return,
                 };
                 (
                     parameters::ParameterId::PluginParam(
                         parameters::ParameterOwner::Instrument(track.id),
                         index,
                     ),
-                    format!("{} — {}", track.name, handle.controls[index].name),
+                    format!("{} — {}", track.name, control_name),
                 )
             }
             ParamPollOwner::TrackEffect { track_index, slot } => {
