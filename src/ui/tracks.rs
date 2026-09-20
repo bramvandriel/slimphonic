@@ -372,14 +372,20 @@ fn draw_track_context_menu(
 /// lane press lines up with exactly what's drawn (`plans/20260919.
 /// WaveformLodAndInlineAutomation.md` Part B).
 #[derive(Clone, Copy)]
-struct AutomationLaneMap {
+/// Purely `egui::Rect`-driven -- every method reads only `clip_rect`
+/// (plus `trim_start`/`window_length`), never a fixed constant like
+/// `ROW_HEIGHT`, so this maps just as correctly onto a tall rect (the
+/// piano roll's own clip-bound automation lane, `piano_roll.rs`) as it
+/// does onto a Tracks-pane row -- confirmed by `lane_map_scales_to_a_
+/// much_taller_rect_than_a_tracks_pane_row` below rather than assumed.
+pub(crate) struct AutomationLaneMap {
     clip_rect: egui::Rect,
     trim_start: f32,
     window_length: f32,
 }
 
 impl AutomationLaneMap {
-    fn new(clip_rect: egui::Rect, trim_start: f32, window_length: f32) -> Self {
+    pub(crate) fn new(clip_rect: egui::Rect, trim_start: f32, window_length: f32) -> Self {
         Self {
             clip_rect,
             trim_start,
@@ -387,12 +393,12 @@ impl AutomationLaneMap {
         }
     }
 
-    fn beat_to_x(&self, t: f32) -> f32 {
+    pub(crate) fn beat_to_x(&self, t: f32) -> f32 {
         self.clip_rect.left()
             + ((t - self.trim_start) / self.window_length) * self.clip_rect.width()
     }
 
-    fn x_to_beat(&self, x: f32) -> f32 {
+    pub(crate) fn x_to_beat(&self, x: f32) -> f32 {
         self.trim_start
             + (x - self.clip_rect.left()) / self.clip_rect.width().max(1.0) * self.window_length
     }
@@ -402,22 +408,22 @@ impl AutomationLaneMap {
     /// use -- shared so a segment-bend drag's sensitivity (`bend_segment`'s
     /// `height_px`) matches what the value axis itself visually spans,
     /// not the instance box's raw height.
-    fn usable_height(&self) -> f32 {
+    pub(crate) fn usable_height(&self) -> f32 {
         (self.clip_rect.height() - 4.0).max(1.0)
     }
 
-    fn value_to_y(&self, v: f32) -> f32 {
+    pub(crate) fn value_to_y(&self, v: f32) -> f32 {
         self.clip_rect.bottom() - 2.0 - (v / 100.0).clamp(0.0, 1.0) * self.usable_height()
     }
 
-    fn y_to_value(&self, y: f32) -> f32 {
+    pub(crate) fn y_to_value(&self, y: f32) -> f32 {
         ((self.clip_rect.bottom() - 2.0 - y) / self.usable_height() * 100.0).clamp(0.0, 100.0)
     }
 
     /// The placement's own clip-relative reach: a point outside it is
     /// unreachable from the lane by design (Part B's "Reach" review
     /// addition).
-    fn window(&self) -> (f32, f32) {
+    pub(crate) fn window(&self) -> (f32, f32) {
         (self.trim_start, self.trim_start + self.window_length)
     }
 }
@@ -426,7 +432,7 @@ impl AutomationLaneMap {
 /// `None` if it's scrolled entirely out of view -- shared by `draw_lane`'s
 /// own drawing and every automation gesture below so all of them agree on
 /// exactly the same rectangle a press/hover is tested against.
-fn automation_instance_rect(
+pub(crate) fn automation_instance_rect(
     view: TimelineView,
     lane_rect: egui::Rect,
     inst: &AutomationClipInstance,
@@ -452,7 +458,7 @@ fn automation_instance_rect(
 /// every automation-specific gesture below (hover cursor, double-click,
 /// right-click, drag-start point check) goes through instead of each
 /// re-deriving its own per-instance geometry.
-fn automation_instance_at<'a>(
+pub(crate) fn automation_instance_at<'a>(
     view: TimelineView,
     lane_rect: egui::Rect,
     instances: &'a [AutomationClipInstance],
@@ -479,7 +485,7 @@ fn automation_instance_at<'a>(
 }
 
 /// What a lane double-click on a placed automation instance should do.
-enum AutomationDoubleClickOutcome {
+pub(crate) enum AutomationDoubleClickOutcome {
     AddPoint { time_beats: f32, value: f32 },
     OpenEditor,
 }
@@ -491,7 +497,7 @@ enum AutomationDoubleClickOutcome {
 /// that lands directly on a point, the deliberate escape hatch Part B
 /// decided on rather than making the lane's tight hit-zones themselves
 /// more forgiving.
-fn classify_automation_double_click(
+pub(crate) fn classify_automation_double_click(
     clip: &automation::AutomationLibraryClip,
     map: &AutomationLaneMap,
     pos: egui::Pos2,
@@ -515,7 +521,13 @@ fn classify_automation_double_click(
 /// lane mutation in this file already uses (`StyleGuideAndTips.md`
 /// section 16). `Move`'s `first_frame` marks a drag's first frame, the
 /// only one that pushes undo/history (`lane_response.drag_started()`).
-enum AutomationPointEdit {
+/// `pub(crate)`: `piano_roll.rs`'s clip-bound automation lane collects
+/// the exact same variants and hands them back to `ui/tracks.rs`'s own
+/// per-frame loop to apply, through the identical `SlimphonicApp`
+/// methods -- a lane edit means the same thing regardless of whether
+/// the lane belongs to a track or a MIDI clip, since every variant here
+/// only ever names a library `clip_id`, never a track or placement.
+pub(crate) enum AutomationPointEdit {
     Insert {
         clip_id: u64,
         time_beats: f32,
@@ -554,6 +566,176 @@ enum AutomationPointEdit {
         height_px: f32,
         first_frame: bool,
     },
+}
+
+/// Draws every placed automation instance in `automation_instances` into
+/// `rect`: the dashed "held value" carry-over line between clips (see
+/// `automation::evaluate_track`), then each instance's own dimmed,
+/// name-colored box, precise curve (`automation_ui::segment_screen_
+/// points`, not an approximation) and hover-only point dots. Shared
+/// verbatim between a Tracks-pane row's own lane (`draw_lane`, below)
+/// and the piano roll's clip-bound automation lane (`piano_roll.rs`'s
+/// `draw_panel`) -- both call this with their own `rect`/`view`, which is
+/// all the geometry this needs (`AutomationLaneMap`'s own doc comment
+/// explains why that's enough to make it height-agnostic).
+pub(crate) fn draw_automation_instances(
+    painter: &egui::Painter,
+    view: TimelineView,
+    rect: egui::Rect,
+    automation_instances: &[AutomationClipInstance],
+    automation_library: &[automation::AutomationLibraryClip],
+    pointer_pos: Option<egui::Pos2>,
+) {
+    // Between clips, and after the last one, an Automation track holds
+    // the value the preceding clip ended on (see
+    // `automation::evaluate_track`): shown as a thin dotted line in that
+    // clip's color from its end to the next clip's start (or the lane's
+    // right edge), at the held value's height. Clipped to the lane, so it
+    // stays visible with the clip itself scrolled out of view.
+    {
+        let mut spans: Vec<(f32, f32, f32, egui::Color32)> = automation_instances
+            .iter()
+            .filter_map(|inst| {
+                let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
+                let length = inst.effective_length(automation_library);
+                let held = automation::evaluate_curve(&clip.points, inst.trim_start + length)?;
+                Some((
+                    inst.start_beat,
+                    inst.start_beat + length,
+                    held,
+                    name_color::color_for_name(&clip.name),
+                ))
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let lane_top = rect.top() + 2.0;
+        let lane_bottom = rect.bottom() - 1.0;
+        for (i, &(_, end_beat, held, color)) in spans.iter().enumerate() {
+            let x0 = view.beat_to_x(rect, end_beat).max(rect.left());
+            let x1 = spans
+                .get(i + 1)
+                .map(|next| view.beat_to_x(rect, next.0))
+                .unwrap_or(rect.right())
+                .min(rect.right());
+            if x0 >= x1 {
+                continue;
+            }
+            let y = lane_bottom - (held / 100.0).clamp(0.0, 1.0) * (lane_bottom - lane_top);
+            painter.add(egui::Shape::dashed_line(
+                &[egui::pos2(x0, y), egui::pos2(x1, y)],
+                egui::Stroke::new(1.0_f32, color),
+                2.0,
+                3.0,
+            ));
+        }
+    }
+
+    // Placed automation clips: a dimmed, name-colored box (translucent
+    // like a placed sample clip's own background, so the beat grid still
+    // shows through) with a solid-color border, and a mini-preview of the
+    // curve.
+    for inst in automation_instances {
+        let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else {
+            continue;
+        };
+        let Some(clip_rect) = automation_instance_rect(view, rect, inst, automation_library) else {
+            continue;
+        };
+        let fill = name_color::color_for_name(&clip.name);
+        // Same treatment as a placed sample clip's own background
+        // (`sample_instances` above): the *fill* dimmed/translucent, the
+        // border stroke left at full strength for contrast.
+        painter.rect_filled(clip_rect, 2.0, fill.gamma_multiply(0.35));
+        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, fill));
+        if clip_rect.width() > 6.0 {
+            // The exact curve, not an approximation: the placement's own
+            // window (trimmed from `trim_start`, holding its last value
+            // past the curve's end) mapped through `segment_screen_
+            // points` -- the same segment math the automation editor
+            // itself draws and hit-tests with -- instead of a fixed
+            // sample count spread evenly across the box. That fixed-
+            // count resampling is what made the preview's shape visibly
+            // shift as a clip was stretched or trimmed: the same 16
+            // samples landed at different points along the curve every
+            // time the window length changed, rather than showing the
+            // real points/segments cropped to whatever's visible.
+            // Clipped to the box since, unlike the editor's own full
+            // grid, a segment can run off either edge once trimmed.
+            let map = AutomationLaneMap::new(
+                clip_rect,
+                inst.trim_start,
+                inst.effective_length(automation_library),
+            );
+            let beat_to_x = |t: f32| map.beat_to_x(t);
+            let value_to_y = |v: f32| map.value_to_y(v);
+            let preview_color = theme::palette().waveform_selected;
+            let clipped = painter.with_clip_rect(clip_rect);
+            for w in clip.points.windows(2) {
+                let pts = super::automation_ui::segment_screen_points(
+                    &w[0],
+                    &w[1],
+                    &beat_to_x,
+                    &value_to_y,
+                );
+                clipped.add(egui::Shape::line(
+                    pts,
+                    egui::Stroke::new(1.0_f32, preview_color),
+                ));
+            }
+            // Interior dots only while the pointer is over this clip's own
+            // box (Part B's hover affordance): at rest, a zoomed-out lane
+            // full of tiny dots reads as noise, and the tight 3px hit
+            // zones need this to be discoverable at all. The first/last
+            // points stay visible always -- they're landmarks -- and, now
+            // that they're grabbable too (Part C, value-only), enlarge on
+            // hover exactly like an interior dot does. The hovered dot is
+            // found with the exact same hit tests a press would use
+            // (`interior_point_near`/`end_point_near`), so what lights up
+            // is what a press would grab.
+            let hover_pos = pointer_pos.filter(|p| clip_rect.contains(*p));
+            let hovering = hover_pos.is_some();
+            let hovered_point_id = hover_pos.and_then(|p| {
+                super::automation_ui::interior_point_near(
+                    &clip.points,
+                    &beat_to_x,
+                    &value_to_y,
+                    p,
+                    super::automation_ui::LANE_POINT_HIT_RADIUS,
+                )
+                .or_else(|| {
+                    super::automation_ui::end_point_near(
+                        &clip.points,
+                        map.window(),
+                        &beat_to_x,
+                        &value_to_y,
+                        Some(p),
+                    )
+                })
+            });
+            for (idx, point) in clip.points.iter().enumerate() {
+                let is_interior = idx != 0 && idx + 1 != clip.points.len();
+                if is_interior && !hovering {
+                    continue;
+                }
+                let center = egui::pos2(beat_to_x(point.time_beats), value_to_y(point.value));
+                let radius = if hovered_point_id == Some(point.id) {
+                    3.0
+                } else {
+                    1.5
+                };
+                clipped.circle_filled(center, radius, preview_color);
+            }
+        }
+        if clip_rect.width() > 24.0 {
+            painter.text(
+                clip_rect.left_top() + egui::vec2(3.0, 1.0),
+                egui::Align2::LEFT_TOP,
+                &clip.name,
+                egui::FontId::proportional(9.0),
+                theme::palette().clip_text,
+            );
+        }
+    }
 }
 
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
@@ -794,156 +976,14 @@ fn draw_lane(
         }
     }
 
-    // Between clips, and after the last one, an Automation track holds
-    // the value the preceding clip ended on (see
-    // `automation::evaluate_track`): shown as a thin dotted line in that
-    // clip's color from its end to the next clip's start (or the lane's
-    // right edge), at the held value's height. Clipped to the lane, so it
-    // stays visible with the clip itself scrolled out of view.
-    {
-        let mut spans: Vec<(f32, f32, f32, egui::Color32)> = automation_instances
-            .iter()
-            .filter_map(|inst| {
-                let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
-                let length = inst.effective_length(automation_library);
-                let held = automation::evaluate_curve(&clip.points, inst.trim_start + length)?;
-                Some((
-                    inst.start_beat,
-                    inst.start_beat + length,
-                    held,
-                    name_color::color_for_name(&clip.name),
-                ))
-            })
-            .collect();
-        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let lane_top = rect.top() + 2.0;
-        let lane_bottom = rect.bottom() - 1.0;
-        for (i, &(_, end_beat, held, color)) in spans.iter().enumerate() {
-            let x0 = view.beat_to_x(rect, end_beat).max(rect.left());
-            let x1 = spans
-                .get(i + 1)
-                .map(|next| view.beat_to_x(rect, next.0))
-                .unwrap_or(rect.right())
-                .min(rect.right());
-            if x0 >= x1 {
-                continue;
-            }
-            let y = lane_bottom - (held / 100.0).clamp(0.0, 1.0) * (lane_bottom - lane_top);
-            painter.add(egui::Shape::dashed_line(
-                &[egui::pos2(x0, y), egui::pos2(x1, y)],
-                egui::Stroke::new(1.0_f32, color),
-                2.0,
-                3.0,
-            ));
-        }
-    }
-
-    // Placed automation clips: a dimmed, name-colored box (translucent
-    // like a placed sample clip's own background, so the beat grid still
-    // shows through) with a solid-color border, and a mini-preview of the
-    // curve.
-    for inst in automation_instances {
-        let Some(clip) = automation_library.iter().find(|c| c.id == inst.clip_id) else {
-            continue;
-        };
-        let Some(clip_rect) = automation_instance_rect(view, rect, inst, automation_library) else {
-            continue;
-        };
-        let fill = name_color::color_for_name(&clip.name);
-        // Same treatment as a placed sample clip's own background
-        // (`sample_instances` above): the *fill* dimmed/translucent, the
-        // border stroke left at full strength for contrast.
-        painter.rect_filled(clip_rect, 2.0, fill.gamma_multiply(0.35));
-        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, fill));
-        if clip_rect.width() > 6.0 {
-            // The exact curve, not an approximation: the placement's own
-            // window (trimmed from `trim_start`, holding its last value
-            // past the curve's end) mapped through `segment_screen_
-            // points` -- the same segment math the automation editor
-            // itself draws and hit-tests with -- instead of a fixed
-            // sample count spread evenly across the box. That fixed-
-            // count resampling is what made the preview's shape visibly
-            // shift as a clip was stretched or trimmed: the same 16
-            // samples landed at different points along the curve every
-            // time the window length changed, rather than showing the
-            // real points/segments cropped to whatever's visible.
-            // Clipped to the box since, unlike the editor's own full
-            // grid, a segment can run off either edge once trimmed.
-            let map = AutomationLaneMap::new(
-                clip_rect,
-                inst.trim_start,
-                inst.effective_length(automation_library),
-            );
-            let beat_to_x = |t: f32| map.beat_to_x(t);
-            let value_to_y = |v: f32| map.value_to_y(v);
-            let preview_color = theme::palette().waveform_selected;
-            let clipped = painter.with_clip_rect(clip_rect);
-            for w in clip.points.windows(2) {
-                let pts = super::automation_ui::segment_screen_points(
-                    &w[0],
-                    &w[1],
-                    &beat_to_x,
-                    &value_to_y,
-                );
-                clipped.add(egui::Shape::line(
-                    pts,
-                    egui::Stroke::new(1.0_f32, preview_color),
-                ));
-            }
-            // Interior dots only while the pointer is over this clip's own
-            // box (Part B's hover affordance): at rest, a zoomed-out lane
-            // full of tiny dots reads as noise, and the tight 3px hit
-            // zones need this to be discoverable at all. The first/last
-            // points stay visible always -- they're landmarks -- and, now
-            // that they're grabbable too (Part C, value-only), enlarge on
-            // hover exactly like an interior dot does. The hovered dot is
-            // found with the exact same hit tests a press would use
-            // (`interior_point_near`/`end_point_near`), so what lights up
-            // is what a press would grab.
-            let hover_pos = pointer_pos.filter(|p| clip_rect.contains(*p));
-            let hovering = hover_pos.is_some();
-            let hovered_point_id = hover_pos.and_then(|p| {
-                super::automation_ui::interior_point_near(
-                    &clip.points,
-                    &beat_to_x,
-                    &value_to_y,
-                    p,
-                    super::automation_ui::LANE_POINT_HIT_RADIUS,
-                )
-                .or_else(|| {
-                    super::automation_ui::end_point_near(
-                        &clip.points,
-                        map.window(),
-                        &beat_to_x,
-                        &value_to_y,
-                        Some(p),
-                    )
-                })
-            });
-            for (idx, point) in clip.points.iter().enumerate() {
-                let is_interior = idx != 0 && idx + 1 != clip.points.len();
-                if is_interior && !hovering {
-                    continue;
-                }
-                let center = egui::pos2(beat_to_x(point.time_beats), value_to_y(point.value));
-                let radius = if hovered_point_id == Some(point.id) {
-                    3.0
-                } else {
-                    1.5
-                };
-                clipped.circle_filled(center, radius, preview_color);
-            }
-        }
-        if clip_rect.width() > 24.0 {
-            painter.text(
-                clip_rect.left_top() + egui::vec2(3.0, 1.0),
-                egui::Align2::LEFT_TOP,
-                &clip.name,
-                egui::FontId::proportional(9.0),
-                theme::palette().clip_text,
-            );
-        }
-    }
+    draw_automation_instances(
+        &painter,
+        view,
+        rect,
+        automation_instances,
+        automation_library,
+        pointer_pos,
+    );
 
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
@@ -3502,6 +3542,62 @@ mod automation_lane_tests {
     #[test]
     fn window_is_the_trim_start_through_the_effective_length() {
         assert_eq!(map().window(), (2.0, 10.0));
+    }
+
+    /// `map()` above uses a 40px-tall rect, matching a Tracks-pane row
+    /// (`ROW_HEIGHT` = 38.0). The piano roll's own clip-bound automation
+    /// lane (`piano_roll.rs`) hands this same map a much taller rect
+    /// (`AUTOMATION_LANE_HEIGHT` = 200.0) -- confirming the round-trips
+    /// still hold there, not just at row height, is the concrete proof
+    /// that `AutomationLaneMap` is genuinely height-agnostic rather than
+    /// merely reviewed-and-assumed to be.
+    fn tall_map() -> AutomationLaneMap {
+        AutomationLaneMap::new(
+            egui::Rect::from_min_size(egui::pos2(100.0, 10.0), egui::vec2(200.0, 200.0)),
+            2.0,
+            8.0,
+        )
+    }
+
+    #[test]
+    fn beat_to_x_and_x_to_beat_round_trip_at_piano_roll_lane_height() {
+        let map = tall_map();
+        for t in [2.0, 4.0, 6.0, 10.0] {
+            let x = map.beat_to_x(t);
+            assert!(
+                (map.x_to_beat(x) - t).abs() < 1e-3,
+                "time {t} round-tripped to x {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn value_to_y_and_y_to_value_round_trip_at_piano_roll_lane_height() {
+        let map = tall_map();
+        for v in [0.0, 25.0, 50.0, 100.0] {
+            let y = map.value_to_y(v);
+            assert!(
+                (map.y_to_value(y) - v).abs() < 1e-3,
+                "value {v} round-tripped to y {y}"
+            );
+        }
+        // The whole point of the taller rect: two distinct values must
+        // land on two distinct, well-separated pixels rather than
+        // collapsing toward each other the way a fixed-offset mapping
+        // (one not actually driven by `clip_rect.height()`) would.
+        let y_low = map.value_to_y(10.0);
+        let y_high = map.value_to_y(90.0);
+        assert!(
+            (y_high - y_low).abs() > 100.0,
+            "a 200px-tall lane should resolve values far more precisely \
+             than a 40px row: got y_low={y_low}, y_high={y_high}"
+        );
+    }
+
+    #[test]
+    fn usable_height_scales_with_the_rect_not_a_fixed_row_constant() {
+        assert!((map().usable_height() - 36.0).abs() < 1e-3);
+        assert!((tall_map().usable_height() - 196.0).abs() < 1e-3);
     }
 
     fn point(id: u64, time_beats: f32, value: f32) -> AutomationPoint {

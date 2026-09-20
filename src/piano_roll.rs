@@ -5,7 +5,7 @@ use eframe::egui;
 use crate::ui::undo_redo_controls;
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, grid_snap_controls, TimelineView, OVERSCROLL_BARS,
+    draw_playhead, grid_snap_controls, preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
 };
 
 /// One note within a `MidiClip`, in beats relative to the clip's start.
@@ -50,6 +50,14 @@ pub struct MidiClip {
     pub grid_seeded: bool,
     pub needs_scroll_reset: bool,
     pub visible_bars: f32,
+    /// The note grid's own pixel width the last time `visible_bars` was
+    /// measured against it (`0.0`: not measured yet) — lets `draw_panel`
+    /// detect a real resize and rescale `visible_bars` to hold the same
+    /// beats-per-pixel zoom rather than restretching the same bar count
+    /// across the new width (`ui::preserve_zoom_across_resize`). Not
+    /// persisted: a freshly opened/reloaded clip just measures fresh on
+    /// its first frame.
+    pub last_grid_width_px: f32,
     pub scroll_beats: f32,
     pub history: crate::edit_history::EditHistory<UndoSnapshot>,
     /// Next note id, never reused.
@@ -147,6 +155,7 @@ impl MidiClip {
             // 3x more zoomed in than the full song: the full span read as
             // too many bars for one clip.
             visible_bars: crate::audio::TIMELINE_BARS as f32 / 3.0,
+            last_grid_width_px: 0.0,
             scroll_beats: 0.0,
             history: crate::edit_history::EditHistory::new(),
             next_note_id: 1,
@@ -291,6 +300,22 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
+/// Velocity units per wheel notch (`velocity_scroll_targets`'s own
+/// callers). `1` read as sluggish against a 0-127 range -- reported
+/// live, asking for "5 times more responsive" against that original
+/// per-notch step of `1`.
+const VELOCITY_SCROLL_STEP: i32 = 5;
+/// The bottom pane's height while it shows a clip-bound automation curve
+/// instead of Velocity -- deliberately taller than `VELOCITY_LANE_HEIGHT`
+/// (itself a plain Tracks-pane-row-scale strip that's plenty for a bar
+/// chart) so the reused Tracks-pane point/segment-editing hit zones
+/// (`ui/automation_ui.rs`'s `LANE_POINT_HIT_RADIUS`/`LANE_LINE_HIT_
+/// DISTANCE`, both a fixed 3px) have real room to work with, using the
+/// extra vertical space a piano roll window actually has to spare below
+/// its note grid. `AutomationLaneMap` (`ui/tracks.rs`) is verified
+/// height-agnostic (`automation_lane_tests`'s own tall-rect round-trip
+/// tests) rather than assumed to scale correctly to this.
+const AUTOMATION_LANE_HEIGHT: f32 = 200.0;
 const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
@@ -431,6 +456,60 @@ fn resize_selection_result(
 pub(crate) struct UndoSnapshot {
     notes: Vec<MidiNote>,
     selected: HashSet<u64>,
+}
+
+/// `notes` reordered so every selected note is drawn last -- an
+/// overlapping selected note's own fill/outline/velocity bar must never
+/// end up hidden under a later, unselected one that happens to land on
+/// the same screen position (two notes in a chord share an x in the
+/// velocity lane even though they're on different pitches, for
+/// instance). A stable sort keyed on "is selected" is enough: it keeps
+/// every other visual ordering -- draw order within the unselected
+/// group, and within the selected group -- exactly as `notes` already
+/// had it, so this never reshuffles anything beyond the one thing that
+/// actually needs fixing.
+fn notes_selected_last<'a>(
+    notes: &'a [MidiNote],
+    selected_notes: &HashSet<u64>,
+) -> Vec<&'a MidiNote> {
+    let mut ordered: Vec<&MidiNote> = notes.iter().collect();
+    ordered.sort_by_key(|n| selected_notes.contains(&n.id));
+    ordered
+}
+
+/// Which notes a velocity-lane scroll at `beat` should adjust, given
+/// whether a selection is active:
+/// - A selection active, hovering a *selected* note's own bar: every
+///   selected note (the whole selection moves together, by the same
+///   amount, so a chord's relative balance survives).
+/// - A selection active, hovering a bar that isn't part of it: nothing
+///   -- silently nudging an unselected note while editing a selection
+///   would be a surprising side effect, not a shortcut.
+/// - No selection: whichever note(s) sit at that beat (mirrors the
+///   click/drag velocity-lane behavior, which uses the same "beat falls
+///   within the note's own span" test for a chord).
+///
+/// Empty means "the scroll shouldn't do anything this frame."
+fn velocity_scroll_targets(
+    notes: &[MidiNote],
+    selected_notes: &HashSet<u64>,
+    beat: f32,
+) -> Vec<u64> {
+    let hovering_note = |n: &MidiNote| beat >= n.start_beat && beat < n.start_beat + n.length_beats;
+    if selected_notes.is_empty() {
+        notes
+            .iter()
+            .filter(|n| hovering_note(n))
+            .map(|n| n.id)
+            .collect()
+    } else if notes
+        .iter()
+        .any(|n| hovering_note(n) && selected_notes.contains(&n.id))
+    {
+        selected_notes.iter().copied().collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Snapshots the state before an edit onto the clip's own history.
@@ -709,6 +788,13 @@ pub struct PanelResult {
     /// A placed instance's own id — right-clicked, so it should be
     /// removed from whichever lane it's on.
     pub remove_automation_instance: Option<u64>,
+    /// A point-level edit (insert/move/bend/delete) on the curve of
+    /// whichever library clip is currently placed in the automation
+    /// lane, collected the same way a Tracks-pane row collects its own
+    /// (`ui/tracks.rs`'s `AutomationPointEdit`) — applied by the caller
+    /// through the identical `SlimphonicApp` methods, since every
+    /// variant only ever names a library `clip_id`, never a track.
+    pub automation_point_edit: Option<crate::ui::tracks::AutomationPointEdit>,
     /// The Vel pane just switched to this target: if it has no instances
     /// yet, the caller defaults one in at `0.0` spanning the clip (rounded
     /// up to bars). No-op if one exists.
@@ -754,6 +840,7 @@ pub fn draw_panel(
         grid_division,
         needs_scroll_reset,
         visible_bars,
+        last_grid_width_px,
         scroll_beats,
         history,
         next_note_id,
@@ -866,11 +953,24 @@ pub fn draw_panel(
     ) = ui.input(|i| {
         let ctrl = i.modifiers.command;
         let alt = i.modifiers.alt;
+        // Ctrl+C/X/V never reach here as a plain `Key::C`/`X`/`V` press:
+        // egui-winit's own keyboard handler (`on_keyboard_input`)
+        // intercepts them at the OS-event layer and pushes `Event::
+        // Copy`/`Cut`/`Paste` instead, consuming the key event entirely
+        // -- so `ctrl && i.key_pressed(egui::Key::C)`-style checks can
+        // never fire, on any platform, regardless of focus. `Event::
+        // Paste`'s own payload is the OS text clipboard's contents,
+        // irrelevant here: this editor's clipboard is its own `Vec<
+        // MidiNote>` in `ui.ctx()` memory (below), so only the event's
+        // presence -- a paste was requested -- matters.
+        let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+        let cut = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
+        let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
         (
             ctrl && i.key_pressed(egui::Key::A),
-            ctrl && i.key_pressed(egui::Key::C),
-            ctrl && i.key_pressed(egui::Key::X),
-            ctrl && i.key_pressed(egui::Key::V),
+            copy,
+            cut,
+            paste,
             ctrl && i.key_pressed(egui::Key::D),
             alt && i.key_pressed(egui::Key::Q),
             ctrl && i.key_pressed(egui::Key::G),
@@ -1074,9 +1174,18 @@ pub fn draw_panel(
     // velocity lane (outside) agree on the horizontal span.
     let content_width = ui.available_width();
 
+    // Velocity only ever needs a compact bar-chart strip; a clip-bound
+    // automation curve gets the taller `AUTOMATION_LANE_HEIGHT` instead,
+    // borrowing from the note grid's own share of the window (see that
+    // constant's own doc comment).
+    let lane_height = if active_automation_target.is_some() {
+        AUTOMATION_LANE_HEIGHT
+    } else {
+        VELOCITY_LANE_HEIGHT
+    };
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("piano_roll_scroll")
-        .max_height(ui.available_height() - VELOCITY_LANE_HEIGHT - 34.0);
+        .max_height(ui.available_height() - lane_height - 34.0);
     if *needs_scroll_reset {
         // Center the initial view on the first notes, or G4 for an empty clip.
         let center_note = notes
@@ -1100,6 +1209,11 @@ pub fn draw_panel(
         scroll_area = scroll_area.vertical_scroll_offset(default_offset);
         *needs_scroll_reset = false;
     }
+
+    // A window resize must reveal more/less of the timeline at the same
+    // zoom, not restretch the current view across the new width — see
+    // `preserve_zoom_across_resize`'s own doc comment.
+    preserve_zoom_across_resize(visible_bars, last_grid_width_px, content_width);
 
     // Shared across both the note grid and the velocity lane so their
     // beat-to-x mapping is always identical.
@@ -1421,7 +1535,7 @@ pub fn draw_panel(
 
         let accent = crate::theme::palette().clip_fill;
         let selected_color = crate::theme::palette().selected_note;
-        for n in notes.iter() {
+        for n in notes_selected_last(notes, selected_notes) {
             let r = note_rect(n);
             if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
                 continue; // fully outside the visible window
@@ -1781,15 +1895,20 @@ pub fn draw_panel(
                             selected_notes.clear();
                             selected_notes.insert(id);
                         }
+                    } else if !selected_notes.is_empty() {
+                        // A click on empty space with an active selection
+                        // just deselects, the common editor convention
+                        // that clicking away from a selection dismisses
+                        // it before it does anything else -- a later
+                        // click, once nothing's selected, places a note
+                        // as usual.
+                        selected_notes.clear();
                     } else {
                         let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
                         let note = y_to_note(pos.y);
                         push_undo(notes, selected_notes, history);
                         let id = *next_note_id;
                         *next_note_id += 1;
-                        // A new note isn't selected, and placing it clears the
-                        // selection.
-                        selected_notes.clear();
                         notes.push(MidiNote {
                             id,
                             note,
@@ -1839,19 +1958,15 @@ pub fn draw_panel(
     // The velocity lane: same horizontal mapping, a fixed strip outside
     // the vertical scroll area.
     ui.separator();
-    let (lane_rect, _) = ui.allocate_exact_size(
-        egui::vec2(content_width, VELOCITY_LANE_HEIGHT),
-        egui::Sense::hover(),
-    );
+    let (lane_rect, _) =
+        ui.allocate_exact_size(egui::vec2(content_width, lane_height), egui::Sense::hover());
     let lane_response = ui.interact(
         lane_rect,
         ui.id().with("piano_roll_velocity_lane"),
         egui::Sense::click_and_drag(),
     );
-    let lane_keys_rect = egui::Rect::from_min_size(
-        lane_rect.min,
-        egui::vec2(KEY_COL_WIDTH, VELOCITY_LANE_HEIGHT),
-    );
+    let lane_keys_rect =
+        egui::Rect::from_min_size(lane_rect.min, egui::vec2(KEY_COL_WIDTH, lane_height));
     let lane_grid_rect = egui::Rect::from_min_max(
         egui::pos2(lane_rect.left() + KEY_COL_WIDTH, lane_rect.top()),
         lane_rect.max,
@@ -1959,7 +2074,7 @@ pub fn draw_panel(
         None => {
             let accent = crate::theme::palette().clip_fill;
             let selected_color = crate::theme::palette().selected_note;
-            for n in notes.iter() {
+            for n in notes_selected_last(notes, selected_notes) {
                 let x = view.beat_to_x(lane_grid_rect, n.start_beat);
                 if x < lane_grid_rect.left() - 4.0 || x > lane_grid_rect.right() + 4.0 {
                     continue;
@@ -2006,90 +2121,206 @@ pub fn draw_panel(
                     }
                 }
             }
+
+            // Scroll wheel over a velocity bar nudges velocity by one
+            // step per notch, the same `raw_scroll_delta`-while-hovered
+            // convention a knob uses (`ui/widgets.rs`'s `knob_control_
+            // ui`) -- but which note(s) it reaches depends on whether a
+            // selection is active (`velocity_scroll_targets`'s own doc
+            // comment has the full three-way rule).
+            if lane_response.hovered() {
+                let scroll = ui.input(|i| i.raw_scroll_delta.y);
+                let was_scrolling_id = ui.id().with("velocity_scroll_active");
+                if scroll != 0.0 {
+                    if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                        if pos.x >= lane_grid_rect.left() {
+                            let beat = view.x_to_beat(lane_grid_rect, pos.x);
+                            let targets = velocity_scroll_targets(notes, selected_notes, beat);
+                            if !targets.is_empty() {
+                                let was_scrolling = ui
+                                    .memory(|m| m.data.get_temp::<bool>(was_scrolling_id))
+                                    .unwrap_or(false);
+                                if !was_scrolling {
+                                    push_undo(notes, selected_notes, history);
+                                }
+                                let delta = scroll.signum() as i32 * VELOCITY_SCROLL_STEP;
+                                for n in notes.iter_mut() {
+                                    if targets.contains(&n.id) {
+                                        n.velocity =
+                                            (n.velocity as i32 + delta).clamp(0, 127) as u8;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ui.memory_mut(|m| m.data.insert_temp(was_scrolling_id, scroll != 0.0));
+            }
         }
         Some(target) => {
             // The clip-bound automation mini-timeline: clip-relative
-            // instances from the shared library. Body drag to move; add/
-            // open/remove as on a track lane, no edge-resize yet.
+            // instances from the shared library, drawn and edited with
+            // the same primitives a Tracks-pane row's own automation
+            // lane uses (`ui/tracks.rs`) -- `draw_automation_instances`
+            // for the exact box/curve rendering, and the same point-
+            // grab/segment-bend/double-click/right-click gestures for
+            // editing a curve in place, now that `AUTOMATION_LANE_
+            // HEIGHT` gives them real room to work with. Only two
+            // things stay lane-specific, since neither concept applies
+            // to a single clip-bound lane: edge-resize (still not
+            // built, as before) and the whole-instance move, which
+            // stays this lane's own plain drag-within-the-lane rather
+            // than reusing the Tracks-pane's cross-track/Ctrl-duplicate
+            // body drag.
             let lane = automation_lanes.iter().find(|l| l.target == *target);
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
-            for inst in instances {
-                let Some(lib_clip) = automation_library.iter().find(|c| c.id == inst.clip_id)
-                else {
-                    continue;
-                };
-                let start_x = view.beat_to_x(lane_grid_rect, inst.start_beat);
-                let end_x = view.beat_to_x(lane_grid_rect, inst.start_beat + lib_clip.length_beats);
-                if end_x < lane_grid_rect.left() || start_x > lane_grid_rect.right() {
-                    continue;
-                }
-                let box_rect = egui::Rect::from_min_max(
-                    egui::pos2(start_x.max(lane_grid_rect.left()), lane_grid_rect.top()),
-                    egui::pos2(end_x.min(lane_grid_rect.right()), lane_grid_rect.bottom()),
-                );
-                lane_painter.rect_filled(
-                    box_rect,
-                    2.0,
-                    crate::name_color::color_for_name(&lib_clip.name),
-                );
-                const PREVIEW_SAMPLES: usize = 16;
-                let preview_points: Vec<egui::Pos2> = (0..PREVIEW_SAMPLES)
-                    .map(|i| {
-                        let t = i as f32 / (PREVIEW_SAMPLES - 1) as f32;
-                        let beat = t * lib_clip.length_beats;
-                        let value = crate::automation::evaluate_curve(&lib_clip.points, beat)
-                            .unwrap_or(0.0)
-                            / 100.0;
-                        egui::pos2(
-                            start_x + t * (end_x - start_x),
-                            box_rect.bottom() - value.clamp(0.0, 1.0) * box_rect.height(),
-                        )
-                    })
-                    .collect();
-                lane_painter.add(egui::Shape::line(
-                    preview_points,
-                    egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
-                ));
-            }
+            let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
+            let snap_step = effective_snap.then(|| (*grid_division).max(1));
+
+            crate::ui::tracks::draw_automation_instances(
+                &lane_painter,
+                view,
+                lane_grid_rect,
+                instances,
+                automation_library,
+                ui.input(|i| i.pointer.hover_pos()),
+            );
 
             // Drag-to-move, tracked in `ui.memory` as (instance id, grab
-            // offset); primary button only.
+            // offset); primary button only. `point_drag_id`/`segment_
+            // drag_id` are checked first (priorities 1 and 3, mirroring
+            // `ui/tracks.rs`'s own chain minus the edge-resize tier
+            // this lane doesn't have); this one is priority 4, the
+            // fallback when a press lands on neither a point nor the
+            // curve itself.
             let automation_drag_id = ui.id().with("piano_roll_automation_drag_state");
+            let point_drag_id = lane_response.id.with("piano_roll_automation_point_drag");
+            let segment_drag_id = lane_response.id.with("piano_roll_automation_segment_drag");
             let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
             if lane_response.drag_started() && primary_drag {
-                if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                    let press_beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_body(
+                // Classified from the press point, not `interact_pointer_
+                // pos()`: by the time `drag_started` fires the pointer has
+                // already moved past the drag threshold.
+                let press_pos = ui.input(|i| i.pointer.press_origin());
+                let press_hit = press_pos.and_then(|pos| {
+                    crate::ui::tracks::automation_instance_at(
+                        view,
+                        lane_grid_rect,
                         instances,
-                        press_beat,
-                        |inst: &crate::AutomationClipInstance| {
-                            inst.effective_length(automation_library)
-                        },
-                    ) {
-                        if let Some(inst) = instances.iter().find(|c| c.id == id) {
-                            ui.memory_mut(|m| {
-                                m.data.insert_temp(
-                                    automation_drag_id,
-                                    (id, press_beat - inst.start_beat),
-                                )
-                            });
+                        automation_library,
+                        pos,
+                    )
+                    .map(|(inst, clip, map)| (pos, inst, clip, map))
+                });
+                let point_press: Option<(u64, u64, bool)> =
+                    press_hit.as_ref().and_then(|(pos, inst, clip, map)| {
+                        let beat_to_x = |t: f32| map.beat_to_x(t);
+                        let value_to_y = |v: f32| map.value_to_y(v);
+                        if let Some(hit) = crate::ui::automation_ui::classify_automation_press(
+                            &clip.points,
+                            map.window(),
+                            &beat_to_x,
+                            &value_to_y,
+                            Some(*pos),
+                        ) {
+                            return Some((inst.id, hit.point_id, false));
                         }
+                        crate::ui::automation_ui::end_point_near(
+                            &clip.points,
+                            map.window(),
+                            &beat_to_x,
+                            &value_to_y,
+                            Some(*pos),
+                        )
+                        .map(|point_id| (inst.id, point_id, true))
+                    });
+                ui.memory_mut(|m| m.data.insert_temp(point_drag_id, point_press));
+                if point_press.is_none() {
+                    let segment_press: Option<(u64, u64)> =
+                        press_hit.as_ref().and_then(|(pos, inst, clip, map)| {
+                            let beat_to_x = |t: f32| map.beat_to_x(t);
+                            let value_to_y = |v: f32| map.value_to_y(v);
+                            let near_curve = crate::ui::automation_ui::curve_distance(
+                                clip,
+                                &beat_to_x,
+                                &value_to_y,
+                                *pos,
+                            ) <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE;
+                            near_curve
+                                .then(|| {
+                                    crate::ui::automation_ui::segment_at(
+                                        &clip.points,
+                                        map.window(),
+                                        map.x_to_beat(pos.x),
+                                    )
+                                })
+                                .flatten()
+                                .map(|left_point_id| (inst.id, left_point_id))
+                        });
+                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, segment_press));
+                    if segment_press.is_none() {
+                        // Priority 4: the plain whole-instance body drag.
+                        ui.memory_mut(|m| {
+                            m.data.insert_temp(automation_drag_id, None::<(u64, f32)>)
+                        });
+                        if let Some(pos) = press_pos {
+                            let press_beat = view.x_to_beat(lane_grid_rect, pos.x);
+                            if let Some(id) = crate::ui::tracks::hit_test_body(
+                                instances,
+                                press_beat,
+                                |inst: &crate::AutomationClipInstance| {
+                                    inst.effective_length(automation_library)
+                                },
+                            ) {
+                                if let Some(inst) = instances.iter().find(|c| c.id == id) {
+                                    ui.memory_mut(|m| {
+                                        m.data.insert_temp(
+                                            automation_drag_id,
+                                            Some((id, press_beat - inst.start_beat)),
+                                        )
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        ui.memory_mut(|m| {
+                            m.data.insert_temp(automation_drag_id, None::<(u64, f32)>)
+                        });
                     }
+                } else {
+                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, None::<(u64, u64)>));
+                    ui.memory_mut(|m| m.data.insert_temp(automation_drag_id, None::<(u64, f32)>));
                 }
             }
 
             if lane_response.double_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_body(
+                    if let Some((inst, clip, map)) = crate::ui::tracks::automation_instance_at(
+                        view,
+                        lane_grid_rect,
                         instances,
-                        beat,
-                        |inst: &crate::AutomationClipInstance| {
-                            inst.effective_length(automation_library)
-                        },
+                        automation_library,
+                        pos,
                     ) {
-                        result.open_automation_editor_for = Some(id);
+                        match crate::ui::tracks::classify_automation_double_click(
+                            clip, &map, pos, snap_step,
+                        ) {
+                            crate::ui::tracks::AutomationDoubleClickOutcome::AddPoint {
+                                time_beats,
+                                value,
+                            } => {
+                                result.automation_point_edit =
+                                    Some(crate::ui::tracks::AutomationPointEdit::Insert {
+                                        clip_id: inst.clip_id,
+                                        time_beats,
+                                        value,
+                                    });
+                            }
+                            crate::ui::tracks::AutomationDoubleClickOutcome::OpenEditor => {
+                                result.open_automation_editor_for = Some(inst.clip_id);
+                            }
+                        }
                     }
                 }
             } else if lane_response.clicked() {
@@ -2111,7 +2342,35 @@ pub fn draw_panel(
             if lane_response.secondary_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    if let Some(id) = crate::ui::tracks::hit_test_body(
+                    // An interior point under the click deletes just that
+                    // point; otherwise the existing meaning (remove the
+                    // whole placement).
+                    let point_hit = crate::ui::tracks::automation_instance_at(
+                        view,
+                        lane_grid_rect,
+                        instances,
+                        automation_library,
+                        pos,
+                    )
+                    .and_then(|(inst, clip, map)| {
+                        let beat_to_x = |t: f32| map.beat_to_x(t);
+                        let value_to_y = |v: f32| map.value_to_y(v);
+                        crate::ui::automation_ui::interior_point_near(
+                            &clip.points,
+                            &beat_to_x,
+                            &value_to_y,
+                            pos,
+                            crate::ui::automation_ui::LANE_POINT_HIT_RADIUS,
+                        )
+                        .map(|point_id| (inst.clip_id, point_id))
+                    });
+                    if let Some((clip_id, point_id)) = point_hit {
+                        result.automation_point_edit =
+                            Some(crate::ui::tracks::AutomationPointEdit::Delete {
+                                clip_id,
+                                point_id,
+                            });
+                    } else if let Some(id) = crate::ui::tracks::hit_test_body(
                         instances,
                         beat,
                         |inst: &crate::AutomationClipInstance| {
@@ -2123,12 +2382,88 @@ pub fn draw_panel(
                 }
             }
 
-            // Applies the drag directly to `automation_lanes`, below every
-            // read of `instances`; moving needs no id counters.
             if lane_response.dragged() {
-                if let Some((id, grab_offset_beats)) =
-                    ui.memory(|m| m.data.get_temp::<(u64, f32)>(automation_drag_id))
+                if let Some(Some((instance_id, point_id, value_only))) =
+                    ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id))
                 {
+                    // Priority 1: an interior or end point drag in
+                    // progress, recomputed fresh each frame from the
+                    // grabbed instance's current geometry.
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                        if let Some(inst) = instances.iter().find(|c| c.id == instance_id) {
+                            if let Some(clip_rect) = crate::ui::tracks::automation_instance_rect(
+                                view,
+                                lane_grid_rect,
+                                inst,
+                                automation_library,
+                            ) {
+                                let map = crate::ui::tracks::AutomationLaneMap::new(
+                                    clip_rect,
+                                    inst.trim_start,
+                                    inst.effective_length(automation_library),
+                                );
+                                let value = crate::ui::automation_ui::snap_value(
+                                    map.y_to_value(pos.y),
+                                    snap_step.is_some(),
+                                );
+                                result.automation_point_edit = Some(if value_only {
+                                    crate::ui::tracks::AutomationPointEdit::MoveValueOnly {
+                                        clip_id: inst.clip_id,
+                                        point_id,
+                                        value,
+                                        first_frame: lane_response.drag_started(),
+                                    }
+                                } else {
+                                    let time_beats = crate::ui::automation_ui::snap_time(
+                                        map.x_to_beat(pos.x),
+                                        snap_step,
+                                    );
+                                    crate::ui::tracks::AutomationPointEdit::Move {
+                                        clip_id: inst.clip_id,
+                                        point_id,
+                                        time_beats,
+                                        value,
+                                        first_frame: lane_response.drag_started(),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                } else if let Some(Some((instance_id, left_point_id))) =
+                    ui.memory(|m| m.data.get_temp::<Option<(u64, u64)>>(segment_drag_id))
+                {
+                    // Priority 3: bending a segment's tension by dragging
+                    // the curve itself, reusing the editor's own `bend_
+                    // segment` so the mouse-follows-slope direction rule
+                    // holds here too.
+                    if let Some(inst) = instances.iter().find(|c| c.id == instance_id) {
+                        if let Some(clip_rect) = crate::ui::tracks::automation_instance_rect(
+                            view,
+                            lane_grid_rect,
+                            inst,
+                            automation_library,
+                        ) {
+                            let map = crate::ui::tracks::AutomationLaneMap::new(
+                                clip_rect,
+                                inst.trim_start,
+                                inst.effective_length(automation_library),
+                            );
+                            let delta_y_px = ui.input(|i| i.pointer.delta().y);
+                            result.automation_point_edit =
+                                Some(crate::ui::tracks::AutomationPointEdit::Bend {
+                                    clip_id: inst.clip_id,
+                                    left_point_id,
+                                    delta_y_px,
+                                    height_px: map.usable_height(),
+                                    first_frame: lane_response.drag_started(),
+                                });
+                        }
+                    }
+                } else if let Some((id, grab_offset_beats)) = ui
+                    .memory(|m| m.data.get_temp::<Option<(u64, f32)>>(automation_drag_id))
+                    .flatten()
+                {
+                    // Priority 4: the plain whole-instance move.
                     if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                         let new_start =
                             (view.x_to_beat(lane_grid_rect, pos.x) - grab_offset_beats).max(0.0);
@@ -2141,7 +2476,9 @@ pub fn draw_panel(
                 }
             }
             if lane_response.drag_stopped() {
-                ui.memory_mut(|m| m.data.remove::<(u64, f32)>(automation_drag_id));
+                ui.memory_mut(|m| m.data.remove::<Option<(u64, u64, bool)>>(point_drag_id));
+                ui.memory_mut(|m| m.data.remove::<Option<(u64, u64)>>(segment_drag_id));
+                ui.memory_mut(|m| m.data.remove::<Option<(u64, f32)>>(automation_drag_id));
             }
         }
     }
@@ -2189,6 +2526,86 @@ mod tests {
             length_beats: len,
             velocity: 100,
         }
+    }
+
+    /// The actual bug: two overlapping notes (e.g. a chord, sharing
+    /// close to the same x in the velocity lane) drew in plain list
+    /// order, so a selected note's own bar/outline could land underneath
+    /// a later, unselected one. Every selected note must sort after
+    /// every unselected one, and a stable sort must never reorder within
+    /// either group.
+    #[test]
+    fn notes_selected_last_moves_only_the_selected_ones_to_the_end() {
+        let notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 0.0, 1.0),
+            note(3, 67, 0.0, 1.0),
+            note(4, 72, 0.0, 1.0),
+        ];
+        let selected: HashSet<u64> = [2, 4].into_iter().collect();
+        let ordered = notes_selected_last(&notes, &selected);
+        let ids: Vec<u64> = ordered.iter().map(|n| n.id).collect();
+        assert_eq!(
+            ids,
+            vec![1, 3, 2, 4],
+            "unselected notes (1, 3) keep their relative order, then selected notes (2, 4) keep theirs, drawn last"
+        );
+    }
+
+    #[test]
+    fn notes_selected_last_is_a_no_op_ordering_with_no_selection() {
+        let notes = vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)];
+        let ordered = notes_selected_last(&notes, &HashSet::new());
+        let ids: Vec<u64> = ordered.iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![1, 2]);
+    }
+
+    /// Regression test for a real, reported bug and its fix: with no
+    /// selection, hovering a bar just nudges whichever note(s) sit at
+    /// that beat.
+    #[test]
+    fn scroll_with_no_selection_targets_only_the_hovered_notes() {
+        let notes = vec![
+            note(1, 60, 0.0, 1.0), // beats [0, 1)
+            note(2, 64, 2.0, 1.0), // beats [2, 3)
+        ];
+        let targets = velocity_scroll_targets(&notes, &HashSet::new(), 0.5);
+        assert_eq!(targets, vec![1]);
+        let targets_empty_space = velocity_scroll_targets(&notes, &HashSet::new(), 1.5);
+        assert!(targets_empty_space.is_empty());
+    }
+
+    /// With a selection active, hovering a *selected* note's own bar
+    /// must move the whole selection together, not just the hovered one.
+    #[test]
+    fn scroll_over_a_selected_notes_bar_targets_the_whole_selection() {
+        let notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 2.0, 1.0),
+            note(3, 67, 4.0, 1.0),
+        ];
+        let selected: HashSet<u64> = [1, 3].into_iter().collect();
+        // Hovering note 1's own bar (selected) -> the whole selection.
+        let mut targets = velocity_scroll_targets(&notes, &selected, 0.5);
+        targets.sort_unstable();
+        assert_eq!(targets, vec![1, 3]);
+    }
+
+    /// With a selection active, hovering a bar that isn't part of it
+    /// must do nothing at all -- not nudge the unselected note under the
+    /// pointer, and not nudge the selection either.
+    #[test]
+    fn scroll_over_an_unselected_notes_bar_does_nothing_while_a_selection_is_active() {
+        let notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 2.0, 1.0), // not selected
+        ];
+        let selected: HashSet<u64> = [1].into_iter().collect();
+        let targets = velocity_scroll_targets(&notes, &selected, 2.5);
+        assert!(
+            targets.is_empty(),
+            "hovering an unselected note's bar while a selection is active must be a no-op"
+        );
     }
 
     #[test]
@@ -2668,6 +3085,95 @@ mod tests {
         apply_preview(&[], 100, &mut sounding, &mut on, &mut off);
         assert_eq!(*off_calls.borrow(), vec![60, 64]);
         assert!(sounding.is_empty());
+    }
+
+    /// Regression test for a real, reported bug: Ctrl+C/Ctrl+V did
+    /// nothing in the piano roll. The old code checked `ctrl && i.key_
+    /// pressed(egui::Key::C)` (and `X`/`V`), but egui-winit's own
+    /// keyboard handler intercepts Ctrl+C/X/V at the OS-event layer and
+    /// pushes `egui::Event::Copy`/`Cut`/`Paste` instead of a plain
+    /// `Key::C`/`X`/`V` press, consuming the key event entirely -- so
+    /// that check could never fire, on any platform. This drives
+    /// `draw_panel` itself (not just the already-tested pure `paste_
+    /// notes` function) through a real `ctx.run` frame with an injected
+    /// `Event::Copy`, then a second frame with an injected `Event::
+    /// Paste`, so a regression in the actual `ui.input()` event wiring
+    /// would be caught here even if `paste_notes` itself stayed correct.
+    #[test]
+    fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_events() {
+        let ctx = egui::Context::default();
+        // id 99: deliberately distinct from `MidiClip::new`'s own fresh
+        // `next_note_id` (1), so the pasted copy's freshly assigned id
+        // can never accidentally collide with the original's.
+        let mut clip = MidiClip::new(1, "Test".to_string());
+        clip.notes = vec![note(99, 60, 0.0, 1.0)];
+        clip.selected_notes = [99u64].into_iter().collect();
+        let mut snap_enabled = true;
+
+        let draw = |ctx: &egui::Context, clip: &mut MidiClip, snap_enabled: &mut bool| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(
+                    ui,
+                    clip,
+                    4,
+                    &[],
+                    None,
+                    &[],
+                    &[],
+                    snap_enabled,
+                    |_note: u8| false,
+                    |_pitch: u8, _vel: u8| {},
+                    |_pitch: u8| {},
+                );
+            });
+        };
+
+        // Ctrl+C: egui-winit would deliver this as a bare `Event::Copy`,
+        // never a `Key::C` press -- exactly what's injected here.
+        let copy_input = egui::RawInput {
+            events: vec![egui::Event::Copy],
+            ..Default::default()
+        };
+        let _ = ctx.run(copy_input, |ctx| draw(ctx, &mut clip, &mut snap_enabled));
+
+        let clipboard: Vec<MidiNote> = ctx
+            .memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard")))
+            .unwrap_or_default();
+        assert_eq!(
+            clipboard.len(),
+            1,
+            "Ctrl+C must copy the selected note into the piano roll's own clipboard"
+        );
+        assert_eq!(clipboard[0].id, 99);
+
+        // Deselect, so a successful paste's selection can only have come
+        // from the pasted copy, not a leftover from Copy.
+        clip.selected_notes.clear();
+
+        // Ctrl+V: egui-winit delivers this as `Event::Paste(<clipboard
+        // text>)`; the payload itself is irrelevant here since this
+        // editor's own clipboard lives in `ctx` memory, not the OS text
+        // clipboard.
+        let paste_input = egui::RawInput {
+            events: vec![egui::Event::Paste(String::new())],
+            ..Default::default()
+        };
+        let _ = ctx.run(paste_input, |ctx| draw(ctx, &mut clip, &mut snap_enabled));
+
+        assert_eq!(
+            clip.notes.len(),
+            2,
+            "Ctrl+V must append a pasted copy alongside the original note"
+        );
+        assert_eq!(
+            clip.selected_notes.len(),
+            1,
+            "the paste must select only the newly pasted copy"
+        );
+        assert!(
+            !clip.selected_notes.contains(&99),
+            "the original note (id 99) must not end up selected by the paste"
+        );
     }
 }
 

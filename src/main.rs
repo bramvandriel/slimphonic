@@ -919,8 +919,8 @@ struct SlimphonicApp {
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
     left_tab_prev: ui::LeftTab,
-    /// The Browser's shared search text.
-    browser_filter: String,
+    /// The Browser's search text, one per tab (`ui::BrowserFilters`).
+    browser_filters: ui::BrowserFilters,
     /// Whether keypresses act on the Browser: set by clicks inside it,
     /// cleared by clicks elsewhere. Without it, Enter confirming a rename
     /// also fired the still-selected Browser row.
@@ -1143,7 +1143,7 @@ impl SlimphonicApp {
             audio_last_heartbeat_seen_at: 0.0,
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
-            browser_filter: String::new(),
+            browser_filters: ui::BrowserFilters::default(),
             browser_active: true,
             dragging: None,
             loaded_clip: None,
@@ -1399,6 +1399,19 @@ impl eframe::App for SlimphonicApp {
         if self.playing {
             ctx.request_repaint();
         }
+        // While any pointer button is held, keep this viewport repainting
+        // every frame rather than waiting for the next OS event. A plain
+        // click can register from one coalesced frame (press+release
+        // together), but egui's drag-threshold detection needs several
+        // separate frames of accumulated motion to promote a hold+move
+        // into an actual drag — if this viewport isn't being repainted
+        // often enough while it's competing with another open OS-level
+        // viewport (an instrument editor's own window) for the event
+        // loop's wake cadence, that motion is never seen frame-by-frame,
+        // so a hold+move gesture always resolves as an ordinary click.
+        if ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint();
+        }
 
         // Whichever track is selected receives live MIDI input.
         self.midi.set_active_track(
@@ -1461,55 +1474,48 @@ impl eframe::App for SlimphonicApp {
             }
         }
 
-        // A ghost label follows the cursor while dragging.
+        // A ghost label follows the cursor while dragging (`ui::draw_drag_
+        // ghost`, shared with any plugin editor's own separate viewport
+        // that's a valid cross-window drop target — the Drum Kit's own
+        // pads call the same function with their own locally-resolved
+        // text, from inside `drumkit_ui::draw_panel`).
         if let Some(payload) = &self.dragging {
-            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-            if let Some(pos) = pointer_pos {
-                let text = match payload {
-                    DragPayload::Wav(wav) => format!(
-                        "🎵 {}",
-                        wav.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    DragPayload::Instance {
-                        kind: ClipKind::Midi,
-                        ..
-                    }
-                    | DragPayload::MidiFromLibrary(_) => {
-                        format!("🎹 {}", self.dragged_midi_name(payload))
-                    }
-                    DragPayload::Instance {
-                        kind: ClipKind::Sample,
-                        source_track_idx,
-                        instance_id,
-                        ..
-                    } => format!(
-                        "🎵 {}",
-                        self.dragged_sample_name(*source_track_idx, *instance_id)
-                    ),
-                    DragPayload::Instance {
-                        kind: ClipKind::Automation,
-                        ..
-                    }
-                    | DragPayload::AutomationFromLibrary(_) => {
-                        format!("🔗 {}", self.dragged_automation_name(payload))
-                    }
-                    DragPayload::Plugin(plugin) if plugin.is_instrument() => {
-                        format!("🎛 {}", plugin.name())
-                    }
-                    DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
-                    DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
-                    DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
-                };
-                egui::Area::new(egui::Id::new("dragging_ghost"))
-                    .fixed_pos(pos + egui::vec2(4.0, 4.0))
-                    .order(egui::Order::Tooltip)
-                    .interactable(false)
-                    .show(ctx, |ui| {
-                        egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                            ui.label(text);
-                        });
-                    });
-            }
+            let text = match payload {
+                DragPayload::Wav(wav) => format!(
+                    "🎵 {}",
+                    wav.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                DragPayload::Instance {
+                    kind: ClipKind::Midi,
+                    ..
+                }
+                | DragPayload::MidiFromLibrary(_) => {
+                    format!("🎹 {}", self.dragged_midi_name(payload))
+                }
+                DragPayload::Instance {
+                    kind: ClipKind::Sample,
+                    source_track_idx,
+                    instance_id,
+                    ..
+                } => format!(
+                    "🎵 {}",
+                    self.dragged_sample_name(*source_track_idx, *instance_id)
+                ),
+                DragPayload::Instance {
+                    kind: ClipKind::Automation,
+                    ..
+                }
+                | DragPayload::AutomationFromLibrary(_) => {
+                    format!("🔗 {}", self.dragged_automation_name(payload))
+                }
+                DragPayload::Plugin(plugin) if plugin.is_instrument() => {
+                    format!("🎛 {}", plugin.name())
+                }
+                DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
+                DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
+                DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
+            };
+            ui::draw_drag_ghost(ctx, pointer_pos, text);
         }
 
         self.draw_top_bar(ctx);
@@ -1518,11 +1524,25 @@ impl eframe::App for SlimphonicApp {
         self.draw_bottom_panel(ctx);
         let focus_viewport = self.draw_central_panel(ctx);
 
+        // `draw_instrument_windows` needs first crack at `self.dragging`
+        // while it's still valid: on the exact frame the button is
+        // released, a Drum Kit pad's own cross-window drop resolution
+        // (`drumkit_ui::AppDrag::released`) reads it to know a drop just
+        // landed. The unconditional clear below used to run *before*
+        // this call, wiping `self.dragging` on that same release frame
+        // before the Drum Kit ever got to see it -- every hover/lighting-
+        // up frame leading up to the drop worked fine regardless, since
+        // none of that depends on this ordering, which is why only the
+        // final drop itself silently did nothing. Now a plain catch-all
+        // for anything neither `draw_central_panel` (same-window drops,
+        // already resolved by the time it returns) nor `draw_instrument_
+        // windows` (clears it itself via `any_drumkit_drag_resolved`
+        // when it resolves one) claimed.
+        self.draw_instrument_windows(ctx);
         if ctx.input(|i| i.pointer.any_released()) {
             self.dragging = None;
         }
 
-        self.draw_instrument_windows(ctx);
         if let Some(id) = focus_viewport {
             ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
         }

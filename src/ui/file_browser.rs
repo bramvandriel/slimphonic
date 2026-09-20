@@ -217,6 +217,92 @@ mod filter_and_rank_tests {
 }
 
 #[cfg(test)]
+mod browser_filters_tests {
+    use super::*;
+
+    /// Regression test for a real, reported bug: a single shared filter
+    /// string meant switching Browser tabs carried an unrelated query
+    /// over (e.g. an Instruments search for "synth" landing on the
+    /// Samples tab). Each tab must keep its own independent text.
+    #[test]
+    fn each_tab_keeps_its_own_independent_filter_text() {
+        let mut filters = BrowserFilters::default();
+        *filters.get_mut(LeftTab::Samples) = "hihat".to_string();
+        *filters.get_mut(LeftTab::Instruments) = "synth".to_string();
+
+        assert_eq!(filters.get(LeftTab::Samples), "hihat");
+        assert_eq!(filters.get(LeftTab::Instruments), "synth");
+        // Untouched tabs stay empty, not sharing either query.
+        assert_eq!(filters.get(LeftTab::Effects), "");
+        assert_eq!(filters.get(LeftTab::Clips), "");
+    }
+
+    #[test]
+    fn editing_one_tabs_filter_never_touches_another_tabs() {
+        let mut filters = BrowserFilters::default();
+        *filters.get_mut(LeftTab::Samples) = "kick".to_string();
+        *filters.get_mut(LeftTab::Clips) = "bassline".to_string();
+
+        filters.get_mut(LeftTab::Samples).clear();
+
+        assert_eq!(filters.get(LeftTab::Samples), "");
+        assert_eq!(
+            filters.get(LeftTab::Clips),
+            "bassline",
+            "clearing the Samples tab's filter must not clear the Clips tab's"
+        );
+    }
+}
+
+#[cfg(test)]
+mod search_skips_collapsing_header_tests {
+    use super::*;
+    use egui::collapsing_header::CollapsingState;
+
+    /// Regression test for a real, reported bug: the filter/search box
+    /// only searched sample libraries the user had manually left open,
+    /// since a library's whole section was drawn inside an `egui::
+    /// CollapsingHeader::show(..)`, whose body closure simply never runs
+    /// while collapsed. The fix skips that `CollapsingHeader` entirely
+    /// while a query is active (`draw_file_browser`'s own `searching`
+    /// branch) rather than forcing it open, which is what this proves:
+    /// a `CollapsingState` that's never shown a given frame is left
+    /// completely untouched, so a manually collapsed library reverts to
+    /// exactly that once the query is cleared, with no state to secretly
+    /// save and restore.
+    #[test]
+    fn a_collapsing_state_never_shown_a_frame_is_left_completely_untouched() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("some_sample_library");
+
+        // Establish a known, non-default state: manually collapsed.
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+                state.set_open(false);
+                state.store(ui.ctx());
+            });
+        });
+
+        // A "searching" frame that never touches `id` at all -- the
+        // stand-in for skipping the `CollapsingHeader` outright.
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |_ui| {
+                // Deliberately empty.
+            });
+        });
+
+        let restored = CollapsingState::load(&ctx, id)
+            .expect("the state from the first frame must still exist");
+        assert!(
+            !restored.is_open(),
+            "a library manually collapsed before a search must still be \
+             collapsed after it, with no code needed to make that true"
+        );
+    }
+}
+
+#[cfg(test)]
 mod handle_list_navigation_tests {
     use super::*;
 
@@ -522,6 +608,119 @@ pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
     )
 }
 
+/// The default folder a standalone sample picker (`draw_sample_picker`)
+/// should start in: the first configured sample library, else home.
+/// Never `assets/drumkits` (kit definitions, which would show as empty
+/// here) — the Drum Kit's own "Browse for a Drum Kit…" button, a
+/// different picker entirely, is what starts there.
+pub(crate) fn default_sample_browse_dir() -> PathBuf {
+    settings::load_sample_libraries()
+        .into_iter()
+        .next()
+        .map(|lib| lib.path)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+        })
+}
+
+/// A minimal, standalone sample picker: the same configured library
+/// roots and format filter as the Samples tab itself (`settings::
+/// load_sample_libraries`, `is_supported_audio_file`), walked one
+/// directory at a time — driven by purely local state (`current_dir`,
+/// the caller's own, first seeded from `default_sample_browse_dir`)
+/// rather than `&mut SlimphonicApp`, which the real Samples tab's own
+/// tree/search/rename/drag machinery is inseparably tied to and which
+/// isn't available from inside a plugin editor's own separate viewport.
+/// Shared by the Drum Kit's top-level "Browse for sample" button and its
+/// per-pad "Load Sample…" dialog, so both stay automatically in sync
+/// with whatever `is_supported_audio_file` supports and whichever
+/// sample libraries are actually configured, instead of each hand-
+/// rolling its own directory walk from a guessed starting folder (the
+/// bug this replaced: the old per-pad browser started at the *first*
+/// library root with no way to reach any other one). Returns the file
+/// picked this frame, if any.
+pub(crate) fn draw_sample_picker(
+    ui: &mut egui::Ui,
+    current_dir: &mut PathBuf,
+    id_salt: impl std::hash::Hash,
+) -> Option<PathBuf> {
+    let libraries = settings::load_sample_libraries();
+    if !libraries.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for lib in &libraries {
+                let at_this_library =
+                    *current_dir == lib.path || current_dir.starts_with(&lib.path);
+                if ui.selectable_label(at_this_library, &lib.name).clicked() {
+                    *current_dir = lib.path.clone();
+                }
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+            if let Some(parent) = current_dir.parent() {
+                *current_dir = parent.to_path_buf();
+            }
+        }
+        let dir_name = current_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| current_dir.display().to_string());
+        truncating_label(ui, dir_name, egui::Sense::hover())
+            .on_hover_text(current_dir.display().to_string());
+    });
+    ui.separator();
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(&*current_dir) {
+        for entry in read_dir.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_dir() {
+                dirs.push(entry_path);
+            } else if is_supported_audio_file(&entry_path) {
+                files.push(entry_path);
+            }
+        }
+    }
+    dirs.sort();
+    files.sort();
+
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt(id_salt)
+        .show(ui, |ui| {
+            for dir in &dirs {
+                let name = dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if truncating_label(ui, format!("📁 {name}"), egui::Sense::click()).clicked() {
+                    *current_dir = dir.clone();
+                }
+            }
+            if dirs.is_empty() && files.is_empty() {
+                ui.weak("No supported audio files here.");
+            }
+            for file in &files {
+                let name = file
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if truncating_label(ui, format!("🎵 {name}"), egui::Sense::click()).clicked() {
+                    picked = Some(file.clone());
+                }
+            }
+        });
+    picked
+}
+
 /// Whether `path`'s extension identifies it as a plugin file this DAW
 /// knows how to host — LADSPA's `.so` or CLAP's `.clap`.
 fn is_supported_plugin_file(path: &Path) -> bool {
@@ -559,6 +758,88 @@ pub(crate) enum LeftTab {
     Clips,
 }
 
+/// One filter/search string per Browser tab — a plain, single-key
+/// switch to each field, not a `HashMap` (no need for `LeftTab` to be
+/// `Hash`, and every tab's slot always exists, so `get`/`get_mut` never
+/// need an `Option`). Was a single `browser_filter: String` shared
+/// across every tab, which meant switching tabs mid-search carried an
+/// unrelated query over (an Instruments search for "synth" landing on
+/// the Samples tab, say) — reported live, since a query only ever makes
+/// sense in the tab the user typed it into.
+#[derive(Default)]
+pub(crate) struct BrowserFilters {
+    samples: String,
+    instruments: String,
+    effects: String,
+    clips: String,
+}
+
+impl BrowserFilters {
+    fn get(&self, tab: LeftTab) -> &str {
+        match tab {
+            LeftTab::Samples => &self.samples,
+            LeftTab::Instruments => &self.instruments,
+            LeftTab::Effects => &self.effects,
+            LeftTab::Clips => &self.clips,
+        }
+    }
+
+    fn get_mut(&mut self, tab: LeftTab) -> &mut String {
+        match tab {
+            LeftTab::Samples => &mut self.samples,
+            LeftTab::Instruments => &mut self.instruments,
+            LeftTab::Effects => &mut self.effects,
+            LeftTab::Clips => &mut self.clips,
+        }
+    }
+}
+
+/// A width-truncating, non-text-selectable row label whose *only*
+/// tooltip is the caller's own `.on_hover_text(...)` — unlike a plain
+/// `ui.add(egui::Label::new(text).truncate())`, which shows *two*
+/// stacked tooltip boxes on an actually-truncated row: `egui::Label`'s
+/// own `Widget::ui` silently calls `response.on_hover_text(galley.
+/// text())` whenever the layout elided anything (egui's built-in
+/// "reveal what got truncated" behavior), and each `on_hover_text` call
+/// gets its own separate floating tooltip `Area` (`egui::Response::
+/// on_hover_text`'s own `next_tooltip_id`), so a caller's later, richer
+/// `.on_hover_text(...)` stacks a second box under the first rather than
+/// replacing it. This was reported live on the Samples tab specifically
+/// — but the *code* wasn't actually different there: every row here that
+/// pairs `.truncate()` with its own `.on_hover_text(...)` (Samples,
+/// Instruments/Effects, and the Clips tab's MIDI/Automation rows) had
+/// this exact same latent double-tooltip, and Samples was simply where
+/// filenames are long/common enough to elide and surface it first.
+/// `egui::Label` gives no way to opt out of its own auto-tooltip in this
+/// egui version, so this bypasses `Widget::ui` via the same public
+/// `layout_in_ui` it's built from and paints the result itself — the
+/// exact `selectable(false)` paint-only path `Label::ui` already takes
+/// (every call site this replaces already passes that), just without
+/// the extra tooltip call. Not a fit for a row that still wants text
+/// selection (`selectable_labels` defaults to `true`, and a few
+/// directory-breadcrumb rows elsewhere in this file rely on that
+/// default) — this is only for rows that already opted out of it.
+fn truncating_label(
+    ui: &mut egui::Ui,
+    text: impl Into<egui::WidgetText>,
+    sense: egui::Sense,
+) -> egui::Response {
+    let (pos, galley, response) = egui::Label::new(text)
+        .sense(sense)
+        .selectable(false)
+        .truncate()
+        .layout_in_ui(ui);
+    if ui.is_rect_visible(response.rect) {
+        let color = if sense != egui::Sense::hover() {
+            ui.style().interact(&response).text_color()
+        } else {
+            ui.style().visuals.text_color()
+        };
+        ui.painter().galley(pos, galley, color);
+    }
+    response
+}
+
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller checks `double_clicked()` for the tab's own action.
@@ -575,14 +856,12 @@ fn plugin_row_ui(
         "🔌"
     };
     let bg_idx = ui.painter().add(egui::Shape::Noop);
-    let response = ui
-        .add(
-            egui::Label::new(format!("{icon} {}", plugin.name()))
-                .sense(egui::Sense::click_and_drag())
-                .selectable(false)
-                .truncate(),
-        )
-        .on_hover_text(plugin.hover_text());
+    let response = truncating_label(
+        ui,
+        format!("{icon} {}", plugin.name()),
+        egui::Sense::click_and_drag(),
+    )
+    .on_hover_text(plugin.hover_text());
     if selected {
         ui.painter().set(
             bg_idx,
@@ -711,14 +990,15 @@ impl SlimphonicApp {
         scroll_to_selection: bool,
     ) {
         let root = self.sample_libraries[library_index].root.clone();
-        if search_active(&self.browser_filter) {
+        if search_active(self.browser_filters.get(self.left_tab)) {
             let all = self.sample_dir_cache.files_under(&root);
-            let wavs: Vec<PathBuf> = filter_and_rank(&all, &self.browser_filter, |p| {
-                p.file_name().and_then(|s| s.to_str()).unwrap_or("")
-            })
-            .into_iter()
-            .cloned()
-            .collect();
+            let wavs: Vec<PathBuf> =
+                filter_and_rank(&all, self.browser_filters.get(self.left_tab), |p| {
+                    p.file_name().and_then(|s| s.to_str()).unwrap_or("")
+                })
+                .into_iter()
+                .cloned()
+                .collect();
             for wav in &wavs {
                 // Show the subfolder path to tell same-named files apart.
                 let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
@@ -878,13 +1158,7 @@ impl SlimphonicApp {
             let label = format!("🎵 {display}");
             let is_selected = self.browser_selected_sample.as_deref() == Some(wav);
             let bg_idx = ui.painter().add(egui::Shape::Noop);
-            let response = ui
-                .add(
-                    egui::Label::new(&label)
-                        .sense(egui::Sense::click_and_drag())
-                        .selectable(false)
-                        .truncate(),
-                )
+            let response = truncating_label(ui, &label, egui::Sense::click_and_drag())
                 .on_hover_text(hover_text);
             if is_selected {
                 ui.painter().set(
@@ -1033,10 +1307,12 @@ impl SlimphonicApp {
             .cloned()
             .collect();
         let matching: Vec<AnyPluginInfo> =
-            filter_and_rank(&matching, &self.browser_filter, |p| p.name())
-                .into_iter()
-                .cloned()
-                .collect();
+            filter_and_rank(&matching, self.browser_filters.get(self.left_tab), |p| {
+                p.name()
+            })
+            .into_iter()
+            .cloned()
+            .collect();
 
         let scroll_salt = if want_instruments {
             "plugin_browse_scroll_insts"
@@ -1129,12 +1405,13 @@ impl SlimphonicApp {
         });
 
         let (dirs, files) = self.midi_browser.midi_entries();
-        let files: Vec<PathBuf> = filter_and_rank(&files, &self.browser_filter, |p| {
-            p.file_name().and_then(|s| s.to_str()).unwrap_or("")
-        })
-        .into_iter()
-        .cloned()
-        .collect();
+        let files: Vec<PathBuf> =
+            filter_and_rank(&files, self.browser_filters.get(self.left_tab), |p| {
+                p.file_name().and_then(|s| s.to_str()).unwrap_or("")
+            })
+            .into_iter()
+            .cloned()
+            .collect();
         egui::ScrollArea::vertical()
             .id_salt("midi_browse_scroll")
             // See the sibling comment on the Insts/Effects list's own
@@ -1239,21 +1516,23 @@ impl SlimphonicApp {
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Clips, "Clips");
                 });
-            // One shared filter box, focused the instant a tab is switched.
+            // Its own filter box per tab (`BrowserFilters`), focused the
+            // instant a tab is switched.
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
-                let filter_was_empty = self.browser_filter.is_empty();
+                let active_filter = self.browser_filters.get_mut(self.left_tab);
+                let filter_was_empty = active_filter.is_empty();
                 // A line under the tabs, like the one under the Tracks
                 // pane's ruler and the Mixer's title.
                 ui.separator();
-                let filter_response = ui.add(egui::TextEdit::singleline(&mut self.browser_filter).hint_text("Filter…").desired_width(f32::INFINITY));
+                let filter_response = ui.add(egui::TextEdit::singleline(active_filter).hint_text("Filter…").desired_width(f32::INFINITY));
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
             // A leading Space in an empty filter box is dropped and falls
             // through to the global Play/Stop; only the very first keystroke.
-                if filter_was_empty && self.browser_filter == " " {
-                    self.browser_filter.clear();
+                if filter_was_empty && self.browser_filters.get(self.left_tab) == " " {
+                    self.browser_filters.get_mut(self.left_tab).clear();
                     self.toggle_playback();
                 }
                 ui.separator();
@@ -1305,12 +1584,36 @@ impl SlimphonicApp {
                             // `auto_shrink([false, true])`: see the sibling
                             // comment on the Insts/Effects list's own
                             // `ScrollArea` for why this matters.
+                            // While a query is active, every library's own
+                            // `CollapsingHeader` is skipped entirely rather
+                            // than forced open: `CollapsingHeader::show`'s
+                            // body closure simply never runs while collapsed,
+                            // so a library the user had manually collapsed
+                            // was otherwise excluded from search results
+                            // altogether -- not just its own unexpanded sub-
+                            // folders, which `draw_sample_library_body`'s own
+                            // search branch already correctly searches
+                            // regardless of their expand state. Skipping the
+                            // header outright (rather than a would-be `.open
+                            // (Some(true))`, which writes into its persisted
+                            // memory every frame) means its real open/closed
+                            // state is never read *or written* during a
+                            // search, so it's simply still there, untouched,
+                            // once the query is cleared -- the same shape
+                            // `draw_sample_library_body` itself already uses
+                            // for a sub-folder's own `expanded` set.
+                            let searching = search_active(self.browser_filters.get(self.left_tab));
                             egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").animated(false).auto_shrink([false, true]).show(ui, |ui| {
                                 for i in 0..self.sample_libraries.len() {
                                     let name = self.sample_libraries[i].name.clone();
-                                    egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
+                                    if searching {
+                                        ui.strong(&name);
                                         self.draw_sample_library_body(ui, i, &mut order, scroll_to_selection);
-                                    });
+                                    } else {
+                                        egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
+                                            self.draw_sample_library_body(ui, i, &mut order, scroll_to_selection);
+                                        });
+                                    }
                                 }
                             });
 
@@ -1379,7 +1682,7 @@ impl SlimphonicApp {
                             "insts_native_scroll",
                             "Native",
                             &native,
-                            &self.browser_filter,
+                            self.browser_filters.get(self.left_tab),
                             |_ui| {},
                             self.browser_selected_instrument.as_ref(),
                             self.browser_active,
@@ -1393,10 +1696,10 @@ impl SlimphonicApp {
                             "insts_discovered_scroll",
                             "Discovered",
                             &discovered,
-                            &self.browser_filter,
+                            self.browser_filters.get(self.left_tab),
                             |ui| {
                                 ui.label(egui::RichText::new("Discovered").weak());
-                                ui.weak(if self.browser_filter.is_empty() { "No instrument plugins found." } else { "No matches." });
+                                ui.weak(if self.browser_filters.get(self.left_tab).is_empty() { "No instrument plugins found." } else { "No matches." });
                             },
                             self.browser_selected_instrument.as_ref(),
                             self.browser_active,
@@ -1501,7 +1804,7 @@ impl SlimphonicApp {
                             "effects_native_scroll",
                             "Native",
                             &native,
-                            &self.browser_filter,
+                            self.browser_filters.get(self.left_tab),
                             |_ui| {},
                             self.browser_selected_effect.as_ref(),
                             self.browser_active,
@@ -1515,10 +1818,10 @@ impl SlimphonicApp {
                             "effects_discovered_scroll",
                             "Discovered",
                             &discovered,
-                            &self.browser_filter,
+                            self.browser_filters.get(self.left_tab),
                             |ui| {
                                 ui.label(egui::RichText::new("Discovered").weak());
-                                if self.browser_filter.is_empty() {
+                                if self.browser_filters.get(self.left_tab).is_empty() {
                                     ui.weak("No effect plugins found.");
                                     ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
                                 } else {
@@ -1614,7 +1917,7 @@ impl SlimphonicApp {
                         let mut library_entries: Vec<(u64, String)> = self.midi_library.iter().map(|c| (c.id, c.name.clone())).collect();
                         library_entries.sort_by_key(|(_, name)| name.to_lowercase());
                         let library_empty = library_entries.is_empty();
-                        let sorted_ids: Vec<u64> = filter_and_rank(&library_entries, &self.browser_filter, |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
+                        let sorted_ids: Vec<u64> = filter_and_rank(&library_entries, self.browser_filters.get(self.left_tab), |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
 
                         if library_empty {
                             ui.weak("No MIDI clips yet.");
@@ -1665,8 +1968,7 @@ impl SlimphonicApp {
 
                                     let is_selected = self.browser_selected_midi_clip == Some(midi_id);
                                     let bg_idx = ui.painter().add(egui::Shape::Noop);
-                                    let response = ui
-                                        .add(egui::Label::new(&name).sense(egui::Sense::click_and_drag()).selectable(false).truncate())
+                                    let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
                                         .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
                                     if is_selected {
                                         ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
@@ -1745,7 +2047,7 @@ impl SlimphonicApp {
                         automation_entries.sort_by_key(|(_, name)| name.to_lowercase());
                         let automation_empty = automation_entries.is_empty();
                         let sorted_automation_ids: Vec<u64> =
-                            filter_and_rank(&automation_entries, &self.browser_filter, |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
+                            filter_and_rank(&automation_entries, self.browser_filters.get(self.left_tab), |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
 
                         if automation_empty {
                             ui.weak("No automation clips yet.");
@@ -1790,8 +2092,7 @@ impl SlimphonicApp {
 
                                 let is_selected = self.browser_selected_automation_clip == Some(clip_id);
                                 let bg_idx = ui.painter().add(egui::Shape::Noop);
-                                let response = ui
-                                    .add(egui::Label::new(&name).sense(egui::Sense::click_and_drag()).selectable(false).truncate())
+                                let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
                                     .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Long-press, shift-click, or right-click: rename.");
                                 if is_selected {
                                     ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
@@ -2107,5 +2408,123 @@ impl SlimphonicApp {
         if close_dialog {
             self.sample_library_manager = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod truncating_label_tests {
+    use super::*;
+
+    /// Every `Order::Tooltip` layer currently open, after letting real
+    /// tooltip timing (`Style::interaction.tooltip_delay`, 0.5s by
+    /// default) actually elapse -- driven with an explicit, advancing
+    /// `RawInput::time` rather than a real sleep, so this stays fast and
+    /// deterministic. A first frame lays the widget out (rect not yet
+    /// known before that); a second frame moves the pointer onto it
+    /// (`time_since_last_movement` resets to 0, too soon to show
+    /// anything yet); a third, one second later with no further pointer
+    /// event, is where a real tooltip actually appears.
+    /// A fixed-size, narrow child `Ui` (`ui.set_max_width` alone doesn't
+    /// actually constrain a fresh `CentralPanel`'s own wrap width here —
+    /// confirmed empirically, not assumed: it kept laying the label out
+    /// at ~300px) so `.truncate()` is guaranteed to actually elide the
+    /// long test string.
+    fn add_in_30px_child(
+        ui: &mut egui::Ui,
+        add_widget: &impl Fn(&mut egui::Ui) -> egui::Response,
+    ) -> egui::Response {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(30.0, 20.0),
+        )));
+        add_widget(&mut child)
+    }
+
+    fn open_tooltip_layer_count(add_widget: impl Fn(&mut egui::Ui) -> egui::Response) -> usize {
+        let ctx = egui::Context::default();
+        let mut rect = egui::Rect::NOTHING;
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(0.0),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rect = add_in_30px_child(ui, &add_widget).rect;
+                });
+            },
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(0.0),
+                events: vec![egui::Event::PointerMoved(rect.center())],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    add_in_30px_child(ui, &add_widget);
+                });
+            },
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    add_in_30px_child(ui, &add_widget);
+                });
+            },
+        );
+        ctx.memory(|m| {
+            m.layer_ids()
+                .filter(|l| l.order == egui::Order::Tooltip)
+                .count()
+        })
+    }
+
+    /// Regression test for a real, reported bug: hovering a Browser-pane
+    /// sample name showed two stacked tooltip boxes instead of one.
+    /// Root cause (confirmed by reading the vendored `egui::Label::ui`
+    /// source, not guessed): `egui::Label`'s own `Widget::ui` silently
+    /// adds its own `on_hover_text` whenever the layout actually elides
+    /// text, so a caller's *own* `.on_hover_text(...)` on a truncated
+    /// label stacks a second, separate tooltip `Area` under the first
+    /// rather than replacing it. This proves it with real egui layer
+    /// bookkeeping, not just a source-reading argument: the old pattern
+    /// (`egui::Label::new(text).truncate()` widget + an explicit `.on_
+    /// hover_text`) must open two tooltip layers when the text actually
+    /// elides at a 30px width, while `truncating_label` (this module's
+    /// fix, now used at every one of the Samples/Instruments/Effects/
+    /// Clips row sites that had this) opens exactly one.
+    #[test]
+    fn truncating_label_shows_one_tooltip_where_the_old_pattern_showed_two() {
+        let long_text = "a_genuinely_long_name_that_must_elide_at_30px.wav";
+
+        let old_pattern_count = open_tooltip_layer_count(|ui| {
+            ui.add(
+                egui::Label::new(long_text)
+                    .sense(egui::Sense::click_and_drag())
+                    .selectable(false)
+                    .truncate(),
+            )
+            .on_hover_text("richer hover text")
+        });
+        assert_eq!(
+            old_pattern_count, 2,
+            "sanity check: the old buggy pattern must actually reproduce \
+             two stacked tooltips at this width, or this test proves nothing"
+        );
+
+        let fixed_count = open_tooltip_layer_count(|ui| {
+            truncating_label(ui, long_text, egui::Sense::click_and_drag())
+                .on_hover_text("richer hover text")
+        });
+        assert_eq!(
+            fixed_count, 1,
+            "truncating_label must show exactly one tooltip, even when its \
+             text actually elides"
+        );
     }
 }
