@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::tracks::track_color;
-use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
+use super::widgets::{vu_knob_ui, KnobSize};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
 /// reading: `hue` at brightness tracking loudness, snapped to literal
@@ -411,26 +411,27 @@ impl SlimphonicApp {
                             .as_ref()
                             .map(|a| a.master_level_dba())
                             .unwrap_or(f32::NEG_INFINITY);
-                        let master_held_db = self.master_vu_peak_hold.update(master_db, master_dt);
-                        let master_vu_t = metering::vu_fraction(
-                            master_held_db,
-                            metering::VU_DARK_AT_DBFS,
-                            metering::VU_FULL_AT_DBFS,
-                        );
-                        // See the per-track VU fill above for why silence gets a
-                        // literal black instead of just `scale_lightness(.., 0.0)`.
-                        let master_vu_fill = if master_held_db <= metering::VU_SILENT_AT_DBFS {
-                            egui::Color32::BLACK
-                        } else {
-                            name_color::scale_lightness(
-                                theme::palette().waveform_selected,
-                                master_vu_t,
-                            )
-                        };
-                        // `>=`: Master's reading is taken after the hard clip and can
-                        // only ever equal `VU_FULL_AT_DBFS`.
-                        let master_vu_clipping = master_held_db >= metering::VU_FULL_AT_DBFS;
-                        if master_vu_t > 0.0 {
+                        // Genuinely stereo, same split as every track's own Pan/
+                        // Gain meters: Pan reads the left channel, Gain the right.
+                        let master_l = self
+                            .audio
+                            .as_ref()
+                            .map(|a| a.master_level_l_dbfs())
+                            .unwrap_or(f32::NEG_INFINITY);
+                        let master_r = self
+                            .audio
+                            .as_ref()
+                            .map(|a| a.master_level_r_dbfs())
+                            .unwrap_or(f32::NEG_INFINITY);
+                        let master_held_db_l =
+                            self.master_vu_peak_hold_l.update(master_l, master_dt);
+                        let master_held_db_r =
+                            self.master_vu_peak_hold_r.update(master_r, master_dt);
+                        let (master_pan_vu_fill, master_pan_vu_clipping, master_pan_vu_t) =
+                            vu_fill_and_clip(master_held_db_l, theme::palette().waveform_selected);
+                        let (master_vol_vu_fill, master_vol_vu_clipping, master_vol_vu_t) =
+                            vu_fill_and_clip(master_held_db_r, theme::palette().waveform_selected);
+                        if master_pan_vu_t > 0.0 || master_vol_vu_t > 0.0 {
                             any_vu_signal = true;
                         }
 
@@ -438,7 +439,7 @@ impl SlimphonicApp {
                         let mut master_vol_rect = egui::Rect::NOTHING;
                         let mut master_endpoint_rect = egui::Rect::NOTHING;
                         let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                            master_pan_rect = knob_ui(
+                            master_pan_rect = vu_knob_ui(
                                 ui,
                                 egui::Id::new("master_pan"),
                                 &mut self.master_pan,
@@ -447,6 +448,8 @@ impl SlimphonicApp {
                                 KnobSize::L,
                                 crate::DEFAULT_PAN,
                                 crate::ui::HOST_PERCENT_FORMAT,
+                                Some(master_pan_vu_fill),
+                                master_pan_vu_clipping,
                             )
                             .rect;
                             master_vol_rect = vu_knob_ui(
@@ -458,8 +461,8 @@ impl SlimphonicApp {
                                 KnobSize::L,
                                 crate::DEFAULT_VOLUME,
                                 crate::ui::HOST_PERCENT_FORMAT,
-                                Some(master_vu_fill),
-                                master_vu_clipping,
+                                Some(master_vol_vu_fill),
+                                master_vol_vu_clipping,
                             )
                             .rect;
 

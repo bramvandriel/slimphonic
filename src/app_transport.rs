@@ -81,7 +81,8 @@ impl SlimphonicApp {
                     track.vu_peak_hold_l.reset();
                     track.vu_peak_hold_r.reset();
                 }
-                self.master_vu_peak_hold.reset();
+                self.master_vu_peak_hold_l.reset();
+                self.master_vu_peak_hold_r.reset();
             } else if self.metronome_enabled {
                 // One bar of audible click before the song (and any armed
                 // Recording track) actually starts -- see `AudioEngine::

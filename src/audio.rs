@@ -1040,8 +1040,14 @@ pub struct AudioEngine {
     cpu_load_bits: Arc<AtomicU32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
-    /// Master peak level in dBFS, post hard-clip.
+    /// Master peak level in dBFS, post hard-clip (combined, both
+    /// channels) -- feeds the loudness chart.
     master_level_dbfs_bits: Arc<AtomicU32>,
+    /// Master peak level in dBFS, post hard-clip, split by channel --
+    /// feeds the Mixer's Master Pan (left) and Gain (right) VU discs, the
+    /// same treatment `TrackHandle::level_l_dbfs_bits` gives every track.
+    master_level_l_dbfs_bits: Arc<AtomicU32>,
+    master_level_r_dbfs_bits: Arc<AtomicU32>,
     /// Master momentary LUFS and dB(A), from the same block.
     master_level_lufs_bits: Arc<AtomicU32>,
     master_level_dba_bits: Arc<AtomicU32>,
@@ -1114,6 +1120,8 @@ impl AudioEngine {
         let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
         let master_level_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
+        let master_level_l_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
+        let master_level_r_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
         let master_level_lufs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
         let master_level_dba_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
         let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1150,6 +1158,8 @@ impl AudioEngine {
             master_volume_bits.clone(),
             master_pan_bits.clone(),
             master_level_dbfs_bits.clone(),
+            master_level_l_dbfs_bits.clone(),
+            master_level_r_dbfs_bits.clone(),
             master_level_lufs_bits.clone(),
             master_level_dba_bits.clone(),
             tracks.clone(),
@@ -1185,6 +1195,8 @@ impl AudioEngine {
             master_volume_bits,
             master_pan_bits,
             master_level_dbfs_bits,
+            master_level_l_dbfs_bits,
+            master_level_r_dbfs_bits,
             master_level_lufs_bits,
             master_level_dba_bits,
             tracks,
@@ -1297,6 +1309,8 @@ impl AudioEngine {
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
             self.master_level_dbfs_bits.clone(),
+            self.master_level_l_dbfs_bits.clone(),
+            self.master_level_r_dbfs_bits.clone(),
             self.master_level_lufs_bits.clone(),
             self.master_level_dba_bits.clone(),
             self.tracks.clone(),
@@ -1464,9 +1478,19 @@ impl AudioEngine {
         store_f32(&self.master_pan_bits, v);
     }
 
-    /// Master peak, dBFS, post hard-clip.
+    /// Master peak, dBFS, post hard-clip (combined, both channels).
     pub fn master_level_dbfs(&self) -> f32 {
         load_f32(&self.master_level_dbfs_bits)
+    }
+
+    /// Master left-channel peak, dBFS, post hard-clip.
+    pub fn master_level_l_dbfs(&self) -> f32 {
+        load_f32(&self.master_level_l_dbfs_bits)
+    }
+
+    /// Master right-channel peak, dBFS, post hard-clip.
+    pub fn master_level_r_dbfs(&self) -> f32 {
+        load_f32(&self.master_level_r_dbfs_bits)
     }
 
     /// Master momentary LUFS.
@@ -1616,6 +1640,8 @@ fn build_stream(
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     master_level_dbfs_bits: Arc<AtomicU32>,
+    master_level_l_dbfs_bits: Arc<AtomicU32>,
+    master_level_r_dbfs_bits: Arc<AtomicU32>,
     master_level_lufs_bits: Arc<AtomicU32>,
     master_level_dba_bits: Arc<AtomicU32>,
     tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
@@ -1706,6 +1732,8 @@ fn build_stream(
                         &master_volume_bits,
                         &master_pan_bits,
                         &master_level_dbfs_bits,
+                        &master_level_l_dbfs_bits,
+                        &master_level_r_dbfs_bits,
                         &master_level_lufs_bits,
                         &master_level_dba_bits,
                         &tracks,
@@ -2056,6 +2084,8 @@ fn mix_callback(
     master_volume_bits: &AtomicU32,
     master_pan_bits: &AtomicU32,
     master_level_dbfs_bits: &AtomicU32,
+    master_level_l_dbfs_bits: &AtomicU32,
+    master_level_r_dbfs_bits: &AtomicU32,
     master_level_lufs_bits: &AtomicU32,
     master_level_dba_bits: &AtomicU32,
     tracks: &Mutex<Vec<Arc<TrackHandle>>>,
@@ -2846,8 +2876,24 @@ fn mix_callback(
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
-    // Master VU reading, post-clip.
+    // Master VU reading, post-clip: combined (feeds the loudness chart)
+    // and split by channel (feeds the Mixer's Pan/Gain VU discs -- see
+    // `master_level_l_dbfs_bits`'s own doc comment).
     store_f32(master_level_dbfs_bits, crate::metering::dbfs_peak(output));
+    if out_channels >= 2 {
+        store_f32(
+            master_level_l_dbfs_bits,
+            crate::metering::dbfs_peak_channel(output, 0, out_channels),
+        );
+        store_f32(
+            master_level_r_dbfs_bits,
+            crate::metering::dbfs_peak_channel(output, 1, out_channels),
+        );
+    } else {
+        let combined = crate::metering::dbfs_peak(output);
+        store_f32(master_level_l_dbfs_bits, combined);
+        store_f32(master_level_r_dbfs_bits, combined);
+    }
 
     // Momentary LUFS/dB(A): each channel through its own weighting filter,
     // then the mean of the per-channel mean-squares (BS.1770).
@@ -3529,6 +3575,8 @@ mod bus_routing_tests {
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_level_dbfs_bits: AtomicU32,
+        master_level_l_dbfs_bits: AtomicU32,
+        master_level_r_dbfs_bits: AtomicU32,
         master_level_lufs_bits: AtomicU32,
         master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
@@ -3564,6 +3612,8 @@ mod bus_routing_tests {
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+                master_level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+                master_level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_level_lufs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_level_dba_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_effects: EffectChain::new(),
@@ -3611,6 +3661,8 @@ mod bus_routing_tests {
                 &self.master_volume_bits,
                 &self.master_pan_bits,
                 &self.master_level_dbfs_bits,
+                &self.master_level_l_dbfs_bits,
+                &self.master_level_r_dbfs_bits,
                 &self.master_level_lufs_bits,
                 &self.master_level_dba_bits,
                 &self.tracks,
@@ -3913,6 +3965,60 @@ mod bus_routing_tests {
             track.level_r_dbfs() > -1.0,
             "hard-right pan should read loud on the right channel, got {}",
             track.level_r_dbfs()
+        );
+    }
+
+    /// `master_level_l_dbfs`/`master_level_r_dbfs` feed the Mixer's
+    /// Master Pan/Gain VU discs the same way the per-track ones do --
+    /// same split-by-channel guarantee, this time driven by Master's own
+    /// Pan knob rather than a track's.
+    #[test]
+    fn master_post_clip_metering_is_split_by_channel() {
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        track.set_input_gain(100.0);
+        track.set_output_gain(100.0);
+        // Centered track pan: both channels reach Master with equal
+        // content, so Master's own hard pan below is what creates the
+        // left/right difference this test checks.
+        track.set_pan(crate::DEFAULT_PAN);
+        let harness = MixHarness::new(vec![track]);
+        harness
+            .master_pan_bits
+            .store(0f32.to_bits(), Ordering::Relaxed); // hard left
+        harness.render_block(); // let the master-pan ramp settle
+        harness.render_block();
+        let left = load_f32(&harness.master_level_l_dbfs_bits);
+        let right = load_f32(&harness.master_level_r_dbfs_bits);
+        // -10dB, not 0dB: the centered track pan's own equal-power law
+        // already costs the surviving channel ~-3dB before Master's hard
+        // pan (which, being fully to one side, costs it nothing further)
+        // -- well clear of both silence and of a tight 0dB bound.
+        assert!(
+            left > -10.0,
+            "hard-left master pan should read loud on the left channel, got {left}"
+        );
+        assert_eq!(
+            right,
+            f32::NEG_INFINITY,
+            "hard-left master pan should leave the right channel silent, got {right}"
+        );
+
+        harness
+            .master_pan_bits
+            .store(100f32.to_bits(), Ordering::Relaxed); // hard right
+        harness.render_block();
+        harness.render_block();
+        let left2 = load_f32(&harness.master_level_l_dbfs_bits);
+        let right2 = load_f32(&harness.master_level_r_dbfs_bits);
+        assert_eq!(
+            left2,
+            f32::NEG_INFINITY,
+            "hard-right master pan should leave the left channel silent, got {left2}"
+        );
+        assert!(
+            right2 > -10.0,
+            "hard-right master pan should read loud on the right channel, got {right2}"
         );
     }
 
@@ -4411,6 +4517,8 @@ mod bus_routing_tests {
                 &harness.master_volume_bits,
                 &harness.master_pan_bits,
                 &harness.master_level_dbfs_bits,
+                &harness.master_level_l_dbfs_bits,
+                &harness.master_level_r_dbfs_bits,
                 &harness.master_level_lufs_bits,
                 &harness.master_level_dba_bits,
                 &harness.tracks,
