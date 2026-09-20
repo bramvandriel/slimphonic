@@ -39,6 +39,35 @@ impl TimelineView {
     }
 }
 
+/// Keeps a `visible_bars`-style zoom level at a *constant beats-per-
+/// pixel scale* across a window/panel resize, instead of restretching
+/// the same bar count across whatever the new pixel width happens to
+/// be — which is what `TimelineView::new(visible_bars, ...)` alone
+/// does, since it has no notion of "the width changed," only "how many
+/// bars currently fit." A window resize was reading as the timeline
+/// zooming in/out on every resize (reported live against the piano
+/// roll's own pop-out window, which really is resized independently of
+/// anything else, unlike the main window's Tracks-pane timeline — same
+/// underlying field shape, `tracks_visible_bars`, not wired to this yet
+/// since only the piano roll was reported).
+///
+/// Call once per frame, before deriving a `TimelineView` from
+/// `visible_bars`, with the pixel width the timeline is about to be
+/// drawn at. A genuine Ctrl+scroll zoom (`apply_span_zoom_gesture`) is
+/// unaffected: it sets `visible_bars` to a new, deliberately-chosen
+/// value on the very same frame this also updates `last_width_px` to,
+/// so the next frame sees no width *change* to react to.
+pub(crate) fn preserve_zoom_across_resize(
+    visible_bars: &mut f32,
+    last_width_px: &mut f32,
+    current_width_px: f32,
+) {
+    if *last_width_px > 0.0 && (current_width_px - *last_width_px).abs() > f32::EPSILON {
+        *visible_bars *= current_width_px / *last_width_px;
+    }
+    *last_width_px = current_width_px;
+}
+
 /// The pure "visible span + scroll offset -> x" mapping, in any unit.
 pub(crate) fn span_to_x(rect: egui::Rect, value: f32, scroll: f32, visible: f32) -> f32 {
     rect.left() + (value - scroll) / visible.max(0.0001) * rect.width()
@@ -386,4 +415,63 @@ pub(crate) fn grid_division_combo(
             ui.selectable_value(division, option, crate::grid_option_label(option));
         }
     });
+}
+
+#[cfg(test)]
+mod preserve_zoom_across_resize_tests {
+    use super::*;
+
+    /// Regression test for a real, reported bug: resizing the piano
+    /// roll's own window stretched the timeline (fewer/more beats fit
+    /// per pixel) instead of just revealing more or less of it at the
+    /// same zoom. Widening the panel must scale `visible_bars` up by
+    /// the same ratio the width grew by, holding beats-per-pixel (and
+    /// so beats-per-bar-on-screen) constant.
+    #[test]
+    fn widening_scales_visible_bars_up_by_the_same_ratio_the_width_grew() {
+        let mut visible_bars = 4.0_f32;
+        let mut last_width = 700.0_f32;
+        preserve_zoom_across_resize(&mut visible_bars, &mut last_width, 1400.0);
+        assert!(
+            (visible_bars - 8.0).abs() < 1e-4,
+            "doubling the width must double the bars shown, got {visible_bars}"
+        );
+        assert_eq!(last_width, 1400.0);
+    }
+
+    #[test]
+    fn narrowing_scales_visible_bars_down_by_the_same_ratio() {
+        let mut visible_bars = 8.0_f32;
+        let mut last_width = 1000.0_f32;
+        preserve_zoom_across_resize(&mut visible_bars, &mut last_width, 500.0);
+        assert!(
+            (visible_bars - 4.0).abs() < 1e-4,
+            "halving the width must halve the bars shown, got {visible_bars}"
+        );
+    }
+
+    /// A frame where the width didn't actually change (the overwhelming
+    /// majority of frames) must leave `visible_bars` completely
+    /// untouched -- including a Ctrl+scroll zoom gesture that set it to
+    /// a new value the very same frame, which must not be second-
+    /// guessed here.
+    #[test]
+    fn an_unchanged_width_never_touches_visible_bars() {
+        let mut visible_bars = 6.5_f32;
+        let mut last_width = 900.0_f32;
+        preserve_zoom_across_resize(&mut visible_bars, &mut last_width, 900.0);
+        assert_eq!(visible_bars, 6.5);
+    }
+
+    /// The very first frame (`last_width_px` still its `0.0` sentinel,
+    /// meaning "never measured yet") must not scale anything -- there's
+    /// no real previous width to compute a ratio against.
+    #[test]
+    fn the_first_ever_frame_only_records_the_width_without_scaling() {
+        let mut visible_bars = 4.0_f32;
+        let mut last_width = 0.0_f32;
+        preserve_zoom_across_resize(&mut visible_bars, &mut last_width, 733.0);
+        assert_eq!(visible_bars, 4.0);
+        assert_eq!(last_width, 733.0);
+    }
 }
