@@ -1747,11 +1747,11 @@ impl SlimphonicApp {
             match &chain_owner {
                 Some(ChainOwner::Master) => {
                     if let Some(chain) = &master_chain {
-                        self.add_effect_to_chain(chain, &plugin);
+                        self.add_effect_to_chain(chain, &plugin, None);
                     }
                 }
                 Some(ChainOwner::Track(track)) => {
-                    self.add_effect_to_chain(&track.effects, &plugin);
+                    self.add_effect_to_chain(&track.effects, &plugin, None);
                 }
                 None => {}
             }

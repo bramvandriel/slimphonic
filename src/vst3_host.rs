@@ -110,6 +110,56 @@ pub struct Vst3PluginInfo {
     pub is_instrument: bool,
 }
 
+/// A plugin's own opaque `getState`/`setState` blobs
+/// (`plans/20260920.Vst3Gui.md`'s state step): the component's is
+/// always present once a plugin has ever been saved; the controller's is
+/// `None` for a same-object controller sharing the component's own
+/// state, or one that simply has nothing separate to save.
+pub(crate) struct Vst3SavedState {
+    pub component: Vec<u8>,
+    pub controller: Option<Vec<u8>>,
+}
+
+impl Vst3SavedState {
+    /// The on-disk format (`<project>/plugins/*.vst3state`): two
+    /// length-prefixed blobs back to back, the controller's own length
+    /// always present (`0` doubling as "no controller state" -- an
+    /// actually-empty blob is as meaningless as a missing one either
+    /// way, so this never needs a separate presence flag).
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let controller = self.controller.as_deref().unwrap_or(&[]);
+        let mut out = Vec::with_capacity(8 + self.component.len() + controller.len());
+        out.extend_from_slice(&(self.component.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.component);
+        out.extend_from_slice(&(controller.len() as u32).to_le_bytes());
+        out.extend_from_slice(controller);
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 4 {
+            return None;
+        }
+        let comp_len = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+        let comp_end = 4usize.checked_add(comp_len)?;
+        if bytes.len() < comp_end + 4 {
+            return None;
+        }
+        let component = bytes[4..comp_end].to_vec();
+        let ctrl_len = u32::from_le_bytes(bytes[comp_end..comp_end + 4].try_into().ok()?) as usize;
+        let ctrl_start = comp_end + 4;
+        let ctrl_end = ctrl_start.checked_add(ctrl_len)?;
+        if bytes.len() < ctrl_end {
+            return None;
+        }
+        let controller = (ctrl_len > 0).then(|| bytes[ctrl_start..ctrl_end].to_vec());
+        Some(Self {
+            component,
+            controller,
+        })
+    }
+}
+
 /// Every audio-module class under `default_search_paths`, cached for
 /// the process: the `is_instrument` probe instantiates every class, by
 /// far the most expensive scan of the three formats, and dozens of
@@ -2006,6 +2056,43 @@ mod host_object_tests {
         let adopted = adopt_plugin_param_value(0.5, &atomics, &mut last_values, 0, 1e-6);
         assert_eq!(adopted, None);
     }
+
+    // ---- Vst3SavedState on-disk format -----------------------------
+
+    #[test]
+    fn saved_state_round_trips_with_a_controller_blob() {
+        let saved = Vst3SavedState {
+            component: vec![1, 2, 3, 4, 5],
+            controller: Some(vec![9, 9]),
+        };
+        let decoded = Vst3SavedState::decode(&saved.encode()).unwrap();
+        assert_eq!(decoded.component, saved.component);
+        assert_eq!(decoded.controller, saved.controller);
+    }
+
+    #[test]
+    fn saved_state_round_trips_with_no_controller_blob() {
+        let saved = Vst3SavedState {
+            component: vec![7; 100],
+            controller: None,
+        };
+        let decoded = Vst3SavedState::decode(&saved.encode()).unwrap();
+        assert_eq!(decoded.component, saved.component);
+        assert_eq!(decoded.controller, None);
+    }
+
+    #[test]
+    fn saved_state_decode_rejects_truncated_bytes() {
+        let saved = Vst3SavedState {
+            component: vec![1, 2, 3, 4, 5],
+            controller: Some(vec![9, 9]),
+        };
+        let full = saved.encode();
+        // Cut it off partway through the controller blob: a genuinely
+        // corrupt/truncated file must not panic or silently succeed.
+        assert!(Vst3SavedState::decode(&full[..full.len() - 1]).is_none());
+        assert!(Vst3SavedState::decode(&[]).is_none());
+    }
 }
 
 // ============================================================
@@ -2225,6 +2312,28 @@ impl Vst3Gui {
             Some((controller_vtbl.get_param_normalized)(controller, param_id))
         }
     }
+
+    /// `IEditController::getState`, `[main-thread]`. `None` when there's
+    /// no controller at all, or the plugin declines. See `Vst3Effect::
+    /// get_component_state`'s own doc comment on the locking rule this
+    /// shares.
+    pub(crate) fn get_controller_state(&self) -> Option<Vec<u8>> {
+        let controller = self.controller_obj?;
+        unsafe {
+            let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
+            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            if (controller_vtbl.get_state)(controller, state_ptr) == K_RESULT_OK {
+                Some(state.data)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 impl crate::plugin_gui::NativeGui for Vst3Gui {
@@ -2394,6 +2503,7 @@ pub fn instantiate(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
+    saved_state: Option<&Vst3SavedState>,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     // Held for the whole load; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
@@ -2481,9 +2591,36 @@ pub fn instantiate(
             }
         }
 
-        // `getState` -> `setComponentState`: some plugins only populate
-        // their parameter list after this. Best-effort.
-        if let Some(controller_obj) = controller {
+        // `saved_state` present (a project reload): restore in the SDK-
+        // prescribed order -- `component.setState`, then `controller.
+        // setComponentState` with the same blob, then `controller.
+        // setState` with its own -- instead of the best-effort round
+        // trip below. Otherwise fall back to `getState` ->
+        // `setComponentState`: some plugins only populate their
+        // parameter list after this.
+        if let Some(saved) = saved_state {
+            let mut comp_state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: saved.component.clone(),
+                pos: 0,
+            });
+            let comp_state_ptr = comp_state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            (component_vtbl.set_state)(component_obj, comp_state_ptr);
+            if let Some(controller_obj) = controller {
+                let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
+                comp_state.pos = 0;
+                (controller_vtbl.set_component_state)(controller_obj, comp_state_ptr);
+                if let Some(ctrl_bytes) = &saved.controller {
+                    let mut ctrl_state = Box::new(MemBStreamObj {
+                        vtbl: &MEM_BSTREAM_VTBL,
+                        data: ctrl_bytes.clone(),
+                        pos: 0,
+                    });
+                    let ctrl_state_ptr = ctrl_state.as_mut() as *mut MemBStreamObj as *mut c_void;
+                    (controller_vtbl.set_state)(controller_obj, ctrl_state_ptr);
+                }
+            }
+        } else if let Some(controller_obj) = controller {
             let mut state = Box::new(MemBStreamObj {
                 vtbl: &MEM_BSTREAM_VTBL,
                 data: Vec::new(),
@@ -2735,6 +2872,29 @@ impl Vst3Effect {
             epsilon,
         )
     }
+
+    /// `IComponent::getState`, `[main-thread]` (never from the audio
+    /// thread -- see `TrackHandle::with_vst3_instrument_mut`'s own doc
+    /// comment on why this needs the blocking lock). `None` on a plugin
+    /// that declines (returns anything but `kResultOk`), the same
+    /// best-effort spirit as the existing getState -> setComponentState
+    /// round trip in `instantiate`.
+    pub(crate) fn get_component_state(&mut self) -> Option<Vec<u8>> {
+        unsafe {
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
+            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            if (component_vtbl.get_state)(self.component_obj, state_ptr) == K_RESULT_OK {
+                Some(state.data)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 impl Drop for Vst3Effect {
@@ -2861,6 +3021,7 @@ pub fn instantiate_instrument(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
+    saved_state: Option<&Vst3SavedState>,
 ) -> Result<(Box<dyn Instrument>, Vec<EffectControl>), String> {
     // Held for the whole load; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
@@ -2940,7 +3101,30 @@ pub fn instantiate_instrument(
             }
         }
 
-        if let Some(controller_obj) = controller {
+        // See `instantiate`'s own comment on this branch.
+        if let Some(saved) = saved_state {
+            let mut comp_state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: saved.component.clone(),
+                pos: 0,
+            });
+            let comp_state_ptr = comp_state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            (component_vtbl.set_state)(component_obj, comp_state_ptr);
+            if let Some(controller_obj) = controller {
+                let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
+                comp_state.pos = 0;
+                (controller_vtbl.set_component_state)(controller_obj, comp_state_ptr);
+                if let Some(ctrl_bytes) = &saved.controller {
+                    let mut ctrl_state = Box::new(MemBStreamObj {
+                        vtbl: &MEM_BSTREAM_VTBL,
+                        data: ctrl_bytes.clone(),
+                        pos: 0,
+                    });
+                    let ctrl_state_ptr = ctrl_state.as_mut() as *mut MemBStreamObj as *mut c_void;
+                    (controller_vtbl.set_state)(controller_obj, ctrl_state_ptr);
+                }
+            }
+        } else if let Some(controller_obj) = controller {
             let mut state = Box::new(MemBStreamObj {
                 vtbl: &MEM_BSTREAM_VTBL,
                 data: Vec::new(),
@@ -3179,6 +3363,24 @@ impl Vst3Instrument {
             epsilon,
         )
     }
+
+    /// See `Vst3Effect::get_component_state`.
+    pub(crate) fn get_component_state(&mut self) -> Option<Vec<u8>> {
+        unsafe {
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
+            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            if (component_vtbl.get_state)(self.component_obj, state_ptr) == K_RESULT_OK {
+                Some(state.data)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 impl Drop for Vst3Instrument {
@@ -3400,8 +3602,8 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut effect, controls) =
-            instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
+        let (mut effect, controls) = instantiate(&info, 48_000, 512, None)
+            .expect("Surge XT effect should instantiate cleanly");
         // Not asserted: Surge XT Effects' controller returns
         // `kNotImplemented` from `setComponentState`, so its parameter list
         // stays empty through this host's activation sequence. The audio
@@ -3453,7 +3655,7 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512)
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         if controls.is_empty() {
             eprintln!("note: Surge XT exposed 0 parameters through this host's current controller-activation sequence — proceeding to verify note-driven audio processing anyway");
@@ -3540,8 +3742,8 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut effect, _controls) =
-            instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
+        let (mut effect, _controls) = instantiate(&info, 48_000, 512, None)
+            .expect("Surge XT effect should instantiate cleanly");
         let vst3_effect = effect
             .as_any_mut()
             .downcast_mut::<Vst3Effect>()
@@ -3622,8 +3824,8 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut effect, _controls) =
-            instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
+        let (mut effect, _controls) = instantiate(&info, 48_000, 512, None)
+            .expect("Surge XT effect should instantiate cleanly");
         let vst3_effect = effect
             .as_any_mut()
             .downcast_mut::<Vst3Effect>()
@@ -3685,7 +3887,7 @@ mod surge_xt_hosting_tests {
             eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512)
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         let vst3_instrument = instrument
             .as_any_mut()

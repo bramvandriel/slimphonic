@@ -761,11 +761,13 @@ mod automation_persistence_tests {
                 .into_iter()
                 .find(|p| p.is_instrument);
             let vst3_instrument_available = vst3_instrument_info.is_some();
-            if let Some(info) = &vst3_instrument_info {
+            let vst3_instrument_idx = if let Some(info) = &vst3_instrument_info {
                 app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+                Some(app.tracks.len() - 1)
             } else {
                 eprintln!("skipping VST3 instrument coverage: no instrument-capable VST3 plugin found on this system");
-            }
+                None
+            };
 
             // --- Sample track + sample clip ---
             let sample_idx = app.add_track(InstrumentKind::Sample);
@@ -792,6 +794,7 @@ mod automation_persistence_tests {
                 app.add_effect_to_chain(
                     &synth_handle.effects,
                     &AnyPluginInfo::Clap(Arc::new(info)),
+                    None,
                 );
                 let slots = synth_handle.effects.slots.lock_ignore_poison();
                 let slot = slots.first().expect("EQ should have loaded into a slot");
@@ -813,6 +816,7 @@ mod automation_persistence_tests {
                 app.add_effect_to_chain(
                     &bus_handle.effects,
                     &AnyPluginInfo::Ladspa(Arc::new(info)),
+                    None,
                 );
             } else {
                 eprintln!(
@@ -826,10 +830,33 @@ mod automation_persistence_tests {
                 app.add_effect_to_chain(
                     &sample_handle.effects,
                     &AnyPluginInfo::Vst3(Arc::new(info)),
+                    None,
                 );
             } else {
                 eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");
             }
+
+            // Snapshots of each live instance's own `getState` blob, taken
+            // right before save -- compared byte-for-byte against a fresh
+            // `getState` pull after reload below, so this test exercises
+            // the real save -> write -> read -> restore round trip, not
+            // just that a `state_path` field made it into `project.json`.
+            let pre_save_vst3_instrument_state = vst3_instrument_idx
+                .and_then(|idx| {
+                    app.tracks[idx]
+                        .track
+                        .with_vst3_instrument_mut(|i| i.get_component_state())
+                })
+                .flatten();
+            let pre_save_vst3_effect_state = if vst3_info.is_some() {
+                let slots = sample_handle.effects.slots.lock_ignore_poison();
+                slots
+                    .first()
+                    .and_then(|slot| slot.with_vst3_effect_mut(|e| e.get_component_state()))
+                    .flatten()
+            } else {
+                None
+            };
 
             // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
             let dir = temp_project_dir("full_demo_song");
@@ -989,6 +1016,17 @@ mod automation_persistence_tests {
                     1,
                     "the VST3 effect slot on the Sample track should survive reload"
                 );
+                if let Some(pre) = &pre_save_vst3_effect_state {
+                    let slot = r_sample_slots.first().expect("checked len == 1 above");
+                    let post = slot
+                        .with_vst3_effect_mut(|e| e.get_component_state())
+                        .flatten();
+                    assert_eq!(
+                        post.as_ref(),
+                        Some(pre),
+                        "the VST3 effect's own getState blob should round-trip byte-for-byte through save/reload"
+                    );
+                }
             }
             if vst3_instrument_available {
                 let r_vst3_instrument = reloaded
@@ -1001,6 +1039,17 @@ mod automation_persistence_tests {
                     TrackKind::Instrument,
                     "a reloaded VST3 instrument track should still be TrackKind::Instrument"
                 );
+                if let Some(pre) = &pre_save_vst3_instrument_state {
+                    let post = r_vst3_instrument
+                        .track
+                        .with_vst3_instrument_mut(|i| i.get_component_state())
+                        .flatten();
+                    assert_eq!(
+                        post.as_ref(),
+                        Some(pre),
+                        "the VST3 instrument's own getState blob should round-trip byte-for-byte through save/reload"
+                    );
+                }
             }
 
             std::fs::remove_file(&instrument_wav).ok();

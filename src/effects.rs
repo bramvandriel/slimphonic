@@ -354,6 +354,22 @@ impl EffectSlot {
         Some(f(vst3_effect))
     }
 
+    /// `with_clap_effect_mut`'s VST3 sibling -- the blocking counterpart
+    /// to `try_with_vst3_effect_mut`, for `save_project`'s `getState`
+    /// pull (main-thread only, never from the audio thread, and a save
+    /// should never silently skip a slot just because the audio thread
+    /// happened to hold the lock this frame).
+    pub fn with_vst3_effect_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::vst3_host::Vst3Effect) -> R,
+    ) -> Option<R> {
+        let mut guard = self.processor.lock_ignore_poison();
+        let vst3_effect = guard
+            .as_any_mut()
+            .downcast_mut::<crate::vst3_host::Vst3Effect>()?;
+        Some(f(vst3_effect))
+    }
+
     /// Destroys the native GUI for good (slot removal, exit); the caller
     /// updates the app-level recreate cooldown. Mirrors
     /// `Track::close_editor`. Tears down whichever of the two native-GUI

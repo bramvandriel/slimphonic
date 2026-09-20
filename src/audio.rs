@@ -874,6 +874,21 @@ impl TrackHandle {
         Some(f(vst3_instrument))
     }
 
+    /// `with_clap_instrument_mut`'s VST3 sibling -- the blocking
+    /// counterpart to `try_with_vst3_instrument_mut`, for `save_project`'s
+    /// `getState` pull. Main thread only, never from the audio thread.
+    pub fn with_vst3_instrument_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::vst3_host::Vst3Instrument) -> R,
+    ) -> Option<R> {
+        let mut guard = self.instrument.lock_ignore_poison();
+        let instrument = guard.as_mut()?;
+        let vst3_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<crate::vst3_host::Vst3Instrument>()?;
+        Some(f(vst3_instrument))
+    }
+
     /// The current instrument's readouts handle (see `plugin_readouts`).
     pub fn instrument_readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.lock_ignore_poison().clone()

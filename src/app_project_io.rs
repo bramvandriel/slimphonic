@@ -55,6 +55,67 @@ fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInp
     }
 }
 
+/// Reads and decodes a VST3 instance's saved state blob, if `state_path`
+/// names one -- shared by the instrument and effect-slot load paths. A
+/// missing or corrupt file is silently `None`, the same best-effort
+/// spirit as a plugin declining `getState` in the first place.
+fn load_vst3_saved_state(
+    dir: &Path,
+    state_path: Option<&str>,
+) -> Option<crate::vst3_host::Vst3SavedState> {
+    let rel = state_path?;
+    let bytes = std::fs::read(dir.join(rel)).ok()?;
+    crate::vst3_host::Vst3SavedState::decode(&bytes)
+}
+
+/// Pulls the full save-time state (component + controller, if any) from a
+/// live VST3 instrument -- both locks `save_project` must take (the
+/// controller lives on `Vst3Gui`/`native_gui`, the component on
+/// `instrument`/`processor` -- see CLAUDE.md's "Two-lock pattern for
+/// VST3 cross-cutting features"). `None` only when the plugin declined
+/// `getState` outright (no component state at all to save).
+fn vst3_instrument_saved_state(
+    handle: &crate::audio::TrackHandle,
+) -> Option<crate::vst3_host::Vst3SavedState> {
+    let component = handle.with_vst3_instrument_mut(|i| i.get_component_state())??;
+    let controller = handle
+        .with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| g.get_controller_state()))
+        .flatten();
+    Some(crate::vst3_host::Vst3SavedState {
+        component,
+        controller,
+    })
+}
+
+/// `vst3_instrument_saved_state`'s effect-slot sibling.
+fn vst3_effect_saved_state(slot: &effects::EffectSlot) -> Option<crate::vst3_host::Vst3SavedState> {
+    let component = slot.with_vst3_effect_mut(|e| e.get_component_state())??;
+    let controller = slot
+        .with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| g.get_controller_state()))
+        .flatten();
+    Some(crate::vst3_host::Vst3SavedState {
+        component,
+        controller,
+    })
+}
+
+/// Encodes and writes `state` to `<project>/plugins/<file_name>`,
+/// returning the path relative to `dir` for `InstrumentData`/
+/// `EffectSlotData`'s own `state_path`. `None` on a write failure --
+/// becomes a status message the same way a failed sample copy would, not
+/// a failed save (see the call sites).
+fn write_vst3_saved_state(
+    dir: &Path,
+    file_name: &str,
+    state: &crate::vst3_host::Vst3SavedState,
+) -> Option<String> {
+    let plugins_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).ok()?;
+    let path = plugins_dir.join(file_name);
+    std::fs::write(&path, state.encode()).ok()?;
+    Some(project::relative_to(dir, &path))
+}
+
 fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
     match data {
         project::AudioInputData::None => None,
@@ -313,13 +374,16 @@ impl SlimphonicApp {
                     class_id,
                     display_name,
                     params,
+                    state_path,
                 } => {
+                    let saved_state = load_vst3_saved_state(&dir, state_path.as_deref());
                     self.load_vst3_instrument_onto_track(
                         idx,
                         Path::new(&so_path),
                         class_id,
                         &display_name,
                         &params,
+                        saved_state.as_ref(),
                     );
                 }
             }
@@ -371,7 +435,9 @@ impl SlimphonicApp {
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
                 for effect_data in &td.effects {
-                    if let Some(slot) = self.load_effect_onto_chain(&handle.effects, effect_data) {
+                    if let Some(slot) =
+                        self.load_effect_onto_chain(&handle.effects, effect_data, &dir)
+                    {
                         if let Some(track_index) = effect_data.sidechain_source_track_index() {
                             pending_sidechain_sources.push((slot, track_index));
                         }
@@ -406,7 +472,7 @@ impl SlimphonicApp {
             for effect_data in &project_file.master_effects {
                 // Master's chain never offers a sidechain; a source here has
                 // nothing to resolve onto.
-                self.load_effect_onto_chain(&master_effects, effect_data);
+                self.load_effect_onto_chain(&master_effects, effect_data, &dir);
             }
         }
 
@@ -694,6 +760,10 @@ impl SlimphonicApp {
                             }
                         }
                         effects::EffectSource::Vst3 { so_path, class_id } => {
+                            let state_path = vst3_effect_saved_state(slot).and_then(|state| {
+                                let file_name = format!("effect_{}.vst3state", slot.id);
+                                write_vst3_saved_state(&dir, &file_name, &state)
+                            });
                             project::EffectSlotData::Vst3 {
                                 so_path: so_path.display().to_string(),
                                 class_id: *class_id,
@@ -701,6 +771,7 @@ impl SlimphonicApp {
                                 params,
                                 bypassed,
                                 sidechain_source_track_index,
+                                state_path,
                             }
                         }
                     }
@@ -757,16 +828,23 @@ impl SlimphonicApp {
                         .as_ref()
                         .map(|p| project::relative_to(&dir, p)),
                 },
-                InstrumentSlot::Vst3(handle) => project::InstrumentData::Vst3 {
-                    so_path: handle.so_path.display().to_string(),
-                    class_id: handle.class_id,
-                    display_name: handle.display_name.clone(),
-                    params: handle
-                        .controls
-                        .iter()
-                        .map(|ctl| (ctl.name.clone(), ctl.value.get()))
-                        .collect(),
-                },
+                InstrumentSlot::Vst3(handle) => {
+                    let state_path = vst3_instrument_saved_state(&track.track).and_then(|state| {
+                        let file_name = format!("track_{}.vst3state", track.id);
+                        write_vst3_saved_state(&dir, &file_name, &state)
+                    });
+                    project::InstrumentData::Vst3 {
+                        so_path: handle.so_path.display().to_string(),
+                        class_id: handle.class_id,
+                        display_name: handle.display_name.clone(),
+                        params: handle
+                            .controls
+                            .iter()
+                            .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                            .collect(),
+                        state_path,
+                    }
+                }
             };
 
             track_data.push(project::TrackData {
@@ -808,6 +886,38 @@ impl SlimphonicApp {
             master_effects: master_effects_data,
             tracks: track_data,
         };
+
+        // Sweeps whatever a removed/replaced VST3 instance's earlier save
+        // left behind -- see `cleanup_unused_midi`'s own reasoning above.
+        let mut kept_plugin_state_paths = std::collections::HashSet::new();
+        fn effect_state_paths(slots: &[project::EffectSlotData]) -> Vec<&str> {
+            slots
+                .iter()
+                .filter_map(|s| match s {
+                    project::EffectSlotData::Vst3 { state_path, .. } => state_path.as_deref(),
+                    _ => None,
+                })
+                .collect()
+        }
+        for rel in effect_state_paths(&project_file.master_effects) {
+            let p = dir.join(rel);
+            kept_plugin_state_paths.insert(p.canonicalize().unwrap_or(p));
+        }
+        for td in &project_file.tracks {
+            if let project::InstrumentData::Vst3 {
+                state_path: Some(rel),
+                ..
+            } = &td.instrument
+            {
+                let p = dir.join(rel);
+                kept_plugin_state_paths.insert(p.canonicalize().unwrap_or(p));
+            }
+            for rel in effect_state_paths(&td.effects) {
+                let p = dir.join(rel);
+                kept_plugin_state_paths.insert(p.canonicalize().unwrap_or(p));
+            }
+        }
+        project::cleanup_unused_plugin_state(&dir, &kept_plugin_state_paths);
 
         project::write(&dir, &project_file)?;
         self.mark_saved();

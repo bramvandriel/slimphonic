@@ -248,6 +248,7 @@ impl SlimphonicApp {
                         class_id,
                         &display_name,
                         &params,
+                        None,
                     );
                 }
             }

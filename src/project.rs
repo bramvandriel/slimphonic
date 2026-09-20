@@ -101,6 +101,11 @@ pub enum EffectSlotData {
         params: Vec<(String, f32)>,
         bypassed: bool,
         sidechain_source_track_index: Option<usize>,
+        /// Relative path into `<project>/plugins/` to this instance's
+        /// `getState`/`setState` blob (`vst3_host::Vst3SavedState`), or
+        /// `None` if the plugin never returned one (`getState` declined,
+        /// or it has no controller at all).
+        state_path: Option<String>,
     },
 }
 
@@ -303,12 +308,14 @@ pub enum InstrumentData {
         /// sample (the Sampler).
         sample_path: Option<String>,
     },
-    /// A VST3 instrument; no `sample_path` counterpart.
+    /// A VST3 instrument; no `sample_path` counterpart. See
+    /// `EffectSlotData::Vst3::state_path`.
     Vst3 {
         so_path: String,
         class_id: [u8; 16],
         display_name: String,
         params: Vec<(String, f32)>,
+        state_path: Option<String>,
     },
 }
 
@@ -320,6 +327,7 @@ pub fn read(dir: &Path) -> Result<ProjectFile, String> {
 pub fn write(dir: &Path, project: &ProjectFile) -> Result<(), String> {
     std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join("plugins")).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("project.json"), text).map_err(|e| e.to_string())
 }
@@ -409,6 +417,32 @@ pub fn cleanup_unused_samples(
 pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
     let midi_dir = project_dir.join("midi");
     let Ok(entries) = std::fs::read_dir(&midi_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Deletes every file in `<project_dir>/plugins/` not in `keep`
+/// (canonical paths): every VST3 instance's `.vst3state` blob is
+/// rewritten fresh each save (same reasoning as `cleanup_unused_midi`),
+/// so nothing irreplaceable is at risk. Returns the count.
+pub fn cleanup_unused_plugin_state(
+    project_dir: &Path,
+    keep: &std::collections::HashSet<PathBuf>,
+) -> usize {
+    let plugins_dir = project_dir.join("plugins");
+    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
         return 0;
     };
     let mut removed = 0;
@@ -729,6 +763,7 @@ mod tests {
             params: vec![("Mix".to_string(), 0.75)],
             bypassed: true,
             sidechain_source_track_index: Some(2),
+            state_path: Some("plugins/1_2.vst3state".to_string()),
         };
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
@@ -740,6 +775,7 @@ mod tests {
                 params,
                 bypassed,
                 sidechain_source_track_index,
+                state_path,
             } => {
                 assert_eq!(
                     so_path,
@@ -753,6 +789,7 @@ mod tests {
                 assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
                 assert!(bypassed);
                 assert_eq!(sidechain_source_track_index, Some(2));
+                assert_eq!(state_path.as_deref(), Some("plugins/1_2.vst3state"));
             }
             other => panic!(
                 "expected Vst3 slot data, got a differently-tagged variant: {}",
