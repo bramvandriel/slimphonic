@@ -281,24 +281,37 @@ mechanism (see `plans/D.Automation.md` for the full design):
   slider widget's own drag-start/drag-release — uniformly for the DAW's
   own controls and a hosted plugin's own parameter alike now), resuming
   automation on release.
-- **Plugin-side changes are caught, not lost** (`plans/W`/`X`): a
-  parameter moved *inside* a hosted CLAP plugin — its native `clap.gui`
-  window, a context-menu action — is read back on the GUI thread by
-  `SlimphonicApp::poll_plugin_params` (`app_tracks.rs`, once per frame
-  from `update()`) through `clap.params.get_value`, adopted into the
-  shared `EffectControl.value` and reported as a last-touched-parameter
-  touch, so automation binding and the DAW's own panels follow it.
-  Cheap by construction: a small round-robin budget of reads per frame
-  (smaller while playing), every read a `try_lock` that just skips on a
-  miss, and the plugin's own `CLAP_EVENT_PARAM_VALUE` output events
-  (`clap_host::out_events_try_push`, which now carries the instance's
-  `PluginReadouts` as its context) only set a per-instance dirty bit
-  that makes that instance jump the queue next frame. The subtle rule
-  in `clap_host::adopt_plugin_param_value`: the live value is compared
-  against what the host *last delivered* (`last_values`), never against
-  `EffectControl.value`, so a knob drag or automation write the audio
-  thread hasn't processed yet is never overwritten. VST3 has no native
-  GUI path yet, so it isn't polled; LADSPA has no GUI at all.
+- **Plugin-side changes are caught, not lost** (`plans/W`/`X`, extended
+  to VST3 by `plans/20260920.Vst3Gui.md`): a parameter moved *inside* a
+  hosted plugin's own native GUI — CLAP's `clap.gui` window, a
+  context-menu action; VST3's own `IPlugView` editor — is read back on
+  the GUI thread by `SlimphonicApp::poll_plugin_params` (`app_tracks.rs`,
+  once per frame from `update()`), adopted into the shared
+  `EffectControl.value` and reported as a last-touched-parameter touch,
+  so automation binding and the DAW's own panels follow it. Cheap by
+  construction: a small round-robin budget of reads per frame (smaller
+  while playing), every read a `try_lock` that just skips on a miss.
+  CLAP additionally jumps the queue: the plugin's own `CLAP_EVENT_
+  PARAM_VALUE` output events (`clap_host::out_events_try_push`, which
+  carries the instance's `PluginReadouts` as its context) set a
+  per-instance dirty bit that makes that instance poll in full next
+  frame, ahead of the round-robin share. VST3 has no equivalent
+  per-block signal (this host doesn't wire an output parameter-changes
+  queue for it), so a VST3 target's dirty bit never lights up and it
+  always falls to the plain round-robin share — real coverage, just
+  never prioritized. The subtle rule shared by both formats' own
+  `adopt_plugin_param_value` (`clap_host.rs`/`vst3_host.rs`, two
+  parallel copies of the same pure logic, not shared code — see
+  `vst3_host.rs`'s own top-of-file doc comment on why the two host
+  files stay independent): the live value is compared against what the
+  host *last delivered* (`last_values`), never against `EffectControl.
+  value`, so a knob drag or automation write the audio thread hasn't
+  processed yet is never overwritten. For VST3 specifically, the read
+  (`Vst3Gui::live_param_value`, off the controller, independent of
+  whether a view is even open) and the write (into `Vst3Effect`/
+  `Vst3Instrument`'s own atomics) are two separate locks, since the
+  controller now lives on `Vst3Gui` rather than on the processor.
+  LADSPA has no GUI at all, so nothing to poll.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
@@ -676,12 +689,16 @@ Letters are chronological. **Done** (`plans/done/`):
   Verified against real Surge XT Effects/Surge XT (`vst3_host.rs`'s own
   `surge_xt_*_gui_creates_and_tears_down_twice_cleanly` tests): view
   create → destroy → recreate → destroy, then drop while the processor
-  is still alive, all clean. Still open, deliberately deferred: state
-  save/load (`getState`/`setState` persistence — the plan's own step 4),
-  and registering VST3 targets in the existing CLAP-only `poll_plugin_
-  params` catch-all (the eager `performEdit`/`restartComponent` path
-  above covers the common case without it). `plans/20260920.Vst3Gui.md`
-  has the full design; not moved to `plans/done/` until both land.
+  is still alive, all clean. `poll_plugin_params` now also covers VST3
+  instruments/effects (`Vst3Gui::live_param_value` off the controller,
+  independent of whether a view is open, adopted through `Vst3Effect`/
+  `Vst3Instrument::adopt_plugin_param_value`'s own three-way guard) —
+  always the plain round-robin share, never the priority path, since
+  this host doesn't wire an output parameter-changes queue for VST3 and
+  so has no real per-block dirty signal the way CLAP's does. Still open,
+  deliberately deferred: state save/load (`getState`/`setState`
+  persistence — the plan's own step 4). `plans/20260920.Vst3Gui.md` has
+  the full design; not moved to `plans/done/` until that lands.
 ## Established conventions
 
 - **Pre-1.0, backward compatibility is not a goal.** No released version
