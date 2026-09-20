@@ -1,8 +1,12 @@
-//! The Recording-track input dialog and arm menu: what a Recording
-//! track's name button opens and its right-click menu adds (`ui/tracks.rs`),
-//! analogous to `automation_targets_ui.rs` for an Automation track's
-//! name button. The dialog only reports what the user asked for; `ui/
-//! tracks.rs` applies it through `app_inputs.rs`.
+//! The Recording-track input dialog: what a Recording track's name
+//! button opens (`ui/tracks.rs`), analogous to `automation_targets_ui.
+//! rs` for an Automation track's name button. Source/channel picking and
+//! arm-mode (Disarm/Arm when DAW is armed/Go rogue: record on play/Go
+//! wild: record now!) both live here, in the dialog's two columns; the
+//! track's own right-click menu is back to the shared Rename/Remove
+//! Track default, same as every other track kind. The dialog only
+//! reports what the user asked for; `ui/tracks.rs` applies it through
+//! `app_inputs.rs`.
 
 use std::collections::HashMap;
 
@@ -79,11 +83,11 @@ pub(crate) fn bound_picks(
 /// source, sub-rows per mono/stereo pick (`audio_input::channel_picks`)
 /// -- a row taken by another track is disabled and named; the row(s)
 /// matching `current` are highlighted; Disconnect at the bottom, enabled
-/// only when bound. Right, *Arm for recording*: the same arm-mode picks
-/// the right-click menu still offers (`draw_arm_menu_items`) plus Record
-/// now, disabled entirely until a source is connected -- arm state is
-/// meaningless without one. *Desktop audio*/*Applications* sections are
-/// deliberately not built yet (`plans/20260919.AudioInput.md`).
+/// only when bound. Right, *Arm for recording*: the arm-mode picks and
+/// Record now, disabled entirely until a source is connected -- arm
+/// state is meaningless without one. *Desktop audio*/*Applications*
+/// sections are deliberately not built yet (`plans/20260919.
+/// AudioInput.md`).
 pub(crate) fn draw_input_dialog_popup(
     ui: &egui::Ui,
     popup_id: egui::Id,
@@ -192,13 +196,13 @@ fn draw_source_column(
     action
 }
 
-/// The dialog's right column: the same three arm-mode radios and Record
-/// now button the right-click menu offers (`draw_arm_menu_items`),
-/// reachable directly from the same dialog the source itself is picked
-/// in rather than needing a second menu -- the first step of "the move
-/// of functionality from the right click menu" the right-click version
-/// still exists to finish. Disabled as a whole while no source is
-/// connected, since `AudioInputBinding::arm` doesn't exist until then.
+/// The dialog's right column: the three arm-mode radios and Record now
+/// button, reachable directly from the same dialog the source itself is
+/// picked in -- the track's own right-click menu no longer carries any
+/// of this (`ui/tracks.rs`'s `draw_track_context_menu` call for a
+/// Recording track is back to the shared Rename/Remove Track default).
+/// Disabled as a whole while no source is connected, since
+/// `AudioInputBinding::arm` doesn't exist until then.
 fn draw_arm_column(
     ui: &mut egui::Ui,
     current: Option<&AudioInputBinding>,
@@ -244,38 +248,3 @@ fn draw_arm_column(
     action
 }
 
-/// The arm-mode items for the name pill's right-click menu, drawn after
-/// the shared Rename/Remove Track items' own separator. `on_record_now`
-/// always starts the transport, playing or not (`plans/20260919.
-/// AudioInput.md`'s Decided section).
-pub(crate) fn draw_arm_menu_items(
-    ui: &mut egui::Ui,
-    current: ArmState,
-    mut on_pick: impl FnMut(ArmState),
-    mut on_record_now: impl FnMut(),
-) {
-    ui.separator();
-    if ui.radio(current == ArmState::Off, "Disarm").clicked() {
-        on_pick(ArmState::Off);
-        ui.close_menu();
-    }
-    if ui
-        .radio(current == ArmState::WithDaw, "Arm with DAW")
-        .clicked()
-    {
-        on_pick(ArmState::WithDaw);
-        ui.close_menu();
-    }
-    if ui
-        .radio(current == ArmState::ArmedForPlay, "Record on Play")
-        .clicked()
-    {
-        on_pick(ArmState::ArmedForPlay);
-        ui.close_menu();
-    }
-    ui.separator();
-    if ui.button("Record now").clicked() {
-        on_record_now();
-        ui.close_menu();
-    }
-}

@@ -81,19 +81,23 @@ fn control_by_name<'a>(
     handle.controls.iter().find(|c| c.name == name)
 }
 
-fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
-}
-
 /// The edit-control values that change the effective trace, so it's only
-/// re-read through `SampleAsset::read_edited` when one changes.
+/// re-read through `SampleAsset::read_edited` when one changes. Output
+/// Gain is deliberately not one of these: unlike Reverse/Swap Stereo/
+/// Remove DC/Normalize (which change what `SampleAsset::edits` actually
+/// reads back, non-destructively), the plugin applies it as a final
+/// output multiply after a voice already renders
+/// (`plugins/slimphonic_sampler/src/lib.rs`'s own `out_l[i] *= gain`) --
+/// a playback-loudness control, not a sample edit. Baking it into this
+/// trace used to redraw the whole waveform on every knob tick and made
+/// the displayed shape visually shrink/grow with loudness, which isn't
+/// what the sample itself does.
 #[derive(Clone, Copy, PartialEq)]
 struct EditsSnapshot {
     reverse: bool,
     swap_stereo: bool,
     remove_dc: bool,
     normalize_mode: i32,
-    output_gain_db: f32,
 }
 
 fn current_edits_snapshot(handle: &ClapInstrumentHandle) -> EditsSnapshot {
@@ -105,9 +109,6 @@ fn current_edits_snapshot(handle: &ClapInstrumentHandle) -> EditsSnapshot {
         normalize_mode: control_by_name(handle, "Normalize")
             .map(|c| c.value.get().round() as i32)
             .unwrap_or(0),
-        output_gain_db: control_by_name(handle, "Output Gain")
-            .map(|c| c.value.get())
-            .unwrap_or(0.0),
     }
 }
 
@@ -169,7 +170,6 @@ fn ensure_waveform_cache(
     asset.edits.remove_dc_offset = snapshot.remove_dc;
     asset.edits.normalize = normalize_mode_from_index(snapshot.normalize_mode);
     asset.recompute_caches();
-    let gain = db_to_linear(snapshot.output_gain_db);
 
     // Bucket both traces over the visible range, clamped to the asset's
     // bounds so a stale view can't panic.
@@ -195,7 +195,7 @@ fn ensure_waveform_cache(
         visible_frame_count,
         asset.channels,
         WAVEFORM_BUCKET_COUNT,
-        |ch, frame| asset.read_edited(ch, frame + start_frame) * gain,
+        |ch, frame| asset.read_edited(ch, frame + start_frame),
     );
     cache.applied_edits = Some(snapshot);
     cache.applied_view = Some(view);

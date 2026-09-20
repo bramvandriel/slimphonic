@@ -1833,16 +1833,10 @@ impl SlimphonicApp {
                                         self.rename_needs_focus = true;
                                     },
                                     || remove_track_idx = Some(i),
-                                    |ui| {
-                                        if let Some(binding) = &track.audio_input {
-                                            audio_input_ui::draw_arm_menu_items(
-                                                ui,
-                                                binding.arm,
-                                                |arm| set_arm_action = Some((i, arm)),
-                                                || record_now_for = Some(i),
-                                            );
-                                        }
-                                    },
+                                    // Arm-mode/Record now moved to the left-click
+                                    // input dialog's own "Arm for recording"
+                                    // column -- no extra options here anymore.
+                                    |_ui| {},
                                 );
                                 let name_response = name_response.on_hover_text(match &track.audio_input {
                                     Some(binding) => {
