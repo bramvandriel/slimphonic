@@ -427,6 +427,56 @@ impl SlimphonicApp {
         }
     }
 
+    /// Moves `point_id`'s value only from a lane drag on the clip's own
+    /// first or last point (`ui/tracks.rs`'s `AutomationPointEdit::
+    /// MoveValueOnly`), straight through to `automation_ui::move_point_
+    /// value_only` rather than `move_point` -- see that function's own
+    /// doc comment for why the two end points are kept off `move_point`'s
+    /// time-drag entirely. Same undo/history shape as `move_automation_
+    /// point`.
+    pub(crate) fn move_automation_point_value_only(
+        &mut self,
+        clip_id: u64,
+        point_id: u64,
+        value: f32,
+        first_frame: bool,
+    ) {
+        if first_frame {
+            self.push_app_undo();
+        }
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            if first_frame {
+                clip.history.push(clip.points.clone());
+            }
+            automation_ui::move_point_value_only(clip, point_id, value);
+        }
+    }
+
+    /// Bends segment `left_point_id`'s tension on `clip_id`'s curve from a
+    /// lane drag on the curve itself (`ui/tracks.rs`'s `AutomationPointEdit
+    /// ::Bend`), straight through to the editor's own `bend_segment` so the
+    /// mouse-follows-slope direction rule (`ui/automation_ui.rs`) holds
+    /// here too. `first_frame` mirrors `move_automation_point` exactly:
+    /// only the drag's first frame pushes undo/history.
+    pub(crate) fn bend_automation_segment(
+        &mut self,
+        clip_id: u64,
+        left_point_id: u64,
+        delta_y_px: f32,
+        height_px: f32,
+        first_frame: bool,
+    ) {
+        if first_frame {
+            self.push_app_undo();
+        }
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            if first_frame {
+                clip.history.push(clip.points.clone());
+            }
+            automation_ui::bend_segment(clip, left_point_id, delta_y_px, height_px);
+        }
+    }
+
     /// Deletes point `point_id` from `clip_id`'s curve from a lane
     /// right-click, straight through to the shared `delete_point`
     /// mutation (which itself refuses the first and last point). Pushes

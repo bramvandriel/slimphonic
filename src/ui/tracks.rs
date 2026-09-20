@@ -121,6 +121,7 @@ fn hit_test_edges<T: PlacedClip>(
 /// What a press on a lane starts: a body drag (with where inside the
 /// instance it was grabbed, so that point stays under the cursor) or an
 /// edge resize captured as `InstanceDragState`. Shared by every kind.
+#[derive(Debug)]
 enum PressAction {
     Body { id: u64, grab_offset_beats: f32 },
     Resize(InstanceDragState),
@@ -396,15 +397,21 @@ impl AutomationLaneMap {
             + (x - self.clip_rect.left()) / self.clip_rect.width().max(1.0) * self.window_length
     }
 
+    /// The vertical span the value axis (0..100 %) actually maps over,
+    /// inset by the same 2px top/bottom margin `value_to_y`/`y_to_value`
+    /// use -- shared so a segment-bend drag's sensitivity (`bend_segment`'s
+    /// `height_px`) matches what the value axis itself visually spans,
+    /// not the instance box's raw height.
+    fn usable_height(&self) -> f32 {
+        (self.clip_rect.height() - 4.0).max(1.0)
+    }
+
     fn value_to_y(&self, v: f32) -> f32 {
-        self.clip_rect.bottom()
-            - 2.0
-            - (v / 100.0).clamp(0.0, 1.0) * (self.clip_rect.height() - 4.0).max(1.0)
+        self.clip_rect.bottom() - 2.0 - (v / 100.0).clamp(0.0, 1.0) * self.usable_height()
     }
 
     fn y_to_value(&self, y: f32) -> f32 {
-        ((self.clip_rect.bottom() - 2.0 - y) / (self.clip_rect.height() - 4.0).max(1.0) * 100.0)
-            .clamp(0.0, 100.0)
+        ((self.clip_rect.bottom() - 2.0 - y) / self.usable_height() * 100.0).clamp(0.0, 100.0)
     }
 
     /// The placement's own clip-relative reach: a point outside it is
@@ -521,9 +528,31 @@ enum AutomationPointEdit {
         value: f32,
         first_frame: bool,
     },
+    /// The lane's grab on the clip's own first/last point: value only,
+    /// never time -- `move_point`'s own last-point time-drag resizes the
+    /// library clip's `length_beats`, a content-level change that would
+    /// conflict with the lane's separate, placement-level edge-drag on
+    /// the same pixels (`plans/20260919.WaveformLodAndInlineAutomation.md`
+    /// Part C).
+    MoveValueOnly {
+        clip_id: u64,
+        point_id: u64,
+        value: f32,
+        first_frame: bool,
+    },
     Delete {
         clip_id: u64,
         point_id: u64,
+    },
+    /// A segment-bend drag on the curve itself, priority 3 of 4 (`plans/
+    /// 20260919.WaveformLodAndInlineAutomation.md` Part C). `first_frame`
+    /// is the same "push undo/history once" marker as `Move`'s.
+    Bend {
+        clip_id: u64,
+        left_point_id: u64,
+        delta_y_px: f32,
+        height_px: f32,
+        first_frame: bool,
     },
 }
 
@@ -865,11 +894,12 @@ fn draw_lane(
             // box (Part B's hover affordance): at rest, a zoomed-out lane
             // full of tiny dots reads as noise, and the tight 3px hit
             // zones need this to be discoverable at all. The first/last
-            // points stay visible always -- they're landmarks, not
-            // draggable from the lane. The hovered interior dot itself is
-            // drawn larger, using the exact same hit test a press would
-            // use (`interior_point_near`), so what lights up is what a
-            // press would grab.
+            // points stay visible always -- they're landmarks -- and, now
+            // that they're grabbable too (Part C, value-only), enlarge on
+            // hover exactly like an interior dot does. The hovered dot is
+            // found with the exact same hit tests a press would use
+            // (`interior_point_near`/`end_point_near`), so what lights up
+            // is what a press would grab.
             let hover_pos = pointer_pos.filter(|p| clip_rect.contains(*p));
             let hovering = hover_pos.is_some();
             let hovered_point_id = hover_pos.and_then(|p| {
@@ -880,6 +910,15 @@ fn draw_lane(
                     p,
                     super::automation_ui::LANE_POINT_HIT_RADIUS,
                 )
+                .or_else(|| {
+                    super::automation_ui::end_point_near(
+                        &clip.points,
+                        map.window(),
+                        &beat_to_x,
+                        &value_to_y,
+                        Some(p),
+                    )
+                })
             });
             for (idx, point) in clip.points.iter().enumerate() {
                 let is_interior = idx != 0 && idx + 1 != clip.points.len();
@@ -887,7 +926,7 @@ fn draw_lane(
                     continue;
                 }
                 let center = egui::pos2(beat_to_x(point.time_beats), value_to_y(point.value));
-                let radius = if is_interior && hovered_point_id == Some(point.id) {
+                let radius = if hovered_point_id == Some(point.id) {
                     3.0
                 } else {
                     1.5
@@ -2036,9 +2075,13 @@ impl SlimphonicApp {
                             }
 
                             // Automation-only hover cursor, same priority as the
-                            // press/click gestures below: an interior point wins
-                            // (overriding the edge cursor just set above), the
-                            // curve itself hints the double-click-to-add gesture
+                            // press/click gestures below: an interior or end
+                            // point wins (overriding the edge cursor just set
+                            // above, exactly like an interior point already
+                            // does -- an end point coincides with the edge in
+                            // the common untrimmed case, so it must win the
+                            // same way to be grabbable at all), the curve
+                            // itself hints the double-click-to-add gesture
                             // otherwise. Same hit tests a press would use, so
                             // what lights up is what a click would grab.
                             if is_automation_track {
@@ -2046,7 +2089,8 @@ impl SlimphonicApp {
                                     if let Some((_, clip, map)) = automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos) {
                                         let beat_to_x = |t: f32| map.beat_to_x(t);
                                         let value_to_y = |v: f32| map.value_to_y(v);
-                                        let near_point = super::automation_ui::interior_point_near(&clip.points, &beat_to_x, &value_to_y, pos, super::automation_ui::LANE_POINT_HIT_RADIUS).is_some();
+                                        let near_point = super::automation_ui::interior_point_near(&clip.points, &beat_to_x, &value_to_y, pos, super::automation_ui::LANE_POINT_HIT_RADIUS).is_some()
+                                            || super::automation_ui::end_point_near(&clip.points, map.window(), &beat_to_x, &value_to_y, Some(pos)).is_some();
                                         let near_curve = !near_point && super::automation_ui::curve_distance(clip, &beat_to_x, &value_to_y, pos) <= super::automation_ui::LANE_LINE_HIT_DISTANCE;
                                         if near_point || (near_curve && !near_edge) {
                                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2243,20 +2287,38 @@ impl SlimphonicApp {
                             // WaveformLodAndInlineAutomation.md` Part B), tracked
                             // the same way as the resize state below.
                             let point_drag_id = lane_response.id.with("automation_point_drag");
+                            let segment_drag_id = lane_response.id.with("automation_segment_drag");
                             if lane_response.drag_started() {
                                 // Classify the drag from the press point, not
                                 // `interact_pointer_pos()`: by the time `drag_started`
                                 // fires the pointer has moved past the drag threshold,
                                 // enough to push an edge grab outside `EDGE_PX`.
                                 let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
-                                let point_press: Option<(u64, u64)> = press_pos
+                                // Resolved once, shared by the point check below and
+                                // the curve/segment check further down, so both agree
+                                // on exactly the same instance/clip/mapping a press
+                                // landed on.
+                                let automation_press_hit = press_pos
                                     .filter(|_| is_automation_track)
-                                    .and_then(|pos| automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos))
-                                    .and_then(|(inst, clip, map)| {
+                                    .and_then(|pos| automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos).map(|(inst, clip, map)| (pos, inst, clip, map)));
+                                // `(instance_id, point_id, value_only)`: an interior
+                                // grab moves both time and value; a first/last grab
+                                // (`end_point_near`) is value-only, `move_point`'s own
+                                // last-point time-drag being a library-wide
+                                // `length_beats` resize that would collide with the
+                                // lane's separate, placement-level edge-drag on the
+                                // same pixels (`plans/20260919.
+                                // WaveformLodAndInlineAutomation.md` Part C).
+                                let point_press: Option<(u64, u64, bool)> = automation_press_hit
+                                    .as_ref()
+                                    .and_then(|(pos, inst, clip, map)| {
                                         let beat_to_x = |t: f32| map.beat_to_x(t);
                                         let value_to_y = |v: f32| map.value_to_y(v);
-                                        super::automation_ui::classify_automation_press(&clip.points, map.window(), &beat_to_x, &value_to_y, press_pos)
-                                            .map(|hit| (inst.id, hit.point_id))
+                                        if let Some(hit) = super::automation_ui::classify_automation_press(&clip.points, map.window(), &beat_to_x, &value_to_y, Some(*pos)) {
+                                            return Some((inst.id, hit.point_id, false));
+                                        }
+                                        super::automation_ui::end_point_near(&clip.points, map.window(), &beat_to_x, &value_to_y, Some(*pos))
+                                            .map(|point_id| (inst.id, point_id, true))
                                     });
                                 // Always written, `None` included, so a later body/
                                 // resize drag on the same response id can't inherit
@@ -2275,74 +2337,132 @@ impl SlimphonicApp {
                                     } else {
                                         classify_press(&track.midi_instances, |inst| inst.effective_length(&self.midi_library, beats_per_bar_val), view, lane_rect, press_pos)
                                     };
-                                    let resize_state = match action {
-                                        Some(PressAction::Body { id, grab_offset_beats }) => {
-                                            let kind = if is_automation_track { ClipKind::Automation } else if is_sample_track { ClipKind::Sample } else { ClipKind::Midi };
-                                            let mut instance_id = id;
-                                            if ui.input(|inp| inp.modifiers.command) {
-                                                // Ctrl+drag: leave the original and drag a
-                                                // fresh copy whose id is predicted here.
-                                                match kind {
-                                                    ClipKind::Automation => {
-                                                        if let Some(original) = track.automation_instances.iter().find(|c| c.id == id).cloned() {
-                                                            instance_id = self.next_automation_instance_id;
-                                                            duplicate_automation_to_create = Some((i, instance_id, original));
+                                    // Priority 3: a `Body` classification the generic
+                                    // classifier returned might actually land on the
+                                    // curve itself. This always loses to an edge --
+                                    // `classify_press` already tests edges before body
+                                    // containment (`hit_test_edges`) -- so it only ever
+                                    // overrides a `Body` outcome, never a `Resize`.
+                                    let segment_press: Option<(u64, u64)> = match &action {
+                                        Some(PressAction::Body { .. }) => automation_press_hit.as_ref().and_then(|(pos, inst, clip, map)| {
+                                            let beat_to_x = |t: f32| map.beat_to_x(t);
+                                            let value_to_y = |v: f32| map.value_to_y(v);
+                                            let near_curve = super::automation_ui::curve_distance(clip, &beat_to_x, &value_to_y, *pos) <= super::automation_ui::LANE_LINE_HIT_DISTANCE;
+                                            near_curve
+                                                .then(|| super::automation_ui::segment_at(&clip.points, map.window(), map.x_to_beat(pos.x)))
+                                                .flatten()
+                                                .map(|left_point_id| (inst.id, left_point_id))
+                                        }),
+                                        _ => None,
+                                    };
+                                    // Always written, `None` included, same reasoning
+                                    // as `point_drag_id` above.
+                                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, segment_press));
+                                    if segment_press.is_some() {
+                                        // Priority 3 already won this press: no edge/
+                                        // body gesture to remember for it.
+                                        ui.memory_mut(|m| m.data.insert_temp(resize_id, None::<InstanceDragState>));
+                                    } else {
+                                        let resize_state = match action {
+                                            Some(PressAction::Body { id, grab_offset_beats }) => {
+                                                let kind = if is_automation_track { ClipKind::Automation } else if is_sample_track { ClipKind::Sample } else { ClipKind::Midi };
+                                                let mut instance_id = id;
+                                                if ui.input(|inp| inp.modifiers.command) {
+                                                    // Ctrl+drag: leave the original and drag a
+                                                    // fresh copy whose id is predicted here.
+                                                    match kind {
+                                                        ClipKind::Automation => {
+                                                            if let Some(original) = track.automation_instances.iter().find(|c| c.id == id).cloned() {
+                                                                instance_id = self.next_automation_instance_id;
+                                                                duplicate_automation_to_create = Some((i, instance_id, original));
+                                                            }
                                                         }
-                                                    }
-                                                    ClipKind::Sample => {
-                                                        if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
-                                                            instance_id = self.next_sample_instance_id;
-                                                            duplicate_sample_to_create = Some((i, instance_id, original));
+                                                        ClipKind::Sample => {
+                                                            if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
+                                                                instance_id = self.next_sample_instance_id;
+                                                                duplicate_sample_to_create = Some((i, instance_id, original));
+                                                            }
                                                         }
-                                                    }
-                                                    ClipKind::Midi => {
-                                                        if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
-                                                            instance_id = self.next_midi_instance_id;
-                                                            duplicate_to_create = Some((i, instance_id, original));
+                                                        ClipKind::Midi => {
+                                                            if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
+                                                                instance_id = self.next_midi_instance_id;
+                                                                duplicate_to_create = Some((i, instance_id, original));
+                                                            }
                                                         }
                                                     }
                                                 }
+                                                self.dragging = Some(DragPayload::Instance { kind, source_track_idx: i, instance_id, grab_offset_beats });
+                                                None
                                             }
-                                            self.dragging = Some(DragPayload::Instance { kind, source_track_idx: i, instance_id, grab_offset_beats });
-                                            None
-                                        }
-                                        Some(PressAction::Resize(state)) => Some(state),
-                                        None => None,
-                                    };
-                                    // Always written, `None` included, so a body drag
-                                    // can't inherit stale resize state.
-                                    ui.memory_mut(|m| m.data.insert_temp(resize_id, resize_state));
+                                            Some(PressAction::Resize(state)) => Some(state),
+                                            None => None,
+                                        };
+                                        // Always written, `None` included, so a body drag
+                                        // can't inherit stale resize state.
+                                        ui.memory_mut(|m| m.data.insert_temp(resize_id, resize_state));
+                                    }
                                 } else {
-                                    // Priority 1 already won this press: no edge/body
-                                    // gesture to remember for it.
+                                    // Priority 1 already won this press: no edge/body/
+                                    // segment gesture to remember for it.
                                     ui.memory_mut(|m| m.data.insert_temp(resize_id, None::<InstanceDragState>));
+                                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, None::<(u64, u64)>));
                                 }
                             }
                             if lane_response.dragged() {
-                                if let Some(Some((instance_id, point_id))) = ui.memory(|m| m.data.get_temp::<Option<(u64, u64)>>(point_drag_id)) {
-                                    // Priority 1: an interior point drag in progress.
-                                    // Recomputed fresh each frame from the grabbed
-                                    // instance's *current* geometry rather than
-                                    // memoized at press time -- stable throughout
-                                    // the drag, since a lane point-drag never
-                                    // touches the placement itself (only interior
-                                    // points move, and those never change the
-                                    // clip's own length).
+                                if let Some(Some((instance_id, point_id, value_only))) = ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id)) {
+                                    // Priority 1: an interior or end point drag in
+                                    // progress. Recomputed fresh each frame from the
+                                    // grabbed instance's *current* geometry rather
+                                    // than memoized at press time -- stable
+                                    // throughout the drag, since a lane point-drag
+                                    // never touches the placement itself (an interior
+                                    // point moves in time and value but never changes
+                                    // the clip's own length; an end point moves in
+                                    // value only, `value_only`, and never in time at
+                                    // all).
                                     if let Some(pos) = ui.input(|inp| inp.pointer.interact_pos()) {
                                         if let Some(inst) = track.automation_instances.iter().find(|c| c.id == instance_id) {
                                             if let Some(clip_rect) = automation_instance_rect(view, lane_rect, inst, &self.automation_library) {
                                                 let map = AutomationLaneMap::new(clip_rect, inst.trim_start, inst.effective_length(&self.automation_library));
                                                 let snap_step = effective_snap.then(|| self.grid_division.max(1));
-                                                let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap_step);
                                                 let value = super::automation_ui::snap_value(map.y_to_value(pos.y), snap_step.is_some());
-                                                automation_point_edit = Some(AutomationPointEdit::Move {
-                                                    clip_id: inst.clip_id,
-                                                    point_id,
-                                                    time_beats,
-                                                    value,
-                                                    first_frame: lane_response.drag_started(),
+                                                automation_point_edit = Some(if value_only {
+                                                    AutomationPointEdit::MoveValueOnly {
+                                                        clip_id: inst.clip_id,
+                                                        point_id,
+                                                        value,
+                                                        first_frame: lane_response.drag_started(),
+                                                    }
+                                                } else {
+                                                    let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap_step);
+                                                    AutomationPointEdit::Move {
+                                                        clip_id: inst.clip_id,
+                                                        point_id,
+                                                        time_beats,
+                                                        value,
+                                                        first_frame: lane_response.drag_started(),
+                                                    }
                                                 });
                                             }
+                                        }
+                                    }
+                                } else if let Some(Some((instance_id, left_point_id))) = ui.memory(|m| m.data.get_temp::<Option<(u64, u64)>>(segment_drag_id)) {
+                                    // Priority 3: bending a segment's tension by
+                                    // dragging the curve itself -- reuses the
+                                    // editor's own `bend_segment` (`ui/automation_
+                                    // ui.rs`) so the mouse-follows-slope direction
+                                    // rule holds here too, by construction.
+                                    if let Some(inst) = track.automation_instances.iter().find(|c| c.id == instance_id) {
+                                        if let Some(clip_rect) = automation_instance_rect(view, lane_rect, inst, &self.automation_library) {
+                                            let map = AutomationLaneMap::new(clip_rect, inst.trim_start, inst.effective_length(&self.automation_library));
+                                            let delta_y_px = ui.input(|inp| inp.pointer.delta().y);
+                                            automation_point_edit = Some(AutomationPointEdit::Bend {
+                                                clip_id: inst.clip_id,
+                                                left_point_id,
+                                                delta_y_px,
+                                                height_px: map.usable_height(),
+                                                first_frame: lane_response.drag_started(),
+                                            });
                                         }
                                     }
                                 } else if let Some(state) = ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten() {
@@ -2841,8 +2961,14 @@ impl SlimphonicApp {
                     AutomationPointEdit::Move { clip_id, point_id, time_beats, value, first_frame } => {
                         self.move_automation_point(clip_id, point_id, time_beats, value, first_frame);
                     }
+                    AutomationPointEdit::MoveValueOnly { clip_id, point_id, value, first_frame } => {
+                        self.move_automation_point_value_only(clip_id, point_id, value, first_frame);
+                    }
                     AutomationPointEdit::Delete { clip_id, point_id } => {
                         self.delete_automation_point(clip_id, point_id);
+                    }
+                    AutomationPointEdit::Bend { clip_id, left_point_id, delta_y_px, height_px, first_frame } => {
+                        self.bend_automation_segment(clip_id, left_point_id, delta_y_px, height_px, first_frame);
                     }
                 }
             }
@@ -3482,6 +3608,262 @@ mod automation_lane_tests {
         let on_first_point = egui::pos2(lane_map.beat_to_x(0.0), lane_map.value_to_y(0.0));
         assert!(matches!(
             classify_automation_double_click(&clip, &lane_map, on_first_point, Some(1)),
+            AutomationDoubleClickOutcome::OpenEditor
+        ));
+    }
+
+    /// Segment-bend gesture priority (`plans/20260919.
+    /// WaveformLodAndInlineAutomation.md` Part C): priority 2 (an edge)
+    /// beats priority 3 (the curve) even when a press happens to sit on
+    /// both -- `classify_press` (which tests edges before body
+    /// containment) is what the row loop gates the curve/segment check
+    /// behind, so a press this close to an edge must resolve to a
+    /// `Resize`, never fall through to a segment grab.
+    #[test]
+    fn a_press_within_edge_px_of_the_edge_wins_over_the_curve_underneath_it() {
+        let view = TimelineView::new(100.0, 0.0, 1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0));
+        let clip = {
+            let mut c = AutomationLibraryClip::new(1, "Test", 10.0);
+            c.points = vec![
+                point(1, 0.0, 0.0),
+                point(2, 5.0, 50.0),
+                point(3, 10.0, 100.0),
+            ];
+            c
+        };
+        let inst = AutomationClipInstance {
+            id: 1,
+            clip_id: 1,
+            placement: crate::clip_placement::Placement::at(0.0),
+        };
+        let library = vec![clip.clone()];
+        let clip_rect = automation_instance_rect(view, rect, &inst, &library).unwrap();
+        let lane_map = AutomationLaneMap::new(clip_rect, inst.trim_start, 10.0);
+        let beat_to_x = |t: f32| lane_map.beat_to_x(t);
+        let value_to_y = |v: f32| lane_map.value_to_y(v);
+        // 5px from the right edge (within EDGE_PX = 6), sitting right on
+        // the curve itself (its value at beat 9.5 on the 5..10 segment).
+        let beat = 9.5;
+        let value = crate::automation::evaluate_curve(&clip.points, beat).unwrap();
+        let press = egui::pos2(lane_map.beat_to_x(beat), lane_map.value_to_y(value));
+
+        assert!(
+            crate::ui::automation_ui::classify_automation_press(
+                &clip.points,
+                lane_map.window(),
+                &beat_to_x,
+                &value_to_y,
+                Some(press),
+            )
+            .is_none(),
+            "no point sits within LANE_POINT_HIT_RADIUS of this press"
+        );
+        assert!(
+            crate::ui::automation_ui::curve_distance(&clip, &beat_to_x, &value_to_y, press)
+                <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE,
+            "the press must genuinely sit on the curve for this to be a real priority conflict"
+        );
+        let action = classify_press(
+            std::slice::from_ref(&inst),
+            |inst: &AutomationClipInstance| inst.effective_length(&library),
+            view,
+            rect,
+            Some(press),
+        );
+        assert!(
+            matches!(action, Some(PressAction::Resize(_))),
+            "the edge must win this press over the curve underneath it, got {action:?}"
+        );
+    }
+
+    /// The other half of the same priority story: a press on the curve,
+    /// away from every point and edge, must resolve to a segment grab --
+    /// `classify_press` returning `Body` (not `Resize`) and `segment_at`
+    /// finding the segment it landed on.
+    #[test]
+    fn a_press_on_the_curve_away_from_edges_and_points_resolves_to_a_segment_grab() {
+        let view = TimelineView::new(100.0, 0.0, 1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0));
+        let clip = {
+            let mut c = AutomationLibraryClip::new(1, "Test", 10.0);
+            c.points = vec![
+                point(1, 0.0, 0.0),
+                point(2, 5.0, 50.0),
+                point(3, 10.0, 100.0),
+            ];
+            c
+        };
+        let inst = AutomationClipInstance {
+            id: 1,
+            clip_id: 1,
+            placement: crate::clip_placement::Placement::at(0.0),
+        };
+        let library = vec![clip.clone()];
+        let clip_rect = automation_instance_rect(view, rect, &inst, &library).unwrap();
+        let lane_map = AutomationLaneMap::new(clip_rect, inst.trim_start, 10.0);
+        let beat_to_x = |t: f32| lane_map.beat_to_x(t);
+        let value_to_y = |v: f32| lane_map.value_to_y(v);
+        // Mid-segment on [5, 10]: 25px from the right edge (past EDGE_PX)
+        // and 25px from the interior point at beat 5 (past LANE_POINT_
+        // HIT_RADIUS).
+        let beat = 7.5;
+        let value = crate::automation::evaluate_curve(&clip.points, beat).unwrap();
+        let press = egui::pos2(lane_map.beat_to_x(beat), lane_map.value_to_y(value));
+
+        assert!(
+            crate::ui::automation_ui::classify_automation_press(
+                &clip.points,
+                lane_map.window(),
+                &beat_to_x,
+                &value_to_y,
+                Some(press),
+            )
+            .is_none(),
+            "no point sits within LANE_POINT_HIT_RADIUS of this press"
+        );
+        let action = classify_press(
+            std::slice::from_ref(&inst),
+            |inst: &AutomationClipInstance| inst.effective_length(&library),
+            view,
+            rect,
+            Some(press),
+        );
+        assert!(
+            matches!(action, Some(PressAction::Body { .. })),
+            "away from any edge this press must classify as a body hit, got {action:?}"
+        );
+        assert!(
+            crate::ui::automation_ui::curve_distance(&clip, &beat_to_x, &value_to_y, press)
+                <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE,
+            "the press must sit on the curve for the segment check to even apply"
+        );
+        assert_eq!(
+            crate::ui::automation_ui::segment_at(
+                &clip.points,
+                lane_map.window(),
+                lane_map.x_to_beat(press.x)
+            ),
+            Some(2),
+            "expected the [5, 10] segment, whose left point is id 2"
+        );
+    }
+
+    /// End-point gesture priority (Part C, the mirror image of `an_
+    /// interior_dot_just_shy_of_its_own_radius_loses_to_the_edge_within_
+    /// edge_px`): an end point coincides with the placement's own edge in
+    /// the common untrimmed case, so it must win exactly the way an
+    /// interior point already does -- inside its own `LANE_POINT_HIT_
+    /// RADIUS`, the point wins even though the edge zone also covers that
+    /// pixel; just outside that radius (still within the wider `EDGE_PX`
+    /// band), the edge wins as it always did.
+    #[test]
+    fn an_end_point_within_its_own_radius_wins_over_the_coincident_edge() {
+        let view = TimelineView::new(100.0, 0.0, 1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0));
+        let clip = {
+            let mut c = AutomationLibraryClip::new(1, "Test", 10.0);
+            c.points = vec![
+                point(1, 0.0, 0.0),
+                point(2, 5.0, 50.0),
+                point(3, 10.0, 100.0),
+            ];
+            c
+        };
+        let inst = AutomationClipInstance {
+            id: 1,
+            clip_id: 1,
+            placement: crate::clip_placement::Placement::at(0.0),
+        };
+        let library = vec![clip.clone()];
+        let clip_rect = automation_instance_rect(view, rect, &inst, &library).unwrap();
+        let lane_map = AutomationLaneMap::new(clip_rect, inst.trim_start, 10.0);
+        let beat_to_x = |t: f32| lane_map.beat_to_x(t);
+        let value_to_y = |v: f32| lane_map.value_to_y(v);
+        let last_point = egui::pos2(beat_to_x(10.0), value_to_y(100.0)); // = the right edge, x = 100
+
+        // 2px from the dot (within LANE_POINT_HIT_RADIUS = 3, and also
+        // within EDGE_PX = 6): the point must win.
+        let inside_radius = last_point + egui::vec2(-2.0, 0.0);
+        assert_eq!(
+            crate::ui::automation_ui::end_point_near(
+                &clip.points,
+                lane_map.window(),
+                &beat_to_x,
+                &value_to_y,
+                Some(inside_radius),
+            ),
+            Some(3),
+            "a press this close to the dot must grab it"
+        );
+
+        // 5px from the dot (outside LANE_POINT_HIT_RADIUS, still inside
+        // EDGE_PX): the point must decline, leaving the edge to win, same
+        // as before this change.
+        let outside_radius = last_point + egui::vec2(-5.0, 0.0);
+        assert_eq!(
+            crate::ui::automation_ui::end_point_near(
+                &clip.points,
+                lane_map.window(),
+                &beat_to_x,
+                &value_to_y,
+                Some(outside_radius),
+            ),
+            None,
+            "5px is past the point's own radius"
+        );
+        let edge_hit = hit_test_edges(
+            std::slice::from_ref(&inst),
+            |inst: &AutomationClipInstance| inst.effective_length(&library),
+            view,
+            rect,
+            outside_radius,
+        );
+        assert!(
+            matches!(edge_hit, Some(InstanceHit::RightEdge(1))),
+            "the edge must still win once the point check has declined, got {edge_hit:?}"
+        );
+    }
+
+    /// Regression: neither right-click nor double-click near an end point
+    /// changed meaning -- both go through `interior_point_near`/
+    /// `should_add_point_on_double_click`, neither of which this change
+    /// touches, so a point right at the first/last position is still
+    /// "not an interior point to delete" and "not an empty add-a-point
+    /// spot" respectively.
+    #[test]
+    fn right_click_and_double_click_near_an_end_point_keep_their_existing_meaning() {
+        let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+        clip.points = vec![
+            point(1, 0.0, 0.0),
+            point(2, 4.0, 50.0),
+            point(3, 8.0, 100.0),
+        ];
+        let clip_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
+        let lane_map = AutomationLaneMap::new(clip_rect, 0.0, 8.0);
+        let beat_to_x = |t: f32| lane_map.beat_to_x(t);
+        let value_to_y = |v: f32| lane_map.value_to_y(v);
+        let last_pos = egui::pos2(beat_to_x(8.0), value_to_y(100.0));
+
+        // Right-click: `interior_point_near` still refuses the last point,
+        // so the lane's existing "remove the whole placement" path is
+        // still what runs, not a point delete.
+        assert_eq!(
+            crate::ui::automation_ui::interior_point_near(
+                &clip.points,
+                &beat_to_x,
+                &value_to_y,
+                last_pos,
+                crate::ui::automation_ui::LANE_POINT_HIT_RADIUS,
+            ),
+            None,
+            "the last point must never be offered to the delete hit test"
+        );
+
+        // Double-click: still routes to the full editor, not an add,
+        // because a point (any point) sits right there.
+        assert!(matches!(
+            classify_automation_double_click(&clip, &lane_map, last_pos, None),
             AutomationDoubleClickOutcome::OpenEditor
         ));
     }

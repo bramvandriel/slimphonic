@@ -383,14 +383,49 @@ fn handle_point_and_curve_interaction(
         });
 
     if response.dragged() {
-        if let Some(left) = clip.points.iter_mut().find(|p| p.id == left_id) {
-            // Dragging up bows the curve up early (negative tension), down
-            // bows it late; see `interpolate`.
-            let delta_y = ui.input(|i| i.pointer.delta().y);
-            left.tension =
-                (left.tension + delta_y / grid_rect.height().max(1.0) * 3.0).clamp(-1.0, 1.0);
-        }
+        // Dragging up always bows the curve up on screen, down always
+        // bows it down, whichever way the segment itself rises or falls
+        // -- `bend_segment` (shared with the lane's identical gesture,
+        // `ui/tracks.rs`) is what encodes that direction rule.
+        let delta_y = ui.input(|i| i.pointer.delta().y);
+        bend_segment(clip, left_id, delta_y, grid_rect.height());
     }
+}
+
+/// Bends the segment starting at `left_point_id`'s tension by one
+/// screen-drag step -- `delta_y_px` over a box `height_px` tall, the
+/// same `* 3.0` sensitivity and `-1.0..=1.0` clamp the editor's own
+/// gesture always used. Shared by the editor's own segment-bend drag
+/// (above) and the lane's identical one (`ui/tracks.rs`), so both reach
+/// the same direction rule by construction.
+///
+/// The raw delta's sign is flipped by the segment's own slope
+/// (`right.value - left.value`) so a drag *up* always bows the curve up
+/// on screen and a drag *down* always bows it down, whichever way the
+/// segment itself rises or falls. A fixed sign only reads right for a
+/// rising segment: `interpolate`'s `t' = t - tension * t * (1 - t)`
+/// warp bows *up* for negative tension on a rising segment but *down*
+/// for that same negative tension on a falling one. A flat segment has
+/// no visible bow either way -- `interpolate` returns `a.value`
+/// regardless of tension once both ends match -- so `f32::signum`'s
+/// arbitrary sign at exactly zero is harmless; nothing here divides by
+/// the slope, so it can't produce NaN.
+pub(crate) fn bend_segment(
+    clip: &mut AutomationLibraryClip,
+    left_point_id: u64,
+    delta_y_px: f32,
+    height_px: f32,
+) {
+    let Some(index) = clip.points.iter().position(|p| p.id == left_point_id) else {
+        return;
+    };
+    let Some(right_value) = clip.points.get(index + 1).map(|p| p.value) else {
+        return;
+    };
+    let direction = (right_value - clip.points[index].value).signum();
+    let raw = delta_y_px / height_px.max(1.0) * 3.0;
+    let left = &mut clip.points[index];
+    left.tension = (left.tension + raw * direction).clamp(-1.0, 1.0);
 }
 
 /// Distance (screen pixels) from `pos` to the curve itself, sampling
@@ -552,14 +587,34 @@ pub(crate) fn move_point(
     }
 }
 
+/// Moves `point_id`'s value only -- time, and for the last point `clip.
+/// length_beats`, untouched. The lane's own grab on the first/last point
+/// (`ui/tracks.rs`'s value-only branch of `AutomationPointEdit`), kept
+/// deliberately separate from `move_point`: a first-point time-drag is
+/// already pinned there, but a *last*-point time-drag resizes the
+/// library clip's own `length_beats` (`move_point`'s `is_last` branch) --
+/// a content-level change that would conflict with the lane's separate,
+/// placement-level edge-drag on the same pixels. Keeping both lane
+/// end-point grabs value-only, symmetrically, sidesteps that conflict
+/// instead of needing a tie-break rule (`plans/20260919.
+/// WaveformLodAndInlineAutomation.md` Part C).
+pub(crate) fn move_point_value_only(clip: &mut AutomationLibraryClip, point_id: u64, value: f32) {
+    if let Some(point) = clip.points.iter_mut().find(|p| p.id == point_id) {
+        point.value = value;
+    }
+}
+
 /// The first point (any index, including the first and last) within
 /// `radius` screen pixels of `pos`. The base hit test every point-radius
 /// check in this module builds on: the editor's and the lane's own
 /// "don't add a point on top of an existing one" double-click check use
 /// it directly (a point right at either end should still block an add),
-/// while `interior_point_near` restricts it to the draggable/deletable
-/// middle ones.
-fn point_near(
+/// `interior_point_near` restricts it to the draggable/deletable middle
+/// ones, and `end_point_near` restricts it to just the first/last (the
+/// lane's own value-only grab on those two, `ui/tracks.rs`). `pub(crate)`
+/// like its siblings, so a future lane gesture can build on it the same
+/// way without a second point-radius formula.
+pub(crate) fn point_near(
     points: &[AutomationPoint],
     beat_to_x: &impl Fn(f32) -> f32,
     value_to_y: &impl Fn(f32) -> f32,
@@ -615,8 +670,10 @@ pub(crate) fn delete_point(clip: &mut AutomationLibraryClip, point_id: u64) -> b
 }
 
 /// What a lane press grabbed, before the generic edge/body classifier
-/// (`ui/tracks.rs`'s `classify_press`) even runs -- gesture priority 1 of
-/// 3 in `plans/20260919.WaveformLodAndInlineAutomation.md` Part B.
+/// (`ui/tracks.rs`'s `classify_press`) even runs -- gesture priority 1
+/// (now shared with `end_point_near`, below) of the lane's whole
+/// priority chain (`plans/20260919.WaveformLodAndInlineAutomation.md`
+/// Parts B and C).
 pub(crate) struct LanePointHit {
     pub(crate) point_id: u64,
 }
@@ -639,6 +696,58 @@ pub(crate) fn classify_automation_press(
     let point = points.iter().find(|p| p.id == point_id)?;
     let (start, end) = window;
     (point.time_beats >= start && point.time_beats <= end).then_some(LanePointHit { point_id })
+}
+
+/// The first or last point within `LANE_POINT_HIT_RADIUS` of a lane
+/// press, restricted to `window` exactly like `classify_automation_press`
+/// -- the lane's *other* priority-1 grab, kept as its own function
+/// instead of folded into `classify_automation_press` so that function's
+/// existing "interior only" contract (and its existing tests) stay
+/// exactly what its name says. Returns the point's own id; the caller
+/// (`ui/tracks.rs`) is what decides a grab found this way moves value
+/// only (`move_point_value_only`), never `classify_automation_press`'s
+/// business.
+pub(crate) fn end_point_near(
+    points: &[AutomationPoint],
+    window: (f32, f32),
+    beat_to_x: &impl Fn(f32) -> f32,
+    value_to_y: &impl Fn(f32) -> f32,
+    pos: Option<egui::Pos2>,
+) -> Option<u64> {
+    let pos = pos?;
+    let point = [points.first()?, points.last()?].into_iter().find(|p| {
+        point_near(
+            std::slice::from_ref(*p),
+            beat_to_x,
+            value_to_y,
+            pos,
+            LANE_POINT_HIT_RADIUS,
+        )
+        .is_some()
+    })?;
+    let (start, end) = window;
+    (point.time_beats >= start && point.time_beats <= end).then_some(point.id)
+}
+
+/// The segment (its *left* point's id) whose clip-relative span contains
+/// `time_beats`, restricted to `window` like `classify_automation_press`
+/// -- gesture priority 3 of 4 in `plans/20260919.
+/// WaveformLodAndInlineAutomation.md` Part C, resolved once at press time
+/// and remembered by the lane for the drag's duration the same way
+/// `point_drag_id` remembers a point grab (`ui/tracks.rs`).
+pub(crate) fn segment_at(
+    points: &[AutomationPoint],
+    window: (f32, f32),
+    time_beats: f32,
+) -> Option<u64> {
+    let (start, end) = window;
+    if time_beats < start || time_beats > end {
+        return None;
+    }
+    points
+        .windows(2)
+        .find(|w| time_beats >= w[0].time_beats && time_beats <= w[1].time_beats)
+        .map(|w| w[0].id)
 }
 
 /// Whether a lane double-click at `pos` should add a point on the curve:
@@ -927,5 +1036,133 @@ mod tests {
             &value_to_y,
             far_away
         ));
+    }
+
+    /// The bug this fixes: a fixed tension sign only bows a *rising*
+    /// segment the way the mouse moved; a falling segment bowed the
+    /// opposite way. Dragging up must bow the curve above the linear
+    /// midpoint, and dragging down below it, for a rising segment and a
+    /// falling one alike.
+    #[test]
+    fn bend_segment_follows_the_mouse_regardless_of_segment_slope() {
+        for (a_value, b_value) in [(0.0, 100.0), (100.0, 0.0)] {
+            let mut base = AutomationLibraryClip::new(1, "Test", 4.0);
+            base.points = vec![point(1, 0.0, a_value), point(2, 4.0, b_value)];
+            let linear_mid = (a_value + b_value) / 2.0;
+
+            let mut up = base.clone();
+            bend_segment(&mut up, 1, -20.0, 200.0); // drag up: negative delta_y
+            let up_mid = automation::evaluate_curve(&up.points, 2.0).unwrap();
+            assert!(
+                up_mid > linear_mid,
+                "drag up should bow above the linear midpoint for {a_value}->{b_value}, got {up_mid} vs {linear_mid}"
+            );
+
+            let mut down = base.clone();
+            bend_segment(&mut down, 1, 20.0, 200.0); // drag down: positive delta_y
+            let down_mid = automation::evaluate_curve(&down.points, 2.0).unwrap();
+            assert!(
+                down_mid < linear_mid,
+                "drag down should bow below the linear midpoint for {a_value}->{b_value}, got {down_mid} vs {linear_mid}"
+            );
+        }
+    }
+
+    #[test]
+    fn bend_segment_on_an_unknown_point_or_the_last_point_is_a_no_op() {
+        let mut clip = AutomationLibraryClip::new(1, "Test", 4.0);
+        clip.points = vec![point(1, 0.0, 0.0), point(2, 4.0, 100.0)];
+        let before = clip.points.clone();
+        bend_segment(&mut clip, 999, -20.0, 200.0); // no such point
+        bend_segment(&mut clip, 2, -20.0, 200.0); // the last point has no segment after it
+        assert_eq!(clip.points, before);
+    }
+
+    #[test]
+    fn segment_at_resolves_the_left_points_id_within_the_window() {
+        let points = vec![
+            point(1, 0.0, 0.0),
+            point(2, 4.0, 50.0),
+            point(3, 8.0, 100.0),
+        ];
+        assert_eq!(segment_at(&points, (0.0, 8.0), 2.0), Some(1));
+        assert_eq!(segment_at(&points, (0.0, 8.0), 6.0), Some(2));
+        // Outside the window entirely: unreachable from the lane.
+        assert_eq!(segment_at(&points, (5.0, 8.0), 2.0), None);
+    }
+
+    /// `end_point_near`'s own contract: finds the first and last point
+    /// (never an interior one), and honors the window restriction the
+    /// same way `classify_automation_press` does.
+    #[test]
+    fn end_point_near_finds_only_the_first_and_last_point() {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+        let points = vec![
+            point(1, 0.0, 0.0),
+            point(2, 4.0, 50.0),
+            point(3, 8.0, 100.0),
+        ];
+        let window = (0.0, 8.0);
+
+        let first_pos = egui::pos2(beat_to_x(0.0), value_to_y(0.0));
+        assert_eq!(
+            end_point_near(&points, window, &beat_to_x, &value_to_y, Some(first_pos)),
+            Some(1)
+        );
+        let last_pos = egui::pos2(beat_to_x(8.0), value_to_y(100.0));
+        assert_eq!(
+            end_point_near(&points, window, &beat_to_x, &value_to_y, Some(last_pos)),
+            Some(3)
+        );
+        let mid_pos = egui::pos2(beat_to_x(4.0), value_to_y(50.0));
+        assert_eq!(
+            end_point_near(&points, window, &beat_to_x, &value_to_y, Some(mid_pos)),
+            None,
+            "the interior point must never be found here"
+        );
+
+        // Outside the window: unreachable, same reach rule as every other
+        // lane point/segment hit test.
+        let narrow_window = (5.0, 8.0);
+        assert_eq!(
+            end_point_near(
+                &points,
+                narrow_window,
+                &beat_to_x,
+                &value_to_y,
+                Some(first_pos)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn move_point_value_only_never_touches_time_or_length_for_either_end() {
+        let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
+        clip.points = vec![point(1, 0.0, 0.0), point(2, 8.0, 100.0)];
+
+        move_point_value_only(&mut clip, 1, 40.0);
+        assert_eq!(clip.points[0].value, 40.0);
+        assert_eq!(
+            clip.points[0].time_beats, 0.0,
+            "the first point's time must stay pinned"
+        );
+        assert_eq!(
+            clip.length_beats, 8.0,
+            "a first-point value drag must never resize the clip"
+        );
+
+        move_point_value_only(&mut clip, 2, 60.0);
+        assert_eq!(clip.points[1].value, 60.0);
+        assert_eq!(
+            clip.points[1].time_beats, 8.0,
+            "the last point's time must stay put"
+        );
+        assert_eq!(
+            clip.length_beats, 8.0,
+            "a last-point value drag must never resize the clip, unlike `move_point`'s own"
+        );
     }
 }

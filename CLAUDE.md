@@ -623,7 +623,17 @@ Letters are chronological. **Done** (`plans/done/`):
   editor on the same clip undoes it in order; because the lane redraws
   every placement from the library each frame, editing a point from one
   placement is visibly live on every other placement of the same clip
-  with no extra code.
+  with no extra code. Part C (2026-09-20): a segment's tension is now
+  bendable from the lane too, dragging the curve itself (priority 3,
+  between the edge and the plain body drag), sharing `automation_ui::
+  bend_segment` with the editor so both reach the same fixed bug: the
+  bend direction now follows the mouse on screen — dragging up always
+  bows the curve up and down always bows it down — whichever way the
+  segment itself rises or falls, instead of the old fixed tension sign
+  that only read right for a rising segment. The clip's own first and
+  last point are also draggable from the lane now (value only — time
+  stays the edge drag's job, since a last-point time-drag would
+  otherwise resize the library clip itself).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
