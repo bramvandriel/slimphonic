@@ -306,6 +306,29 @@ the panel's own knobs were tuned narrower). Instead:
   contents` starts with `ui.vertical(|ui| { ui.strong("Unison"); ... })`)
   — copy that shape for any new pane built from inside a horizontal row,
   don't assume a fresh child `Ui` defaults to vertical stacking.
+- **Ctrl+C/Ctrl+X/Ctrl+V never arrive as `Key::C`/`X`/`V` presses.**
+  `egui-winit`'s own keyboard handler (`on_keyboard_input`) recognizes
+  those combinations at the raw OS-event layer and pushes `egui::Event::
+  Copy`/`Cut`/`Paste(text)` instead, `return`-ing before the plain `Key`
+  event would otherwise be pushed — so `ctrl && i.key_pressed(egui::
+  Key::C)` (or `X`/`V`) can never be true, on any platform, no matter
+  what has focus. This was a real, reported bug: the piano roll's copy/
+  cut/paste shortcuts did nothing at all, silently, because they were
+  written exactly that way. Detect these via `i.events.iter().any(|e|
+  matches!(e, egui::Event::Copy))` (`Cut`, `Paste(_)`) instead — and if
+  you're wiring a *new* clipboard-like shortcut, grep for `Key::C`/`Key::
+  X`/`Key::V` first to make sure you're not repeating this. `Event::
+  Paste`'s own payload is the OS text clipboard's contents; a feature
+  with its own internal, non-text clipboard (the piano roll's own note
+  clipboard lives in `ui.ctx()` memory) only needs the event's presence,
+  not its string. A regression test for this needs to drive the real
+  `ui.input()` wiring, not just the pure mutation function behind it —
+  `piano_roll.rs`'s `ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_
+  note_through_real_input_events` runs the actual `draw_panel` through
+  `egui::Context::run` with an injected `RawInput { events: vec![egui::
+  Event::Copy], .. }`, since a test that only calls `paste_notes`
+  directly (bypassing `ui.input()` entirely) is exactly the kind of test
+  that let this bug ship unnoticed in the first place.
 
 ## 7. Reuse before building — the standing rule
 
@@ -388,6 +411,23 @@ extract, don't reimplement":
   I was thinking about passes." A layout bug, an id-collision bug, and
   a stale-default bug were all things that passed a narrow check and
   failed a broad one.
+- **A test that needs a modifier key (Shift/Ctrl/Alt) held during a
+  simulated click must set it on `egui::RawInput`'s own top-level
+  `modifiers` field, not (only) on the individual `Event::PointerButton`/
+  `Event::Key`'s own `modifiers` field.** `ui.input(|i| i.modifiers)`
+  reads the top-level one; a per-event `modifiers` is that event's own
+  record and isn't what a widget's interaction code actually checks. A
+  shift-click test that only set the event's own field silently read as
+  a *plain* click every time — `drumkit_ui.rs`'s `pad_rename_tests`
+  caught this only because its "plain click must not rename" negative
+  test would otherwise have passed for the wrong reason (clicks not
+  registering as shift-clicks at all, not "correctly ignored").
+- **A simulated click (press then release) needs its press and release
+  on two separate `ctx.run` frames, not both `Event::PointerButton`s in
+  one `RawInput.events` list.** A same-frame press+release does not
+  reliably produce `Response::clicked() == true` in this egui version;
+  splitting them into consecutive frames (matching how a real gesture
+  actually arrives) does.
 
 ## 9. Working in this repo generally
 

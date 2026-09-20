@@ -653,7 +653,151 @@ Letters are chronological. **Done** (`plans/done/`):
   that only read right for a rising segment. The clip's own first and
   last point are also draggable from the lane now (value only — time
   stays the edge drag's job, since a last-point time-drag would
-  otherwise resize the library clip itself).
+  otherwise resize the library clip itself). Part D (2026-09-20): the
+  piano roll's own clip-bound automation lane (Pitch Bend/Mod Wheel/CC,
+  the "Vel" pane's other modes) now reuses Parts B/C's rendering and
+  point/segment editing verbatim instead of its old, separate opaque-box-
+  plus-16-sample-preview drawing and whole-instance-drag-only
+  interaction. `ui/tracks.rs`'s `AutomationLaneMap`, `automation_instance_
+  rect`/`_at`, `classify_automation_double_click`, and `AutomationPointEdit`
+  are now `pub(crate)`, and its former inline box/curve drawing is its own
+  `draw_automation_instances` function, called from both `draw_lane` and
+  `piano_roll.rs`'s `draw_panel`; every variant of `AutomationPointEdit`
+  only ever names a library `clip_id`, never a track, so the exact same
+  `SlimphonicApp` apply methods (`app_automation.rs`) handle an edit from
+  either lane. `AutomationLaneMap` is driven purely by whatever `egui::
+  Rect` it's given (never a fixed constant like `ROW_HEIGHT`), confirmed
+  by `ui/tracks.rs`'s `automation_lane_tests` round-tripping it at a
+  much taller rect, not just assumed — which is what let the piano roll
+  give its own lane real room: `AUTOMATION_LANE_HEIGHT` (200px) replaces
+  `VELOCITY_LANE_HEIGHT` (64px, still used for Velocity itself) whenever
+  `active_automation_target` is set, borrowed from the note grid's own
+  share of the window. Only edge-resize (still not built, as before) and
+  the whole-instance move stay lane-specific — a single clip-bound lane
+  has no cross-track/Ctrl-duplicate concept, so that drag stays its own
+  plain move-within-the-lane rather than reusing the Tracks-pane's.
+- **20260920. Browser-pane filter/search fixes** — two, both reported
+  live. One shared `browser_filter: String` field became `ui::
+  BrowserFilters` (one string per `LeftTab` — Samples/Instruments/
+  Effects/Clips), so switching tabs mid-search no longer carries an
+  unrelated query over. Separately, the Samples tab's search only ever
+  covered libraries the user had left manually expanded: each library's
+  whole section is drawn inside an `egui::CollapsingHeader::show(..)`,
+  whose body closure simply never runs while collapsed — sub-folder
+  search already correctly bypassed *their* own expand state (`draw_
+  sample_library_body`'s own `search_active` branch never reads/writes
+  `expanded: HashSet<PathBuf>`, so it was always genuinely a non-issue
+  one level down), but a collapsed library was skipped outright, one
+  level up. Fixed the same way: while a query is active, `draw_file_
+  browser` skips the `CollapsingHeader` entirely for every library
+  (a plain heading instead) rather than forcing it open — never reading
+  *or writing* its persisted open/closed memory, so it's exactly as the
+  user left it once the query clears, with nothing to secretly save and
+  restore.
+- **20260920. Piano roll interaction fixes** — three, all reported live.
+  A click on empty grid space with an active selection now just clears
+  it, instead of also placing a note the same click (the common editor
+  convention of dismissing a selection before anything else happens).
+  Resizing the piano roll's own pop-out window no longer restretches the
+  timeline (fewer/more beats fitting per pixel on every resize) — `ui::
+  preserve_zoom_across_resize` rescales `visible_bars` to hold a
+  constant beats-per-pixel zoom instead, called from `draw_panel` right
+  before `TimelineView::new`; the Tracks pane's own equivalent field
+  (`SlimphonicApp::tracks_visible_bars`) has the identical latent issue
+  but wasn't wired up, since only the piano roll (an independently
+  resized OS window) was actually reported. The velocity lane's scroll
+  wheel (previously not handled at all) now nudges by one step per notch
+  the same way a knob does (`ui/widgets.rs`'s own `raw_scroll_delta`-
+  while-hovered convention), but which note(s) it reaches depends on
+  selection state (`velocity_scroll_targets`, a pure function per this
+  file's own `notes_selected_last` precedent for testability): hovering
+  a *selected* note's bar moves the whole selection together; hovering
+  an unselected one while a selection is active is a no-op; with no
+  selection, only the hovered note(s) move.
+- **20260920. Drum Kit Browser-pane sample loading, generalized** — a
+  "Browse for sample…" button (`ui/file_browser.rs`'s `draw_sample_
+  picker`, reused by the existing per-pad "Load Sample…" dialog too,
+  both on the same configured library roots/format filter instead of
+  each walking the filesystem on their own), plus real drag-and-drop
+  from a Browser-pane sample row onto a Drum Kit pad, generalized to
+  *any* open instrument editor's own window (CLAP or VST3, bundled or
+  third-party). A plugin editor is its own OS viewport, so a drop
+  crosses a real window boundary; the app's own `SlimphonicApp::
+  dragging` (`DragPayload::Wav`) can't just be read from a target
+  viewport's own `ctx.input()` — confirmed live, after three earlier
+  wrong theories (WindowLevel spam, a hover-triggered `AlwaysOnTop`
+  stealing the initial click, and a real-but-insufficient editor-
+  window-repositioned-every-frame bug) failed to explain a drag that
+  wouldn't even *start*, that the actual blocker was two independent
+  things: (1) `eframe`'s own repaint scheduling — with a second OS
+  viewport open and competing for the winit event loop's wake cadence,
+  the root window wasn't repainting on every mouse-motion event during
+  a held-button gesture, so `egui`'s drag-threshold detection (which
+  needs several separate frames of accumulated motion) never saw the
+  movement and the gesture always resolved as a plain click; fixed with
+  an unconditional `if ctx.input(|i| i.pointer.any_down()) { ctx.
+  request_repaint(); }` in `main.rs::update()`. (2) Once dragging did
+  start, a target viewport's own pointer state turned out to be
+  fundamentally unusable for resolving the drop anyway: X11's implicit
+  pointer grab keeps every subsequent motion/release event routed to
+  the *originating* window (the Browser pane's) for the whole gesture,
+  so a Drum Kit window that never saw the original press stayed frozen
+  at whatever `hover_pos()`/`primary_down()` held before the drag began
+  — an earlier `!primary_down()`-based "resolved" check read that
+  permanent freeze as an instant, spurious drop. Fixed with `effects_
+  ui::AppDrag`: the ROOT window computes the drag's global screen
+  position and release state itself (`root_global_cursor_pos`/`root_
+  drag_released`, the only side that actually receives the events) and
+  hands both down, translated into each open editor's own local
+  coordinates, every frame — a target window never trusts its own
+  pointer state for this. (`main.rs::update()` also had to stop
+  clearing `self.dragging` *before* `draw_instrument_windows` ran on
+  the release frame — a plain ordering bug that silently ate the very
+  last step, the actual drop, even after both bugs above were fixed.)
+
+  Generalized beyond Drum Kit on request: `AppDrag` (`effects_ui.rs`)
+  is computed once per open instrument editor, not gated to one plugin
+  id, and `WindowLevel::AlwaysOnTop`-while-dragging (keyed per viewport,
+  not one shared id) already applied to every editor. Every editor
+  *other* than Drum Kit resolves a landed drop (app-internal or a real
+  OS file drop alike) through `SlimphonicApp::load_wav_as_sampler` —
+  the same function a same-window drop onto the track's own Tracks-pane
+  lane already goes through (`clap.state` if the loaded plugin accepts
+  it, a fresh Sampler if the track is empty, a friendly message
+  otherwise) — so this needed no per-plugin-format code at all; it's
+  the same call regardless of CLAP or VST3, bundled or third-party.
+  Deliberately still out of scope, and not achievable without it: true
+  drop delivery *into* a hosted third-party plugin's own native GUI
+  content (e.g. dropping a sample directly onto Vital's own on-screen
+  drop zone) — that would need this app acting as a genuine X11 XDND
+  drag *source*, which doesn't exist anywhere in this dependency stack
+  on Linux (`winit::WindowBuilder::with_drag_and_drop` is a Windows-only
+  no-op here, confirmed by grepping `winit`'s own source). A hosted
+  plugin's editor still gets the same window-level treatment and ghost
+  visual, but a drop on it is only ever resolved by this host via `load_
+  wav_as_sampler`, same as any other editor — never handed to the
+  plugin's own GUI directly.
+
+  Two more fixes, both reported live once the core mechanism worked:
+  the drag ghost used to render in a Drum Kit (or any) editor from the
+  moment a Browser-pane drag started, well before the cursor had
+  actually reached that window (`AppDrag::local_pos` is known, and
+  non-`None`, from the first frame — it only needs both windows' outer
+  rects, not real proximity) — now gated on the translated position
+  actually falling inside that viewport's own `screen_rect()`. And a
+  pad's own "drop here" highlight only ever lit up for the app's own
+  precisely-tracked drag, never a real OS file drag: X11's XDND gives
+  no position at all, at any point in the gesture (confirmed against
+  winit's own X11 event processor: `XdndPosition` fires on every real
+  move but carries no coordinates, and `XdndDrop` carries none either;
+  `egui::HoveredFile`/`DroppedFile` have no position field to receive
+  one if it existed), so per-pad precision was never actually possible
+  for an OS drag, only accidentally sometimes-right by reading a stale
+  position. `DragState::precise` distinguishes the two: the app's own
+  drag targets whichever pad the pointer is geometrically over, as
+  before; an OS drag now honestly targets whichever pad is already
+  selected (the same one "Browse for sample…" already loads onto)
+  rather than pretending at per-pixel accuracy it can't have.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
