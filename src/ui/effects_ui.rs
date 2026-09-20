@@ -516,8 +516,11 @@ fn draw_instrument_panel(
     }
 }
 
-/// The VST3 instrument panel: a Test Note button plus one slider per
-/// control. No per-plugin layout and no `IPlugView` embedding yet.
+/// The VST3 instrument's Generic-tab fallback (`draw_instrument_
+/// windows`' own `InstrumentSlot::Vst3` arm, behind `draw_native_gui_
+/// or_fallback` same as CLAP): a Test Note button plus one slider per
+/// control, no per-plugin layout. A plugin that reports a native
+/// `IPlugView` gets the Native tab instead.
 fn draw_vst3_instrument_panel(
     ui: &mut egui::Ui,
     handle: &Arc<Vst3InstrumentHandle>,
@@ -2078,11 +2081,34 @@ impl SlimphonicApp {
                                 );
                             }
                             InstrumentSlot::Vst3(handle) => {
-                                draw_vst3_instrument_panel(
+                                // Was drawing the generic panel unconditionally
+                                // regardless of `effective_tab`/`gui_supported` --
+                                // the wrapper opened but a VST3 instrument's own
+                                // native editor never actually got a chance to
+                                // embed. `InstrumentGuiAccess` is already format-
+                                // agnostic (`with_native_gui_mut`), so this is
+                                // the exact same shape as the `Clap` arm above.
+                                let access = InstrumentGuiAccess(track_handle);
+                                draw_native_gui_or_fallback(
+                                    ctx,
                                     ui,
-                                    handle,
-                                    track_handle,
-                                    test_note_held,
+                                    effective_tab == crate::WrapperTab::Native && gui_supported,
+                                    main_window_focused,
+                                    &access,
+                                    embedded_gui,
+                                    gui_hidden_since,
+                                    last_wrapper_pos,
+                                    any_gui_destroyed_at,
+                                    viewport_id,
+                                    &slot_label,
+                                    |ui| {
+                                        draw_vst3_instrument_panel(
+                                            ui,
+                                            handle,
+                                            track_handle,
+                                            test_note_held,
+                                        )
+                                    },
                                 );
                             }
                             InstrumentSlot::Empty => {
