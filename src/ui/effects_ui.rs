@@ -1896,6 +1896,19 @@ impl SlimphonicApp {
         // is the root viewport), for an explicit starting position instead
         // of the window manager's guess.
         let main_window_rect = ctx.input(|i| i.viewport().outer_rect);
+        // `inner_rect`, not `outer_rect`, for the drag-position math below:
+        // `outer_rect` is "the content rectangle *plus decoration chrome*"
+        // (egui's own doc comment on `ViewportInfo::outer_rect`) -- window-
+        // manager title bars etc. -- while `hover_pos()` and every widget
+        // rect (a pad's own included) are measured relative to the content
+        // area alone, i.e. `inner_rect`. Using `outer_rect` for both sides
+        // of the translation silently baked in whatever decoration height
+        // this window manager happens to add, which only partly cancelled
+        // out between the two windows -- confirmed live as a drop landing
+        // one row too high whenever released in roughly the top half of a
+        // pad, never in the bottom half: a vertical offset of a bit less
+        // than one pad's height, consistent with a title bar.
+        let main_window_inner_rect = ctx.input(|i| i.viewport().inner_rect);
         // Read once, before `self.tracks.iter_mut()` below borrows
         // `self.tracks` for the whole loop: *any* open instrument editor
         // stays `WindowLevel::AlwaysOnTop` for as long as a sample drag
@@ -1942,14 +1955,35 @@ impl SlimphonicApp {
         // grab keeping it routed to the Browser pane's window for the
         // whole gesture). `hover_pos` here is ROOT's own window-local
         // pointer position, translated to screen space via its own
-        // outer rect; the Drum Kit's own viewport later re-translates
-        // this into *its* local space using its own outer rect, known
-        // only from inside its own `show_viewport_immediate` closure.
-        let root_global_cursor_pos: Option<egui::Pos2> = main_window_rect.and_then(|rect| {
-            ctx.input(|i| i.pointer.hover_pos())
-                .map(|local| rect.min + local.to_vec2())
-        });
+        // *content* rect (`main_window_inner_rect`, not the decorated
+        // `main_window_rect` used for positioning above); the Drum
+        // Kit's own viewport later re-translates this into *its* local
+        // space the same way, via its own content rect, known only
+        // from inside its own `show_viewport_immediate` closure.
         let root_drag_released = ctx.input(|i| i.pointer.any_released());
+        let fresh_root_global_cursor_pos: Option<egui::Pos2> =
+            main_window_inner_rect.and_then(|rect| {
+                ctx.input(|i| i.pointer.hover_pos())
+                    .map(|local| rect.min + local.to_vec2())
+            });
+        // The X11 implicit pointer grab above ends the instant the
+        // button is released, and the window manager can immediately
+        // report the cursor as having left ROOT's own window right
+        // then (confirmed live: `hover_pos()` reliably goes `None` on
+        // the exact release frame, right when the drop needs it most,
+        // even though it tracked correctly across every frame leading
+        // up to it). Cache the last known-good position every frame
+        // it's available, and fall back to it exactly when released
+        // but the fresh value has just gone missing.
+        let last_known_pos_id = egui::Id::new("root_global_cursor_pos_last_known");
+        let root_global_cursor_pos = if let Some(pos) = fresh_root_global_cursor_pos {
+            ctx.memory_mut(|m| m.data.insert_temp(last_known_pos_id, pos));
+            Some(pos)
+        } else if root_drag_released {
+            ctx.memory(|m| m.data.get_temp::<egui::Pos2>(last_known_pos_id))
+        } else {
+            None
+        };
         let mut any_drumkit_drag_resolved = false;
         // A sample resolved onto some *other* open instrument editor
         // this frame (track index, dropped path) — applied after the
@@ -2182,9 +2216,9 @@ impl SlimphonicApp {
                 // `ctx.input()` — see `AppDrag`'s own doc comment for why
                 // that's necessary. Shared by the Drum Kit arm below and
                 // the generic drop handling right after it.
+                let this_viewport_inner_rect = ctx.input(|i| i.viewport().inner_rect);
                 let this_local_pos = root_global_cursor_pos.and_then(|global| {
-                    ctx.input(|i| i.viewport().outer_rect)
-                        .map(|rect| global - rect.min.to_vec2())
+                    this_viewport_inner_rect.map(|rect| global - rect.min.to_vec2())
                 });
                 let drumkit_drag = drumkit_drag_path.map(|path| AppDrag {
                     path,

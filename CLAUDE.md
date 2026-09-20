@@ -798,6 +798,32 @@ Letters are chronological. **Done** (`plans/done/`):
   before; an OS drag now honestly targets whichever pad is already
   selected (the same one "Browse for sample…" already loads onto)
   rather than pretending at per-pixel accuracy it can't have.
+
+  Two more real bugs, found via live diagnostics after the above still
+  landed on the wrong pad (or no pad at all) despite `precise` reading
+  `true` throughout the hover:
+  - `root_global_cursor_pos` (ROOT's own `hover_pos()`, translated to
+    screen space) reliably went `None` on the *exact* release frame,
+    even though it tracked correctly across every frame leading up to
+    it: the X11 implicit grab that lets ROOT track a drag across the
+    window boundary ends the instant the button is released, and the
+    window manager can immediately report the cursor as having left
+    ROOT's own window right then. Fixed by caching the last known-good
+    position every frame it's available and falling back to it exactly
+    when released but the fresh value has just gone missing.
+  - Even once resolved, a drop consistently landed one pad-row too high
+    whenever released in roughly the top half of a pad (never the
+    bottom half) — a vertical offset just under one pad's height.
+    Root cause: the position translation used `ViewportInfo::
+    outer_rect` for both windows, which egui's own doc comment defines
+    as "the content rectangle *plus decoration chrome*" (the window
+    manager's title bar) — while `hover_pos()` and every widget rect
+    (a pad's own included) are measured relative to the *content* area
+    alone (`inner_rect`). Fixed by switching both sides of the
+    translation to `inner_rect`; the unrelated, pre-existing use of
+    `outer_rect` for centering a *newly opened* editor window was left
+    alone, since positioning a window via `with_position` legitimately
+    wants its own outer/window-manager position.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
