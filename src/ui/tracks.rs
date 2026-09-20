@@ -2783,7 +2783,7 @@ impl SlimphonicApp {
                         _ => {
                             self.select_track(idx);
                             if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
-                                self.add_effect_to_chain(&track.effects, &plugin);
+                                self.add_effect_to_chain(&track.effects, &plugin, None);
                             }
                         }
                     },

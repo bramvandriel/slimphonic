@@ -666,8 +666,11 @@ struct Track {
     /// for even one frame, which tore down and rebuilt a plugin's native
     /// window (visible flicker).
     cached_effect_slots: Vec<Arc<effects::EffectSlot>>,
-    /// VU-meter ballistics for the mixer strip.
-    vu_peak_hold: metering::PeakHold,
+    /// VU-meter ballistics for the mixer strip's Pan (left channel) and
+    /// Gain (right channel) knobs -- independent so one channel's decay
+    /// never drags the other's reading down with it.
+    vu_peak_hold_l: metering::PeakHold,
+    vu_peak_hold_r: metering::PeakHold,
     /// VU-meter ballistics for a bound Recording track's input knob (see
     /// `ui::tracks::track_shows_input_knob`).
     input_vu_peak_hold: metering::PeakHold,
@@ -713,7 +716,11 @@ impl Track {
             gui_hidden_since: None,
             last_wrapper_pos: None,
             cached_effect_slots: Vec::new(),
-            vu_peak_hold: metering::PeakHold::new(
+            vu_peak_hold_l: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
+            vu_peak_hold_r: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
             ),
@@ -820,8 +827,11 @@ struct SlimphonicApp {
     snap_enabled: bool,
     master_volume: f32,
     master_pan: f32,
-    /// VU ballistics for the Master strip.
-    master_vu_peak_hold: metering::PeakHold,
+    /// VU ballistics for the Master strip's Pan (left channel) and Gain
+    /// (right channel) knobs -- see `Track::vu_peak_hold_l`'s own doc
+    /// comment for why they're independent.
+    master_vu_peak_hold_l: metering::PeakHold,
+    master_vu_peak_hold_r: metering::PeakHold,
     /// See `MasterChartMode`.
     master_chart_mode: MasterChartMode,
     /// The last 20 seconds of readings, oldest first; cleared on a mode
@@ -1072,7 +1082,11 @@ impl SlimphonicApp {
             snap_enabled: true,
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
-            master_vu_peak_hold: metering::PeakHold::new(
+            master_vu_peak_hold_l: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
+            master_vu_peak_hold_r: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
             ),

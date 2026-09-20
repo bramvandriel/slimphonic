@@ -168,7 +168,10 @@ impl SlimphonicApp {
 
     /// `load_clap_instrument_onto_track` for a discovered VST3 instrument
     /// class; no `clap.state`/`sample_path` counterpart. Tears down a
-    /// previous CLAP instrument's GUI in the same order.
+    /// previous CLAP instrument's GUI in the same order. `saved_state` is
+    /// `Some` only when reloading a project that saved one for this slot
+    /// (`app_project_io.rs`); every other caller (a fresh UI-driven load,
+    /// undo/redo) passes `None`.
     pub(crate) fn load_vst3_instrument_onto_track(
         &mut self,
         idx: usize,
@@ -176,6 +179,7 @@ impl SlimphonicApp {
         class_id: [u8; 16],
         display_name: &str,
         params: &[(String, f32)],
+        saved_state: Option<&vst3_host::Vst3SavedState>,
     ) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let info = vst3_host::Vst3PluginInfo {
@@ -184,7 +188,12 @@ impl SlimphonicApp {
             name: display_name.to_string(),
             is_instrument: true,
         };
-        match vst3_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
+        match vst3_host::instantiate_instrument(
+            &info,
+            sample_rate,
+            effects::MAX_BLOCK_FRAMES,
+            saved_state,
+        ) {
             Ok((instrument, controls)) => {
                 for (name, value) in params {
                     if let Some(control) = controls.iter().find(|c| &c.name == name) {
@@ -243,11 +252,15 @@ impl SlimphonicApp {
 
     /// Instantiates `plugin` and appends it to `chain` (a track's or
     /// Master's), up to `MAX_CHAIN_LEN`. A failure becomes a status
-    /// message.
+    /// message. `vst3_saved_state` is `Some` only from `load_effect_onto_
+    /// chain` reloading a project that saved one for this slot; every
+    /// other caller passes `None` and, for a non-`Vst3` `plugin`, it's
+    /// always ignored.
     pub(crate) fn add_effect_to_chain(
         &mut self,
         chain: &effects::EffectChain,
         plugin: &AnyPluginInfo,
+        vst3_saved_state: Option<&vst3_host::Vst3SavedState>,
     ) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let mut slots = chain.slots.lock_ignore_poison();
@@ -269,9 +282,12 @@ impl SlimphonicApp {
                 effects::MAX_BLOCK_FRAMES,
                 Some(self.egui_ctx.clone()),
             ),
-            AnyPluginInfo::Vst3(info) => {
-                vst3_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES)
-            }
+            AnyPluginInfo::Vst3(info) => vst3_host::instantiate(
+                info,
+                sample_rate,
+                effects::MAX_BLOCK_FRAMES,
+                vst3_saved_state,
+            ),
         };
         match result {
             Ok((processor, controls)) => {
@@ -327,7 +343,7 @@ impl SlimphonicApp {
     pub(crate) fn add_effect_to_current_chain(&mut self, plugin: &AnyPluginInfo) {
         if self.master_selected {
             match self.audio.as_ref().map(|a| a.master_effects.clone()) {
-                Some(chain) => self.add_effect_to_chain(&chain, plugin),
+                Some(chain) => self.add_effect_to_chain(&chain, plugin, None),
                 None => {
                     self.status_message = Some("No audio device — effects unavailable.".to_string())
                 }
@@ -337,7 +353,7 @@ impl SlimphonicApp {
             .and_then(|i| self.tracks.get(i))
             .map(|c| c.track.clone())
         {
-            self.add_effect_to_chain(&track.effects, plugin);
+            self.add_effect_to_chain(&track.effects, plugin, None);
         } else {
             self.status_message = Some("Select a track or Master first.".to_string());
         }
@@ -346,11 +362,13 @@ impl SlimphonicApp {
     /// Reconstructs one saved effect slot via `add_effect_to_chain`, so
     /// both paths share the chain-length guard, tap opt-in and
     /// `EffectSource` tagging. A missing plugin is a status message, not a
-    /// failed project load.
+    /// failed project load. `project_dir` resolves a VST3 slot's own
+    /// `state_path`, if any; unused for every other plugin kind.
     pub(crate) fn load_effect_onto_chain(
         &mut self,
         chain: &effects::EffectChain,
         data: &project::EffectSlotData,
+        project_dir: &Path,
     ) -> Option<Arc<effects::EffectSlot>> {
         let plugin = match data {
             project::EffectSlotData::Ladspa {
@@ -391,7 +409,16 @@ impl SlimphonicApp {
                 is_instrument: false,
             })),
         };
-        self.add_effect_to_chain(chain, &plugin);
+        let saved_state = match data {
+            project::EffectSlotData::Vst3 {
+                state_path: Some(rel),
+                ..
+            } => std::fs::read(project_dir.join(rel))
+                .ok()
+                .and_then(|bytes| vst3_host::Vst3SavedState::decode(&bytes)),
+            _ => None,
+        };
+        self.add_effect_to_chain(chain, &plugin, saved_state.as_ref());
         let (params, bypassed) = match data {
             project::EffectSlotData::Ladspa {
                 params, bypassed, ..
@@ -636,7 +663,7 @@ impl SlimphonicApp {
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
-        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
+        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[], None);
         self.select_track(idx);
         idx
     }
@@ -653,7 +680,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
-        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[]);
+        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[], None);
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
@@ -1694,7 +1721,11 @@ mod track_kind_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
+        app.add_effect_to_chain(
+            &handle.effects,
+            &AnyPluginInfo::Clap(Arc::new(eq_info)),
+            None,
+        );
         let slots = handle.effects.slots.lock_ignore_poison();
         let slot = slots
             .first()
@@ -1717,7 +1748,11 @@ mod track_kind_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
+        app.add_effect_to_chain(
+            &handle.effects,
+            &AnyPluginInfo::Clap(Arc::new(eq_info)),
+            None,
+        );
         let slot = handle.effects.slots.lock_ignore_poison()[0].clone();
         // Drain the load's own touch so the poll's is the first one seen.
         let _ = parameters::take_pending_touch();

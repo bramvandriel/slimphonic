@@ -78,9 +78,11 @@ impl SlimphonicApp {
                 self.playhead_beats = 0.0;
                 // Snap every VU meter dark immediately.
                 for track in &mut self.tracks {
-                    track.vu_peak_hold.reset();
+                    track.vu_peak_hold_l.reset();
+                    track.vu_peak_hold_r.reset();
                 }
-                self.master_vu_peak_hold.reset();
+                self.master_vu_peak_hold_l.reset();
+                self.master_vu_peak_hold_r.reset();
             } else if self.metronome_enabled {
                 // One bar of audible click before the song (and any armed
                 // Recording track) actually starts -- see `AudioEngine::
