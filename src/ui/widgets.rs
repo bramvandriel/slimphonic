@@ -1096,6 +1096,42 @@ pub(crate) fn labeled_knob_control_sized(
     });
 }
 
+/// The small "🎵 filename" ghost label that follows the cursor during an
+/// in-flight app-level drag (`crate::DragPayload`), plus switching this
+/// viewport's own cursor to `Grabbing` -- one shared routine every
+/// viewport that might show a drag in progress calls, rather than each
+/// one growing its own copy of this drawing code. The root window
+/// (`update()`) calls this with the payload's full resolved text (some
+/// variants need a `self` lookup, e.g. a placed clip's own name); a
+/// plugin editor's own separate OS viewport that's a valid cross-window
+/// drop target (the Drum Kit's own pads, for a `DragPayload::Wav`) calls
+/// it the same way with whatever it can resolve locally, which is why
+/// this takes plain `pos`/`text` rather than a `DragPayload` itself —
+/// the two callers don't share how they get there, only this one
+/// drawing primitive. `pos: None` (the drag hasn't reached this
+/// viewport this frame, or has no position) still sets the cursor, for
+/// consistency with a drag genuinely being in progress, but draws
+/// nothing.
+pub(crate) fn draw_drag_ghost(
+    ctx: &egui::Context,
+    pos: Option<egui::Pos2>,
+    text: impl Into<egui::WidgetText>,
+) {
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    let Some(pos) = pos else {
+        return;
+    };
+    egui::Area::new(egui::Id::new("dragging_ghost"))
+        .fixed_pos(pos + egui::vec2(4.0, 4.0))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
+                ui.label(text);
+            });
+        });
+}
+
 /// An editor window's ↶/↷ toolbar buttons plus Ctrl+Z / Ctrl+Y (and
 /// Ctrl+Shift+Z) over its own `EditHistory`. Returns the state to
 /// restore when a step was taken; `current` is only called then, to

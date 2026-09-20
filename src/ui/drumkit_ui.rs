@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::effects_ui::AppDrag;
 use super::widgets::{right_aligned_knob, styled_pane, KnobFormat, KnobSize};
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
@@ -179,49 +180,130 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     )
 }
 
-/// This frame's OS file drag-and-drop state, captured once and handed to
-/// every pad.
+/// This frame's drag-and-drop state (OS file drag *or* the app's own
+/// Browser-pane sample drag), captured once and handed to every pad.
 struct DragState {
     /// Pointer position while dragging or on the drop frame.
     pos: Option<egui::Pos2>,
     /// A file is currently hovering over the window (dragged, not yet
     /// released) — drives the "brighten while hovering" cue.
     hovering: bool,
-    /// The first dropped file's path, if a file was released this frame.
+    /// The dropped file's path, if one was released onto this window
+    /// this frame — either an OS file drop, or the app's own drag
+    /// resolving here (see `app_drag_resolved`'s own doc comment).
     dropped_path: Option<PathBuf>,
+    /// Whether the app's own Browser-pane drag (not an OS file drop)
+    /// ended this frame, over this window, regardless of whether it
+    /// landed on a pad — the caller (`SlimphonicApp::draw_instrument_
+    /// windows`) needs this to clear its own `dragging` field, since an
+    /// OS file drop clears itself (`i.raw.dropped_files` is a one-frame
+    /// edge egui manages), but the app-level drag has no such per-
+    /// viewport mechanism of its own — it's driven by `AppDrag::
+    /// released`, itself the ROOT window's own release state.
+    app_drag_resolved: bool,
+    /// Whether `pos` is trustworthy for per-pad hit-testing. `true` for
+    /// the app's own Browser-pane drag (`pos` is the ROOT-authoritative,
+    /// continuously-updated position `AppDrag` hands down). `false` for
+    /// an OS-level file drag: confirmed against winit's own X11 XDND
+    /// handling (`platform_impl/linux/x11/event_processor.rs`) that
+    /// neither `XdndPosition` (delivered on every real move) nor
+    /// `XdndDrop` carries any position at all -- `HoveredFile`/
+    /// `DroppedFile` are position-less by construction (`egui::
+    /// HoveredFile`/`DroppedFile` themselves have no position field
+    /// either), and winit doesn't synthesize `CursorMoved` for XDND
+    /// motion. So `pos` for an OS drag is just whatever `hover_pos()`
+    /// happened to hold from ordinary mouse motion *before* the OS drag
+    /// began — real, but meaningless for picking one pad out of sixteen.
+    precise: bool,
 }
 
 impl DragState {
-    fn capture(ctx: &egui::Context) -> Self {
-        ctx.input(|i| Self {
-            pos: i.pointer.hover_pos(),
-            hovering: !i.raw.hovered_files.is_empty(),
-            dropped_path: i.raw.dropped_files.first().and_then(|f| f.path.clone()),
-        })
+    fn capture(ctx: &egui::Context, app_drag: Option<AppDrag<'_>>) -> Self {
+        let (ctx_pos, os_hovering, os_dropped_path) = ctx.input(|i| {
+            (
+                i.pointer.hover_pos(),
+                !i.raw.hovered_files.is_empty(),
+                i.raw.dropped_files.first().and_then(|f| f.path.clone()),
+            )
+        });
+        let app_local_pos = app_drag.as_ref().and_then(|d| d.local_pos);
+        let app_hovering = app_local_pos.is_some();
+        let app_drag_resolved = app_drag.as_ref().is_some_and(|d| d.released);
+        let app_dropped_path = app_drag_resolved
+            .then(|| app_drag.as_ref().map(|d| d.path.to_path_buf()))
+            .flatten();
+        Self {
+            pos: app_local_pos.or(ctx_pos),
+            hovering: os_hovering || app_hovering,
+            dropped_path: os_dropped_path.or(app_dropped_path),
+            app_drag_resolved,
+            precise: app_hovering,
+        }
     }
 }
 
 /// Rebuilt from a bare skeleton after an unresolved egui rendering bug
 /// in the previous Pad Settings pane: a "Browse for a Drum Kit…" row,
 /// then the pad grid, the "Pad settings" pane and the "Output" pane.
+/// `app_drag`: the app's own in-flight Browser-pane sample drag, if any
+/// — see `AppDrag`'s own doc comment for why this needs to be
+/// reconstructed and handed down by the caller rather than read
+/// locally. Returns whether that drag was resolved (ended, over this
+/// window) this frame, regardless of whether it landed on a pad: the
+/// caller clears `SlimphonicApp::dragging` when this is `true`, since
+/// this window may be the only place that ever observes the drag
+/// ending.
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
-) {
-    draw_kit_browser_button(ui, track);
-    ui.add_space(4.0);
-
-    let drag = DragState::capture(ui.ctx());
-    // Fetched once for the whole grid; every pad's tooltip reads it.
-    let names = track.note_names_cached();
-
+    app_drag: Option<AppDrag<'_>>,
+) -> bool {
     // Which pad the middle pane shows, in `ui.memory()`; defaults to pad
-    // 1 so the pane is never empty.
+    // 1 so the pane is never empty. Read up front (rather than where it
+    // used to be, just above the grid) since `draw_sample_browser_button`
+    // needs to know which pad "Browse for sample…" loads onto.
     let selected_id = ui.id().with("drumkit_selected_pad");
     let mut selected_pad = ui
         .memory(|m| m.data.get_temp::<usize>(selected_id))
         .unwrap_or(0);
+
+    ui.horizontal(|ui| {
+        draw_kit_browser_button(ui, track);
+        draw_sample_browser_button(ui, track, selected_pad);
+    });
+    ui.add_space(4.0);
+
+    // The same ghost-label-plus-cursor feedback the main window already
+    // shows for any in-flight app-level drag (`ui::draw_drag_ghost`) —
+    // this window is a valid cross-window drop target for one, so it
+    // needs the same visual confirmation the drag is still alive, not a
+    // silent "did that work?" once the pointer leaves the Browser pane.
+    // Gated on the translated position actually landing inside this
+    // window's own visible bounds, not just being known at all: `app_
+    // drag.local_pos` is computed (and non-`None`) from the very first
+    // frame of the drag, well before the cursor has physically reached
+    // this window, since it only depends on both windows' outer rects
+    // being known -- drawing the ghost unconditionally on that showed it
+    // here immediately, before the drag had actually arrived.
+    let ghost_text = app_drag
+        .as_ref()
+        .filter(|d| {
+            d.local_pos
+                .is_some_and(|p| ui.ctx().input(|i| i.screen_rect()).contains(p))
+        })
+        .map(|d| {
+            format!(
+                "🎵 {}",
+                d.path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        });
+    let drag = DragState::capture(ui.ctx(), app_drag);
+    if let Some(text) = ghost_text {
+        super::widgets::draw_drag_ghost(ui.ctx(), drag.pos, text);
+    }
+    // Fetched once for the whole grid; every pad's tooltip reads it.
+    let names = track.note_names_cached();
 
     ui.horizontal(|ui| {
         egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize))
@@ -241,6 +323,7 @@ pub(crate) fn draw_panel(
         draw_output_pane(ui, handle);
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
+    drag.app_drag_resolved
 }
 
 /// One Choke Group picker option: a small square in the group's color
@@ -274,6 +357,27 @@ fn choke_group_button(
         egui::Color32::WHITE,
     );
     response
+}
+
+/// Whether the Choke Group picker's "next new group" square should be
+/// clickable for `pad`: only once the group right before it (`used`'s
+/// own last entry) already has a member *besides* `pad`. Without this,
+/// clicking "next" when `pad` was the sole member of that last group
+/// just moves its membership over: the old group vanishes from `used`
+/// (nobody else was in it) and the "new" one takes its place one slot
+/// to the right, which reads to the user as the last two groups
+/// swapping places rather than a new group actually being created.
+/// Always selectable when nothing is in use yet (`used` empty) — there's
+/// no prior group to be abandoning then.
+fn next_choke_group_selectable(
+    handle: &Arc<ClapInstrumentHandle>,
+    pad: usize,
+    used: &[u8],
+) -> bool {
+    match used.last() {
+        None => true,
+        Some(&last) => (0..PAD_COUNT).any(|p| p != pad && choke_group_of(handle, p) == last),
+    }
 }
 
 /// The middle pane: the selected pad's sample path, Volume/Pan/Tune,
@@ -317,6 +421,7 @@ fn pad_settings_contents(
         let mut used: Vec<u8> = (0..PAD_COUNT).map(|p| choke_group_of(handle, p)).filter(|&g| g > 0).collect();
         used.sort_unstable();
         used.dedup();
+        let next_enabled = next_choke_group_selectable(handle, pad, &used);
         ui.horizontal_wrapped(|ui| {
             if choke_group_button(ui, name_color::choke_group_color(0), 'X', choke_group == 0).on_hover_text("None").clicked() {
                 handle.controls[pad * SLOTS_PER_PAD + 3].value.set(0.0);
@@ -327,9 +432,19 @@ fn pad_settings_contents(
                 }
             }
             if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
-                if choke_group_button(ui, name_color::choke_group_color(next), name_color::choke_group_letter(next), false).on_hover_text(format!("New: {}", name_color::choke_group_label(next))).clicked() {
-                    handle.controls[pad * SLOTS_PER_PAD + 3].value.set(next as f32);
-                }
+                let hover = if next_enabled {
+                    format!("New: {}", name_color::choke_group_label(next))
+                } else {
+                    format!(
+                        "{} needs another pad in it before a new group can start",
+                        used.last().map(|&g| name_color::choke_group_label(g)).unwrap_or_default()
+                    )
+                };
+                ui.add_enabled_ui(next_enabled, |ui| {
+                    if choke_group_button(ui, name_color::choke_group_color(next), name_color::choke_group_letter(next), false).on_hover_text(hover).clicked() {
+                        handle.controls[pad * SLOTS_PER_PAD + 3].value.set(next as f32);
+                    }
+                });
             }
         });
         ui.separator();
@@ -347,23 +462,11 @@ fn pad_settings_contents(
 
 /// "Load Sample…" and its file-browser dialog, a separate window like
 /// `draw_kit_browser_button` (a same-window popup can't grow past this
-/// short editor window), filtered by `is_supported_audio_file`.
-/// Starts in the first configured sample-library root, not
-/// `assets/drumkits` (kit definitions, which could show as empty), else
-/// home.
-fn default_sample_browse_dir() -> PathBuf {
-    crate::settings::load_sample_libraries()
-        .into_iter()
-        .next()
-        .map(|lib| lib.path)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."))
-        })
-}
-
+/// short editor window) — the picker itself (`file_browser::draw_sample_
+/// picker`) is the exact same one the top-level "Browse for sample…"
+/// button (below) opens, so both stay automatically in sync with
+/// whatever `is_supported_audio_file` supports and whichever sample
+/// libraries are configured.
 fn draw_pad_sample_loader(
     ui: &mut egui::Ui,
     track: &Arc<crate::audio::TrackHandle>,
@@ -373,6 +476,7 @@ fn draw_pad_sample_loader(
     let open_id = ui.id().with(("drumkit_pad_load_open", pad));
     let dir_id = ui.id().with(("drumkit_pad_load_dir", pad));
     let status_id = ui.id().with(("drumkit_pad_load_status", pad));
+    let pos_id = ui.id().with(("drumkit_pad_load_pos", pad));
     let mut open = ui
         .memory(|m| m.data.get_temp::<bool>(open_id))
         .unwrap_or(false);
@@ -380,6 +484,11 @@ fn draw_pad_sample_loader(
     ui.horizontal(|ui| {
         if ui.button("Load Sample…").clicked() {
             open = !open;
+            if open {
+                if let Some(pos) = cursor_pos_in_screen_space(ui) {
+                    ui.memory_mut(|m| m.data.insert_temp(pos_id, pos));
+                }
+            }
         }
         ui.weak(truncate_label(current_name, 16))
             .on_hover_text(current_name);
@@ -399,89 +508,27 @@ fn draw_pad_sample_loader(
         Arc::as_ptr(track) as usize,
         pad,
     ));
-    let builder = egui::ViewportBuilder::default()
+    let mut builder = egui::ViewportBuilder::default()
         .with_title(format!("Load Sample — Pad {}", pad + 1))
-        .with_inner_size([380.0, 520.0]);
+        .with_inner_size([380.0, 520.0])
+        .with_window_level(egui::WindowLevel::AlwaysOnTop);
+    if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(pos_id)) {
+        builder = builder.with_position(pos);
+    }
     let mut current_dir = ui
         .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(default_sample_browse_dir);
+        .unwrap_or_else(super::file_browser::default_sample_browse_dir);
     let mut picked: Option<PathBuf> = None;
     let mut close_requested = false;
 
     ui.ctx()
         .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                        if let Some(parent) = current_dir.parent() {
-                            current_dir = parent.to_path_buf();
-                        }
-                    }
-                    let dir_name = current_dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| current_dir.display().to_string());
-                    ui.add(egui::Label::new(dir_name).truncate())
-                        .on_hover_text(current_dir.display().to_string());
-                });
-                ui.separator();
-
-                let mut dirs: Vec<PathBuf> = Vec::new();
-                let mut files: Vec<PathBuf> = Vec::new();
-                if let Ok(read_dir) = std::fs::read_dir(&current_dir) {
-                    for entry in read_dir.flatten() {
-                        let entry_path = entry.path();
-                        if entry_path.is_dir() {
-                            dirs.push(entry_path);
-                        } else if super::file_browser::is_supported_audio_file(&entry_path) {
-                            files.push(entry_path);
-                        }
-                    }
-                }
-                dirs.sort();
-                files.sort();
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .id_salt(("drumkit_sample_browse_scroll", pad))
-                    .show(ui, |ui| {
-                        for dir in &dirs {
-                            let name = dir
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!("📁 {}", truncate_label(&name, 40)),
-                                )
-                                .on_hover_text(&name)
-                                .clicked()
-                            {
-                                current_dir = dir.clone();
-                            }
-                        }
-                        if dirs.is_empty() && files.is_empty() {
-                            ui.weak("No supported audio files here.");
-                        }
-                        for file in &files {
-                            let name = file
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!("🎵 {}", truncate_label(&name, 40)),
-                                )
-                                .clicked()
-                            {
-                                picked = Some(file.clone());
-                            }
-                        }
-                    });
+                picked = super::file_browser::draw_sample_picker(
+                    ui,
+                    &mut current_dir,
+                    ("drumkit_sample_browse_scroll", pad),
+                );
             });
             if ctx.input(|i| i.viewport().close_requested()) {
                 close_requested = true;
@@ -520,21 +567,54 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     egui::vec2(width, height)
 }
 
+/// The screen-space point a newly opened dialog viewport should appear
+/// near: the mouse cursor's position at the moment its own button was
+/// clicked, converted from this window's own local coordinates to
+/// global screen coordinates (`ViewportBuilder::with_position` is always
+/// screen space, but `ui.ctx().input(|i| i.pointer...)` inside a plugin
+/// editor's own separate OS viewport is local to *that* window). Without
+/// this, a dialog opened from a plugin editor's own window landed
+/// wherever the window manager felt like -- often far from the button
+/// that opened it, since neither viewport's placement has anything to
+/// do with the other's. `None` on the rare frame either isn't known yet.
+fn cursor_pos_in_screen_space(ui: &egui::Ui) -> Option<egui::Pos2> {
+    let local = ui
+        .ctx()
+        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))?;
+    let origin = ui.ctx().input(|i| i.viewport().outer_rect)?.min;
+    Some(origin + local.to_vec2())
+}
+
 /// The "Browse for a Drum Kit…" button and its directory browser, as a
 /// separate dialog window: a same-window `popup_below_widget` can only
 /// grow as tall as the short editor window, so it stayed cramped. State
 /// lives in `ui.memory()` since there's no app-level state here.
+/// `AlwaysOnTop` and a position near the click fix two real, reported
+/// UX bugs: the dialog could open behind the Drum Kit's own window
+/// (both are separate OS windows, and nothing kept this one above the
+/// other), and could land far from the button that opened it (the
+/// window manager's own placement guess, uninformed by either window's
+/// actual position).
 fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>) {
     let open_id = ui.id().with("drumkit_browser_open");
     let dir_id = ui.id().with("drumkit_browser_dir");
     let status_id = ui.id().with("drumkit_browser_status");
+    let pos_id = ui.id().with("drumkit_browser_pos");
     let mut open = ui
         .memory(|m| m.data.get_temp::<bool>(open_id))
         .unwrap_or(false);
 
     ui.horizontal(|ui| {
-        if ui.button("Browse for a Drum Kit…").clicked() {
+        if ui
+            .add(egui::Button::new("Browse for drum kit").min_size(egui::vec2(140.0, 0.0)))
+            .clicked()
+        {
             open = !open;
+            if open {
+                if let Some(pos) = cursor_pos_in_screen_space(ui) {
+                    ui.memory_mut(|m| m.data.insert_temp(pos_id, pos));
+                }
+            }
         }
         if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
             ui.weak(status);
@@ -548,9 +628,13 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
         egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
-    let builder = egui::ViewportBuilder::default()
+    let mut builder = egui::ViewportBuilder::default()
         .with_title("Browse for a Drum Kit")
-        .with_inner_size([380.0, 520.0]);
+        .with_inner_size([380.0, 520.0])
+        .with_window_level(egui::WindowLevel::AlwaysOnTop);
+    if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(pos_id)) {
+        builder = builder.with_position(pos);
+    }
     let mut current_dir = ui
         .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
         .unwrap_or_else(default_drumkit_browse_dir);
@@ -635,6 +719,97 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     }
 }
 
+/// The "Browse for sample…" button, next to "Browse for a Drum Kit…":
+/// the same standalone picker (`file_browser::draw_sample_picker`) the
+/// per-pad "Load Sample…" dialog opens, loading onto whichever pad is
+/// currently selected in the grid rather than a specific one — so this
+/// is the fast path for loading several samples in a row without
+/// re-opening a per-pad dialog each time, just reselect the next pad
+/// first.
+fn draw_sample_browser_button(
+    ui: &mut egui::Ui,
+    track: &Arc<crate::audio::TrackHandle>,
+    selected_pad: usize,
+) {
+    let open_id = ui.id().with("drumkit_sample_browser_open");
+    let dir_id = ui.id().with("drumkit_sample_browser_dir");
+    let status_id = ui.id().with("drumkit_sample_browser_status");
+    let pos_id = ui.id().with("drumkit_sample_browser_pos");
+    let mut open = ui
+        .memory(|m| m.data.get_temp::<bool>(open_id))
+        .unwrap_or(false);
+
+    if ui
+        .add(egui::Button::new("Browse for sample").min_size(egui::vec2(120.0, 0.0)))
+        .clicked()
+    {
+        open = !open;
+        if open {
+            if let Some(pos) = cursor_pos_in_screen_space(ui) {
+                ui.memory_mut(|m| m.data.insert_temp(pos_id, pos));
+            }
+        }
+    }
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+        ui.weak(status);
+    }
+    if !open {
+        return;
+    }
+
+    // Salted with `track`'s pointer: two editors can each have this open.
+    let viewport_id =
+        egui::ViewportId::from_hash_of(("drumkit_sample_browser", Arc::as_ptr(track) as usize));
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title(format!("Browse for sample — Pad {}", selected_pad + 1))
+        .with_inner_size([380.0, 520.0])
+        .with_window_level(egui::WindowLevel::AlwaysOnTop);
+    if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(pos_id)) {
+        builder = builder.with_position(pos);
+    }
+    let mut current_dir = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+        .unwrap_or_else(super::file_browser::default_sample_browse_dir);
+    let mut picked: Option<PathBuf> = None;
+    let mut close_requested = false;
+
+    ui.ctx()
+        .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                picked = super::file_browser::draw_sample_picker(
+                    ui,
+                    &mut current_dir,
+                    "drumkit_sample_browser_scroll",
+                );
+            });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close_requested = true;
+            }
+        });
+
+    ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
+    if let Some(path) = picked {
+        let status = if load_pad(track, selected_pad, &path.display().to_string()) {
+            format!(
+                "Loaded {} onto pad {}.",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                selected_pad + 1
+            )
+        } else {
+            format!(
+                "Failed to load {}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        };
+        ui.memory_mut(|m| m.data.insert_temp(status_id, status));
+        close_requested = true;
+    }
+    if close_requested {
+        ui.memory_mut(|m| m.data.insert_temp(open_id, false));
+    }
+}
+
 /// The grid tile's label for `pad`: a plain number while unconfigured
 /// (`note_names` defaults to "Pad N", which is redundant), else the real
 /// name truncated hard. Pure, for a direct test.
@@ -648,6 +823,16 @@ fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> 
 
 /// Draws pad `pad`'s grid cell (color, press-preview, drag target,
 /// selection ring, tooltip); returns `true` the frame it's clicked.
+/// Which pad (if any) a shift-click is currently renaming, and its
+/// in-progress text -- one shared slot, `ui.memory()`-backed like every
+/// other bit of state in this file (there's no `&mut SlimphonicApp`
+/// reachable from a free function here), and deliberately *not* salted
+/// by `pad`: only one pad can be renamed at a time, the same shape
+/// `draw_panel`'s own `drumkit_selected_pad` already uses.
+fn renaming_pad_id(ui: &egui::Ui) -> egui::Id {
+    ui.id().with("drumkit_renaming_pad")
+}
+
 fn draw_pad(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -661,6 +846,52 @@ fn draw_pad(
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
+
+    // Shift-click to rename, reusing exactly the shift-click-to-rename
+    // convention `ui/tracks.rs`'s own track name button uses -- while
+    // renaming, this pad draws an in-place, centered `TextEdit` instead
+    // of its usual static label (`horizontal_align`/`vertical_align`:
+    // without both, the text would jump top-left the moment editing
+    // starts, the exact bug the track name button's own rename already
+    // fixed once).
+    let renaming_id = renaming_pad_id(ui);
+    if ui.memory(|m| m.data.get_temp::<usize>(renaming_id)) == Some(pad) {
+        let buffer_id = ui.id().with("drumkit_rename_buffer");
+        let focus_id = ui.id().with("drumkit_rename_needs_focus");
+        let mut buffer = ui
+            .memory(|m| m.data.get_temp::<String>(buffer_id))
+            .unwrap_or_default();
+        ui.painter().rect_filled(rect, 4.0, color);
+        let text_response = ui.put(
+            rect,
+            egui::TextEdit::singleline(&mut buffer)
+                .horizontal_align(egui::Align::Center)
+                .vertical_align(egui::Align::Center)
+                .font(egui::FontId::proportional(11.0)),
+        );
+        if ui
+            .memory(|m| m.data.get_temp::<bool>(focus_id))
+            .unwrap_or(false)
+        {
+            text_response.request_focus();
+            ui.memory_mut(|m| m.data.insert_temp(focus_id, false));
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if text_response.lost_focus() && enter {
+            let candidate = buffer.trim().to_string();
+            if crate::is_reasonable_name(&candidate) {
+                set_pad_name(track, pad, &candidate);
+            }
+            ui.memory_mut(|m| m.data.remove::<usize>(renaming_id));
+        } else if escape || (text_response.lost_focus() && !enter) {
+            ui.memory_mut(|m| m.data.remove::<usize>(renaming_id));
+        } else {
+            ui.memory_mut(|m| m.data.insert_temp(buffer_id, buffer));
+        }
+        // No note preview, no selection-change signal while renaming.
+        return false;
+    }
 
     let note = FIRST_PAD_NOTE + pad as u8;
 
@@ -679,8 +910,18 @@ fn draw_pad(
         color
     };
 
-    // This pad is the drop target exactly when the pointer is inside it.
-    let is_drag_target = drag.pos.is_some_and(|p| rect.contains(p));
+    // This pad is the drop target exactly when the pointer is inside it
+    // -- for the app's own precisely-tracked Browser-pane drag. An OS
+    // file drag can't be pinned to one pad this way at all (`drag.
+    // precise`'s own doc comment): X11 never reports where over the
+    // window it actually is, at any point during the gesture, so the
+    // best honest target is whichever pad is already selected -- the
+    // same one "Browse for sample…" already loads onto.
+    let is_drag_target = if drag.precise {
+        drag.pos.is_some_and(|p| rect.contains(p))
+    } else {
+        is_selected
+    };
     let border = if is_drag_target && drag.hovering {
         // A thick bright "drop here" cue, distinct from the other states.
         egui::Stroke::new(3.0_f32, egui::Color32::WHITE)
@@ -715,9 +956,24 @@ fn draw_pad(
     }
     let sample_hint = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
     let response = response.on_hover_text(format!(
-        "Pad {} — {sample_hint}\nClick to select. Drag a sample file here to load it.",
+        "Pad {} — {sample_hint}\nClick to select, Shift-click to rename. Drag a sample file here to load it.",
         pad + 1
     ));
+
+    let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+    if shift_clicked {
+        let buffer_id = ui.id().with("drumkit_rename_buffer");
+        let focus_id = ui.id().with("drumkit_rename_needs_focus");
+        // The pad's real current name, not `sample_hint` -- that falls
+        // back to the literal string "(empty)" for an unloaded pad, which
+        // would otherwise seed the rename field with text to delete.
+        let current_name = names.get(pad).map(|e| e.name.clone()).unwrap_or_default();
+        ui.memory_mut(|m| {
+            m.data.insert_temp(renaming_id, pad);
+            m.data.insert_temp(buffer_id, current_name);
+            m.data.insert_temp(focus_id, true);
+        });
+    }
 
     // Press-and-hold preview, keyed through `ui.memory()` since this
     // panel needs 16 independent held flags.
@@ -777,6 +1033,198 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
 }
 
 #[cfg(test)]
+mod pad_rename_tests {
+    use super::*;
+    use crate::{effects, ClapInstrumentHandle};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    fn probe_handle() -> Arc<ClapInstrumentHandle> {
+        let controls: Vec<effects::EffectControl> = (0..82)
+            .map(|i| {
+                effects::EffectControl::new(
+                    format!("c{i}"),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
+            .collect();
+        Arc::new(ClapInstrumentHandle {
+            plugin_path: PathBuf::new(),
+            plugin_id: "probe".to_string(),
+            display_name: "probe".to_string(),
+            controls,
+            sample_path: Mutex::new(None),
+        })
+    }
+
+    fn no_drag() -> DragState {
+        DragState {
+            pos: None,
+            hovering: false,
+            dropped_path: None,
+            app_drag_resolved: false,
+            precise: false,
+        }
+    }
+
+    /// Regression test for the feature this whole module adds: shift-
+    /// click a pad (the same convention `ui/tracks.rs`'s track name
+    /// button already uses) must enter rename mode, seeded with the
+    /// pad's *real* current name -- not the hover tooltip's "(empty)"
+    /// placeholder text for an unloaded pad, which would otherwise leave
+    /// the field pre-filled with text to delete first.
+    #[test]
+    fn shift_click_enters_rename_mode_seeded_with_the_pads_current_name() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let names = [crate::clap_host::ClapNoteNameEntry {
+            name: "Kick".to_string(),
+            port: -1,
+            key: FIRST_PAD_NOTE as i16,
+            channel: -1,
+        }];
+        let drag = no_drag();
+        let ctx = egui::Context::default();
+        let mut pad_origin = egui::Pos2::ZERO;
+        let mut renaming_id = egui::Id::NULL;
+        let mut buffer_id = egui::Id::NULL;
+
+        // Frame 1: lay out with no input -- learn pad 0's own rect (its
+        // top-left is wherever the fresh `CentralPanel`'s cursor starts)
+        // and the shared "who's renaming"/"rename buffer" memory ids.
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pad_origin = ui.cursor().min;
+                renaming_id = renaming_pad_id(ui);
+                buffer_id = ui.id().with("drumkit_rename_buffer");
+                draw_pad(ui, &handle, &track, 0, &drag, &names, false);
+            });
+        });
+        let pad_center =
+            egui::Rect::from_min_size(pad_origin, egui::vec2(PAD_SIZE, PAD_SIZE)).center();
+
+        // Frame 2: press, Shift held, at the pad's center. `ui.input(|i|
+        // i.modifiers)` reads `RawInput`'s own top-level `modifiers`
+        // field, not a per-event one -- an individual `PointerButton`
+        // event's own `modifiers` is for its own record only.
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let press = egui::RawInput {
+            modifiers: shift,
+            events: vec![
+                egui::Event::PointerMoved(pad_center),
+                egui::Event::PointerButton {
+                    pos: pad_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: shift,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(press, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_pad(ui, &handle, &track, 0, &drag, &names, false);
+            });
+        });
+        // Frame 3: release, still hovering, still Shift held -- egui's
+        // own click detection needs the press and release on separate
+        // frames, the same as a real press-then-release gesture would
+        // naturally land.
+        let release = egui::RawInput {
+            modifiers: shift,
+            events: vec![egui::Event::PointerButton {
+                pos: pad_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: shift,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(release, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_pad(ui, &handle, &track, 0, &drag, &names, false);
+            });
+        });
+
+        assert_eq!(
+            ctx.memory(|m| m.data.get_temp::<usize>(renaming_id)),
+            Some(0),
+            "shift-clicking pad 0 must enter rename mode for pad 0"
+        );
+        assert_eq!(
+            ctx.memory(|m| m.data.get_temp::<String>(buffer_id)),
+            Some("Kick".to_string()),
+            "the rename field must seed from the pad's real current name"
+        );
+    }
+
+    /// A plain click (no Shift) must never enter rename mode.
+    #[test]
+    fn a_plain_click_does_not_enter_rename_mode() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let drag = no_drag();
+        let ctx = egui::Context::default();
+        let mut pad_origin = egui::Pos2::ZERO;
+        let mut renaming_id = egui::Id::NULL;
+
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pad_origin = ui.cursor().min;
+                renaming_id = renaming_pad_id(ui);
+                draw_pad(ui, &handle, &track, 0, &drag, &[], false);
+            });
+        });
+        let pad_center =
+            egui::Rect::from_min_size(pad_origin, egui::vec2(PAD_SIZE, PAD_SIZE)).center();
+
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pad_center),
+                egui::Event::PointerButton {
+                    pos: pad_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(press, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_pad(ui, &handle, &track, 0, &drag, &[], false);
+            });
+        });
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: pad_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(release, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_pad(ui, &handle, &track, 0, &drag, &[], false);
+            });
+        });
+
+        assert_eq!(
+            ctx.memory(|m| m.data.get_temp::<usize>(renaming_id)),
+            None,
+            "a plain click must never enter rename mode"
+        );
+    }
+}
+
+#[cfg(test)]
 mod pad_settings_height_check {
     use super::*;
     use crate::{effects, ClapInstrumentHandle};
@@ -830,6 +1278,79 @@ mod pad_settings_height_check {
 }
 
 #[cfg(test)]
+mod next_choke_group_selectable_tests {
+    use super::*;
+    use crate::{effects, ClapInstrumentHandle};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    /// `assignments`: `(pad, choke_group)` pairs; every other pad stays
+    /// unassigned (group 0, "None").
+    fn handle_with_choke_groups(assignments: &[(usize, u8)]) -> Arc<ClapInstrumentHandle> {
+        let controls: Vec<effects::EffectControl> = (0..82)
+            .map(|i| {
+                effects::EffectControl::new(
+                    format!("c{i}"),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
+            .collect();
+        for &(pad, group) in assignments {
+            controls[pad * SLOTS_PER_PAD + 3].value.set(group as f32);
+        }
+        Arc::new(ClapInstrumentHandle {
+            plugin_path: PathBuf::new(),
+            plugin_id: "probe".to_string(),
+            display_name: "probe".to_string(),
+            controls,
+            sample_path: Mutex::new(None),
+        })
+    }
+
+    /// Regression test for a real, reported bug: with pad 0 the *sole*
+    /// member of the highest used group (C, 3), the "next" square (D)
+    /// used to be clickable, and clicking it just moved pad 0's own
+    /// membership from C to D -- C then vanished from the used-groups
+    /// row and D took its place, reading to the user as C and D swapping
+    /// rather than a new group being created.
+    #[test]
+    fn next_group_is_not_selectable_while_the_last_used_group_has_only_this_pad() {
+        let handle = handle_with_choke_groups(&[(0, 1), (1, 2), (2, 3)]); // A, B, C
+        let used = [1u8, 2, 3];
+        // Pad 2 is C's only member: minting D from pad 2 would swap C/D.
+        assert!(!next_choke_group_selectable(&handle, 2, &used));
+    }
+
+    /// The rule only cares about the *last* used group (C, right before
+    /// the new one, D): a pad that isn't even in C at all is unaffected
+    /// by C's own membership count, and stays free to pick D.
+    #[test]
+    fn a_pad_outside_the_last_used_group_entirely_is_unaffected_by_it() {
+        let handle = handle_with_choke_groups(&[(0, 1), (1, 2), (2, 3)]); // A, B, C
+        let used = [1u8, 2, 3];
+        assert!(next_choke_group_selectable(&handle, 0, &used));
+    }
+
+    #[test]
+    fn next_group_is_selectable_once_another_pad_shares_the_last_used_group() {
+        // Pads 2 and 3 both in C: pad 2 minting D leaves pad 3 still
+        // holding C, so C doesn't disappear -- no swap illusion.
+        let handle = handle_with_choke_groups(&[(0, 1), (1, 2), (2, 3), (3, 3)]);
+        let used = [1u8, 2, 3];
+        assert!(next_choke_group_selectable(&handle, 2, &used));
+    }
+
+    #[test]
+    fn the_very_first_group_is_always_selectable() {
+        let handle = handle_with_choke_groups(&[]);
+        assert!(next_choke_group_selectable(&handle, 0, &[]));
+    }
+}
+
+#[cfg(test)]
 mod pad_grid_label_tests {
     use super::*;
     use crate::clap_host::ClapNoteNameEntry;
@@ -874,6 +1395,173 @@ mod pad_grid_label_tests {
         assert!(
             label.ends_with('…'),
             "expected the truncated label to end with an ellipsis, got {label:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod drag_state_tests {
+    use super::*;
+
+    /// While the ROOT window says the drag is still held (`released:
+    /// false`), it must not be treated as resolved -- only its arrival
+    /// (`hovering`) matters. Deliberately captured against a context
+    /// that never saw a press at all (`ctx.run(Default::default(), ..)`)
+    /// to prove resolution doesn't come from this window's own pointer
+    /// state, which is exactly what a real cross-window drag looks like
+    /// from here (see `AppDrag`'s doc comment).
+    #[test]
+    fn app_drag_stays_unresolved_while_root_has_not_released() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from("/tmp/kick.wav");
+        let mut captured: Option<DragState> = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            captured = Some(DragState::capture(
+                ctx,
+                Some(AppDrag {
+                    path: &path,
+                    local_pos: Some(egui::pos2(10.0, 10.0)),
+                    released: false,
+                }),
+            ));
+        });
+        let drag = captured.unwrap();
+        assert!(
+            drag.hovering,
+            "an in-flight app drag should brighten a pad the same way an OS file drag does"
+        );
+        assert!(
+            !drag.app_drag_resolved,
+            "root hasn't released yet: not resolved"
+        );
+        assert_eq!(drag.dropped_path, None);
+    }
+
+    /// This is the cross-window case this whole feature exists for: a
+    /// Drum Kit window that never saw the original press (it happened in
+    /// the Browser pane's own, different OS window, and X11's implicit
+    /// pointer grab keeps every subsequent event routed there for the
+    /// whole gesture) must still resolve the drop correctly -- driven
+    /// entirely by the ROOT-supplied `released` flag, never by anything
+    /// read from this window's own (blind) `ctx.input()`. The context
+    /// here never observes a press either, exactly mirroring the real
+    /// window, and resolution still fires because `released: true` was
+    /// handed down.
+    #[test]
+    fn app_drag_resolves_only_from_the_root_supplied_released_flag() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from("/tmp/snare.wav");
+        let mut captured: Option<DragState> = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            captured = Some(DragState::capture(
+                ctx,
+                Some(AppDrag {
+                    path: &path,
+                    local_pos: Some(egui::pos2(5.0, 5.0)),
+                    released: true,
+                }),
+            ));
+        });
+        let drag = captured.unwrap();
+        assert!(drag.app_drag_resolved);
+        assert_eq!(drag.dropped_path, Some(path));
+    }
+
+    /// The actual regression this design fixes: the old code resolved a
+    /// drag the instant *this window's own* `ctx.input()` read the
+    /// primary button as not down -- which, for a context that never
+    /// observed the original press at all (exactly what every Drum Kit
+    /// window sees for a drag that started in the Browser pane's
+    /// separate OS window), is `false` from the very first frame. A
+    /// still-in-flight drag (`released: false`) must not resolve just
+    /// because this window's own blind pointer state says nothing is
+    /// down.
+    #[test]
+    fn a_blind_context_that_never_saw_the_press_does_not_fabricate_a_resolved_drop() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from("/tmp/hat.wav");
+        let mut captured: Option<DragState> = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(!ctx.input(|i| i.pointer.primary_down()));
+            captured = Some(DragState::capture(
+                ctx,
+                Some(AppDrag {
+                    path: &path,
+                    local_pos: Some(egui::pos2(1.0, 1.0)),
+                    released: false,
+                }),
+            ));
+        });
+        let drag = captured.unwrap();
+        assert!(
+            !drag.app_drag_resolved,
+            "the ROOT window says the drag is still held; this window's own blind state must not override that"
+        );
+    }
+
+    /// No app-level drag in flight at all: must never fabricate a drop.
+    #[test]
+    fn no_app_drag_never_resolves_or_drops_anything() {
+        let ctx = egui::Context::default();
+        let mut captured: Option<DragState> = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            captured = Some(DragState::capture(ctx, None));
+        });
+        let drag = captured.unwrap();
+        assert!(!drag.hovering);
+        assert!(!drag.app_drag_resolved);
+        assert_eq!(drag.dropped_path, None);
+    }
+
+    /// The app's own Browser-pane drag carries a ROOT-authoritative,
+    /// continuously-updated position, so it's precise enough to target
+    /// one specific pad out of sixteen.
+    #[test]
+    fn app_drag_is_precise() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from("/tmp/crash.wav");
+        let mut captured: Option<DragState> = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            captured = Some(DragState::capture(
+                ctx,
+                Some(AppDrag {
+                    path: &path,
+                    local_pos: Some(egui::pos2(20.0, 20.0)),
+                    released: false,
+                }),
+            ));
+        });
+        assert!(captured.unwrap().precise);
+    }
+
+    /// An OS-level file drag is never precise -- X11's XDND protocol
+    /// (confirmed via winit's own X11 event processor) never reports a
+    /// position, at any point in the gesture, so per-pad hit-testing
+    /// would be meaningless.
+    #[test]
+    fn os_drag_is_not_precise() {
+        let ctx = egui::Context::default();
+        let mut captured: Option<DragState> = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                hovered_files: vec![egui::HoveredFile {
+                    path: Some(PathBuf::from("/tmp/ride.wav")),
+                    mime: String::new(),
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                captured = Some(DragState::capture(ctx, None));
+            },
+        );
+        let drag = captured.unwrap();
+        assert!(
+            drag.hovering,
+            "an OS file hovering should still brighten the panel"
+        );
+        assert!(
+            !drag.precise,
+            "an OS drag's position can't be trusted to pick one pad"
         );
     }
 }

@@ -4,6 +4,7 @@
 //! pop-out window. The knob-cluster helpers live in `ui/widgets.rs`.
 
 use crate::lock::LockIgnorePoison;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -502,8 +503,44 @@ fn draw_native_gui_or_fallback(
     }
 }
 
+/// The app's own in-flight Browser-pane sample drag, as seen from *any*
+/// instrument editor's own separate OS viewport — reconstructed by the
+/// per-track loop below (`root_global_cursor_pos`/`root_drag_released`)
+/// from the ROOT window's own authoritative pointer state, not read
+/// from a given editor's own `ctx.input()`. Confirmed live (with a
+/// diagnostic overlay on both sides, during the Drum Kit case this was
+/// first built for) that an editor window's own pointer state is
+/// useless for a drag that started elsewhere: the press landed in the
+/// Browser pane's own, separate OS window, and X11's implicit pointer
+/// grab keeps routing every subsequent motion and the eventual release
+/// to *that* window for the rest of the gesture — the editor window
+/// observes none of it, so `ctx.input(|i| i.pointer.hover_pos()/
+/// primary_down())` there just stay frozen at whatever they were the
+/// instant before the drag began. A genuine OS-level file drop (from
+/// the system's own file manager) is unaffected and still read straight
+/// off the editor's own `ctx.input()`: XDND actually targets whichever
+/// window the file is currently over, unlike this app-internal drag.
+#[derive(Clone, Copy)]
+pub(crate) struct AppDrag<'a> {
+    pub path: &'a Path,
+    /// The drag's current position in this viewport's own local
+    /// coordinates, computed by the caller as `root_global_cursor_pos -
+    /// this_viewport_outer_rect.min` — `None` until the caller has
+    /// learned both.
+    pub local_pos: Option<egui::Pos2>,
+    /// Whether the ROOT window's own pointer was released this frame.
+    pub released: bool,
+}
+
 /// Picks the dedicated panel for a bundled instrument by exact plugin
-/// id (never by name), else the generic panel.
+/// id (never by name), else the generic panel. `drumkit_drag`/
+/// `drumkit_drag_resolved` only matter for the Drum Kit arm — see
+/// `AppDrag`'s own doc comment. Every *other* arm's drop handling
+/// (a sample landing anywhere on its editor loads it the same way
+/// dropping on the track's own lane would, CLAP or VST3 alike) is
+/// resolved generically one level up, in the per-track loop that calls
+/// this — see that loop's own `generic_sample_drops` doc comment.
+#[allow(clippy::too_many_arguments)]
 fn draw_instrument_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
@@ -512,6 +549,8 @@ fn draw_instrument_panel(
     sampler_waveform_cache: &mut super::sampler_ui::WaveformCache,
     tempo_bpm: f32,
     beats_per_bar: u32,
+    drumkit_drag: Option<AppDrag<'_>>,
+    drumkit_drag_resolved: &mut bool,
 ) {
     if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
         super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
@@ -525,7 +564,7 @@ fn draw_instrument_panel(
             beats_per_bar,
         );
     } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
-        super::drumkit_ui::draw_panel(ui, handle, track);
+        *drumkit_drag_resolved = super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag);
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
     }
@@ -1857,6 +1896,70 @@ impl SlimphonicApp {
         // is the root viewport), for an explicit starting position instead
         // of the window manager's guess.
         let main_window_rect = ctx.input(|i| i.viewport().outer_rect);
+        // Read once, before `self.tracks.iter_mut()` below borrows
+        // `self.tracks` for the whole loop: *any* open instrument editor
+        // stays `WindowLevel::AlwaysOnTop` for as long as a sample drag
+        // from the Browser pane is actually in flight — normal `WindowLevel
+        // ::Normal` window stacking applies the rest of the time, which is
+        // what already gives every instrument editor its ordinary hide-
+        // behind-the-main-window behavior on a Tracks/Mixer/Effects click;
+        // no code needed there; this only adds the opposite override once
+        // a drag is genuinely under way (`plans/20260920.
+        // DrumKitBrowserDragDrop.md`). Generic on purpose, not gated on
+        // Drum Kit specifically: any instrument's own editor (a hosted
+        // third-party plugin included) is a plausible drop target for a
+        // dragged sample, or at least should visually rise above the
+        // Browser pane the same way while a drag is heading its way, even
+        // before this host can resolve a drop onto anything but a Drum Kit
+        // pad.
+        //
+        // Deliberately *not* triggered by merely hovering the Browser
+        // pane (an earlier version of this was): `AlwaysOnTop` doesn't
+        // just render above other windows, it steals *input* from
+        // whatever it visually overlaps too. Hovering fires the instant
+        // the pointer enters the Browser pane — before the user has even
+        // pressed down on a row — so if the Drum Kit window's own screen
+        // position happens to overlap the Browser pane at all, that
+        // click never reached the row in the first place: `drag_
+        // started()` could never fire, so the drag could never begin.
+        // `self.dragging` only becomes `Some(..)` *after* a real press-
+        // and-drag on a row already succeeded, so gating on it instead
+        // can never block the click that starts the gesture — only
+        // requests being visible once there's already something to drop.
+        let browser_drag_active = matches!(&self.dragging, Some(DragPayload::Wav(_)));
+        // Same reasoning, same pre-loop capture: a Drum Kit pad reads
+        // this from inside its own separate viewport, which has no
+        // access to `self.dragging` otherwise.
+        let dragging_wav_path: Option<PathBuf> = match &self.dragging {
+            Some(DragPayload::Wav(path)) => Some(path.clone()),
+            _ => None,
+        };
+        // The ROOT window's own authoritative view of the in-flight drag
+        // — a Drum Kit pad's drop target can't be resolved from *its
+        // own* pointer state (see `drumkit_ui::AppDrag`'s doc comment:
+        // this window never observes a gesture that began in a
+        // different OS window at all, thanks to X11's implicit pointer
+        // grab keeping it routed to the Browser pane's window for the
+        // whole gesture). `hover_pos` here is ROOT's own window-local
+        // pointer position, translated to screen space via its own
+        // outer rect; the Drum Kit's own viewport later re-translates
+        // this into *its* local space using its own outer rect, known
+        // only from inside its own `show_viewport_immediate` closure.
+        let root_global_cursor_pos: Option<egui::Pos2> = main_window_rect.and_then(|rect| {
+            ctx.input(|i| i.pointer.hover_pos())
+                .map(|local| rect.min + local.to_vec2())
+        });
+        let root_drag_released = ctx.input(|i| i.pointer.any_released());
+        let mut any_drumkit_drag_resolved = false;
+        // A sample resolved onto some *other* open instrument editor
+        // this frame (track index, dropped path) — applied after the
+        // loop via `SlimphonicApp::load_wav_as_sampler`, the same
+        // function a same-window drop onto the track's own Tracks-pane
+        // lane already goes through. Deferred for the same reason
+        // `sample_reloads_needed` below is: that call needs `&mut self`
+        // beyond `self.tracks`, which is still borrowed for the
+        // remainder of this loop.
+        let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -1901,6 +2004,7 @@ impl SlimphonicApp {
             });
 
             let viewport_id = instrument_viewport_id(track.id);
+            let is_drumkit = matches!(&track.slot, InstrumentSlot::Clap(handle) if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID);
             // `gui_create` takes no window handle, so it can run before
             // the viewport exists purely to learn the preferred size; it's
             // idempotent. Opening at the real size avoids the visible
@@ -1957,17 +2061,41 @@ impl SlimphonicApp {
                 .with_inner_size(default_size)
                 .with_visible(editor_visible_now)
                 .with_drag_and_drop(true);
-            if let Some(main_rect) = main_window_rect {
-                // Centered on the main window with a small per-track cascade;
-                // only the initial position.
-                let cascade = egui::vec2(
-                    (track_index % 6) as f32 * 24.0,
-                    (track_index % 6) as f32 * 24.0,
-                );
-                let top_left = main_rect.center()
-                    - egui::vec2(default_size[0], default_size[1]) / 2.0
-                    + cascade;
-                builder = builder.with_position(top_left);
+            // The comment above always said "only the initial position",
+            // but nothing actually enforced that: this ran (and set
+            // `with_position`) on *every* frame the editor was open, not
+            // only its first. If `main_window_rect` has any frame-to-
+            // frame jitter at all (window managers commonly report an
+            // outer rect that isn't perfectly stable), that kept
+            // snapping the window back to its computed centered spot —
+            // fighting a manual drag away from it, and, worse, a real,
+            // reported bug: at the app's own default sizes (1100px main
+            // window, 200px Browser pane, a ~600px-wide Drum Kit editor)
+            // that centered position sits only ~50px clear of the
+            // Browser's right edge, well within jitter/resize range of
+            // actually overlapping it -- which would silently swallow
+            // every click meant for a Browser row underneath, in a way
+            // no `WindowLevel` change could ever fix, since ordinary
+            // window stacking already puts a just-opened window above
+            // the one it was opened from. Positioned once now, tracked
+            // in `ctx.memory()` by this viewport's own id.
+            let positioned_once_id =
+                egui::Id::new("instrument_editor_positioned_once").with(viewport_id);
+            let already_positioned = ctx
+                .memory(|m| m.data.get_temp::<bool>(positioned_once_id))
+                .unwrap_or(false);
+            if !already_positioned {
+                if let Some(main_rect) = main_window_rect {
+                    let cascade = egui::vec2(
+                        (track_index % 6) as f32 * 24.0,
+                        (track_index % 6) as f32 * 24.0,
+                    );
+                    let top_left = main_rect.center()
+                        - egui::vec2(default_size[0], default_size[1]) / 2.0
+                        + cascade;
+                    builder = builder.with_position(top_left);
+                    ctx.memory_mut(|m| m.data.insert_temp(positioned_once_id, true));
+                }
             }
 
             let main_window_focused = self.main_window_focused;
@@ -1981,6 +2109,27 @@ impl SlimphonicApp {
             // The engine's handle, named apart from the GUI-side `track`.
             let track_handle = &track.track;
             let mut close_requested = false;
+            // Only meaningful for the Drum Kit arm below; every other
+            // plugin ignores both. `drumkit_drag_path` is `Some` only
+            // for a Drum Kit track, so a sample dragged from the Browser
+            // pane can never accidentally "land" on some other open
+            // editor's window.
+            let drumkit_drag_path = is_drumkit.then_some(dragging_wav_path.as_deref()).flatten();
+            let mut drumkit_drag_resolved = false;
+            // The same drag, offered to every *other* open instrument
+            // editor generically — see the `if !is_drumkit` block inside
+            // the closure below for what "resolved" means here (either
+            // an app-internal drop or a real OS file drop), and
+            // `generic_sample_drops`, collected after the whole loop,
+            // for how it's applied.
+            let generic_drag_path = (!is_drumkit)
+                .then_some(dragging_wav_path.as_deref())
+                .flatten();
+            let mut generic_drag_resolved: Option<PathBuf> = None;
+            // Translated into this viewport's own local space from
+            // *inside* its own `show_viewport_immediate` closure below,
+            // since only there is its own current outer rect known —
+            // see `root_global_cursor_pos`'s own doc comment above.
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
                 // `with_visible` only sets the initial state; keep it in sync.
@@ -1988,6 +2137,98 @@ impl SlimphonicApp {
                 if !editor_visible_now {
                     // Hidden but alive: nothing else to do this frame.
                     return;
+                }
+                // Re-evaluated from *this* viewport's own frame, not the
+                // root window's: if the main window goes idle (loses
+                // focus, stops repainting -- ordinary reactive-GUI
+                // behavior), a command sent only from its own pass would
+                // never fire again, leaving whatever `WindowLevel` was
+                // last sent stuck at the OS level with nothing left to
+                // correct it. `main_window_focused || this window's own
+                // focus` covers both click-to-focus and focus-follows-
+                // mouse window managers -- a drag that's moved onto this
+                // window without a click yet (focus-follows-mouse) or
+                // still in flight from the Browser pane under click-to-
+                // focus (this window was never clicked, so the main
+                // window plausibly still has focus) must both still count.
+                let this_focused = ctx.input(|i| i.focused);
+                let level = if browser_drag_active && (main_window_focused || this_focused) {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                // Sent only on an actual change, not every frame:
+                // `egui-winit` forwards this straight to `winit`'s own
+                // `Window::set_window_level`, an X11 `_NET_WM_STATE`
+                // client message under the hood -- sending that every
+                // single frame (most of them a no-op re-affirming the
+                // same level) was reported live to be enough window-
+                // manager churn that a drag *starting* in the main
+                // window's own Browser pane never got past its own
+                // drag-threshold detection at all while this window
+                // was open, even before the drag ever reached here.
+                // Keyed per viewport (not a single shared id) since every
+                // open instrument editor now runs this independently.
+                let level_id = egui::Id::new("instrument_window_level_sent").with(viewport_id);
+                if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                    ctx.memory_mut(|m| m.data.insert_temp(level_id, level));
+                }
+                // This viewport's own local view of the in-flight
+                // app-internal drag, built from the ROOT window's
+                // authoritative position and release state (`root_
+                // global_cursor_pos`/`root_drag_released`, captured
+                // before the loop) rather than this window's own
+                // `ctx.input()` — see `AppDrag`'s own doc comment for why
+                // that's necessary. Shared by the Drum Kit arm below and
+                // the generic drop handling right after it.
+                let this_local_pos = root_global_cursor_pos.and_then(|global| {
+                    ctx.input(|i| i.viewport().outer_rect)
+                        .map(|rect| global - rect.min.to_vec2())
+                });
+                let drumkit_drag = drumkit_drag_path.map(|path| AppDrag {
+                    path,
+                    local_pos: this_local_pos,
+                    released: root_drag_released,
+                });
+                // Every *other* open instrument editor — not Drum Kit,
+                // which resolves its own drop per-pad above and ignores
+                // this — is a plausible drop target too, CLAP or VST3,
+                // bundled or third-party alike: a sample landing anywhere
+                // on the window loads the same way dropping it on the
+                // track's own lane in the Tracks pane already does
+                // (`SlimphonicApp::load_wav_as_sampler`, applied once per
+                // the whole loop, below), regardless of which specific
+                // plugin is loaded — this block never inspects `slot` to
+                // decide whether to offer the visual/drop at all, only
+                // whether one actually lands. `arrived` mirrors the same
+                // "inside this window's own bounds" check `AppDrag`'s
+                // consumers already use for their own ghost visuals,
+                // since `this_local_pos` is known well before the cursor
+                // has actually reached this window. An OS-level file drop
+                // needs no such check: unlike Drum Kit's sixteen pads,
+                // there's only one drop target here, so the position-less
+                // XDND protocol (see `AppDrag`'s doc comment) is no
+                // obstacle at all.
+                if !is_drumkit {
+                    let arrived =
+                        this_local_pos.is_some_and(|p| ctx.input(|i| i.screen_rect()).contains(p));
+                    if let Some(path) = generic_drag_path.filter(|_| arrived) {
+                        let text = format!(
+                            "🎵 {}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
+                    }
+                    let os_dropped_path =
+                        ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+                    if let Some(path) = os_dropped_path {
+                        generic_drag_resolved = Some(path);
+                    } else if arrived && root_drag_released {
+                        if let Some(path) = generic_drag_path {
+                            generic_drag_resolved = Some(path.to_path_buf());
+                        }
+                    }
                 }
                 // The wrapper bar: the Native/Generic tab strip every
                 // instrument gets; without `clap.gui` only Generic is shown,
@@ -2091,6 +2332,8 @@ impl SlimphonicApp {
                                             sampler_waveform_cache,
                                             tempo_bpm,
                                             beats_per_bar,
+                                            drumkit_drag,
+                                            &mut drumkit_drag_resolved,
                                         )
                                     },
                                 );
@@ -2161,9 +2404,29 @@ impl SlimphonicApp {
                 // The window's [X]: a hide, see `Track::hide_editor`.
                 track.hide_editor(self.ui_time);
             }
+            any_drumkit_drag_resolved |= drumkit_drag_resolved;
+            if let Some(path) = generic_drag_resolved {
+                generic_sample_drops.push((track_index, path));
+            }
         }
         if space_toggled {
             self.toggle_playback();
+        }
+        // Deferred exactly like `sample_reloads_needed` below: needs
+        // `&mut self` beyond `self.tracks`, which the loop above still
+        // had borrowed. In practice at most one editor can plausibly
+        // resolve a single in-flight drag, but looping is no more
+        // expensive than an `if let` and stays correct if that ever
+        // changes.
+        for (track_index, path) in generic_sample_drops {
+            self.load_wav_as_sampler(track_index, &path);
+        }
+        if any_drumkit_drag_resolved {
+            // The drag ended over this window (or was cancelled there);
+            // either way, the Browser pane's own release-driven clear
+            // (`SlimphonicApp::update`) never saw it, since it happened
+            // in a different OS window.
+            self.dragging = None;
         }
         apply_undo_events(self, undo_events);
     }
