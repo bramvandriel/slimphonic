@@ -2152,6 +2152,42 @@ impl ClapGuiState {
     }
 }
 
+impl crate::plugin_gui::NativeGui for ClapGuiState {
+    fn supported(&mut self) -> bool {
+        self.gui_supported()
+    }
+    fn create(&mut self) -> Option<(u32, u32)> {
+        self.gui_create()
+    }
+    fn embed(&mut self, x11_window: u64) -> bool {
+        self.gui_embed(x11_window)
+    }
+    fn show(&mut self) {
+        self.gui_show()
+    }
+    fn hide(&mut self) {
+        self.gui_hide()
+    }
+    fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.gui_set_size(width, height)
+    }
+    fn pump(&mut self) {
+        self.gui_pump()
+    }
+    fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        self.gui_take_pending_resize()
+    }
+    fn was_closed(&mut self) -> bool {
+        self.gui_was_closed()
+    }
+    fn destroy(&mut self) {
+        self.gui_destroy()
+    }
+    fn as_clap_gui_mut(&mut self) -> Option<&mut ClapGuiState> {
+        Some(self)
+    }
+}
+
 /// The audio-thread side of a hosted CLAP instrument: no audio input,
 /// one stereo output, notes delivered on the port/dialect
 /// `clap.note-ports` reported (default: port 0, CLAP dialect).

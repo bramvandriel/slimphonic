@@ -63,9 +63,16 @@ instead of SDK crates) exist specifically to keep that true.
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it. Hosts both effects and instruments (note-on/
     off, pitch bend via `IMidiMapping`), same-or-split processor/
-    controller classes, one main stereo bus. No GUI embedding, no MIDI
-    CC passthrough, no generic state persistence yet — see that file's
-    own top-of-file doc comment for the full, current scope list.
+    controller classes (connected through `IConnectionPoint` when
+    split), one main stereo bus. Native GUI embedding (`IPlugView`, X11
+    XEmbed) through `Vst3Gui`, the VST3 half of `plugin_gui::NativeGui`
+    — the same trait a CLAP plugin's `clap.gui` state now also
+    implements, so the wrapper window/companion-window machinery above
+    it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
+    Parameters mirror both ways between the editor and this app's own
+    panels. No MIDI CC passthrough, no generic state persistence yet —
+    see that file's own top-of-file doc comment for the full, current
+    scope list.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
   (blocking D-Bus client for RealtimeKit) — the standard *unprivileged*
   way desktop Linux grants real-time thread priority (what PipeWire/
@@ -650,6 +657,31 @@ Letters are chronological. **Done** (`plans/done/`):
   preset-load, undo and context-menu were built from it. Remaining:
   track-info, voice-info, log, param-indication, render, and the
   multi-I/O port configs.
+- **20260920. VST3 GUI** — native `IPlugView` embedding (X11 XEmbed only)
+  shipped: `Vst3Gui` (`vst3_host.rs`) owns the controller (moved out of
+  `Vst3Effect`/`Vst3Instrument`), the view, and every new GUI-hosting
+  host object (`IHostApplication`, `IMessage`/`IAttributeList`,
+  `IComponentHandler`+`IComponentHandler2`, a combined `IPlugFrame`+
+  `Linux::IRunLoop`) — real, non-transient reference counting throughout,
+  unlike this file's earlier per-`process()`-call host objects. A split
+  controller/processor is connected through `IConnectionPoint`; every
+  `initialize()` gets a real context instead of `null`. One new
+  `plugin_gui::NativeGui` trait unifies the wrapper/companion-window
+  machinery across formats — `ClapGuiState` implements it too now, and
+  `ui/effects_ui.rs`'s `InstrumentGuiAccess`/`EffectGuiAccess` no longer
+  name CLAP specifically (an `EffectSlot`'s own `native_gui` mutex is
+  deliberately separate from a CLAP effect's still-in-processor one —
+  unifying those is a later cleanup, not part of this pass). Parameters
+  mirror both ways (`Vst3Gui::pump`, skipping a control mid-drag).
+  Verified against real Surge XT Effects/Surge XT (`vst3_host.rs`'s own
+  `surge_xt_*_gui_creates_and_tears_down_twice_cleanly` tests): view
+  create → destroy → recreate → destroy, then drop while the processor
+  is still alive, all clean. Still open, deliberately deferred: state
+  save/load (`getState`/`setState` persistence — the plan's own step 4),
+  and registering VST3 targets in the existing CLAP-only `poll_plugin_
+  params` catch-all (the eager `performEdit`/`restartComponent` path
+  above covers the common case without it). `plans/20260920.Vst3Gui.md`
+  has the full design; not moved to `plans/done/` until both land.
 ## Established conventions
 
 - **Pre-1.0, backward compatibility is not a goal.** No released version

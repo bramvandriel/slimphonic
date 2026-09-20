@@ -217,6 +217,14 @@ pub struct EffectSlot {
     pub has_sidechain_port: bool,
     pub preset_load_supported: bool,
     pub context_menu_supported: bool,
+    /// A VST3 slot's native-GUI state (`plugin_gui::NativeGui`, a
+    /// `Vst3Gui`), behind its own mutex the audio thread never touches --
+    /// deliberately a *separate* mechanism from a CLAP slot's own native
+    /// GUI, which still lives inside `processor` under the try-locked
+    /// processor mutex (`with_clap_effect_mut`). Unifying the two is a
+    /// worthwhile later cleanup, not part of `plans/20260920.Vst3Gui.md`.
+    /// Always `None` for LADSPA/CLAP.
+    pub native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -229,19 +237,34 @@ impl EffectSlot {
         mut processor: Box<dyn Effect>,
         spectrum_tap: Option<Arc<SpectrumTap>>,
     ) -> Arc<Self> {
-        let (readouts, has_sidechain_port, preset_load_supported, context_menu_supported) =
-            match processor
-                .as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapEffect>()
-            {
-                Some(clap) => (
-                    clap.readouts(),
-                    clap.has_sidechain_port(),
-                    clap.preset_load_supported(),
-                    clap.context_menu_supported(),
-                ),
-                None => (Arc::new(Default::default()), false, false, false),
-            };
+        let (
+            readouts,
+            has_sidechain_port,
+            preset_load_supported,
+            context_menu_supported,
+            native_gui,
+        ) = if let Some(clap) = processor
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapEffect>()
+        {
+            (
+                clap.readouts(),
+                clap.has_sidechain_port(),
+                clap.preset_load_supported(),
+                clap.context_menu_supported(),
+                None,
+            )
+        } else if let Some(vst3) = processor
+            .as_any_mut()
+            .downcast_mut::<crate::vst3_host::Vst3Effect>()
+        {
+            let gui = vst3
+                .take_gui_state()
+                .map(|g| g as Box<dyn crate::plugin_gui::NativeGui>);
+            (Arc::new(Default::default()), false, false, false, gui)
+        } else {
+            (Arc::new(Default::default()), false, false, false, None)
+        };
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
@@ -264,7 +287,18 @@ impl EffectSlot {
             has_sidechain_port,
             preset_load_supported,
             context_menu_supported,
+            native_gui: Mutex::new(native_gui),
         })
+    }
+
+    /// Runs `f` on the VST3 slot's native-GUI state, if it has one. See
+    /// `native_gui`'s own field doc comment.
+    pub fn with_native_gui_mut<R>(
+        &self,
+        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
+    ) -> Option<R> {
+        let mut guard = self.native_gui.lock_ignore_poison();
+        Some(f(&mut **guard.as_mut()?))
     }
 
     pub fn sidechain_source(&self) -> Option<u64> {
@@ -307,10 +341,14 @@ impl EffectSlot {
 
     /// Destroys the native GUI for good (slot removal, exit); the caller
     /// updates the app-level recreate cooldown. Mirrors
-    /// `Track::close_editor`.
+    /// `Track::close_editor`. Tears down whichever of the two native-GUI
+    /// mechanisms this slot's format actually uses (see `native_gui`'s
+    /// own field doc comment) -- exactly one of the two calls below ever
+    /// finds anything to destroy.
     pub fn close_editor(&self) {
         if self.embedded_gui.lock_ignore_poison().is_some() {
             self.with_clap_effect_mut(|e| e.gui_destroy());
+            self.with_native_gui_mut(|gui| gui.destroy());
         }
         *self.embedded_gui.lock_ignore_poison() = None;
         self.show_editor.store(false, Ordering::Relaxed);
@@ -324,6 +362,7 @@ impl EffectSlot {
             win.hide();
         }
         self.with_clap_effect_mut(|e| e.gui_hide());
+        self.with_native_gui_mut(|gui| gui.hide());
         self.show_editor.store(false, Ordering::Relaxed);
         if self.embedded_gui.lock_ignore_poison().is_some() {
             *self.gui_hidden_since.lock_ignore_poison() = Some(now);

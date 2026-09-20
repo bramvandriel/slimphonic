@@ -30,6 +30,14 @@ pub type TUid = [u8; 16];
 /// UTF-8/ASCII.
 pub type Char16 = u16;
 
+/// The base `FUnknown` interface's own IID (`funknown.h`) -- the real
+/// COM `IUnknown` GUID `{00000000-0000-0000-C000-000000000046}`. Needed
+/// once a host-implemented object's own `queryInterface` has to answer
+/// it correctly rather than the earlier host objects' blanket
+/// `K_NO_INTERFACE` stub (safe only because nothing ever re-queried
+/// them).
+pub const IID_FUNKNOWN: TUid = tuid(0x00000000, 0x00000000, 0xC0000000, 0x00000046);
+
 pub const K_NO_INTERFACE: TResult = -1;
 pub const K_RESULT_OK: TResult = 0;
 pub const K_RESULT_TRUE: TResult = 0;
@@ -462,6 +470,298 @@ pub struct IMidiMappingVtbl {
     /// `ParamID` out (`kResultTrue` if mapped).
     pub get_midi_controller_assignment:
         unsafe extern "C" fn(*mut c_void, i32, i16, i16, *mut u32) -> TResult,
+}
+
+// IPlugView / IPlugFrame (`pluginterfaces/gui/iplugview.h`): the native
+// GUI surface a VST3 controller creates, and the host callback object
+// it's handed (via `IPlugView::setFrame`) to ask for a resize. Neither
+// inherits anything beyond `FUnknown`.
+
+pub const IID_IPLUG_VIEW: TUid = tuid(0x5BC32507, 0xD06049EA, 0xA6151B52, 0x2B755B29);
+pub const IID_IPLUG_FRAME: TUid = tuid(0x367FAF01, 0xAFA94693, 0x8D4DA2A0, 0xED0882A3);
+
+/// `IPlugView::attached`/`isPlatformTypeSupported`'s platform-type id
+/// for X11 XEmbed -- a null-terminated `FIDString`, the same `const
+/// char*` shape `clap_host.rs`'s own `CLAP_WINDOW_API_X11` already uses.
+pub const K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID: &[u8] = b"X11EmbedWindowID\0";
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ViewRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+pub struct IPlugViewVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub is_platform_type_supported: unsafe extern "C" fn(*mut c_void, *const u8) -> TResult,
+    pub attached: unsafe extern "C" fn(*mut c_void, *mut c_void, *const u8) -> TResult,
+    pub removed: unsafe extern "C" fn(*mut c_void) -> TResult,
+    pub on_wheel: unsafe extern "C" fn(*mut c_void, f32) -> TResult,
+    pub on_key_down: unsafe extern "C" fn(*mut c_void, Char16, i16, i16) -> TResult,
+    pub on_key_up: unsafe extern "C" fn(*mut c_void, Char16, i16, i16) -> TResult,
+    pub get_size: unsafe extern "C" fn(*mut c_void, *mut ViewRect) -> TResult,
+    pub on_size: unsafe extern "C" fn(*mut c_void, *mut ViewRect) -> TResult,
+    pub on_focus: unsafe extern "C" fn(*mut c_void, TBool) -> TResult,
+    /// Spec'd `IPlugFrame*`; modeled as `*mut c_void` like every other
+    /// interface pointer this host passes across the ABI boundary.
+    pub set_frame: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+    pub can_resize: unsafe extern "C" fn(*mut c_void) -> TResult,
+    pub check_size_constraint: unsafe extern "C" fn(*mut c_void, *mut ViewRect) -> TResult,
+}
+
+#[repr(C)]
+pub struct IPlugView {
+    pub vtbl: *const IPlugViewVtbl,
+}
+
+#[repr(C)]
+pub struct IPlugFrameVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// Spec'd `IPlugView*`; see `IPlugViewVtbl::set_frame`'s own note.
+    pub resize_view: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut ViewRect) -> TResult,
+}
+
+#[repr(C)]
+pub struct IPlugFrame {
+    pub vtbl: *const IPlugFrameVtbl,
+}
+
+// IPlugViewContentScaleSupport (`pluginterfaces/gui/
+// iplugviewcontentscalesupport.h`): optional, and per the spec's own
+// doc comment mainly relevant on Windows (Linux/X11 view coordinates are
+// already physical pixels) -- queried and used best-effort, never
+// required for a view to open.
+
+pub const IID_IPLUG_VIEW_CONTENT_SCALE_SUPPORT: TUid =
+    tuid(0x65ED9690, 0x8AC44525, 0x8AADEF7A, 0x72EA703F);
+
+#[repr(C)]
+pub struct IPlugViewContentScaleSupportVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub set_content_scale_factor: unsafe extern "C" fn(*mut c_void, f32) -> TResult,
+}
+
+#[repr(C)]
+pub struct IPlugViewContentScaleSupport {
+    pub vtbl: *const IPlugViewContentScaleSupportVtbl,
+}
+
+// Steinberg::Linux::{IEventHandler, ITimerHandler, IRunLoop}
+// (`pluginterfaces/gui/iplugview.h`): on Linux there's no per-platform
+// global event loop the way there is on Windows/macOS, so a plugin view
+// depends entirely on the host servicing its own X11 connection's file
+// descriptor and any timers it registers -- this host's counterpart to
+// `clap.timer-support`, and mandatory (not optional) for a Linux view.
+
+pub const IID_LINUX_IEVENT_HANDLER: TUid = tuid(0x561E65C9, 0x13A0496F, 0x813A2C35, 0x654D7983);
+pub const IID_LINUX_ITIMER_HANDLER: TUid = tuid(0x10BDD94F, 0x41424774, 0x821FAD8F, 0xECA72CA9);
+pub const IID_LINUX_IRUN_LOOP: TUid = tuid(0x18C35366, 0x97764F1A, 0x9C5B8385, 0x7A871389);
+
+#[repr(C)]
+pub struct IEventHandlerVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// `void`-returning in the spec, not `tresult`.
+    pub on_fd_is_set: unsafe extern "C" fn(*mut c_void, i32),
+}
+
+#[repr(C)]
+pub struct IEventHandler {
+    pub vtbl: *const IEventHandlerVtbl,
+}
+
+#[repr(C)]
+pub struct ITimerHandlerVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub on_timer: unsafe extern "C" fn(*mut c_void),
+}
+
+#[repr(C)]
+pub struct ITimerHandler {
+    pub vtbl: *const ITimerHandlerVtbl,
+}
+
+#[repr(C)]
+pub struct IRunLoopVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// Spec'd `IEventHandler*`; see `IPlugViewVtbl::set_frame`'s own note.
+    pub register_event_handler: unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> TResult,
+    pub unregister_event_handler: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+    /// Spec'd `ITimerHandler*`, `TimerInterval` (`uint64`) milliseconds.
+    pub register_timer: unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> TResult,
+    pub unregister_timer: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+}
+
+#[repr(C)]
+pub struct IRunLoop {
+    pub vtbl: *const IRunLoopVtbl,
+}
+
+// IComponentHandler / IComponentHandler2 (`ivsteditcontroller.h`): the
+// host callback a controller reports its own GUI's parameter edits
+// through, and asks to restart (re-read all params, or recheck latency)
+// when something coarser changed.
+
+pub const IID_ICOMPONENT_HANDLER: TUid = tuid(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6);
+pub const IID_ICOMPONENT_HANDLER2: TUid = tuid(0xF040B4B3, 0xA36045EC, 0xABCDC045, 0xB4D5A2CC);
+
+/// `RestartFlags::kParamValuesChanged`: re-read every parameter's value.
+pub const RESTART_PARAM_VALUES_CHANGED: i32 = 1 << 2;
+/// `RestartFlags::kLatencyChanged`: `IAudioProcessor::getLatencySamples`
+/// changed; `refresh_latency_caches` re-runs compensation for this.
+pub const RESTART_LATENCY_CHANGED: i32 = 1 << 3;
+
+#[repr(C)]
+pub struct IComponentHandlerVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub begin_edit: unsafe extern "C" fn(*mut c_void, u32) -> TResult,
+    pub perform_edit: unsafe extern "C" fn(*mut c_void, u32, f64) -> TResult,
+    pub end_edit: unsafe extern "C" fn(*mut c_void, u32) -> TResult,
+    pub restart_component: unsafe extern "C" fn(*mut c_void, i32) -> TResult,
+}
+
+#[repr(C)]
+pub struct IComponentHandler {
+    pub vtbl: *const IComponentHandlerVtbl,
+}
+
+#[repr(C)]
+pub struct IComponentHandler2Vtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub set_dirty: unsafe extern "C" fn(*mut c_void, TBool) -> TResult,
+    pub request_open_editor: unsafe extern "C" fn(*mut c_void, *const u8) -> TResult,
+    pub start_group_edit: unsafe extern "C" fn(*mut c_void) -> TResult,
+    pub finish_group_edit: unsafe extern "C" fn(*mut c_void) -> TResult,
+}
+
+#[repr(C)]
+pub struct IComponentHandler2 {
+    pub vtbl: *const IComponentHandler2Vtbl,
+}
+
+// IHostApplication (`ivsthostapplication.h`): the `context` a GUI-
+// capable plugin's `initialize()` needs (unlike the `null` this host
+// passes today) so it can allocate the `IMessage`/`IAttributeList`
+// objects a split controller/processor connection sends over.
+
+pub const IID_IHOST_APPLICATION: TUid = tuid(0x58E595CC, 0xDB2D4969, 0x8B6AAF8C, 0x36A664E5);
+
+#[repr(C)]
+pub struct IHostApplicationVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// Out-param is `String128` (`Char16[128]`), passed as a pointer to
+    /// its first element, same shape as `ParameterInfo`'s string fields.
+    pub get_name: unsafe extern "C" fn(*mut c_void, *mut Char16) -> TResult,
+    /// Spec'd as `TUID cid, TUID _iid` -- a `TUID` is a C array, which
+    /// decays to a pointer at the ABI boundary, same reasoning as
+    /// `IPluginFactoryVtbl::create_instance`'s own note.
+    pub create_instance:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *const TUid, *mut *mut c_void) -> TResult,
+}
+
+#[repr(C)]
+pub struct IHostApplication {
+    pub vtbl: *const IHostApplicationVtbl,
+}
+
+// IMessage / IAttributeList / IConnectionPoint (`ivstmessage.h`): how a
+// split controller and processor find each other and pass values once
+// connected. `IMessage`/`IAttributeList` are host-implemented (created
+// via `IHostApplication::createInstance`); `IConnectionPoint` is
+// implemented by the plugin's own component and controller objects,
+// queried and connected to each other directly (no proxy).
+
+pub const IID_IMESSAGE: TUid = tuid(0x936F033B, 0xC6C047DB, 0xBB0882F8, 0x13C1E613);
+pub const IID_IATTRIBUTE_LIST: TUid = tuid(0x1E5F0AEB, 0xCC7F4533, 0xA2544011, 0x38AD5EE4);
+pub const IID_ICONNECTION_POINT: TUid = tuid(0x70A4156F, 0x6E6E4026, 0x989148BF, 0xAA60D8D1);
+
+#[repr(C)]
+pub struct IMessageVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// Returns `FIDString` (`const char*`), null-terminated.
+    pub get_message_id: unsafe extern "C" fn(*mut c_void) -> *const u8,
+    pub set_message_id: unsafe extern "C" fn(*mut c_void, *const u8),
+    /// Spec'd `IAttributeList*`; see `IPlugViewVtbl::set_frame`'s note.
+    pub get_attributes: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+}
+
+#[repr(C)]
+pub struct IMessage {
+    pub vtbl: *const IMessageVtbl,
+}
+
+#[repr(C)]
+pub struct IAttributeListVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// `AttrID` is `const char*`.
+    pub set_int: unsafe extern "C" fn(*mut c_void, *const u8, i64) -> TResult,
+    pub get_int: unsafe extern "C" fn(*mut c_void, *const u8, *mut i64) -> TResult,
+    pub set_float: unsafe extern "C" fn(*mut c_void, *const u8, f64) -> TResult,
+    pub get_float: unsafe extern "C" fn(*mut c_void, *const u8, *mut f64) -> TResult,
+    pub set_string: unsafe extern "C" fn(*mut c_void, *const u8, *const Char16) -> TResult,
+    pub get_string: unsafe extern "C" fn(*mut c_void, *const u8, *mut Char16, u32) -> TResult,
+    pub set_binary: unsafe extern "C" fn(*mut c_void, *const u8, *const c_void, u32) -> TResult,
+    pub get_binary:
+        unsafe extern "C" fn(*mut c_void, *const u8, *mut *const c_void, *mut u32) -> TResult,
+}
+
+#[repr(C)]
+pub struct IAttributeList {
+    pub vtbl: *const IAttributeListVtbl,
+}
+
+#[repr(C)]
+pub struct IConnectionPointVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// Spec'd `IConnectionPoint*`; see `IPlugViewVtbl::set_frame`'s note.
+    pub connect: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+    pub disconnect: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+    /// Spec'd `IMessage*`.
+    pub notify: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+}
+
+#[repr(C)]
+pub struct IConnectionPoint {
+    pub vtbl: *const IConnectionPointVtbl,
 }
 
 // Module entry points (Linux-specific): a `.vst3` bundle's `.so` must

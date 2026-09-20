@@ -247,4 +247,3 @@ fn draw_arm_column(
     }
     action
 }
-

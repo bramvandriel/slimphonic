@@ -3,24 +3,40 @@
 //! line: VST3's COM/vtable ABI (`crates/vst3_abi`) shares nothing with
 //! CLAP's C structs.
 //!
-//! Scope of this first pass:
+//! Scope, as of `plans/20260920.Vst3Gui.md`:
 //! - Same-or-split processor/controller classes in one process
-//!   (`getControllerClassId` fallback, needed by Surge XT Effects). No
-//!   out-of-process controllers, no `IConnectionPoint`.
+//!   (`getControllerClassId` fallback, needed by Surge XT Effects); a
+//!   split pair is connected through `IConnectionPoint`, and every
+//!   `initialize()` gets a real `IHostApplication` context (no
+//!   out-of-process controllers, though).
 //! - One main stereo bus, 32-bit float only; no `setBusArrangements`,
 //!   no sidechain/aux buses.
 //! - Notes via a host `IEventList`, pitch bend via `IMidiMapping`; no
 //!   MIDI CC passthrough. A class is offered as an instrument only if
 //!   `scan_plugins` found an event input bus.
-//! - No GUI embedding (`IPlugView`): the generic slider panel is used.
-//!   `embedded_gui.rs`'s companion-window technique should carry over.
-//! - No `getState`/`setState` persistence (`IBStreamVtbl` exists).
-//! - Parameter changes are block-granular: one `(sampleOffset: 0,
-//!   value)` point per changed parameter per block.
+//! - GUI embedding (`IPlugView`, X11 XEmbed only) through `Vst3Gui` (see
+//!   its own doc comment) — the controller, view and every GUI-hosting
+//!   object live there, not on `Vst3Effect`/`Vst3Instrument` itself,
+//!   reusing the same companion-window/wrapper machinery a CLAP plugin's
+//!   `clap.gui` already goes through (`plugin_gui::NativeGui`). A
+//!   plugin whose view doesn't support X11 XEmbed (or has none) falls
+//!   back to the generic slider panel exactly as before. Parameters
+//!   mirror both ways (`Vst3Gui::pump`); a manual edit inside the native
+//!   editor is never echoed back at itself mid-drag. No keyboard
+//!   forwarding into the view, no `IContextMenu`, no content-scale
+//!   handling beyond querying it (Linux/X11 view coordinates are
+//!   already physical pixels, unlike Windows).
+//! - No `getState`/`setState` persistence yet (`IBStreamVtbl` exists;
+//!   `plans/20260920.Vst3Gui.md`'s own state step is still open).
+//! - Parameter changes reach the processor block-granular, one
+//!   `(sampleOffset: 0, value)` point per changed parameter per block,
+//!   same as before; the GUI-thread mirror above is a separate path
+//!   that never touches `process()`.
 
 use crate::lock::LockIgnorePoison;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use crate::atomic_value::AtomicF32;
@@ -568,6 +584,1162 @@ static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
 };
 
 // ============================================================
+// Host objects for the GUI-hosting prerequisites (`plans/
+// 20260920.Vst3Gui.md`): IHostApplication, IMessage, IAttributeList,
+// IComponentHandler(+2), IPlugFrame + Linux::IRunLoop. Unlike the
+// transient per-`process()`-call objects above (never re-queried, never
+// retained past one call, hence their no-op `add_ref`/`release`), these
+// are retained by the plugin for the GUI's whole lifetime, so they need
+// real reference counting: freed only once every holder (this host and
+// the plugin alike) has released it. Every object is GUI-thread-only,
+// so each is a plain `*mut XObj` cast with a transient `&mut` per call,
+// same shape as `MemBStreamObj`/`EventListObj` above -- no interior
+// mutability needed for single-threaded, synchronous, re-entrancy-free
+// access.
+//
+// `IPlugFrame`+`Linux::IRunLoop` and `IComponentHandler`+
+// `IComponentHandler2` are each host objects a plugin queries for a
+// *second*, structurally different interface (different method sets,
+// so they can't share one vtable slot layout the way a single method
+// list could). Real COM/C++ multiple inheritance solves this with a
+// second vtable pointer at a nonzero offset inside the object, and a
+// `queryInterface` for that second interface returns a pointer to that
+// offset, not to the object's own start; the plugin then calls back
+// with that adjusted pointer, and the callee recovers the outer object
+// with `sub(offset_of!(...))`. Modeled directly here with a nested
+// `#[repr(C)]` sub-struct per extra interface -- the same thing the
+// real SDK's own multiple inheritance compiles down to.
+
+unsafe fn read_c_string(ptr: *const u8) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned()
+}
+
+/// Writes `s` as null-terminated UTF-16 into `out`, which has room for
+/// `max_chars` including the terminator (the same `String128` shape
+/// `ParameterInfo`'s own fields use).
+unsafe fn write_char16(s: &str, out: *mut Char16, max_chars: usize) {
+    if out.is_null() || max_chars == 0 {
+        return;
+    }
+    let mut i = 0;
+    for unit in s.encode_utf16() {
+        if i >= max_chars - 1 {
+            break;
+        }
+        *out.add(i) = unit;
+        i += 1;
+    }
+    *out.add(i) = 0;
+}
+
+// ---- IAttributeList ----------------------------------------------
+
+enum AttrValue {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Binary(Vec<u8>),
+}
+
+#[repr(C)]
+struct HostAttributeListObj {
+    vtbl: *const IAttributeListVtbl,
+    ref_count: AtomicU32,
+    values: std::collections::HashMap<String, AttrValue>,
+}
+
+impl HostAttributeListObj {
+    fn new_raw() -> *mut c_void {
+        let obj = Box::new(HostAttributeListObj {
+            vtbl: &ATTRIBUTE_LIST_VTBL,
+            ref_count: AtomicU32::new(1),
+            values: std::collections::HashMap::new(),
+        });
+        Box::into_raw(obj) as *mut c_void
+    }
+}
+
+unsafe extern "C" fn al_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    let want = *iid;
+    if want == IID_FUNKNOWN || want == IID_IATTRIBUTE_LIST {
+        al_add_ref(this);
+        *obj = this;
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn al_add_ref(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut HostAttributeListObj);
+    s.ref_count
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
+}
+unsafe extern "C" fn al_release(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut HostAttributeListObj);
+    let prev = s
+        .ref_count
+        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(this as *mut HostAttributeListObj));
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn al_set_int(this: *mut c_void, id: *const u8, value: i64) -> TResult {
+    let s = &mut *(this as *mut HostAttributeListObj);
+    s.values.insert(read_c_string(id), AttrValue::Int(value));
+    K_RESULT_OK
+}
+unsafe extern "C" fn al_get_int(this: *mut c_void, id: *const u8, value: *mut i64) -> TResult {
+    let s = &*(this as *mut HostAttributeListObj);
+    match s.values.get(&read_c_string(id)) {
+        Some(AttrValue::Int(v)) => {
+            *value = *v;
+            K_RESULT_OK
+        }
+        _ => K_RESULT_FALSE,
+    }
+}
+unsafe extern "C" fn al_set_float(this: *mut c_void, id: *const u8, value: f64) -> TResult {
+    let s = &mut *(this as *mut HostAttributeListObj);
+    s.values.insert(read_c_string(id), AttrValue::Float(value));
+    K_RESULT_OK
+}
+unsafe extern "C" fn al_get_float(this: *mut c_void, id: *const u8, value: *mut f64) -> TResult {
+    let s = &*(this as *mut HostAttributeListObj);
+    match s.values.get(&read_c_string(id)) {
+        Some(AttrValue::Float(v)) => {
+            *value = *v;
+            K_RESULT_OK
+        }
+        _ => K_RESULT_FALSE,
+    }
+}
+unsafe extern "C" fn al_set_string(
+    this: *mut c_void,
+    id: *const u8,
+    string: *const Char16,
+) -> TResult {
+    let s = &mut *(this as *mut HostAttributeListObj);
+    let mut len = 0usize;
+    while *string.add(len) != 0 {
+        len += 1;
+    }
+    let units = std::slice::from_raw_parts(string, len);
+    let text = String::from_utf16_lossy(units);
+    s.values.insert(read_c_string(id), AttrValue::Str(text));
+    K_RESULT_OK
+}
+unsafe extern "C" fn al_get_string(
+    this: *mut c_void,
+    id: *const u8,
+    string: *mut Char16,
+    size_in_bytes: u32,
+) -> TResult {
+    let s = &*(this as *mut HostAttributeListObj);
+    match s.values.get(&read_c_string(id)) {
+        Some(AttrValue::Str(v)) => {
+            let max_chars = (size_in_bytes as usize) / std::mem::size_of::<Char16>();
+            write_char16(v, string, max_chars);
+            K_RESULT_OK
+        }
+        _ => K_RESULT_FALSE,
+    }
+}
+unsafe extern "C" fn al_set_binary(
+    this: *mut c_void,
+    id: *const u8,
+    data: *const c_void,
+    size_in_bytes: u32,
+) -> TResult {
+    let s = &mut *(this as *mut HostAttributeListObj);
+    let bytes = std::slice::from_raw_parts(data as *const u8, size_in_bytes as usize).to_vec();
+    s.values.insert(read_c_string(id), AttrValue::Binary(bytes));
+    K_RESULT_OK
+}
+unsafe extern "C" fn al_get_binary(
+    this: *mut c_void,
+    id: *const u8,
+    data: *mut *const c_void,
+    size_in_bytes: *mut u32,
+) -> TResult {
+    let s = &*(this as *mut HostAttributeListObj);
+    match s.values.get(&read_c_string(id)) {
+        Some(AttrValue::Binary(v)) => {
+            *data = v.as_ptr() as *const c_void;
+            *size_in_bytes = v.len() as u32;
+            K_RESULT_OK
+        }
+        _ => K_RESULT_FALSE,
+    }
+}
+
+static ATTRIBUTE_LIST_VTBL: IAttributeListVtbl = IAttributeListVtbl {
+    query_interface: al_query_interface,
+    add_ref: al_add_ref,
+    release: al_release,
+    set_int: al_set_int,
+    get_int: al_get_int,
+    set_float: al_set_float,
+    get_float: al_get_float,
+    set_string: al_set_string,
+    get_string: al_get_string,
+    set_binary: al_set_binary,
+    get_binary: al_get_binary,
+};
+
+// ---- IMessage -------------------------------------------------------
+
+#[repr(C)]
+struct HostMessageObj {
+    vtbl: *const IMessageVtbl,
+    ref_count: AtomicU32,
+    message_id: Option<std::ffi::CString>,
+    /// Owned; created once, this object's own reference. `getAttributes`
+    /// hands back the raw pointer without an extra `addRef`, the same
+    /// non-owning-borrow convention the SDK's own reference `HostMessage`
+    /// uses -- valid for the message's own lifetime, which is how every
+    /// caller here actually uses it (read attributes, done, within one
+    /// `notify` call).
+    attributes: *mut c_void,
+}
+
+fn new_message_raw() -> *mut c_void {
+    let obj = Box::new(HostMessageObj {
+        vtbl: &MESSAGE_VTBL,
+        ref_count: AtomicU32::new(1),
+        message_id: None,
+        attributes: HostAttributeListObj::new_raw(),
+    });
+    Box::into_raw(obj) as *mut c_void
+}
+
+unsafe extern "C" fn msg_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    let want = *iid;
+    if want == IID_FUNKNOWN || want == IID_IMESSAGE {
+        msg_add_ref(this);
+        *obj = this;
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn msg_add_ref(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut HostMessageObj);
+    s.ref_count
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
+}
+unsafe extern "C" fn msg_release(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut HostMessageObj);
+    let prev = s
+        .ref_count
+        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    if prev == 1 {
+        release(s.attributes);
+        drop(Box::from_raw(this as *mut HostMessageObj));
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn msg_get_message_id(this: *mut c_void) -> *const u8 {
+    let s = &*(this as *mut HostMessageObj);
+    s.message_id
+        .as_ref()
+        .map(|c| c.as_ptr() as *const u8)
+        .unwrap_or(std::ptr::null())
+}
+unsafe extern "C" fn msg_set_message_id(this: *mut c_void, id: *const u8) {
+    let s = &mut *(this as *mut HostMessageObj);
+    s.message_id = std::ffi::CString::new(read_c_string(id)).ok();
+}
+unsafe extern "C" fn msg_get_attributes(this: *mut c_void) -> *mut c_void {
+    let s = &*(this as *mut HostMessageObj);
+    s.attributes
+}
+
+static MESSAGE_VTBL: IMessageVtbl = IMessageVtbl {
+    query_interface: msg_query_interface,
+    add_ref: msg_add_ref,
+    release: msg_release,
+    get_message_id: msg_get_message_id,
+    set_message_id: msg_set_message_id,
+    get_attributes: msg_get_attributes,
+};
+
+// ---- IHostApplication -------------------------------------------------
+
+#[repr(C)]
+struct HostApplicationObj {
+    vtbl: *const IHostApplicationVtbl,
+    ref_count: AtomicU32,
+}
+
+fn new_host_application_raw() -> *mut c_void {
+    let obj = Box::new(HostApplicationObj {
+        vtbl: &HOST_APPLICATION_VTBL,
+        ref_count: AtomicU32::new(1),
+    });
+    Box::into_raw(obj) as *mut c_void
+}
+
+unsafe extern "C" fn ha_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    let want = *iid;
+    if want == IID_FUNKNOWN || want == IID_IHOST_APPLICATION {
+        ha_add_ref(this);
+        *obj = this;
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn ha_add_ref(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut HostApplicationObj);
+    s.ref_count
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
+}
+unsafe extern "C" fn ha_release(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut HostApplicationObj);
+    let prev = s
+        .ref_count
+        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(this as *mut HostApplicationObj));
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn ha_get_name(_this: *mut c_void, name: *mut Char16) -> TResult {
+    write_char16("Slimphonic", name, STRING128_LEN);
+    K_RESULT_OK
+}
+unsafe extern "C" fn ha_create_instance(
+    _this: *mut c_void,
+    cid: *const TUid,
+    _iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    // Only the two host object kinds the spec actually names for this
+    // call (`allocateMessage`'s own doc comment); anything else declines.
+    let want = *cid;
+    if want == IID_IMESSAGE {
+        *obj = new_message_raw();
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+
+static HOST_APPLICATION_VTBL: IHostApplicationVtbl = IHostApplicationVtbl {
+    query_interface: ha_query_interface,
+    add_ref: ha_add_ref,
+    release: ha_release,
+    get_name: ha_get_name,
+    create_instance: ha_create_instance,
+};
+
+// ---- IComponentHandler + IComponentHandler2 ----------------------
+
+/// A parameter edit reported through `beginEdit`/`performEdit`/`endEdit`,
+/// applied by `Vst3Gui::pump` on the GUI thread (never from inside the
+/// vtable call itself, which may run on a callback the plugin doesn't
+/// expect to reenter into more app state than an atomic write).
+struct PendingComponentEdit {
+    param_id: u32,
+    kind: PendingComponentEditKind,
+}
+enum PendingComponentEditKind {
+    Begin,
+    Perform(f64),
+    End,
+    Restart(i32),
+}
+
+#[repr(C)]
+struct ComponentHandlerSub {
+    vtbl: *const IComponentHandlerVtbl,
+}
+#[repr(C)]
+struct ComponentHandler2Sub {
+    vtbl: *const IComponentHandler2Vtbl,
+}
+
+#[repr(C)]
+struct HostComponentHandlerObj {
+    handler: ComponentHandlerSub,
+    handler2: ComponentHandler2Sub,
+    ref_count: AtomicU32,
+    pending: Vec<PendingComponentEdit>,
+}
+
+fn new_component_handler_raw() -> *mut c_void {
+    let obj = Box::new(HostComponentHandlerObj {
+        handler: ComponentHandlerSub {
+            vtbl: &COMPONENT_HANDLER_VTBL,
+        },
+        handler2: ComponentHandler2Sub {
+            vtbl: &COMPONENT_HANDLER2_VTBL,
+        },
+        ref_count: AtomicU32::new(1),
+        pending: Vec::new(),
+    });
+    Box::into_raw(obj) as *mut c_void
+}
+
+const HANDLER2_OFFSET: usize = std::mem::offset_of!(HostComponentHandlerObj, handler2);
+
+unsafe fn handler_outer(this: *mut c_void) -> *mut HostComponentHandlerObj {
+    this as *mut HostComponentHandlerObj
+}
+unsafe fn handler2_outer(this: *mut c_void) -> *mut HostComponentHandlerObj {
+    (this as *mut u8).sub(HANDLER2_OFFSET) as *mut HostComponentHandlerObj
+}
+
+unsafe extern "C" fn ch_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    let outer = handler_outer(this);
+    let want = *iid;
+    if want == IID_FUNKNOWN || want == IID_ICOMPONENT_HANDLER {
+        ch_add_ref(this);
+        *obj = this;
+        return K_RESULT_OK;
+    }
+    if want == IID_ICOMPONENT_HANDLER2 {
+        let ptr = std::ptr::addr_of_mut!((*outer).handler2) as *mut c_void;
+        ch_add_ref(this);
+        *obj = ptr;
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn ch_add_ref(this: *mut c_void) -> u32 {
+    let outer = &*handler_outer(this);
+    outer
+        .ref_count
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
+}
+unsafe extern "C" fn ch_release(this: *mut c_void) -> u32 {
+    let outer = &*handler_outer(this);
+    let prev = outer
+        .ref_count
+        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(handler_outer(this)));
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn ch_begin_edit(this: *mut c_void, id: u32) -> TResult {
+    let outer = &mut *handler_outer(this);
+    outer.pending.push(PendingComponentEdit {
+        param_id: id,
+        kind: PendingComponentEditKind::Begin,
+    });
+    K_RESULT_OK
+}
+unsafe extern "C" fn ch_perform_edit(this: *mut c_void, id: u32, value: f64) -> TResult {
+    let outer = &mut *handler_outer(this);
+    outer.pending.push(PendingComponentEdit {
+        param_id: id,
+        kind: PendingComponentEditKind::Perform(value),
+    });
+    K_RESULT_OK
+}
+unsafe extern "C" fn ch_end_edit(this: *mut c_void, id: u32) -> TResult {
+    let outer = &mut *handler_outer(this);
+    outer.pending.push(PendingComponentEdit {
+        param_id: id,
+        kind: PendingComponentEditKind::End,
+    });
+    K_RESULT_OK
+}
+unsafe extern "C" fn ch_restart_component(this: *mut c_void, flags: i32) -> TResult {
+    let outer = &mut *handler_outer(this);
+    outer.pending.push(PendingComponentEdit {
+        param_id: 0,
+        kind: PendingComponentEditKind::Restart(flags),
+    });
+    K_RESULT_OK
+}
+
+static COMPONENT_HANDLER_VTBL: IComponentHandlerVtbl = IComponentHandlerVtbl {
+    query_interface: ch_query_interface,
+    add_ref: ch_add_ref,
+    release: ch_release,
+    begin_edit: ch_begin_edit,
+    perform_edit: ch_perform_edit,
+    end_edit: ch_end_edit,
+    restart_component: ch_restart_component,
+};
+
+// `IComponentHandler2` is implemented minimally (`plans/20260920.
+// Vst3Gui.md`): JUCE queries it, but this host doesn't batch group
+// edits or track a separate dirty flag -- every call just succeeds.
+unsafe extern "C" fn ch2_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    let outer = handler2_outer(this);
+    ch_query_interface(outer as *mut c_void, iid, obj)
+}
+unsafe extern "C" fn ch2_add_ref(this: *mut c_void) -> u32 {
+    ch_add_ref(handler2_outer(this) as *mut c_void)
+}
+unsafe extern "C" fn ch2_release(this: *mut c_void) -> u32 {
+    ch_release(handler2_outer(this) as *mut c_void)
+}
+unsafe extern "C" fn ch2_set_dirty(_this: *mut c_void, _state: TBool) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn ch2_request_open_editor(_this: *mut c_void, _name: *const u8) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn ch2_start_group_edit(_this: *mut c_void) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn ch2_finish_group_edit(_this: *mut c_void) -> TResult {
+    K_RESULT_OK
+}
+
+static COMPONENT_HANDLER2_VTBL: IComponentHandler2Vtbl = IComponentHandler2Vtbl {
+    query_interface: ch2_query_interface,
+    add_ref: ch2_add_ref,
+    release: ch2_release,
+    set_dirty: ch2_set_dirty,
+    request_open_editor: ch2_request_open_editor,
+    start_group_edit: ch2_start_group_edit,
+    finish_group_edit: ch2_finish_group_edit,
+};
+
+// ---- IPlugFrame + Linux::IRunLoop ---------------------------------
+
+struct RegisteredTimer {
+    /// `Linux::ITimerHandler*`, `addRef`'d while registered.
+    handler: *mut c_void,
+    interval: std::time::Duration,
+    next_due: std::time::Instant,
+}
+
+#[repr(C)]
+struct FrameSub {
+    vtbl: *const IPlugFrameVtbl,
+}
+#[repr(C)]
+struct RunLoopSub {
+    vtbl: *const IRunLoopVtbl,
+}
+
+#[repr(C)]
+struct HostFrameObj {
+    frame: FrameSub,
+    run_loop: RunLoopSub,
+    ref_count: AtomicU32,
+    pending_resize: Option<(u32, u32)>,
+    /// `(Linux::IEventHandler*, fd)`, `addRef`'d while registered.
+    event_handlers: Vec<(*mut c_void, i32)>,
+    timers: Vec<RegisteredTimer>,
+}
+
+fn new_host_frame_raw() -> *mut c_void {
+    let obj = Box::new(HostFrameObj {
+        frame: FrameSub {
+            vtbl: &PLUG_FRAME_VTBL,
+        },
+        run_loop: RunLoopSub {
+            vtbl: &RUN_LOOP_VTBL,
+        },
+        ref_count: AtomicU32::new(1),
+        pending_resize: None,
+        event_handlers: Vec::new(),
+        timers: Vec::new(),
+    });
+    Box::into_raw(obj) as *mut c_void
+}
+
+const RUN_LOOP_OFFSET: usize = std::mem::offset_of!(HostFrameObj, run_loop);
+
+unsafe fn frame_outer(this: *mut c_void) -> *mut HostFrameObj {
+    this as *mut HostFrameObj
+}
+unsafe fn run_loop_outer(this: *mut c_void) -> *mut HostFrameObj {
+    (this as *mut u8).sub(RUN_LOOP_OFFSET) as *mut HostFrameObj
+}
+
+unsafe extern "C" fn frame_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    let outer = frame_outer(this);
+    let want = *iid;
+    if want == IID_FUNKNOWN || want == IID_IPLUG_FRAME {
+        frame_add_ref(this);
+        *obj = this;
+        return K_RESULT_OK;
+    }
+    if want == IID_LINUX_IRUN_LOOP {
+        let ptr = std::ptr::addr_of_mut!((*outer).run_loop) as *mut c_void;
+        frame_add_ref(this);
+        *obj = ptr;
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn frame_add_ref(this: *mut c_void) -> u32 {
+    let outer = &*frame_outer(this);
+    outer
+        .ref_count
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
+}
+unsafe extern "C" fn frame_release(this: *mut c_void) -> u32 {
+    let outer_ptr = frame_outer(this);
+    let outer = &*outer_ptr;
+    let prev = outer
+        .ref_count
+        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    if prev == 1 {
+        let owned = Box::from_raw(outer_ptr);
+        for (h, _) in &owned.event_handlers {
+            release(*h);
+        }
+        for t in &owned.timers {
+            release(t.handler);
+        }
+        drop(owned);
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn frame_resize_view(
+    this: *mut c_void,
+    _view: *mut c_void,
+    new_size: *mut ViewRect,
+) -> TResult {
+    let outer = &mut *frame_outer(this);
+    if new_size.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    let r = &*new_size;
+    let w = (r.right - r.left).max(0) as u32;
+    let h = (r.bottom - r.top).max(0) as u32;
+    outer.pending_resize = Some((w, h));
+    K_RESULT_OK
+}
+
+static PLUG_FRAME_VTBL: IPlugFrameVtbl = IPlugFrameVtbl {
+    query_interface: frame_query_interface,
+    add_ref: frame_add_ref,
+    release: frame_release,
+    resize_view: frame_resize_view,
+};
+
+unsafe extern "C" fn rl_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    frame_query_interface(run_loop_outer(this) as *mut c_void, iid, obj)
+}
+unsafe extern "C" fn rl_add_ref(this: *mut c_void) -> u32 {
+    frame_add_ref(run_loop_outer(this) as *mut c_void)
+}
+unsafe extern "C" fn rl_release(this: *mut c_void) -> u32 {
+    frame_release(run_loop_outer(this) as *mut c_void)
+}
+unsafe extern "C" fn rl_register_event_handler(
+    this: *mut c_void,
+    handler: *mut c_void,
+    fd: i32,
+) -> TResult {
+    if handler.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    let outer = &mut *run_loop_outer(this);
+    let vtbl = *(handler as *const *const FUnknownVtbl);
+    ((*vtbl).add_ref)(handler);
+    outer.event_handlers.push((handler, fd));
+    K_RESULT_OK
+}
+unsafe extern "C" fn rl_unregister_event_handler(
+    this: *mut c_void,
+    handler: *mut c_void,
+) -> TResult {
+    let outer = &mut *run_loop_outer(this);
+    if let Some(pos) = outer.event_handlers.iter().position(|(h, _)| *h == handler) {
+        let (h, _) = outer.event_handlers.remove(pos);
+        release(h);
+        K_RESULT_OK
+    } else {
+        K_RESULT_FALSE
+    }
+}
+unsafe extern "C" fn rl_register_timer(
+    this: *mut c_void,
+    handler: *mut c_void,
+    milliseconds: u64,
+) -> TResult {
+    if handler.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    let outer = &mut *run_loop_outer(this);
+    let vtbl = *(handler as *const *const FUnknownVtbl);
+    ((*vtbl).add_ref)(handler);
+    let interval = std::time::Duration::from_millis(milliseconds.max(1));
+    outer.timers.push(RegisteredTimer {
+        handler,
+        interval,
+        next_due: std::time::Instant::now() + interval,
+    });
+    K_RESULT_OK
+}
+unsafe extern "C" fn rl_unregister_timer(this: *mut c_void, handler: *mut c_void) -> TResult {
+    let outer = &mut *run_loop_outer(this);
+    if let Some(pos) = outer.timers.iter().position(|t| t.handler == handler) {
+        let t = outer.timers.remove(pos);
+        release(t.handler);
+        K_RESULT_OK
+    } else {
+        K_RESULT_FALSE
+    }
+}
+
+static RUN_LOOP_VTBL: IRunLoopVtbl = IRunLoopVtbl {
+    query_interface: rl_query_interface,
+    add_ref: rl_add_ref,
+    release: rl_release,
+    register_event_handler: rl_register_event_handler,
+    unregister_event_handler: rl_unregister_event_handler,
+    register_timer: rl_register_timer,
+    unregister_timer: rl_unregister_timer,
+};
+
+/// Services every registered fd (zero-timeout poll) and due timer, once
+/// per GUI frame -- the VST3/Linux counterpart of `ClapGui::pump`'s
+/// `clap.timer-support` service, same "collect due timers first, a
+/// handler may re-register" shape.
+unsafe fn pump_host_frame(frame_ptr: *mut c_void) {
+    let outer = &mut *frame_outer(frame_ptr);
+    if !outer.event_handlers.is_empty() {
+        let mut fds: Vec<libc::pollfd> = outer
+            .event_handlers
+            .iter()
+            .map(|(_, fd)| libc::pollfd {
+                fd: *fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        if libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) > 0 {
+            for (i, pfd) in fds.iter().enumerate() {
+                if pfd.revents & libc::POLLIN != 0 {
+                    let (handler, fd) = outer.event_handlers[i];
+                    let vtbl = &*(*(handler as *const *const IEventHandlerVtbl));
+                    (vtbl.on_fd_is_set)(handler, fd);
+                }
+            }
+        }
+    }
+    let now = std::time::Instant::now();
+    let mut due: Vec<*mut c_void> = Vec::new();
+    for t in &mut outer.timers {
+        if now >= t.next_due {
+            due.push(t.handler);
+            t.next_due = now + t.interval;
+        }
+    }
+    for handler in due {
+        let vtbl = &*(*(handler as *const *const ITimerHandlerVtbl));
+        (vtbl.on_timer)(handler);
+    }
+}
+
+// ============================================================
+// Vst3Gui — the GUI-thread-only VST3 side of `plugin_gui::NativeGui`.
+// Owns the controller (moved out of `Vst3Effect`/`Vst3Instrument`,
+// `plans/20260920.Vst3Gui.md`'s own design), the view once created, and
+// every host object above. Never touched by the audio thread.
+// ============================================================
+
+const VIEW_TYPE_EDITOR: &[u8] = b"editor\0";
+
+pub(crate) struct Vst3Gui {
+    controller_obj: Option<*mut c_void>,
+    controller_is_separate_object: bool,
+    /// `IConnectionPoint*` on each side, only when a split controller
+    /// actually connected (never for a same-object controller, where
+    /// connecting to itself would be meaningless).
+    component_connection: Option<*mut c_void>,
+    controller_connection: Option<*mut c_void>,
+    host_app_ptr: *mut c_void,
+    host_handler_ptr: *mut c_void,
+    host_frame_ptr: *mut c_void,
+    /// Parallel to `controls`: the controller's own `ParamID` for each,
+    /// what `performEdit`/`getParamNormalized` address by.
+    param_ids: Vec<u32>,
+    controls: Vec<EffectControl>,
+    /// Host -> editor mirror: the value each control held as of the
+    /// last `setParamNormalized` push, so `pump` only pushes changes.
+    last_synced: Vec<f32>,
+    view: Option<*mut c_void>,
+    created: bool,
+    platform_type_confirmed: bool,
+    native_size: Option<(u32, u32)>,
+    resize_confirmed_unsupported: bool,
+    last_size: Option<(u32, u32)>,
+    last_applied_size: Option<(u32, u32)>,
+}
+
+unsafe impl Send for Vst3Gui {}
+
+impl Drop for Vst3Gui {
+    fn drop(&mut self) {
+        unsafe {
+            self.destroy_view();
+            if let (Some(cc), Some(comp_c)) =
+                (self.controller_connection, self.component_connection)
+            {
+                let cc_vtbl = &*(*(cc as *const *const IConnectionPointVtbl));
+                (cc_vtbl.disconnect)(cc, comp_c);
+                let comp_vtbl = &*(*(comp_c as *const *const IConnectionPointVtbl));
+                (comp_vtbl.disconnect)(comp_c, cc);
+            }
+            if let Some(cc) = self.controller_connection {
+                release(cc);
+            }
+            if let Some(comp_c) = self.component_connection {
+                release(comp_c);
+            }
+            if let Some(controller) = self.controller_obj {
+                let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                (controller_vtbl.set_component_handler)(controller, std::ptr::null_mut());
+                if self.controller_is_separate_object {
+                    (controller_vtbl.terminate)(controller);
+                }
+                release(controller);
+            }
+            release(self.host_handler_ptr);
+            release(self.host_app_ptr);
+        }
+    }
+}
+
+impl Vst3Gui {
+    unsafe fn destroy_view(&mut self) {
+        if let Some(view) = self.view.take() {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            (view_vtbl.removed)(view);
+            release(view);
+        }
+        self.created = false;
+        self.native_size = None;
+        self.resize_confirmed_unsupported = false;
+        self.last_size = None;
+        self.last_applied_size = None;
+    }
+
+    /// Creates the view if it doesn't exist yet and reports whether it
+    /// supports X11 XEmbed -- the one operation that genuinely needs a
+    /// live view to answer at all (unlike CLAP's `is_api_supported`,
+    /// answerable on the plugin itself; see `NativeGui::supported`'s own
+    /// doc comment).
+    unsafe fn ensure_view(&mut self) -> bool {
+        if self.created {
+            return self.platform_type_confirmed;
+        }
+        let Some(controller) = self.controller_obj else {
+            return false;
+        };
+        let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+        let view_ptr = (controller_vtbl.create_view)(controller, VIEW_TYPE_EDITOR.as_ptr());
+        if view_ptr.is_null() {
+            self.created = true;
+            self.platform_type_confirmed = false;
+            return false;
+        }
+        let view_vtbl = &*(*(view_ptr as *const *const IPlugViewVtbl));
+        let supported = (view_vtbl.is_platform_type_supported)(
+            view_ptr,
+            K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
+        ) == K_RESULT_TRUE;
+        if !supported {
+            release(view_ptr);
+            self.created = true;
+            self.platform_type_confirmed = false;
+            return false;
+        }
+        (view_vtbl.set_frame)(view_ptr, self.host_frame_ptr);
+        let mut rect = ViewRect::default();
+        let size = if (view_vtbl.get_size)(view_ptr, &mut rect) == K_RESULT_OK {
+            (
+                (rect.right - rect.left).max(1) as u32,
+                (rect.bottom - rect.top).max(1) as u32,
+            )
+        } else {
+            (1, 1)
+        };
+        self.view = Some(view_ptr);
+        self.native_size = Some(size);
+        self.created = true;
+        self.platform_type_confirmed = true;
+        true
+    }
+
+    /// Editor -> host, the eager path: drains `HostComponentHandlerObj`'s
+    /// pending edits, applying each to the matching control (by
+    /// `ParamID`) or, for `restartComponent(kParamValuesChanged)`,
+    /// re-reading every control fresh from the controller. See
+    /// `plans/20260920.Vst3Gui.md`'s "Parameters, both directions".
+    unsafe fn apply_pending_component_edits(&mut self) {
+        let pending =
+            std::mem::take(&mut (*(self.host_handler_ptr as *mut HostComponentHandlerObj)).pending);
+        let mut resync_all = false;
+        for edit in pending {
+            if let PendingComponentEditKind::Restart(flags) = edit.kind {
+                if flags & RESTART_PARAM_VALUES_CHANGED != 0 {
+                    resync_all = true;
+                }
+                continue;
+            }
+            let Some(index) = self.param_ids.iter().position(|&id| id == edit.param_id) else {
+                continue;
+            };
+            match edit.kind {
+                PendingComponentEditKind::Begin => {
+                    self.controls[index].set_user_controlled(true);
+                }
+                PendingComponentEditKind::End => {
+                    self.controls[index].set_user_controlled(false);
+                }
+                PendingComponentEditKind::Perform(value) => {
+                    let v = value as f32;
+                    self.controls[index].value.set(v);
+                    self.last_synced[index] = v;
+                    crate::parameters::record_control_touch(&self.controls[index]);
+                }
+                PendingComponentEditKind::Restart(_) => unreachable!(),
+            }
+        }
+        if resync_all {
+            if let Some(controller) = self.controller_obj {
+                let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                for (index, &id) in self.param_ids.iter().enumerate() {
+                    let v = (controller_vtbl.get_param_normalized)(controller, id) as f32;
+                    self.controls[index].value.set(v);
+                    self.last_synced[index] = v;
+                }
+            }
+        }
+    }
+
+    /// Host -> editor: pushes any control whose value moved since the
+    /// last sync into the controller, skipping one the editor itself is
+    /// mid-drag on (`user_controlled`) so the eager path above is never
+    /// echoed straight back at it.
+    unsafe fn sync_controls_to_editor(&mut self) {
+        let Some(controller) = self.controller_obj else {
+            return;
+        };
+        let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+        for (index, id) in self.param_ids.iter().enumerate() {
+            if self.controls[index].is_user_controlled() {
+                continue;
+            }
+            let current = self.controls[index].value.get();
+            if (current - self.last_synced[index]).abs() > f32::EPSILON {
+                (controller_vtbl.set_param_normalized)(controller, *id, current as f64);
+                self.last_synced[index] = current;
+            }
+        }
+    }
+}
+
+impl crate::plugin_gui::NativeGui for Vst3Gui {
+    fn supported(&mut self) -> bool {
+        unsafe { self.ensure_view() }
+    }
+
+    fn create(&mut self) -> Option<(u32, u32)> {
+        if unsafe { self.ensure_view() } {
+            self.native_size
+        } else {
+            None
+        }
+    }
+
+    fn embed(&mut self, x11_window: u64) -> bool {
+        let Some(view) = self.view else {
+            return false;
+        };
+        unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            (view_vtbl.attached)(
+                view,
+                x11_window as *mut c_void,
+                K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
+            ) == K_RESULT_OK
+        }
+    }
+
+    // No VST3 equivalent for an attached view (`plans/20260920.
+    // Vst3Gui.md`); the run loop keeps ticking regardless (see `pump`),
+    // and the companion window is what actually hides.
+    fn show(&mut self) {}
+    fn hide(&mut self) {}
+
+    fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if self.resize_confirmed_unsupported {
+            return None;
+        }
+        if self.last_size == Some((width, height)) {
+            return self.last_applied_size;
+        }
+        let view = self.view?;
+        unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            let mut rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: width as i32,
+                bottom: height as i32,
+            };
+            let _ = (view_vtbl.check_size_constraint)(view, &mut rect);
+            let adjusted = (
+                (rect.right - rect.left).max(1) as u32,
+                (rect.bottom - rect.top).max(1) as u32,
+            );
+            if (view_vtbl.on_size)(view, &mut rect) == K_RESULT_OK {
+                self.last_size = Some((width, height));
+                self.last_applied_size = Some(adjusted);
+                Some(adjusted)
+            } else {
+                self.resize_confirmed_unsupported = true;
+                None
+            }
+        }
+    }
+
+    fn pump(&mut self) {
+        unsafe {
+            pump_host_frame(self.host_frame_ptr);
+            self.apply_pending_component_edits();
+            self.sync_controls_to_editor();
+        }
+    }
+
+    fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        unsafe {
+            (*(self.host_frame_ptr as *mut HostFrameObj))
+                .pending_resize
+                .take()
+        }
+    }
+
+    // An attached view has no close button of its own.
+    fn was_closed(&mut self) -> bool {
+        false
+    }
+
+    fn destroy(&mut self) {
+        unsafe { self.destroy_view() }
+    }
+}
+
+/// Shared GUI-hosting bring-up for both `instantiate` and `instantiate_
+/// instrument`, run once the controller (same-object or separate, or
+/// none) is known and its parameter list has been read: connects a
+/// split controller/component pair (`IConnectionPoint`) -- a no-op a
+/// same-object controller's own `queryInterface` simply declines, not a
+/// case this needs to special-case -- installs the host's
+/// `IComponentHandler`, and packages everything `Vst3Gui` needs.
+/// `host_app_ptr` must already be the context both `initialize()` calls
+/// used; `Vst3Gui` becomes its one remaining owner.
+unsafe fn build_vst3_gui(
+    component_obj: *mut c_void,
+    controller: Option<*mut c_void>,
+    controller_is_separate_object: bool,
+    host_app_ptr: *mut c_void,
+    param_ids: Vec<u32>,
+    controls: Vec<EffectControl>,
+) -> Box<Vst3Gui> {
+    let mut component_connection = None;
+    let mut controller_connection = None;
+    if let Some(controller_obj) = controller {
+        if let Some(cc) = qi(component_obj, &IID_ICONNECTION_POINT) {
+            if let Some(cn) = qi(controller_obj, &IID_ICONNECTION_POINT) {
+                let cc_vtbl = &*(*(cc as *const *const IConnectionPointVtbl));
+                let cn_vtbl = &*(*(cn as *const *const IConnectionPointVtbl));
+                (cc_vtbl.connect)(cc, cn);
+                (cn_vtbl.connect)(cn, cc);
+                component_connection = Some(cc);
+                controller_connection = Some(cn);
+            } else {
+                release(cc);
+            }
+        }
+    }
+    let host_handler_ptr = new_component_handler_raw();
+    if let Some(controller_obj) = controller {
+        let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
+        (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
+    }
+    let host_frame_ptr = new_host_frame_raw();
+    let last_synced = controls.iter().map(|c| c.value.get()).collect();
+    Box::new(Vst3Gui {
+        controller_obj: controller,
+        controller_is_separate_object,
+        component_connection,
+        controller_connection,
+        host_app_ptr,
+        host_handler_ptr,
+        host_frame_ptr,
+        param_ids,
+        controls,
+        last_synced,
+        view: None,
+        created: false,
+        platform_type_confirmed: false,
+        native_size: None,
+        resize_confirmed_unsupported: false,
+        last_size: None,
+        last_applied_size: None,
+    })
+}
+
+// ============================================================
 // Instantiation
 // ============================================================
 
@@ -607,6 +1779,14 @@ pub fn instantiate(
         let factory_obj = factory_ptr as *mut c_void;
         let factory_vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
 
+        // The `context` every `initialize()` below gets, real rather than
+        // null (`plans/20260920.Vst3Gui.md`'s "Why a GUI needs more than
+        // createView", point 2) -- a split controller allocates the
+        // `IMessage` it connects through by asking this. Released either
+        // on an early failure below, or by `Vst3Gui::drop` once it's part
+        // of one.
+        let host_app_ptr = new_host_application_raw();
+
         let mut component_obj: *mut c_void = std::ptr::null_mut();
         let r = (factory_vtbl.create_instance)(
             factory_obj,
@@ -615,18 +1795,19 @@ pub fn instantiate(
             &mut component_obj,
         );
         if r != K_RESULT_OK || component_obj.is_null() {
+            release(host_app_ptr);
             return Err("createInstance (IComponent) failed".to_string());
         }
         let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
 
-        if (component_vtbl.initialize)(component_obj, std::ptr::null_mut()) != K_RESULT_OK {
+        if (component_vtbl.initialize)(component_obj, host_app_ptr) != K_RESULT_OK {
             release(component_obj);
+            release(host_app_ptr);
             return Err("IComponent::initialize failed".to_string());
         }
 
         // Same-object controller first; else `getControllerClassId` names a
-        // separate class (Surge XT Effects does this). No out-of-process
-        // controllers or `IConnectionPoint`.
+        // separate class (Surge XT Effects does this).
         let mut controller = qi(component_obj, &IID_IEDIT_CONTROLLER);
         let mut controller_is_separate_object = false;
         if controller.is_none() {
@@ -646,9 +1827,7 @@ pub fn instantiate(
                 {
                     let controller_vtbl2 =
                         &*(*(controller_obj2 as *const *const IEditControllerVtbl));
-                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut())
-                        == K_RESULT_OK
-                    {
+                    if (controller_vtbl2.initialize)(controller_obj2, host_app_ptr) == K_RESULT_OK {
                         controller = Some(controller_obj2);
                         controller_is_separate_object = true;
                     } else {
@@ -676,8 +1855,12 @@ pub fn instantiate(
         }
 
         let Some(processor_obj) = qi(component_obj, &IID_IAUDIO_PROCESSOR) else {
+            if let Some(c) = controller {
+                release(c);
+            }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
+            release(host_app_ptr);
             return Err("plugin does not implement IAudioProcessor".to_string());
         };
         let processor_vtbl = &*(*(processor_obj as *const *const IAudioProcessorVtbl));
@@ -690,6 +1873,7 @@ pub fn instantiate(
             }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
+            release(host_app_ptr);
             return Err("plugin does not support 32-bit float processing".to_string());
         }
 
@@ -723,6 +1907,7 @@ pub fn instantiate(
             }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
+            release(host_app_ptr);
             return Err(format!(
                 "plugin's main output bus isn't stereo (channel_count={})",
                 out_info.channel_count
@@ -782,13 +1967,20 @@ pub fn instantiate(
             }
         }
 
+        let gui = build_vst3_gui(
+            component_obj,
+            controller,
+            controller_is_separate_object,
+            host_app_ptr,
+            param_ids.clone(),
+            controls.clone(),
+        );
+
         let effect = Vst3Effect {
             _lib: lib,
             component_obj,
             processor_obj,
             processor_vtbl,
-            controller_obj: controller,
-            controller_is_separate_object,
             sample_rate: sample_rate as f64,
             max_block,
             stereo_in,
@@ -803,6 +1995,7 @@ pub fn instantiate(
                 vtbl: &PARAM_CHANGES_VTBL,
                 queues: Vec::new(),
             }),
+            gui: Some(gui),
         };
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
     }
@@ -819,10 +2012,6 @@ pub struct Vst3Effect {
     component_obj: *mut c_void,
     processor_obj: *mut c_void,
     processor_vtbl: *const IAudioProcessorVtbl,
-    controller_obj: Option<*mut c_void>,
-    /// Whether `controller_obj` is a separate instance this host must
-    /// `terminate`/`release` itself (the split-controller case).
-    controller_is_separate_object: bool,
     sample_rate: f64,
     max_block: usize,
     stereo_in: bool,
@@ -834,27 +2023,37 @@ pub struct Vst3Effect {
     param_atomics: Vec<Arc<AtomicF32>>,
     last_values: Vec<f32>,
     param_changes: Box<ParamChangesObj>,
+    /// The controller and every GUI-hosting object -- see `Vst3Gui`'s
+    /// own doc comment for why it's a separate object with its own
+    /// lifetime rather than fields on `Vst3Effect` itself. `take_gui_
+    /// state` hands it to `EffectSlot::new`, the same shape `ClapInstrument
+    /// ::take_gui_state` already uses; `None` once taken.
+    gui: Option<Box<Vst3Gui>>,
 }
 
 // The raw pointers are only touched by whichever single thread owns this
 // `Box<dyn Effect>` at a time; same reasoning as `ClapEffect`.
 unsafe impl Send for Vst3Effect {}
 
+impl Vst3Effect {
+    pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
+        self.gui.take()
+    }
+}
+
 impl Drop for Vst3Effect {
     fn drop(&mut self) {
         unsafe {
+            // `Vst3Gui` (if still here -- normally already taken by
+            // `EffectSlot::new`) must release the controller before the
+            // component/processor go, the same ordering `Vst3Gui`'s own
+            // `Drop` documents; dropping it explicitly first guarantees
+            // that even if it was never taken (e.g. this instance never
+            // made it into a slot).
+            self.gui = None;
             let processor_vtbl = &*self.processor_vtbl;
             (processor_vtbl.set_processing)(self.processor_obj, 0);
             release(self.processor_obj);
-            if let Some(c) = self.controller_obj {
-                // A separately instantiated controller got its own
-                // `initialize()`, so it gets its own `terminate()`.
-                if self.controller_is_separate_object {
-                    let controller_vtbl = &*(*(c as *const *const IEditControllerVtbl));
-                    (controller_vtbl.terminate)(c);
-                }
-                release(c);
-            }
             let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
             (component_vtbl.set_active)(self.component_obj, 0);
             (component_vtbl.terminate)(self.component_obj);
@@ -993,6 +2192,9 @@ pub fn instantiate_instrument(
         let factory_obj = factory_ptr as *mut c_void;
         let factory_vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
 
+        // See `instantiate`'s own comment on this.
+        let host_app_ptr = new_host_application_raw();
+
         let mut component_obj: *mut c_void = std::ptr::null_mut();
         let r = (factory_vtbl.create_instance)(
             factory_obj,
@@ -1001,12 +2203,14 @@ pub fn instantiate_instrument(
             &mut component_obj,
         );
         if r != K_RESULT_OK || component_obj.is_null() {
+            release(host_app_ptr);
             return Err("createInstance (IComponent) failed".to_string());
         }
         let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
 
-        if (component_vtbl.initialize)(component_obj, std::ptr::null_mut()) != K_RESULT_OK {
+        if (component_vtbl.initialize)(component_obj, host_app_ptr) != K_RESULT_OK {
             release(component_obj);
+            release(host_app_ptr);
             return Err("IComponent::initialize failed".to_string());
         }
 
@@ -1030,9 +2234,7 @@ pub fn instantiate_instrument(
                 {
                     let controller_vtbl2 =
                         &*(*(controller_obj2 as *const *const IEditControllerVtbl));
-                    if (controller_vtbl2.initialize)(controller_obj2, std::ptr::null_mut())
-                        == K_RESULT_OK
-                    {
+                    if (controller_vtbl2.initialize)(controller_obj2, host_app_ptr) == K_RESULT_OK {
                         controller = Some(controller_obj2);
                         controller_is_separate_object = true;
                     } else {
@@ -1057,8 +2259,12 @@ pub fn instantiate_instrument(
         }
 
         let Some(processor_obj) = qi(component_obj, &IID_IAUDIO_PROCESSOR) else {
+            if let Some(c) = controller {
+                release(c);
+            }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
+            release(host_app_ptr);
             return Err("plugin does not implement IAudioProcessor".to_string());
         };
         let processor_vtbl = &*(*(processor_obj as *const *const IAudioProcessorVtbl));
@@ -1071,6 +2277,7 @@ pub fn instantiate_instrument(
             }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
+            release(host_app_ptr);
             return Err("plugin does not support 32-bit float processing".to_string());
         }
 
@@ -1093,6 +2300,7 @@ pub fn instantiate_instrument(
             }
             (component_vtbl.terminate)(component_obj);
             release(component_obj);
+            release(host_app_ptr);
             return Err(format!(
                 "plugin's main output bus isn't stereo (channel_count={})",
                 out_info.channel_count
@@ -1175,13 +2383,20 @@ pub fn instantiate_instrument(
             }
         }
 
+        let gui = build_vst3_gui(
+            component_obj,
+            controller,
+            controller_is_separate_object,
+            host_app_ptr,
+            param_ids.clone(),
+            controls.clone(),
+        );
+
         let instrument = Vst3Instrument {
             _lib: lib,
             component_obj,
             processor_obj,
             processor_vtbl,
-            controller_obj: controller,
-            controller_is_separate_object,
             sample_rate: sample_rate as f64,
             max_block,
             has_event_in,
@@ -1203,6 +2418,7 @@ pub fn instantiate_instrument(
             held_notes: Vec::new(),
             pitch_bend_param_id,
             pending_pitch_bend: None,
+            gui: Some(gui),
         };
         Ok((Box::new(instrument) as Box<dyn Instrument>, controls))
     }
@@ -1217,8 +2433,6 @@ pub struct Vst3Instrument {
     component_obj: *mut c_void,
     processor_obj: *mut c_void,
     processor_vtbl: *const IAudioProcessorVtbl,
-    controller_obj: Option<*mut c_void>,
-    controller_is_separate_object: bool,
     sample_rate: f64,
     max_block: usize,
     has_event_in: bool,
@@ -1243,23 +2457,26 @@ pub struct Vst3Instrument {
     /// The latest pitch-bend value (normalized, 0.5 = center) since the
     /// last `render`; last write in a block wins.
     pending_pitch_bend: Option<f64>,
+    /// See `Vst3Effect::gui`'s own doc comment.
+    gui: Option<Box<Vst3Gui>>,
 }
 
 unsafe impl Send for Vst3Instrument {}
 
+impl Vst3Instrument {
+    pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
+        self.gui.take()
+    }
+}
+
 impl Drop for Vst3Instrument {
     fn drop(&mut self) {
         unsafe {
+            // See `Vst3Effect::drop`'s own comment on this ordering.
+            self.gui = None;
             let processor_vtbl = &*self.processor_vtbl;
             (processor_vtbl.set_processing)(self.processor_obj, 0);
             release(self.processor_obj);
-            if let Some(c) = self.controller_obj {
-                if self.controller_is_separate_object {
-                    let controller_vtbl = &*(*(c as *const *const IEditControllerVtbl));
-                    (controller_vtbl.terminate)(c);
-                }
-                release(c);
-            }
             let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
             (component_vtbl.set_active)(self.component_obj, 0);
             (component_vtbl.terminate)(self.component_obj);
@@ -1580,6 +2797,106 @@ mod surge_xt_hosting_tests {
             buf2.iter().all(|s| s.is_finite()),
             "rendered output after reset should never be non-finite"
         );
+    }
+
+    /// The GUI-hosting path (`plans/20260920.Vst3Gui.md`) against the
+    /// same real Surge XT Effects class: view create/destroy twice in a
+    /// row (the plan's own testing note, since a fast recreate is
+    /// exactly the class of bug `clap_host.rs`'s own GUI once had with
+    /// Vital's EGL surface setup) must not crash or leave the second
+    /// `create` unable to recover. Deliberately never calls `embed`:
+    /// that needs a real X11 window, and this suite has no isolated
+    /// display to create one against safely.
+    #[test]
+    fn surge_xt_effect_gui_creates_and_tears_down_twice_cleanly() {
+        use crate::plugin_gui::NativeGui;
+
+        let Some(info) = find_surge_effects() else {
+            eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
+            return;
+        };
+        let (mut effect, _controls) =
+            instantiate(&info, 48_000, 512).expect("Surge XT effect should instantiate cleanly");
+        let vst3_effect = effect
+            .as_any_mut()
+            .downcast_mut::<Vst3Effect>()
+            .expect("instantiate() for a VST3 plugin must return a Vst3Effect");
+        let mut gui = vst3_effect
+            .take_gui_state()
+            .expect("a Vst3Gui is always built, even before any view is created");
+
+        // `supported` lazily creates the view to answer at all (its own
+        // doc comment) -- the one operation only a VST3 GUI needs.
+        if !gui.supported() {
+            eprintln!("note: Surge XT Effects' editor doesn't report X11 XEmbed support in this environment (no DISPLAY, or a headless CI runner) -- nothing further to exercise");
+            return;
+        }
+
+        let size = gui.create();
+        assert!(
+            size.is_some(),
+            "a supported view should report a real size once created"
+        );
+        let (w, h) = size.unwrap();
+        assert!(
+            w > 0 && h > 0,
+            "a real editor's reported size should be non-zero, got {w}x{h}"
+        );
+
+        gui.destroy();
+        let size2 = gui.create();
+        assert!(
+            size2.is_some(),
+            "recreating the view right after destroying it should succeed the same way"
+        );
+        gui.destroy();
+
+        // Drops here while `effect` (component/processor) is still
+        // alive, the same ordering `TrackHandle::set_instrument` uses --
+        // exercises `Vst3Gui::drop`'s own teardown (disconnect,
+        // `setComponentHandler(null)`, controller terminate/release)
+        // without the component having already gone.
+        drop(gui);
+        drop(effect);
+    }
+
+    /// Same discipline as `surge_xt_effect_gui_creates_and_tears_down_
+    /// twice_cleanly`, for the instrument side's own `Vst3Instrument::
+    /// take_gui_state` path -- a genuinely different code path
+    /// (`instantiate_instrument`, not `instantiate`), so this isn't
+    /// redundant with the effect test above.
+    #[test]
+    fn surge_xt_instrument_gui_creates_and_tears_down_twice_cleanly() {
+        use crate::plugin_gui::NativeGui;
+
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
+            return;
+        };
+        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512)
+            .expect("Surge XT instrument should instantiate cleanly");
+        let vst3_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<Vst3Instrument>()
+            .expect("instantiate_instrument() for a VST3 plugin must return a Vst3Instrument");
+        let mut gui = vst3_instrument
+            .take_gui_state()
+            .expect("a Vst3Gui is always built, even before any view is created");
+
+        if !gui.supported() {
+            eprintln!("note: Surge XT's editor doesn't report X11 XEmbed support in this environment -- nothing further to exercise");
+            return;
+        }
+        let size = gui.create();
+        assert!(size.is_some(), "a supported view should report a real size");
+        gui.destroy();
+        assert!(
+            gui.create().is_some(),
+            "recreating the view right after destroying it should succeed the same way"
+        );
+        gui.destroy();
+        drop(gui);
+        drop(instrument);
     }
 
     #[test]

@@ -144,105 +144,167 @@ trait PluginGuiAccess {
 
 struct InstrumentGuiAccess<'a>(&'a Arc<crate::audio::TrackHandle>);
 
-// Every method runs through `TrackHandle::with_clap_gui_mut`, a plain
+// Every method runs through `TrackHandle::with_native_gui_mut`, a plain
 // blocking lock: that mutex is never touched by the audio thread (before
 // the split it shared the instrument's `process()` lock, and losing that
-// race read as the native GUI flickering).
+// race read as the native GUI flickering). Format-agnostic since
+// `plans/20260920.Vst3Gui.md`: reaches a CLAP or VST3 instrument's GUI
+// alike through `plugin_gui::NativeGui`.
 impl PluginGuiAccess for InstrumentGuiAccess<'_> {
     // Cached: a plugin's GUI support never changes after the first check.
     fn gui_supported(&self) -> bool {
         *self.0.gui_supported_cache().get_or_init(|| {
             self.0
-                .with_clap_gui_mut(|gui| gui.gui_supported())
+                .with_native_gui_mut(|gui| gui.supported())
                 .unwrap_or(false)
         })
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0.with_clap_gui_mut(|gui| gui.gui_create()).flatten()
+        self.0.with_native_gui_mut(|gui| gui.create()).flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
         self.0
-            .with_clap_gui_mut(|gui| gui.gui_embed(x11_window))
+            .with_native_gui_mut(|gui| gui.embed(x11_window))
             .unwrap_or(false)
     }
     fn gui_show(&self) {
-        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_show());
+        let _ = self.0.with_native_gui_mut(|gui| gui.show());
     }
     fn gui_hide(&self) {
-        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_hide());
+        let _ = self.0.with_native_gui_mut(|gui| gui.hide());
     }
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.0
-            .with_clap_gui_mut(|gui| gui.gui_set_size(width, height))
+            .with_native_gui_mut(|gui| gui.set_size(width, height))
             .flatten()
     }
     fn gui_pump(&self) {
-        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_pump());
+        let _ = self.0.with_native_gui_mut(|gui| gui.pump());
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
         self.0
-            .with_clap_gui_mut(|gui| gui.gui_take_pending_resize())
+            .with_native_gui_mut(|gui| gui.take_pending_resize())
             .flatten()
     }
     fn gui_was_closed(&self) -> bool {
         self.0
-            .with_clap_gui_mut(|gui| gui.gui_was_closed())
+            .with_native_gui_mut(|gui| gui.was_closed())
             .unwrap_or(false)
     }
     fn gui_destroy(&self) {
-        let _ = self.0.with_clap_gui_mut(|gui| gui.gui_destroy());
+        let _ = self.0.with_native_gui_mut(|gui| gui.destroy());
     }
 }
 
 struct EffectGuiAccess<'a>(&'a Arc<effects::EffectSlot>);
 
+impl EffectGuiAccess<'_> {
+    /// `plans/20260920.Vst3Gui.md`: a VST3 slot's native GUI lives behind
+    /// its own, uncontended mutex (`EffectSlot::native_gui`); a CLAP
+    /// slot's stays in-processor, unchanged. LADSPA has neither.
+    fn is_vst3(&self) -> bool {
+        matches!(self.0.source, effects::EffectSource::Vst3 { .. })
+    }
+}
+
 // Same "try_lock throughout, except the one-shot embed/hide/destroy
-// transitions" reasoning as `InstrumentGuiAccess` above.
+// transitions" reasoning as `InstrumentGuiAccess` above -- for the CLAP
+// path; `with_native_gui_mut`'s own mutex is never touched by the audio
+// thread at all, so the VST3 path is a plain blocking lock throughout.
 impl PluginGuiAccess for EffectGuiAccess<'_> {
     // Cached, not a fresh `try_lock` every frame — see `effects::
     // EffectSlot::gui_supported_cache`'s own doc comment.
     fn gui_supported(&self) -> bool {
         *self.0.gui_supported_cache.get_or_init(|| {
-            self.0
-                .with_clap_effect_mut(|e| e.gui_supported())
-                .unwrap_or(false)
+            if self.is_vst3() {
+                self.0
+                    .with_native_gui_mut(|gui| gui.supported())
+                    .unwrap_or(false)
+            } else {
+                self.0
+                    .with_clap_effect_mut(|e| e.gui_supported())
+                    .unwrap_or(false)
+            }
         })
     }
     fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0
-            .try_with_clap_effect_mut(|e| e.gui_create())
-            .flatten()
+        if self.is_vst3() {
+            self.0.with_native_gui_mut(|gui| gui.create()).flatten()
+        } else {
+            self.0
+                .try_with_clap_effect_mut(|e| e.gui_create())
+                .flatten()
+        }
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
-        self.0
-            .with_clap_effect_mut(|e| e.gui_embed(x11_window))
-            .unwrap_or(false)
+        if self.is_vst3() {
+            self.0
+                .with_native_gui_mut(|gui| gui.embed(x11_window))
+                .unwrap_or(false)
+        } else {
+            self.0
+                .with_clap_effect_mut(|e| e.gui_embed(x11_window))
+                .unwrap_or(false)
+        }
     }
     fn gui_show(&self) {
-        let _ = self.0.try_with_clap_effect_mut(|e| e.gui_show());
+        if self.is_vst3() {
+            let _ = self.0.with_native_gui_mut(|gui| gui.show());
+        } else {
+            let _ = self.0.try_with_clap_effect_mut(|e| e.gui_show());
+        }
     }
     fn gui_hide(&self) {
-        let _ = self.0.with_clap_effect_mut(|e| e.gui_hide());
+        if self.is_vst3() {
+            let _ = self.0.with_native_gui_mut(|gui| gui.hide());
+        } else {
+            let _ = self.0.with_clap_effect_mut(|e| e.gui_hide());
+        }
     }
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
-        self.0
-            .try_with_clap_effect_mut(|e| e.gui_set_size(width, height))
-            .flatten()
+        if self.is_vst3() {
+            self.0
+                .with_native_gui_mut(|gui| gui.set_size(width, height))
+                .flatten()
+        } else {
+            self.0
+                .try_with_clap_effect_mut(|e| e.gui_set_size(width, height))
+                .flatten()
+        }
     }
     fn gui_pump(&self) {
-        let _ = self.0.try_with_clap_effect_mut(|e| e.gui_pump());
+        if self.is_vst3() {
+            let _ = self.0.with_native_gui_mut(|gui| gui.pump());
+        } else {
+            let _ = self.0.try_with_clap_effect_mut(|e| e.gui_pump());
+        }
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
-        self.0
-            .try_with_clap_effect_mut(|e| e.gui_take_pending_resize())
-            .flatten()
+        if self.is_vst3() {
+            self.0
+                .with_native_gui_mut(|gui| gui.take_pending_resize())
+                .flatten()
+        } else {
+            self.0
+                .try_with_clap_effect_mut(|e| e.gui_take_pending_resize())
+                .flatten()
+        }
     }
     fn gui_was_closed(&self) -> bool {
-        self.0
-            .try_with_clap_effect_mut(|e| e.gui_was_closed())
-            .unwrap_or(false)
+        if self.is_vst3() {
+            self.0
+                .with_native_gui_mut(|gui| gui.was_closed())
+                .unwrap_or(false)
+        } else {
+            self.0
+                .try_with_clap_effect_mut(|e| e.gui_was_closed())
+                .unwrap_or(false)
+        }
     }
     fn gui_destroy(&self) {
+        if self.is_vst3() {
+            let _ = self.0.with_native_gui_mut(|gui| gui.destroy());
+        }
         let _ = self.0.with_clap_effect_mut(|e| e.gui_destroy());
     }
 }
@@ -1780,9 +1842,16 @@ impl SlimphonicApp {
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
-            // `with_clap_gui_mut`: a blocking lock is fine, the audio thread
-            // never touches this mutex.
-            if let Some(events) = track.track.with_clap_gui_mut(|gui| gui.drain_undo_events()) {
+            // `with_native_gui_mut`: a blocking lock is fine, the audio
+            // thread never touches this mutex. `clap.undo` has no VST3
+            // equivalent (`plans/20260920.Vst3Gui.md`'s "Out of scope"),
+            // hence the `as_clap_gui_mut` downcast -- `None` for a VST3
+            // instrument's `Vst3Gui`.
+            if let Some(events) = track
+                .track
+                .with_native_gui_mut(|gui| gui.as_clap_gui_mut().map(|g| g.drain_undo_events()))
+                .flatten()
+            {
                 undo_events.extend(events);
             }
             // Keep the wrapper's OS window alive (invisible) as long as the
@@ -1804,7 +1873,7 @@ impl SlimphonicApp {
             let gui_supported = *track.track.gui_supported_cache().get_or_init(|| {
                 track
                     .track
-                    .with_clap_gui_mut(|gui| gui.gui_supported())
+                    .with_native_gui_mut(|gui| gui.supported())
                     .unwrap_or(false)
             });
             let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported {
@@ -1823,7 +1892,7 @@ impl SlimphonicApp {
             let native_size_hint = if gui_supported {
                 track
                     .track
-                    .with_clap_gui_mut(|gui| gui.gui_create())
+                    .with_native_gui_mut(|gui| gui.create())
                     .flatten()
             } else {
                 None
@@ -1957,7 +2026,9 @@ impl SlimphonicApp {
                                 }
                                 ui.memory_mut(|m| m.data.insert_temp(path_id, path));
                                 if let Some(result) = track_handle
-                                    .with_clap_gui_mut(|gui| gui.take_preset_result())
+                                    .with_native_gui_mut(|gui| {
+                                        gui.as_clap_gui_mut().and_then(|g| g.take_preset_result())
+                                    })
                                     .flatten()
                                 {
                                     let text = match result {

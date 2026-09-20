@@ -1,9 +1,11 @@
-//! Embeds a CLAP plugin's native GUI (`clap.gui` x11 API) into a
-//! borderless companion window that tracks the wrapper viewport's
-//! reserved rect every frame. A true child window isn't possible:
-//! eframe doesn't expose a secondary viewport's raw window handle, so
-//! this owns an independent override-redirect X11 window on its own
-//! connection and repositions it each frame instead.
+//! Embeds a hosted plugin's native GUI (CLAP's `clap.gui`, or VST3's
+//! `IPlugView` via `X11EmbedWindowID` — both formats just get handed the
+//! same X11 window id; this module has no format-specific knowledge at
+//! all) into a borderless companion window that tracks the wrapper
+//! viewport's reserved rect every frame. A true child window isn't
+//! possible: eframe doesn't expose a secondary viewport's raw window
+//! handle, so this owns an independent override-redirect X11 window on
+//! its own connection and repositions it each frame instead.
 //!
 //! Windows: not implemented (the `win32` API would need `SetParent`);
 //! gated out at compile time so the rest of the app stays buildable.

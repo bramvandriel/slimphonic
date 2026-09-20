@@ -32,6 +32,7 @@ mod name_color;
 mod oversampling;
 mod parameters;
 mod piano_roll;
+mod plugin_gui;
 mod plugin_readouts;
 mod project;
 mod sample_preview;
@@ -739,7 +740,7 @@ impl Track {
     /// long while). Everything else uses `hide_editor`.
     fn close_editor(&mut self) {
         if self.embedded_gui.is_some() {
-            self.track.with_clap_gui_mut(|gui| gui.gui_destroy());
+            self.track.with_native_gui_mut(|gui| gui.destroy());
         }
         self.embedded_gui = None;
         self.show_editor = false;
@@ -754,7 +755,7 @@ impl Track {
         if let Some(win) = self.embedded_gui.as_mut() {
             win.hide();
         }
-        self.track.with_clap_gui_mut(|gui| gui.gui_hide());
+        self.track.with_native_gui_mut(|gui| gui.hide());
         self.show_editor = false;
         if self.embedded_gui.is_some() {
             self.gui_hidden_since = Some(now);

@@ -137,7 +137,7 @@ impl SlimphonicApp {
                     // children with it, and a plugin (Vital) whose child
                     // window vanished underneath it crashed the process with
                     // `BadWindow` on its next call.
-                    track.track.with_clap_gui_mut(|gui| gui.gui_destroy());
+                    track.track.with_native_gui_mut(|gui| gui.destroy());
                     // Then the companion window, so the new instrument's
                     // first embed creates its own instead of reusing a stale
                     // one.
@@ -198,7 +198,7 @@ impl SlimphonicApp {
                     controls,
                 });
                 if let Some(track) = self.tracks.get_mut(idx) {
-                    track.track.with_clap_gui_mut(|gui| gui.gui_destroy());
+                    track.track.with_native_gui_mut(|gui| gui.destroy());
                     if track.embedded_gui.is_some() {
                         self.any_gui_destroyed_at = Some(self.ui_time);
                     }

@@ -381,14 +381,15 @@ pub struct TrackHandle {
     /// The instrument's latest-block CPU load as a percentage of the
     /// block's real-time budget.
     instrument_cpu_load_bits: AtomicU32,
-    /// Whether the instrument implements `clap.gui`, cached after the
+    /// Whether the instrument implements a native GUI, cached after the
     /// first check: a transient `try_lock` miss used to read as "no GUI"
     /// and hide an embedded window for a frame.
     gui_supported_cache: std::sync::OnceLock<bool>,
-    /// The CLAP instrument's `clap.gui` state, behind its own mutex so GUI
+    /// The instrument's native-GUI state (`plugin_gui::NativeGui`; a CLAP
+    /// `ClapGuiState` or a VST3 `Vst3Gui`), behind its own mutex so GUI
     /// upkeep never contends with `process()`. Replaced together with
     /// `instrument` by `set_instrument`.
-    clap_gui: Mutex<Option<Box<crate::clap_host::ClapGuiState>>>,
+    native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
     /// Live note/controller events from the MIDI thread and the GUI,
     /// drained by the audio thread while it holds `instrument` — see
     /// `live_events`. Nothing outside the callback locks `instrument`
@@ -427,14 +428,14 @@ pub struct TrackHandle {
     input: Mutex<Option<Arc<dyn crate::audio_input::InputCapture>>>,
 }
 
-/// Tears down the `clap.gui` resources while `instrument` (declared
+/// Tears down the native-GUI resources while `instrument` (declared
 /// above, so dropped later) is still valid: the plugin's own shutdown
 /// may still call a GUI/timer host callback that reaches this state.
 /// Freeing it earlier was a real use-after-free inside `destroy()`.
 impl Drop for TrackHandle {
     fn drop(&mut self) {
-        if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
-            gui_state.destroy_if_created();
+        if let Some(gui_state) = self.native_gui.lock_ignore_poison().as_mut() {
+            gui_state.destroy();
         }
     }
 }
@@ -483,7 +484,7 @@ impl TrackHandle {
             )),
             instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
             gui_supported_cache: std::sync::OnceLock::new(),
-            clap_gui: Mutex::new(None),
+            native_gui: Mutex::new(None),
             live_events: crate::live_events::LiveEventQueue::new(),
             readouts: Mutex::new(Arc::new(Default::default())),
             note_names_cache: Mutex::new(None),
@@ -635,38 +636,48 @@ impl TrackHandle {
         );
     }
 
-    /// The only place `instrument`/`clap_gui` are replaced, in two phases:
-    /// tear down the old GUI state while the old instrument is still alive
-    /// (its shutdown may call back into it), drop the old instrument, then
-    /// free the old GUI state and install the new instrument's.
+    /// The only place `instrument`/`native_gui` are replaced, in two
+    /// phases: tear down the old GUI state while the old instrument is
+    /// still alive (its shutdown may call back into it), drop the old
+    /// instrument, then free the old GUI state and install the new
+    /// instrument's.
     pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
-        if let Some(gui_state) = self.clap_gui.lock_ignore_poison().as_mut() {
-            gui_state.destroy_if_created();
+        if let Some(gui_state) = self.native_gui.lock_ignore_poison().as_mut() {
+            gui_state.destroy();
         }
         let old_instrument =
             std::mem::replace(&mut *self.instrument.lock_ignore_poison(), instrument);
         drop(old_instrument);
-        self.clap_gui.lock_ignore_poison().take();
+        self.native_gui.lock_ignore_poison().take();
         let mut guard = self.instrument.lock_ignore_poison();
         // Holding `instrument`, this thread is the queue's consumer —
         // stale live events must not reach the new instrument.
         self.live_events.discard_all();
         *self.note_names_cache.lock_ignore_poison() = None;
-        match guard.as_mut().and_then(|i| {
+        if let Some(clap_instrument) = guard.as_mut().and_then(|i| {
             i.as_any_mut()
                 .downcast_mut::<crate::clap_host::ClapInstrument>()
         }) {
-            Some(clap_instrument) => {
-                *self.clap_gui.lock_ignore_poison() = clap_instrument.take_gui_state();
-                *self.readouts.lock_ignore_poison() = clap_instrument.readouts();
-                self.instrument_preset_load_supported
-                    .store(clap_instrument.preset_load_supported(), Ordering::Relaxed);
-            }
-            None => {
-                *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
-                self.instrument_preset_load_supported
-                    .store(false, Ordering::Relaxed);
-            }
+            *self.native_gui.lock_ignore_poison() = clap_instrument
+                .take_gui_state()
+                .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
+            *self.readouts.lock_ignore_poison() = clap_instrument.readouts();
+            self.instrument_preset_load_supported
+                .store(clap_instrument.preset_load_supported(), Ordering::Relaxed);
+        } else if let Some(vst3_instrument) = guard.as_mut().and_then(|i| {
+            i.as_any_mut()
+                .downcast_mut::<crate::vst3_host::Vst3Instrument>()
+        }) {
+            *self.native_gui.lock_ignore_poison() = vst3_instrument
+                .take_gui_state()
+                .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
+            *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
+            self.instrument_preset_load_supported
+                .store(false, Ordering::Relaxed);
+        } else {
+            *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
+            self.instrument_preset_load_supported
+                .store(false, Ordering::Relaxed);
         }
     }
 
@@ -850,15 +861,15 @@ impl TrackHandle {
         self.readouts.lock_ignore_poison().clone()
     }
 
-    /// Runs `f` on the instrument's `clap.gui` state — a separate lock the
-    /// audio thread never takes, so per-frame GUI upkeep never contends
-    /// with `process()`.
-    pub fn with_clap_gui_mut<R>(
+    /// Runs `f` on the instrument's native-GUI state — a separate lock
+    /// the audio thread never takes, so per-frame GUI upkeep never
+    /// contends with `process()`.
+    pub fn with_native_gui_mut<R>(
         &self,
-        f: impl FnOnce(&mut crate::clap_host::ClapGuiState) -> R,
+        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
     ) -> Option<R> {
-        let mut guard = self.clap_gui.lock_ignore_poison();
-        Some(f(guard.as_mut()?))
+        let mut guard = self.native_gui.lock_ignore_poison();
+        Some(f(&mut **guard.as_mut()?))
     }
 
     /// See `gui_supported_cache`'s own field doc comment.
