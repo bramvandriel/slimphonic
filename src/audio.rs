@@ -370,9 +370,14 @@ pub struct TrackHandle {
     /// tracks' sidechain-aware effects to read. Pre-fader on purpose: a
     /// sidechain feed track is conventionally pulled to zero on its fader.
     sidechain_tap: Mutex<Vec<f32>>,
-    /// Post-fader peak level in dBFS from the latest block (the mixer's
-    /// VU meter).
-    level_dbfs_bits: AtomicU32,
+    /// Post-fader peak level in dBFS from the latest block, split by
+    /// channel: the mixer paints these behind the Pan (left) and Gain
+    /// (right) knobs respectively, so a genuinely stereo signal reads as
+    /// two independent meters instead of one combined one. Mono output
+    /// devices (`out_channels < 2` in `mix_callback`) publish the same
+    /// combined reading to both.
+    level_l_dbfs_bits: AtomicU32,
+    level_r_dbfs_bits: AtomicU32,
     /// Plugin-delay-compensation delay lines, sized once to
     /// `MAX_COMPENSATION_SAMPLES` (resizing on the audio thread would
     /// allocate). See `mix_callback`'s pre-pass.
@@ -475,7 +480,8 @@ impl TrackHandle {
             master_gain_bits: AtomicU32::new(100f32.to_bits()),
             received_input: Mutex::new(Vec::new()),
             sidechain_tap: Mutex::new(Vec::new()),
-            level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
                 MAX_COMPENSATION_SAMPLES + 8,
             )),
@@ -554,9 +560,14 @@ impl TrackHandle {
         load_f32(&self.instrument_cpu_load_bits)
     }
 
-    /// Post-fader peak level in dBFS from the latest block.
-    pub fn level_dbfs(&self) -> f32 {
-        load_f32(&self.level_dbfs_bits)
+    /// Post-fader left-channel peak level in dBFS from the latest block.
+    pub fn level_l_dbfs(&self) -> f32 {
+        load_f32(&self.level_l_dbfs_bits)
+    }
+
+    /// Post-fader right-channel peak level in dBFS from the latest block.
+    pub fn level_r_dbfs(&self) -> f32 {
+        load_f32(&self.level_r_dbfs_bits)
     }
 
     pub fn set_input_gain(&self, v: f32) {
@@ -2752,11 +2763,24 @@ fn mix_callback(
                 }
             }
 
-            // The mixer's VU meter reading, post-fader.
-            store_f32(
-                &track.level_dbfs_bits,
-                crate::metering::dbfs_peak(track_scratch),
-            );
+            // The mixer's VU meter readings, post-fader, split by channel
+            // (see `level_l_dbfs_bits`'s own doc comment). A mono output
+            // device has no real right channel to read, so both meters
+            // just read the same combined peak.
+            if out_channels >= 2 {
+                store_f32(
+                    &track.level_l_dbfs_bits,
+                    crate::metering::dbfs_peak_channel(track_scratch, 0, out_channels),
+                );
+                store_f32(
+                    &track.level_r_dbfs_bits,
+                    crate::metering::dbfs_peak_channel(track_scratch, 1, out_channels),
+                );
+            } else {
+                let combined = crate::metering::dbfs_peak(track_scratch);
+                store_f32(&track.level_l_dbfs_bits, combined);
+                store_f32(&track.level_r_dbfs_bits, combined);
+            }
 
             if direct_to_master[i] {
                 let edge_gain = direct_to_master_gain[i];
@@ -3847,6 +3871,48 @@ mod bus_routing_tests {
         assert!(
             third.iter().all(|&s| s == 0.0),
             "once settled the new level applies to the whole block"
+        );
+    }
+
+    /// `level_l_dbfs`/`level_r_dbfs` feed the Mixer's Pan/Gain VU meters
+    /// (see their own doc comment) and must read each channel
+    /// independently, not one combined peak: a hard-panned track should
+    /// leave the opposite channel reading genuine silence.
+    #[test]
+    fn post_fader_metering_is_split_by_channel() {
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        track.set_input_gain(100.0);
+        track.set_output_gain(100.0);
+        track.set_pan(0.0); // hard left
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.render_block(); // let the fader/pan ramp settle
+        harness.render_block();
+        assert!(
+            track.level_l_dbfs() > -1.0,
+            "hard-left pan should read loud on the left channel, got {}",
+            track.level_l_dbfs()
+        );
+        assert_eq!(
+            track.level_r_dbfs(),
+            f32::NEG_INFINITY,
+            "hard-left pan should leave the right channel silent, got {}",
+            track.level_r_dbfs()
+        );
+
+        track.set_pan(100.0); // hard right
+        harness.render_block();
+        harness.render_block();
+        assert_eq!(
+            track.level_l_dbfs(),
+            f32::NEG_INFINITY,
+            "hard-right pan should leave the left channel silent, got {}",
+            track.level_l_dbfs()
+        );
+        assert!(
+            track.level_r_dbfs() > -1.0,
+            "hard-right pan should read loud on the right channel, got {}",
+            track.level_r_dbfs()
         );
     }
 

@@ -666,8 +666,11 @@ struct Track {
     /// for even one frame, which tore down and rebuilt a plugin's native
     /// window (visible flicker).
     cached_effect_slots: Vec<Arc<effects::EffectSlot>>,
-    /// VU-meter ballistics for the mixer strip.
-    vu_peak_hold: metering::PeakHold,
+    /// VU-meter ballistics for the mixer strip's Pan (left channel) and
+    /// Gain (right channel) knobs -- independent so one channel's decay
+    /// never drags the other's reading down with it.
+    vu_peak_hold_l: metering::PeakHold,
+    vu_peak_hold_r: metering::PeakHold,
     /// VU-meter ballistics for a bound Recording track's input knob (see
     /// `ui::tracks::track_shows_input_knob`).
     input_vu_peak_hold: metering::PeakHold,
@@ -713,7 +716,11 @@ impl Track {
             gui_hidden_since: None,
             last_wrapper_pos: None,
             cached_effect_slots: Vec::new(),
-            vu_peak_hold: metering::PeakHold::new(
+            vu_peak_hold_l: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
+            vu_peak_hold_r: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
             ),

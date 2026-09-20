@@ -12,6 +12,26 @@ use crate::{
 use super::tracks::track_color;
 use super::widgets::{knob_ui, vu_knob_ui, KnobSize};
 
+/// VU fill color + clip flag + raw fraction for one channel's held
+/// reading: `hue` at brightness tracking loudness, snapped to literal
+/// black when genuinely silent (an OKLCH tint at `t=0` isn't exact
+/// black). Shared by the per-track Pan (left channel) and Gain (right
+/// channel) meters, and Master's own combined one.
+fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color32, bool, f32) {
+    let t = metering::vu_fraction(
+        held_db,
+        metering::VU_DARK_AT_DBFS,
+        metering::VU_FULL_AT_DBFS,
+    );
+    let fill = if held_db <= metering::VU_SILENT_AT_DBFS {
+        egui::Color32::BLACK
+    } else {
+        name_color::scale_lightness(hue, t)
+    };
+    // `>=`, consistent with Master's hard-clipped reading.
+    (fill, held_db >= metering::VU_FULL_AT_DBFS, t)
+}
+
 /// The "under automation" ring outside a Volume/Pan knob targeted by an
 /// Automation track, in the same green Solo uses.
 fn draw_under_automation_ring(ui: &egui::Ui, knob_rect: egui::Rect) {
@@ -579,24 +599,20 @@ impl SlimphonicApp {
 
                                     // VU fill: the track's hue, brightness tracking
                                     // loudness; clipping is the white flicker on top.
+                                    // Genuinely stereo -- Pan gets the left channel's
+                                    // own reading, Gain the right's, each with its own
+                                    // ballistics so one channel's decay never drags the
+                                    // other's meter down with it.
                                     let dt = ui.input(|i| i.stable_dt);
-                                    let vu_db = track.track.level_dbfs();
-                                    let held_db = track.vu_peak_hold.update(vu_db, dt);
-                                    let vu_t = metering::vu_fraction(
-                                        held_db,
-                                        metering::VU_DARK_AT_DBFS,
-                                        metering::VU_FULL_AT_DBFS,
-                                    );
-                                    // Snap to literal black when genuinely silent.
-                                    let vu_fill = if held_db <= metering::VU_SILENT_AT_DBFS {
-                                        egui::Color32::BLACK
-                                    } else {
-                                        name_color::scale_lightness(track_color(track), vu_t)
-                                    };
-                                    // `>=`, consistent with Master's hard-clipped
-                                    // reading.
-                                    let vu_clipping = held_db >= metering::VU_FULL_AT_DBFS;
-                                    if vu_t > 0.0 {
+                                    let held_db_l =
+                                        track.vu_peak_hold_l.update(track.track.level_l_dbfs(), dt);
+                                    let held_db_r =
+                                        track.vu_peak_hold_r.update(track.track.level_r_dbfs(), dt);
+                                    let (pan_vu_fill, pan_vu_clipping, pan_vu_t) =
+                                        vu_fill_and_clip(held_db_l, track_color(track));
+                                    let (vol_vu_fill, vol_vu_clipping, vol_vu_t) =
+                                        vu_fill_and_clip(held_db_r, track_color(track));
+                                    if pan_vu_t > 0.0 || vol_vu_t > 0.0 {
                                         any_vu_signal = true;
                                     }
 
@@ -609,7 +625,7 @@ impl SlimphonicApp {
                                         // `&mut f32`, written back only on change.
                                         let pan_param = parameters::track_pan(track);
                                         let mut pan_value = pan_param.get();
-                                        let pan_response = knob_ui(
+                                        let pan_response = vu_knob_ui(
                                             ui,
                                             egui::Id::new(("mixer_pan", i)),
                                             &mut pan_value,
@@ -618,6 +634,8 @@ impl SlimphonicApp {
                                             KnobSize::L,
                                             pan_param.default,
                                             pan_param.format,
+                                            Some(pan_vu_fill),
+                                            pan_vu_clipping,
                                         );
                                         if pan_response.changed() {
                                             parameters::record_resolved_touch(
@@ -646,8 +664,8 @@ impl SlimphonicApp {
                                             KnobSize::L,
                                             volume_param.default,
                                             volume_param.format,
-                                            Some(vu_fill),
-                                            vu_clipping,
+                                            Some(vol_vu_fill),
+                                            vol_vu_clipping,
                                         );
                                         if volume_response.changed() {
                                             parameters::record_resolved_touch(

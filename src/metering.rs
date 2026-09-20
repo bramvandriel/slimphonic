@@ -228,6 +228,21 @@ pub fn dbfs_peak(samples: &[f32]) -> f32 {
     to_db(peak)
 }
 
+/// Peak dBFS of one interleaved channel within `samples` (stride
+/// `num_channels`, starting at `channel`); allocation-free, one pass.
+/// `-inf` for an out-of-range channel.
+pub fn dbfs_peak_channel(samples: &[f32], channel: usize, num_channels: usize) -> f32 {
+    if num_channels == 0 || channel >= num_channels {
+        return f32::NEG_INFINITY;
+    }
+    let peak = samples
+        .iter()
+        .skip(channel)
+        .step_by(num_channels)
+        .fold(0.0f32, |m, &s| m.max(s.abs()));
+    to_db(peak)
+}
+
 /// RMS dBFS of the block.
 pub fn dbfs_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
@@ -410,6 +425,31 @@ mod tests {
             (db - (-6.02)).abs() < 0.2,
             "expected ~-6.02dBFS for half amplitude, got {db}"
         );
+    }
+
+    #[test]
+    fn dbfs_peak_channel_reads_each_interleaved_channel_independently() {
+        // L at half amplitude, R at full amplitude, interleaved.
+        let l = sine(1000.0, 48000.0, 4800, 0.5);
+        let r = sine(1000.0, 48000.0, 4800, 1.0);
+        let interleaved: Vec<f32> = l.iter().zip(r.iter()).flat_map(|(&a, &b)| [a, b]).collect();
+        let left_db = dbfs_peak_channel(&interleaved, 0, 2);
+        let right_db = dbfs_peak_channel(&interleaved, 1, 2);
+        assert!(
+            (left_db - (-6.02)).abs() < 0.2,
+            "expected the left channel alone to read ~-6dBFS, got {left_db}"
+        );
+        assert!(
+            (right_db - 0.0).abs() < 0.1,
+            "expected the right channel alone to read ~0dBFS, got {right_db}"
+        );
+    }
+
+    #[test]
+    fn dbfs_peak_channel_is_negative_infinity_for_an_out_of_range_channel() {
+        let s = vec![1.0f32, 1.0, 1.0, 1.0];
+        assert_eq!(dbfs_peak_channel(&s, 2, 2), f32::NEG_INFINITY);
+        assert_eq!(dbfs_peak_channel(&s, 0, 0), f32::NEG_INFINITY);
     }
 
     #[test]
