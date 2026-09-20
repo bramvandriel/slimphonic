@@ -348,6 +348,21 @@ fn draw_native_gui_or_fallback(
             }
             gui.gui_hide();
             *gui_hidden_since = Some(ctx.input(|i| i.time));
+            // Keep servicing the plugin's own event loop while merely
+            // hidden, not just while fully destroyed: a VST3 view's
+            // `Linux::IRunLoop` fds are its own X11 connection, and
+            // going unserviced for as long as the reclaim timer allows
+            // (potentially minutes) would let that queue back up --
+            // `plans/20260920.Vst3Gui.md`'s own risk callout ("a hidden
+            // wrapper that stops repainting would stall the plugin's
+            // X11 queue"). CLAP's timers tolerate this better (no
+            // backing fd to starve), but there's no reason to skip it
+            // there either. Bounded by construction: this only runs
+            // while `embedded_gui` is still `Some`, and the long-hidden
+            // reclaim path (`destroy_long_hidden_editors`) eventually
+            // destroys it, at which point this stops on its own.
+            gui.gui_pump();
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         draw_fallback(ui);
         return;
