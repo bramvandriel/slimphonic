@@ -901,12 +901,16 @@ Letters are chronological. **Done** (`plans/done/`):
   `git status` on the main checkout for uncommitted work of the user's
   own that might overlap the files just changed, and use the safe
   stash-aside procedure if it does, rather than merging straight over
-  it. Plugin (`plugins/*`, plus any `crates/*` DSP crate a plugin alone
-  depends on) and main-app (`src/*`) work can proceed in parallel with
-  little collision risk, since a bundled plugin builds as its own
-  separate Cargo project outside the main `cargo build` (see "Where
-  things live" above) — the one real seam is a crate both sides depend
-  on at once (`crates/clap_abi`, `crates/vst3_abi`, ...).
+  it. Once merged, delete the worktree and its branch (both locally and
+  on `origin`) right away rather than leaving it around "in case" — the
+  user is the sole developer here, so an old worktree lingering on disk
+  is just clutter, never a second in-progress line of work someone else
+  might still need. Plugin (`plugins/*`, plus any `crates/*` DSP crate a
+  plugin alone depends on) and main-app (`src/*`) work can proceed in
+  parallel with little collision risk, since a bundled plugin builds as
+  its own separate Cargo project outside the main `cargo build` (see
+  "Where things live" above) — the one real seam is a crate both sides
+  depend on at once (`crates/clap_abi`, `crates/vst3_abi`, ...).
 - **Formatting:** `rustfmt` with `max_width = 100` (`rustfmt.toml`);
   run `cargo fmt` in the main project and in every crate/plugin you
   touched. Comments say *why*, briefly; no history narration.
