@@ -79,8 +79,10 @@ const MUTE_COL_WIDTH: f32 = 24.0;
 const REORDER_HANDLE_WIDTH: f32 = 16.0;
 /// Ruler height; the mixer reserves the same space above its rows.
 const RULER_HEIGHT: f32 = 20.0;
-/// One text size everywhere; headings differ by weight only.
-const UI_FONT_SIZE: f32 = 13.0;
+/// One text size everywhere; headings differ by weight only. `pub(crate)`
+/// so plugin-panel code (`ui/widgets.rs`'s `pane_title`, etc.) can read
+/// the exact same value rather than duplicating the literal.
+pub(crate) const UI_FONT_SIZE: f32 = 13.0;
 
 /// Every volume knob shares this range: 0..120%, unity at 100%.
 const DEFAULT_VOLUME: f32 = 100.0;

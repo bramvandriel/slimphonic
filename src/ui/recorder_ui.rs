@@ -17,9 +17,9 @@ use eframe::egui;
 
 use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
-    compute_waveform_peaks_with, draw_tempo_grid, heat_color, visible_frac_to_whole_frac,
-    waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui, waveform_region_ui,
-    whole_frac_to_visible_frac,
+    checkbox_ui, compute_waveform_peaks_with, draw_tempo_grid, heat_color,
+    visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
+    waveform_region_ui, whole_frac_to_visible_frac,
 };
 use crate::{effects, theme};
 
@@ -526,7 +526,7 @@ pub(crate) fn draw_panel(
         {
             ui.horizontal(|ui| {
                 let mut on = pin_en.value.get() >= 0.5;
-                if ui.checkbox(&mut on, "Punch In").changed() {
+                if checkbox_ui(ui, &mut on, "Punch In").changed() {
                     pin_en.value.set(if on { 1.0 } else { 0.0 });
                 }
                 let mut beat = pin_beat.value.get();
@@ -541,7 +541,7 @@ pub(crate) fn draw_panel(
             .on_hover_text("Recording won't start before this song position, even while armed and playing.");
             ui.horizontal(|ui| {
                 let mut on = pout_en.value.get() >= 0.5;
-                if ui.checkbox(&mut on, "Punch Out").changed() {
+                if checkbox_ui(ui, &mut on, "Punch Out").changed() {
                     pout_en.value.set(if on { 1.0 } else { 0.0 });
                 }
                 let mut beat = pout_beat.value.get();
@@ -597,7 +597,7 @@ pub(crate) fn draw_panel(
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut tv.view_mode, ViewMode::Waveform, "Waveform");
                     ui.selectable_value(&mut tv.view_mode, ViewMode::Spectrogram, "Spectrogram");
-                    ui.checkbox(&mut tv.snap_to_zero_crossing, "Snap to zero crossing");
+                    checkbox_ui(ui, &mut tv.snap_to_zero_crossing, "Snap to zero crossing");
                     if tv.dirty {
                         ui.colored_label(colors.status_error, "(unsaved edits)");
                     }
@@ -630,7 +630,11 @@ pub(crate) fn draw_panel(
                     // The tempo grid, from the live tempo every frame.
                     draw_tempo_grid(ui, plot_rect, tempo_bpm, beats_per_bar, scroll_secs, visible_secs);
                     // The whole take dimmed, the selection brighter on top.
-                    waveform_peaks_ui(ui, plot_rect, &tv.peaks, ui.visuals().widgets.inactive.fg_stroke.color.gamma_multiply(0.45));
+                    // Plain grey, not the plugin's own accent -- same fix
+                    // as Sampler's own waveform (`inactive.fg_stroke` is
+                    // the field the accent takeover repurposes;
+                    // `noninteractive.fg_stroke` isn't touched by it).
+                    waveform_peaks_ui(ui, plot_rect, &tv.peaks, ui.visuals().widgets.noninteractive.fg_stroke.color.gamma_multiply(0.45));
 
                     let (sel_start, sel_end) = tv.selection;
                     let sel_vis_lo = whole_frac_to_visible_frac(sel_start.min(sel_end), total_secs, scroll_secs, visible_secs).clamp(0.0, 1.0);
@@ -640,7 +644,7 @@ pub(crate) fn draw_panel(
                         let sub_rect = egui::Rect::from_min_max(egui::pos2(plot_rect.left() + sel_vis_lo * plot_rect.width(), plot_rect.top()), egui::pos2(plot_rect.left() + sel_vis_hi * plot_rect.width(), plot_rect.bottom()));
                         let start_b = ((sel_vis_lo * tv.peaks.len() as f32).floor() as usize).min(tv.peaks.len());
                         let end_b = ((sel_vis_hi * tv.peaks.len() as f32).ceil() as usize).clamp(start_b, tv.peaks.len());
-                        waveform_peaks_ui(ui, sub_rect, &tv.peaks[start_b..end_b], ui.visuals().widgets.inactive.fg_stroke.color);
+                        waveform_peaks_ui(ui, sub_rect, &tv.peaks[start_b..end_b], ui.visuals().widgets.noninteractive.fg_stroke.color);
                     }
 
                     // Hitpoint ticks, read-only, skipped when out of view.

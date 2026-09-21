@@ -1511,17 +1511,17 @@ pub(crate) fn picker_popup_with<R>(
 
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
+/// Plain, symmetric on all four sides — briefly asymmetric (extra room
+/// on the left, to clear and then pad past the accent strip) before
+/// being reported as "a bit too much... make it symmetric with the
+/// right": at `PANE_MARGIN = 8.0`, the content margin was already well
+/// past the strip's own ~3px visible width even without the extra
+/// terms, so plain symmetry costs nothing real.
 pub(crate) const PANE_MARGIN: f32 = 8.0;
 /// The width of the accent strip visible down a pane's own left edge —
-/// also part of the left margin's own extra room on top of `PANE_MARGIN`,
-/// since part of the margin's job is exactly to clear that strip.
+/// purely a paint detail of `styled_pane`'s plate/fill geometry now
+/// (see `pane_fill_rect`); no longer part of the content margin.
 pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
-/// Further left-only padding, on top of `PANE_ACCENT_EDGE_WIDTH`, so a
-/// pane's content doesn't sit flush against the accent strip's own inner
-/// edge — reported live as needing "some room to the accent line", which
-/// `PANE_ACCENT_EDGE_WIDTH` alone doesn't give (its whole job is just to
-/// clear the strip, not to add breathing room past it).
-pub(crate) const PANE_LEFT_EXTRA_PADDING: f32 = 4.0;
 /// The corner radius every pane (and its accent plate) shares.
 const PANE_ROUNDING: f32 = 2.0;
 /// epaint's own default anti-aliasing feather width
@@ -1584,12 +1584,7 @@ pub(crate) fn styled_pane<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
-    let margin = egui::Margin {
-        left: PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH + PANE_LEFT_EXTRA_PADDING,
-        right: PANE_MARGIN,
-        top: PANE_MARGIN,
-        bottom: PANE_MARGIN,
-    };
+    let margin = egui::Margin::same(PANE_MARGIN);
     // Two placeholders, reserved before `add_contents` runs, so both end up
     // behind the real widgets it draws — `plate_idx` first (bottom),
     // `fill_idx` second (middle), in that paint order.
@@ -1728,13 +1723,16 @@ mod pane_fill_rect_tests {
 /// context — a `styled_pane` content closure's own fixed/min-width child
 /// `Ui` — rather than an arbitrary, unconstrained one). The rule's color
 /// is the same accent every knob ring and `styled_pane`'s own left edge
-/// already use, so a pane's title reads as belonging to it.
+/// already use, so a pane's title reads as belonging to it. Same size as
+/// every other label (`crate::UI_FONT_SIZE`) — was a smaller `10.5`, a
+/// deliberate small-caps-style choice that read as a mismatched font
+/// size once seen next to regular body text and was asked to unify.
 pub(crate) fn pane_title(ui: &mut egui::Ui, text: impl Into<String>) {
     let accent = ui.visuals().selection.bg_fill;
     let resp = ui.label(
         egui::RichText::new(text.into().to_uppercase())
             .strong()
-            .size(10.5)
+            .size(crate::UI_FONT_SIZE)
             .extra_letter_spacing(1.1),
     );
     let rule_width = ui.available_width().max(resp.rect.width());
@@ -1806,7 +1804,7 @@ pub(crate) fn pill_button_sized(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(crate::UI_FONT_SIZE),
         text_color,
     );
     response
@@ -1825,6 +1823,19 @@ pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labe
             }
         }
     });
+}
+
+/// A checkbox whose trailing label text stays the plain neutral text
+/// color, not the plugin's own accent. `egui::Checkbox`'s own label
+/// reads `Visuals::text_color()`, which resolves per-response-state to
+/// `widgets.{inactive,hovered,active}.fg_stroke.color` -- the exact
+/// fields the accent takeover repurposes for knob rings and pill
+/// borders, so an ordinary `ui.checkbox` picked up the accent on its
+/// text as an unwanted side effect. Reported live, not specific to one
+/// panel -- every checkbox in every plugin panel goes through this now.
+pub(crate) fn checkbox_ui(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    ui.checkbox(checked, egui::RichText::new(label).color(neutral))
 }
 
 /// A knob with its label to the left and the knob flush right, for
@@ -2556,7 +2567,11 @@ pub(crate) fn dynamics_waveform_overlay_ui(
         ui,
         rect,
         &post_peaks,
-        ui.visuals().widgets.inactive.fg_stroke.color,
+        // Plain grey, not the plugin's own accent -- same fix as
+        // Sampler's/Recorder's own waveform. Shared by every caller of
+        // this function (Gate/Compressor/Limiter/Wummsgeber/Saturation),
+        // so fixing it here fixes all five at once.
+        ui.visuals().widgets.noninteractive.fg_stroke.color,
     );
 }
 

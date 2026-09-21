@@ -14,7 +14,7 @@ use eframe::egui;
 
 use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
-    compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid,
+    checkbox_ui, compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid,
     envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized,
     visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
     waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat,
@@ -318,7 +318,7 @@ fn control_combo(
 
 fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectControl) {
     let mut on = control.value.get() >= 0.5;
-    if ui.checkbox(&mut on, label).changed() {
+    if checkbox_ui(ui, &mut on, label).changed() {
         control.value.set(if on { 1.0 } else { 0.0 });
     }
 }
@@ -443,7 +443,12 @@ fn draw_waveform_and_loop_section(
             ui,
             plot_rect,
             &cache.edited_peaks,
-            ui.visuals().widgets.inactive.fg_stroke.color,
+            // Plain light grey, not the plugin's own accent -- `inactive.
+            // fg_stroke` is the exact field the accent takeover
+            // repurposes for knob rings/pill borders, so this picked up
+            // the accent as an unwanted side effect. `noninteractive.
+            // fg_stroke` is never touched by that takeover.
+            ui.visuals().widgets.noninteractive.fg_stroke.color,
         );
     }
 
@@ -574,7 +579,7 @@ fn draw_waveform_and_loop_section(
         }
         ui.add_space(12.0);
         // The Sampler's own snap toggle, independent of the transport's.
-        ui.checkbox(&mut cache.snap_to_grid, "Snap to Grid").on_hover_text("Snap dragged loop markers to the nearest beat of the tempo grid above — independent of the main window's own Snap to Grid");
+        checkbox_ui(ui, &mut cache.snap_to_grid, "Snap to Grid").on_hover_text("Snap dragged loop markers to the nearest beat of the tempo grid above — independent of the main window's own Snap to Grid");
     });
 
     // Zero-crossing snap per loop marker, through the edit-applied view.
@@ -628,7 +633,7 @@ fn draw_waveform_and_loop_section(
             // A plain on/off toggle: RMS is hidden; "on" means Peak, and a
             // stored RMS reads as on until toggled.
             let mut on = c.value.get() >= 0.5;
-            if ui.checkbox(&mut on, "Normalize").changed() {
+            if checkbox_ui(ui, &mut on, "Normalize").changed() {
                 c.value.set(if on { 1.0 } else { 0.0 });
             }
         }

@@ -14,7 +14,8 @@ use eframe::egui;
 
 use super::effects_ui::AppDrag;
 use super::widgets::{
-    pan_right_aligned_knob, pane_title, right_aligned_knob, styled_pane, KnobFormat, KnobSize,
+    checkbox_ui, pan_right_aligned_knob, pane_title, right_aligned_knob, styled_pane, KnobFormat,
+    KnobSize, PILL_HEIGHT,
 };
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
@@ -410,13 +411,13 @@ fn pad_settings_contents(
     ui.vertical(|ui| {
         pane_title(ui, format!("Pad {} settings", pad + 1));
 
-        right_aligned_knob(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
-        pan_right_aligned_knob(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
-        right_aligned_knob(ui, "Tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
+        right_aligned_knob(ui, "volume", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
+        pan_right_aligned_knob(ui, "pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
+        right_aligned_knob(ui, "tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
         ui.separator();
 
         let choke_group = choke_group_of(handle, pad);
-        ui.label("Choke Group");
+        ui.label("choke group");
         // None, then the groups in use, then one square for the next unused
         // letter (clicking it mints a new group); not all 16 slots.
         let mut used: Vec<u8> = (0..PAD_COUNT).map(|p| choke_group_of(handle, p)).filter(|&g| g > 0).collect();
@@ -451,7 +452,7 @@ fn pad_settings_contents(
         ui.separator();
 
         let choke_on_release = choke_on_release_of(handle, pad);
-        if ui.checkbox(&mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
+        if checkbox_ui(ui, &mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
             handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.set(if choke_on_release { 0.0 } else { 1.0 });
         }
         ui.separator();
@@ -596,6 +597,22 @@ fn cursor_pos_in_screen_space(ui: &egui::Ui) -> Option<egui::Pos2> {
 /// other), and could land far from the button that opened it (the
 /// window manager's own placement guess, uninformed by either window's
 /// actual position).
+/// A borderless "Browse for..." button at the standard pill height
+/// (`PILL_HEIGHT`, same as TriadicSynth's own pill buttons) with plain
+/// light-grey text rather than the plugin's own accent -- an ordinary
+/// `egui::Button`'s text reads `inactive.fg_stroke.color`, the field the
+/// accent takeover repurposes for knob rings/pill borders, so it picked
+/// up the accent as an unwanted side effect. The no-border look itself
+/// (egui's own default `inactive.bg_stroke` is already zero-width) is
+/// unchanged and was explicitly liked as-is.
+fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Response {
+    let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(neutral))
+            .min_size(egui::vec2(min_width, PILL_HEIGHT)),
+    )
+}
+
 fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>) {
     let open_id = ui.id().with("drumkit_browser_open");
     let dir_id = ui.id().with("drumkit_browser_dir");
@@ -606,10 +623,7 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
         .unwrap_or(false);
 
     ui.horizontal(|ui| {
-        if ui
-            .add(egui::Button::new("Browse for drum kit").min_size(egui::vec2(140.0, 0.0)))
-            .clicked()
-        {
+        if plain_pill_button(ui, "Browse for drum kit", 140.0).clicked() {
             open = !open;
             if open {
                 if let Some(pos) = cursor_pos_in_screen_space(ui) {
@@ -740,10 +754,7 @@ fn draw_sample_browser_button(
         .memory(|m| m.data.get_temp::<bool>(open_id))
         .unwrap_or(false);
 
-    if ui
-        .add(egui::Button::new("Browse for sample").min_size(egui::vec2(120.0, 0.0)))
-        .clicked()
-    {
+    if plain_pill_button(ui, "Browse for sample", 120.0).clicked() {
         open = !open;
         if open {
             if let Some(pos) = cursor_pos_in_screen_space(ui) {
@@ -1010,7 +1021,7 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
             pane_title(ui, "Output");
             right_aligned_knob(
                 ui,
-                "Glue",
+                "glue",
                 "drumkit_glue",
                 &handle.controls[64],
                 KnobSize::M,
@@ -1020,7 +1031,7 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
             );
             right_aligned_knob(
                 ui,
-                "Warmth",
+                "warmth",
                 "drumkit_warmth",
                 &handle.controls[65],
                 KnobSize::M,

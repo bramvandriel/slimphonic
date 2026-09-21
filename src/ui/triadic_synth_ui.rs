@@ -19,8 +19,7 @@ use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control,
     push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
-    PANE_ACCENT_EDGE_WIDTH, PANE_LEFT_EXTRA_PADDING, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING,
-    PILL_WIDTH,
+    PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, ClapInstrumentHandle};
 
@@ -49,16 +48,10 @@ const MOD_COLUMN_EXTRA_WIDTH: f32 = 0.0;
 /// shared `PILL_SPACING` -- `wide_pill_row` actually draws the pills
 /// that far apart, and using the wrong (narrower) spacing here is what
 /// left the column silently oversized even before `MOD_COLUMN_EXTRA_
-/// WIDTH` was reported too generous. `styled_pane`'s own left margin is
-/// `PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH + PANE_LEFT_EXTRA_PADDING`
-/// (asymmetric, to clear its accent strip plus give it some breathing
-/// room), not a plain symmetric `PANE_MARGIN` on both sides.
-const MOD_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0
-    + WIDE_PILL_SPACING * 3.0
-    + PANE_MARGIN * 2.0
-    + PANE_ACCENT_EDGE_WIDTH
-    + PANE_LEFT_EXTRA_PADDING
-    + MOD_COLUMN_EXTRA_WIDTH;
+/// WIDTH` was reported too generous. `styled_pane`'s own margin is now
+/// plain and symmetric (`PANE_MARGIN` on every side).
+const MOD_COLUMN_WIDTH: f32 =
+    PILL_WIDTH * 4.0 + WIDE_PILL_SPACING * 3.0 + PANE_MARGIN * 2.0 + MOD_COLUMN_EXTRA_WIDTH;
 const ROW_GAP: f32 = 4.0;
 /// Deliberate extra room added to the *measured* Amp Envelope/Filter
 /// column width (see `envelope_width` in `draw_triadic_synth_panel`),
@@ -227,7 +220,7 @@ fn osc_heading(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(
         egui::RichText::new(text.into().to_uppercase())
             .strong()
-            .size(10.5)
+            .size(crate::UI_FONT_SIZE)
             .extra_letter_spacing(1.1),
     );
     ui.add_space(7.0);
@@ -460,7 +453,6 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
     } else {
         visuals.extreme_bg_color
     };
-    let border = visuals.widgets.noninteractive.fg_stroke.color;
     // Black on the bright accent fill when selected -- requested live as
     // a test, since the fill itself is now full-brightness accent rather
     // than the pale-blue `selection.stroke.color` default.
@@ -471,12 +463,15 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border));
+    // No border at all -- reconsidered live: "these buttons have no line
+    // and look more like the grey pill buttons ... in the Drum kit"
+    // (Drum Kit's own borderless-button look, `plain_pill_button` in
+    // drumkit_ui.rs). Selection is shown by the fill alone.
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(crate::UI_FONT_SIZE),
         text_color,
     );
     response
