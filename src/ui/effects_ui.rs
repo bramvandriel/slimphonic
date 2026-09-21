@@ -17,13 +17,25 @@ use super::widgets::{
 };
 use crate::clap_host::ClapMenuItem;
 use crate::{
-    blend_color, effects, instrument_viewport_id, parameters, theme, truncate_label, AnyPluginInfo,
-    ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
+    blend_color, effects, instrument_viewport_id, name_color, parameters, theme, truncate_label,
+    AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
     Vst3InstrumentHandle,
 };
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
+}
+
+/// An effect/filter's own identity color (`plans/2026-PluginLayout.md`
+/// section 2): its own display name, hashed -- safe to call on any
+/// plugin's name unconditionally, bundled or third-party, since
+/// `strip_slim_prefix` is a no-op on a name that doesn't start with
+/// "Slim ". An instrument's own accent is its owning track's color
+/// instead (`ui::tracks::track_color`, called directly at its one call
+/// site) -- no shared helper for that side since there's only the one
+/// call site today.
+fn effect_accent(display_name: &str) -> egui::Color32 {
+    name_color::color_for_name(SlimphonicApp::strip_slim_prefix(display_name))
 }
 
 /// Turns drained `clap.undo` host callbacks into `SlimphonicApp` undo
@@ -1048,11 +1060,11 @@ fn draw_effect_editor_window(
         });
         egui::CentralPanel::default().show(ctx, |ui| {
             // Host-drawn panel content gets `theme::plugin_visuals()`; a
-            // plugin's own native GUI is unaffected. Placeholder accent —
-            // the old static plugin_accent color — until per-instance
-            // accent resolution (this effect's own name, hashed) lands.
+            // plugin's own native GUI is unaffected. This effect's own
+            // identity color -- its own name, hashed (Master's chain uses
+            // the exact same rule; it has no "instrument" to fall back to).
             ui.scope(|ui| {
-            *ui.visuals_mut() = theme::plugin_visuals(egui::Color32::from_rgb(0x3C, 0xDC, 0x8C));
+            *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
             if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
                 draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
                 return;
@@ -2021,6 +2033,14 @@ impl SlimphonicApp {
             if !editor_visible_now && track.embedded_gui.is_none() {
                 continue;
             }
+            // This instrument's own accent is its owning track's color
+            // (`plans/2026-PluginLayout.md` section 2) -- computed early,
+            // before any of `track`'s individual fields start being
+            // mutably borrowed below (`track_color` only reads `track`
+            // immutably; interleaving that with a later `&mut track.
+            // some_field` borrow within the same expression doesn't
+            // compile, even though the two are logically disjoint).
+            let accent = track_color(track);
             let slot_label = match &track.slot {
                 InstrumentSlot::Empty => "Empty".to_string(),
                 InstrumentSlot::Clap(handle) => handle.display_name.clone(),
@@ -2341,13 +2361,11 @@ impl SlimphonicApp {
                             }
                         });
                     });
-                // Same nested theme scope as the effect editor. Placeholder
-                // accent until per-instance accent resolution (this track's
-                // own color) lands.
+                // Same nested theme scope as the effect editor, this
+                // instrument's own accent (its owning track's color).
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.scope(|ui| {
-                        *ui.visuals_mut() =
-                            theme::plugin_visuals(egui::Color32::from_rgb(0x3C, 0xDC, 0x8C));
+                        *ui.visuals_mut() = theme::plugin_visuals(accent);
                         match slot {
                             InstrumentSlot::Clap(handle) => {
                                 let access = InstrumentGuiAccess(track_handle);

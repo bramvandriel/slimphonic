@@ -10,8 +10,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
-    styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pane_title,
+    pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
 };
 use crate::effects;
 use dynamics_core::{GainComputer, GainMode};
@@ -114,7 +114,7 @@ fn draw_graph_and_meter(
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Shape");
+            pane_title(ui, "Shape");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Threshold") {
                     labeled_knob_control_sized(
@@ -166,7 +166,7 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Envelope");
+            pane_title(ui, "Envelope");
             if let Some(ctrl) = find(c, "Auto Release") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Auto", on).on_hover_text("Program-dependent release — faster for light reduction, slower once heavily engaged").clicked() {
@@ -188,7 +188,7 @@ fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Output");
+            pane_title(ui, "Output");
             if let Some(ctrl) = find(c, "Auto Makeup") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Auto", on)
@@ -235,7 +235,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
 fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Sidechain");
+            pane_title(ui, "Sidechain");
             if let Some(ctrl) = find(c, "External Sidechain") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Ext", on)

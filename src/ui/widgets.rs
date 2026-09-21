@@ -1072,7 +1072,12 @@ impl AdsrLabels {
     fn words(self) -> [&'static str; 5] {
         match self {
             AdsrLabels::Full => ["Attack", "Hold", "Decay", "Sustain", "Release"],
-            AdsrLabels::Short => ["Atk", "Hold", "Dec", "Sus", "Rel"],
+            // Lower case: `Short` is TriadicSynth's own dense layout only
+            // (confirmed by grep — no other `draw_adsr_knob_cluster` caller
+            // passes it), where the user asked for every non-heading label
+            // lower-cased; `Full` (Sampler, the generic fallback panel)
+            // is untouched.
+            AdsrLabels::Short => ["atk", "hold", "dec", "sus", "rel"],
         }
     }
 }
@@ -1312,20 +1317,42 @@ pub(crate) const PANE_MARGIN: f32 = 4.0;
 pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
 /// The corner radius every pane (and its accent plate) shares.
 const PANE_ROUNDING: f32 = 2.0;
-/// How far the fill overlaps *past* the plate's own edge on every side
-/// except the exposed left strip. Two independently-tessellated,
-/// independently anti-aliased filled shapes don't perfectly cancel each
-/// other's edge anti-aliasing just because their boundary coordinates are
-/// numerically identical — a faint seam of the plate's own color leaks
-/// through a merely-flush edge. The fill must be measurably *larger* than
-/// the plate along every such edge, not just equal-sized.
-const PANE_FILL_OVERLAP: f32 = 1.0;
+/// epaint's own default anti-aliasing feather width
+/// (`TessellationOptions::feathering_size_in_pixels`'s default, confirmed
+/// against the pinned epaint 0.29.1's own source), in *physical* pixels.
+/// Two independently-tessellated, independently anti-aliased filled
+/// shapes don't perfectly cancel each other's edge feathering just
+/// because their boundary coordinates are numerically identical — a
+/// faint seam of the plate's own color leaks through a merely-flush
+/// edge, for roughly this many physical pixels. The fill must overlap
+/// the plate by at least this much, converted to *logical points* via
+/// `pixels_per_point` (`styled_pane`'s own `PANE_FILL_OVERLAP` local),
+/// not a fixed logical-point constant: at 1x scaling one physical pixel
+/// is one point, but on a HiDPI display a fixed 1.0-point overlap is
+/// several physical pixels wider than the seam it's covering, cutting
+/// the visible accent strip down more than actually necessary.
+const AA_FEATHER_PHYSICAL_PIXELS: f32 = 1.0;
 /// Set once on every pane's content `Ui` (see [`styled_pane`]).
 pub(crate) const KNOB_SPACING: f32 = 4.0;
 /// Every pill button is this wide so a row lines up as equal segments.
 pub(crate) const PILL_WIDTH: f32 = 26.0;
-pub(crate) const PILL_HEIGHT: f32 = 16.0;
+/// Same height as `KnobSize::M` (kept a literal, not `KnobSize::M.px()`,
+/// since `px()` isn't `const fn` — `pill_height_matches_knob_size_m`
+/// below guards the two staying in sync) so a pill row and a mid-sized
+/// knob row placed side by side line up without extra per-caller
+/// vertical-centering math.
+pub(crate) const PILL_HEIGHT: f32 = 20.0;
 pub(crate) const PILL_SPACING: f32 = 2.0;
+
+#[cfg(test)]
+mod pill_height_tests {
+    use super::*;
+
+    #[test]
+    fn pill_height_matches_knob_size_m() {
+        assert_eq!(PILL_HEIGHT, KnobSize::M.px());
+    }
+}
 
 /// The shared box for a dedicated plugin panel: the pane's own flat fill
 /// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on
@@ -1385,7 +1412,11 @@ pub(crate) fn styled_pane<R>(
         plate_idx,
         egui::Shape::rect_filled(final_rect, PANE_ROUNDING, ui.visuals().selection.bg_fill),
     );
-    let fill_rect = pane_fill_rect(final_rect);
+    // The minimum overlap that still fully covers the AA seam (section
+    // 6d), scaled for this viewport's own DPI rather than a fixed guess —
+    // see `AA_FEATHER_PHYSICAL_PIXELS`'s own doc comment.
+    let overlap = AA_FEATHER_PHYSICAL_PIXELS / ui.ctx().pixels_per_point();
+    let fill_rect = pane_fill_rect(final_rect, overlap);
     ui.painter().set(
         fill_idx,
         egui::Shape::rect_filled(
@@ -1400,19 +1431,20 @@ pub(crate) fn styled_pane<R>(
 }
 
 /// The fill rect `styled_pane` paints over its own accent "backing
-/// plate" — strictly larger on the top/right/bottom (`PANE_FILL_OVERLAP`,
-/// see its own doc comment for why equal-sized isn't enough), inset on
-/// the left by `PANE_ACCENT_EDGE_WIDTH` less that same overlap, so a
-/// rounded accent strip shows only down that one side. Its own function
-/// so a test can assert the shape relationship directly rather than only
-/// eyeballing a screenshot.
-fn pane_fill_rect(plate_rect: egui::Rect) -> egui::Rect {
+/// plate" — strictly larger on the top/right/bottom by `overlap` (see
+/// `AA_FEATHER_PHYSICAL_PIXELS`'s own doc comment for why equal-sized
+/// isn't enough, and why `overlap` is computed per-viewport rather than
+/// a fixed constant), inset on the left by `PANE_ACCENT_EDGE_WIDTH` less
+/// that same overlap, so a rounded accent strip shows only down that one
+/// side. Its own function so a test can assert the shape relationship
+/// directly rather than only eyeballing a screenshot.
+fn pane_fill_rect(plate_rect: egui::Rect, overlap: f32) -> egui::Rect {
     egui::Rect::from_min_max(
         egui::pos2(
-            plate_rect.min.x + PANE_ACCENT_EDGE_WIDTH - PANE_FILL_OVERLAP,
-            plate_rect.min.y - PANE_FILL_OVERLAP,
+            plate_rect.min.x + PANE_ACCENT_EDGE_WIDTH - overlap,
+            plate_rect.min.y - overlap,
         ),
-        plate_rect.max + egui::vec2(PANE_FILL_OVERLAP, PANE_FILL_OVERLAP),
+        plate_rect.max + egui::vec2(overlap, overlap),
     )
 }
 
@@ -1429,7 +1461,8 @@ mod pane_fill_rect_tests {
     #[test]
     fn fill_overlaps_the_plate_on_every_edge_but_the_left() {
         let plate = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 50.0));
-        let fill = pane_fill_rect(plate);
+        let overlap = 1.0; // 1x-scaling stand-in for `AA_FEATHER_PHYSICAL_PIXELS`.
+        let fill = pane_fill_rect(plate, overlap);
         assert!(fill.min.y < plate.min.y, "top must overlap, not be flush");
         assert!(
             fill.max.y > plate.max.y,
@@ -1438,8 +1471,26 @@ mod pane_fill_rect_tests {
         assert!(fill.max.x > plate.max.x, "right must overlap, not be flush");
         assert_eq!(
             fill.min.x,
-            plate.min.x + PANE_ACCENT_EDGE_WIDTH - PANE_FILL_OVERLAP,
+            plate.min.x + PANE_ACCENT_EDGE_WIDTH - overlap,
             "left is deliberately inset to expose the accent strip"
+        );
+    }
+
+    /// A HiDPI viewport needs a *smaller* logical-point overlap for the
+    /// exact same physical-pixel seam coverage — pins the relationship
+    /// (not just that it changed) so a future edit can't silently invert
+    /// it (e.g. multiplying by `pixels_per_point` instead of dividing).
+    #[test]
+    fn a_smaller_overlap_shrinks_the_visible_seam_coverage_proportionally() {
+        let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
+        let at_1x = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS / 1.0);
+        let at_2x = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS / 2.0);
+        let strip_1x = at_1x.min.x - plate.min.x;
+        let strip_2x = at_2x.min.x - plate.min.x;
+        assert!(
+            strip_2x > strip_1x,
+            "halving the physical-pixel overlap should widen the visible \
+             strip (less of it eaten by the overlap), got {strip_1x} then {strip_2x}"
         );
     }
 
@@ -1453,7 +1504,7 @@ mod pane_fill_rect_tests {
     #[test]
     fn visible_accent_strip_is_narrower_than_the_nominal_edge_width() {
         let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
-        let fill = pane_fill_rect(plate);
+        let fill = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS);
         let visible_strip = fill.min.x - plate.min.x;
         assert!(
             visible_strip < PANE_ACCENT_EDGE_WIDTH,
@@ -1471,7 +1522,6 @@ mod pane_fill_rect_tests {
 /// `Ui` — rather than an arbitrary, unconstrained one). The rule's color
 /// is the same accent every knob ring and `styled_pane`'s own left edge
 /// already use, so a pane's title reads as belonging to it.
-#[allow(dead_code)] // wired in as the `ui.strong(title)` sweep lands per-panel
 pub(crate) fn pane_title(ui: &mut egui::Ui, text: impl Into<String>) {
     let accent = ui.visuals().selection.bg_fill;
     let resp = ui.label(

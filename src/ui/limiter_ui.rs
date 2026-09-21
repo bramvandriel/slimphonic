@@ -10,8 +10,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
-    styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pane_title,
+    pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
 };
 use crate::effects;
 use crate::theme;
@@ -202,7 +202,7 @@ fn draw_lufs_meter(
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Ceiling");
+            pane_title(ui, "Ceiling");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Ceiling") {
                     labeled_knob_control_sized(
@@ -240,7 +240,7 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Release");
+            pane_title(ui, "Release");
             if let Some(ctrl) = find(c, "Auto Release") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Auto", on)
@@ -283,7 +283,7 @@ fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
 fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Detection");
+            pane_title(ui, "Detection");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "True Peak") {
                     let on = ctrl.value.get() >= 0.5;
@@ -308,7 +308,7 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Dither");
+            pane_title(ui, "Dither");
             if let Some(ctrl) = find(c, "Dither") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "On", on).on_hover_text("TPDF dither, added just before output — relevant right before a final bit-depth-reducing export").clicked() {

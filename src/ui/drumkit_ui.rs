@@ -13,7 +13,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::AppDrag;
-use super::widgets::{right_aligned_knob, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{pane_title, right_aligned_knob, styled_pane, KnobFormat, KnobSize};
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
@@ -406,8 +406,7 @@ fn pad_settings_contents(
     // the caller's layout direction, and this pane is built inside a
     // `ui.horizontal`, so without it every row stacks left-to-right.
     ui.vertical(|ui| {
-        ui.strong(format!("Pad {} settings", pad + 1));
-        ui.separator();
+        pane_title(ui, format!("Pad {} settings", pad + 1));
 
         right_aligned_knob(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
         right_aligned_knob(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
@@ -1006,8 +1005,7 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
     styled_pane(ui, SIDE_PANE_HEIGHT, Some(OUTPUT_PANE_WIDTH), |ui| {
         // `ui.vertical` is load-bearing; see `pad_settings_contents`.
         ui.vertical(|ui| {
-            ui.strong("Output");
-            ui.separator();
+            pane_title(ui, "Output");
             right_aligned_knob(
                 ui,
                 "Glue",

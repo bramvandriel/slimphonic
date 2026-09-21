@@ -10,8 +10,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    drag_point_2d, dynamics_waveform_overlay_ui, labeled_knob_control_sized, pill_button, pill_row,
-    styled_pane, KnobFormat, KnobSize,
+    drag_point_2d, dynamics_waveform_overlay_ui, labeled_knob_control_sized, pane_title,
+    pill_button, pill_row, styled_pane, KnobFormat, KnobSize,
 };
 use crate::effects;
 use crate::theme;
@@ -256,7 +256,7 @@ fn saturation_curve_graph(
 fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Character");
+            pane_title(ui, "Character");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Drive") {
                     labeled_knob_control_sized(
@@ -305,7 +305,7 @@ fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Output");
+            pane_title(ui, "Output");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Mix") {
                     labeled_knob_control_sized(ui, "Mix", (salt, "mix"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.0);
@@ -327,7 +327,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
 fn draw_advanced_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Advanced");
+            pane_title(ui, "Advanced");
             ui.label("Oversampling");
             if let Some(ctrl) = find(c, "Oversampling") {
                 pill_row(ui, ctrl, &OVERSAMPLING_LABELS);

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    knob_control_ui, knob_ui, labeled_knob_control_sized, pill_button_sized, pill_row, styled_pane,
-    KnobFormat, KnobSize,
+    knob_control_ui, knob_ui, labeled_knob_control_sized, pane_title, pill_button_sized, pill_row,
+    styled_pane, KnobFormat, KnobSize,
 };
 use crate::effects;
 
@@ -160,7 +160,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Time");
+            pane_title(ui, "Time");
             let Some(sync) = find(c, "Sync") else { return };
             pill_row(ui, sync, &["Free", "Sync"]);
             let is_synced = sync.value.get() >= 0.5;
@@ -253,7 +253,7 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Feedback");
+            pane_title(ui, "Feedback");
             if let Some(ctrl) = find(c, "Ping-Pong") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button_sized(ui, "Ping-Pong", on, PING_PONG_PILL_WIDTH).clicked() {
@@ -299,7 +299,7 @@ fn draw_filter_pane(
 ) -> egui::Rect {
     styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Filter");
+            pane_title(ui, "Filter");
             if let Some(ctrl) = find(c, "High Cut") {
                 labeled_knob_control_sized(
                     ui,
@@ -350,7 +350,7 @@ fn draw_character_pane(
 /// Split out so the height probe measures this exact content.
 fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     ui.vertical(|ui| {
-        ui.strong("Character");
+        pane_title(ui, "Character");
         // A 2x2 grid: "Mod Depth" alone needs a ~76px column.
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Drive") {
@@ -416,7 +416,7 @@ fn draw_output_pane(
 ) {
     styled_pane(ui, min_height, Some(width), |ui| {
         ui.vertical(|ui| {
-            ui.strong("Output");
+            pane_title(ui, "Output");
             if let Some(ctrl) = find(c, "Mix") {
                 // Center the knob column within the pane's wider width; the
                 // title stays left-aligned.

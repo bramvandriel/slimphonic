@@ -8,8 +8,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
-    styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pane_title,
+    pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
 };
 use crate::effects;
 use dynamics_core::{GainComputer, GainMode};
@@ -115,7 +115,7 @@ fn draw_graph_and_meter(
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Shape");
+            pane_title(ui, "Shape");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Threshold") {
                     labeled_knob_control_sized(
@@ -183,7 +183,7 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Envelope");
+            pane_title(ui, "Envelope");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Attack") {
                     labeled_knob_control_sized(
@@ -242,7 +242,7 @@ fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
 fn draw_lookahead_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Lookahead");
+            pane_title(ui, "Lookahead");
             if let Some(ctrl) = find(c, "Lookahead") {
                 labeled_knob_control_sized(
                     ui,
@@ -261,7 +261,7 @@ fn draw_lookahead_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Sidechain");
+            pane_title(ui, "Sidechain");
             if let Some(ctrl) = find(c, "External Sidechain") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Ext", on)

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
-    pill_row, styled_pane, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pane_title,
+    pill_button, pill_row, styled_pane, KnobFormat, KnobSize,
 };
 use crate::effects;
 
@@ -147,7 +147,7 @@ fn draw_shape_preview(
 fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Rate");
+            pane_title(ui, "Rate");
             if let Some(ctrl) = find(c, "Rate") {
                 pill_row(ui, ctrl, &RATE_LABELS);
             }
@@ -158,7 +158,7 @@ fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Shape");
+            pane_title(ui, "Shape");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Attack") {
                     labeled_knob_control_sized(
@@ -226,7 +226,7 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Output");
+            pane_title(ui, "Output");
             if let Some(ctrl) = find(c, "Depth") {
                 labeled_knob_control_sized(
                     ui,
@@ -264,7 +264,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
 fn draw_trigger_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Trigger");
+            pane_title(ui, "Trigger");
             if let Some(ctrl) = find(c, "Trigger Mode") {
                 let audio_mode = ctrl.value.get() >= 0.5;
                 ui.horizontal(|ui| {

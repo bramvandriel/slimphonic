@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{labeled_knob_control_sized, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{labeled_knob_control_sized, pane_title, styled_pane, KnobFormat, KnobSize};
 use crate::effects;
 
 const ROW_GAP: f32 = 3.0;
@@ -62,7 +62,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_space_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Space");
+            pane_title(ui, "Space");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Predelay") {
                     labeled_knob_control_sized(
@@ -125,7 +125,7 @@ fn draw_space_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_diffusion_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Diffusion");
+            pane_title(ui, "Diffusion");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Diffusion") {
                     labeled_knob_control_sized(
@@ -157,7 +157,7 @@ fn draw_diffusion_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_modulation_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Modulation");
+            pane_title(ui, "Modulation");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Mod Rate") {
                     labeled_knob_control_sized(
@@ -194,7 +194,7 @@ fn draw_modulation_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: u
 fn draw_damping_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Damping");
+            pane_title(ui, "Damping");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "HF Damping") {
                     labeled_knob_control_sized(
@@ -234,7 +234,7 @@ fn draw_damping_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong("Output");
+            pane_title(ui, "Output");
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Shimmer") {
                     labeled_knob_control_sized(

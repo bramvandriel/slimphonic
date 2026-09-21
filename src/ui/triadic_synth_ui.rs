@@ -17,9 +17,9 @@ use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_control_ui, percent_of_control, pill_button, push_to_floor,
+    draw_adsr_knob_cluster, knob_control_ui, pane_title, percent_of_control, push_to_floor,
     right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
-    PANE_ACCENT_EDGE_WIDTH, PANE_MARGIN, PILL_SPACING, PILL_WIDTH,
+    PANE_ACCENT_EDGE_WIDTH, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, ClapInstrumentHandle};
 
@@ -200,32 +200,46 @@ fn draw_osc_card(
 ) {
     styled_pane(ui, min_height, None, |ui| {
         ui.vertical(|ui| {
-            ui.strong(format!("Osc {osc_num}"));
+            pane_title(ui, format!("Osc {osc_num}"));
             ui.horizontal(|ui| {
                 if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
                     let current = wf.value.get().round() as u8;
-                    // `Grid` defaults `min_col_width` to `interact_size.x`
-                    // (~40px), which padded the 24px icon columns apart.
-                    egui::Grid::new((salt, "wfgrid", osc_num))
-                        .min_col_width(24.0)
-                        .spacing(egui::vec2(1.0, 2.0))
-                        .show(ui, |ui| {
-                            for chunk in WAVEFORM_ICONS.chunks(2) {
-                                for (name, val) in chunk {
-                                    if super::effects_ui::waveform_icon_button(
-                                        ui,
-                                        *val,
-                                        current == *val,
-                                    )
-                                    .on_hover_text(*name)
-                                    .clicked()
-                                    {
-                                        wf.value.set(*val as f32);
+                    // Neutral (not accent-colored) unselected/hovered icon
+                    // borders: with 6 icons per oscillator x 3 oscillators
+                    // all on screen at once, an accent border on every one
+                    // read as "too green" once seen running (reported
+                    // live). Only the border fields are overridden — the
+                    // selected icon's own fill still reads `selection.
+                    // bg_fill` (the accent, untouched here), so the current
+                    // waveform still stands out.
+                    ui.scope(|ui| {
+                        let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
+                        ui.visuals_mut().widgets.inactive.fg_stroke.color = neutral;
+                        ui.visuals_mut().widgets.hovered.fg_stroke.color = neutral;
+                        ui.visuals_mut().widgets.active.fg_stroke.color = neutral;
+                        // `Grid` defaults `min_col_width` to `interact_size.x`
+                        // (~40px), which padded the 24px icon columns apart.
+                        egui::Grid::new((salt, "wfgrid", osc_num))
+                            .min_col_width(24.0)
+                            .spacing(egui::vec2(1.0, 2.0))
+                            .show(ui, |ui| {
+                                for chunk in WAVEFORM_ICONS.chunks(2) {
+                                    for (name, val) in chunk {
+                                        if super::effects_ui::waveform_icon_button(
+                                            ui,
+                                            *val,
+                                            current == *val,
+                                        )
+                                        .on_hover_text(*name)
+                                        .clicked()
+                                        {
+                                            wf.value.set(*val as f32);
+                                        }
                                     }
+                                    ui.end_row();
                                 }
-                                ui.end_row();
-                            }
-                        });
+                            });
+                    });
                 }
                 // Top the ambient 4px spacing up to `OSC_COLUMN_GAP`.
                 ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
@@ -236,7 +250,7 @@ fn draw_osc_card(
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
                             labeled_knob(
                                 ui,
-                                "Step",
+                                "step",
                                 (salt, "crs", osc_num),
                                 ctrl,
                                 KnobFormat::Steps { suffix: " st" },
@@ -245,7 +259,7 @@ fn draw_osc_card(
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
                             labeled_knob(
                                 ui,
-                                "Fine",
+                                "fine",
                                 (salt, "fin", osc_num),
                                 ctrl,
                                 KnobFormat::Raw {
@@ -259,7 +273,7 @@ fn draw_osc_card(
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
                             labeled_knob(
                                 ui,
-                                "Lvl",
+                                "lvl",
                                 (salt, "lvl", osc_num),
                                 ctrl,
                                 percent_of_control(ctrl),
@@ -268,7 +282,7 @@ fn draw_osc_card(
                         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Pan")) {
                             labeled_knob(
                                 ui,
-                                "Pan",
+                                "pan",
                                 (salt, "pan", osc_num),
                                 ctrl,
                                 percent_of_control(ctrl),
@@ -293,7 +307,7 @@ fn labeled_knob(
     control: &effects::EffectControl,
     format: KnobFormat,
 ) {
-    // The knob's diameter alone wrapped "Step"/"Fine" onto two lines;
+    // The knob's diameter alone wrapped "step"/"fine" onto two lines;
     // 1.5x fits every label here.
     let desired = egui::vec2(KnobSize::M.px() * 1.5, ui.available_height());
     ui.allocate_ui_with_layout(
@@ -324,7 +338,7 @@ fn draw_mod_box(
     };
     styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| {
         ui.vertical(|ui| {
-            ui.strong(format!("Mod -> Osc {target}"));
+            pane_title(ui, format!("Mod -> Osc {target}"));
             wide_pill_row(ui, ty, &MOD_TYPE_LABELS, WIDE_PILL_SPACING);
             // Pushed to the pane's floor, a mid-sized knob anchoring the
             // bottom (was `KnobSize::L`; the budget below must match).
@@ -357,12 +371,51 @@ fn wide_pill_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = spacing;
         for (i, label) in labels.iter().enumerate() {
-            if pill_button(ui, label, current == i as i32).clicked() {
+            if neutral_pill(ui, label, current == i as i32, PILL_WIDTH).clicked() {
                 parameters::record_control_touch(control);
                 control.value.set(i as f32);
             }
         }
     });
+}
+
+/// [`widgets::pill_button`], but the border is always the theme's plain
+/// neutral text gray (`noninteractive.fg_stroke`, never touched by the
+/// accent takeover) rather than this instrument's own accent — with a
+/// Mod and a Filter pill row both on screen (each 4 pills), an accent
+/// border on every one read as "too green" once seen running (reported
+/// live). Kept local rather than adding a parameter to the shared
+/// function, same reasoning as `wide_pill_row` itself. The fill logic is
+/// otherwise identical: still accent when selected, so the current
+/// selection still stands out.
+fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
+    let visuals = ui.visuals().clone();
+    let bg = if selected {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
+    let border = visuals.widgets.noninteractive.fg_stroke.color;
+    let text_color = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, bg);
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border));
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(10.0),
+        text_color,
+    );
+    response
 }
 
 /// Osc 3's Unison (Voices/Detune/Width), the only place unison is
@@ -383,11 +436,11 @@ fn draw_unison_box(
 /// panel's tallest pane.
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
-        ui.strong("Unison");
+        pane_title(ui, "Unison");
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Voices")) {
             right_aligned_knob(
                 ui,
-                "Voices",
+                "voices",
                 (salt, "univ", osc_num),
                 ctrl,
                 KnobSize::M,
@@ -397,7 +450,7 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Detune")) {
             right_aligned_knob(
                 ui,
-                "Detune",
+                "detune",
                 (salt, "unid", osc_num),
                 ctrl,
                 KnobSize::M,
@@ -410,7 +463,7 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Width")) {
             right_aligned_knob(
                 ui,
-                "Width",
+                "width",
                 (salt, "uniw", osc_num),
                 ctrl,
                 KnobSize::M,
@@ -442,7 +495,7 @@ fn envelope_contents(
     salt: usize,
 ) {
     ui.vertical(|ui| {
-        ui.strong(title);
+        pane_title(ui, title);
         if let Some(indices) = adsr_indices(&handle.controls, names) {
             // Pushed to the pane's floor; the label sits above the knob, so
             // `ADSR_CLUSTER_HEIGHT`, not the knob's diameter.
@@ -465,7 +518,7 @@ fn draw_filter_box(
 ) {
     styled_pane(ui, min_height, Some(fixed_width), |ui| {
         ui.vertical(|ui| {
-            ui.strong("Filter");
+            pane_title(ui, "Filter");
             if let Some(ty) = find(c, "Filter Type") {
                 wide_pill_row(ui, ty, &FILTER_TYPE_LABELS, WIDE_PILL_SPACING);
             }
@@ -473,7 +526,7 @@ fn draw_filter_box(
                 if let Some(ctrl) = find(c, "Filter Cutoff") {
                     labeled_knob_m(
                         ui,
-                        "Cut",
+                        "cut",
                         (salt, "cut"),
                         ctrl,
                         KnobFormat::Raw {
@@ -483,10 +536,10 @@ fn draw_filter_box(
                     );
                 }
                 if let Some(ctrl) = find(c, "Filter Resonance") {
-                    labeled_knob_m(ui, "Res", (salt, "res"), ctrl, percent_of_control(ctrl));
+                    labeled_knob_m(ui, "res", (salt, "res"), ctrl, percent_of_control(ctrl));
                 }
                 if let Some(ctrl) = find(c, "Filter Keytrack") {
-                    labeled_knob_m(ui, "Key", (salt, "fkey"), ctrl, percent_of_control(ctrl));
+                    labeled_knob_m(ui, "key", (salt, "fkey"), ctrl, percent_of_control(ctrl));
                 }
             });
             ui.separator();
@@ -517,8 +570,8 @@ fn draw_filter_box(
             .collect();
             knob_row(ui, "LFO", salt, &lfo);
             ui.separator();
-            fade_row(ui, c, salt, "Fade in", "In");
-            fade_row(ui, c, salt, "Fade out", "Out");
+            fade_row(ui, c, salt, "fade in", "In");
+            fade_row(ui, c, salt, "fade out", "Out");
         });
     });
 }
@@ -662,7 +715,7 @@ mod osc_card_width_regression_probe {
         );
     }
 
-    /// Bounding the column to the knob's diameter wrapped "Step"/"Fine";
+    /// Bounding the column to the knob's diameter wrapped "step"/"fine";
     /// a single knob+label column must render one text line high.
     #[test]
     fn step_label_does_not_wrap_onto_two_lines() {
@@ -676,7 +729,7 @@ mod osc_card_width_regression_probe {
                         .horizontal(|ui| {
                             labeled_knob(
                                 ui,
-                                "Step",
+                                "step",
                                 (1usize, "probe"),
                                 ctrl,
                                 KnobFormat::Raw {
