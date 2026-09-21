@@ -890,6 +890,23 @@ Letters are chronological. **Done** (`plans/done/`):
   the app and for each `crates/*` and `plugins/*` project separately —
   so a crate's own tests must keep compiling even when only the app
   uses it (the sample_asset tests had silently rotted that way).
+- **Hybrid worktree/master workflow:** the user works directly on
+  `master` — no branch of their own — and tests the app by running
+  `cargo run` in the project root, so `master` should always be left in
+  a runnable, ritual-clean state. Claude does its own development in an
+  isolated worktree (as it defaults to anyway) and, once a change is
+  ready for the user to try, merges it into `master` right away —
+  fast-forward when possible — without needing to ask first each time;
+  this file *is* that standing permission. Before merging, check
+  `git status` on the main checkout for uncommitted work of the user's
+  own that might overlap the files just changed, and use the safe
+  stash-aside procedure if it does, rather than merging straight over
+  it. Plugin (`plugins/*`, plus any `crates/*` DSP crate a plugin alone
+  depends on) and main-app (`src/*`) work can proceed in parallel with
+  little collision risk, since a bundled plugin builds as its own
+  separate Cargo project outside the main `cargo build` (see "Where
+  things live" above) — the one real seam is a crate both sides depend
+  on at once (`crates/clap_abi`, `crates/vst3_abi`, ...).
 - **Formatting:** `rustfmt` with `max_width = 100` (`rustfmt.toml`);
   run `cargo fmt` in the main project and in every crate/plugin you
   touched. Comments say *why*, briefly; no history narration.
