@@ -13,7 +13,7 @@ use eframe::egui;
 use super::tracks::track_color;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
-    AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
 };
 use crate::clap_host::ClapMenuItem;
 use crate::{
@@ -782,7 +782,11 @@ pub(crate) fn waveform_icon_button(
     waveform: u8,
     selected: bool,
 ) -> egui::Response {
-    let size = egui::vec2(24.0, 20.0);
+    // Height matches PILL_HEIGHT exactly (checked live: 20.0 == 20.0
+    // today) -- referencing the constant directly rather than a
+    // duplicated literal, so a future PILL_HEIGHT change can't silently
+    // put the two out of step again.
+    let size = egui::vec2(24.0, PILL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals().clone();
     let bg = if selected {
@@ -800,21 +804,42 @@ pub(crate) fn waveform_icon_button(
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
     painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
-    let n = 20;
-    let pts: Vec<egui::Pos2> = (0..=n)
-        .map(|i| {
-            let x = i as f32 / n as f32;
-            let y = waveform_shape(waveform, x);
-            egui::pos2(
-                rect.left() + 3.0 + x * (rect.width() - 6.0),
-                rect.center().y - y * (rect.height() * 0.35),
-            )
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        pts,
-        egui::Stroke::new(1.3_f32, stroke_color),
-    ));
+    if waveform == 5 {
+        // Noise: independent vertical bars at erratic heights (a bar-
+        // chart/level-meter look), not one connected polyline -- the
+        // single-line version read as a drawn, smooth wave rather than
+        // noise once seen running. Reuses `waveform_shape`'s own
+        // deterministic noise arm for each bar's height, same vertical
+        // scale as every other waveform's plot.
+        const BARS: usize = 10;
+        for i in 0..BARS {
+            let phase = (i as f32 + 0.5) / BARS as f32;
+            let x = rect.left() + 3.0 + phase * (rect.width() - 6.0);
+            let y = waveform_shape(waveform, phase);
+            let y_center = rect.center().y;
+            let y_top = y_center - y * (rect.height() * 0.35);
+            painter.line_segment(
+                [egui::pos2(x, y_center), egui::pos2(x, y_top)],
+                egui::Stroke::new(1.3_f32, stroke_color),
+            );
+        }
+    } else {
+        let n = 20;
+        let pts: Vec<egui::Pos2> = (0..=n)
+            .map(|i| {
+                let x = i as f32 / n as f32;
+                let y = waveform_shape(waveform, x);
+                egui::pos2(
+                    rect.left() + 3.0 + x * (rect.width() - 6.0),
+                    rect.center().y - y * (rect.height() * 0.35),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            pts,
+            egui::Stroke::new(1.3_f32, stroke_color),
+        ));
+    }
     response
 }
 

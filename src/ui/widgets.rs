@@ -226,6 +226,43 @@ pub(crate) fn knob_control_ui(
     resp
 }
 
+/// `knob_control_ui`, but for a bipolar (pan-like) `EffectControl` —
+/// `pan_knob_ui`'s centered-arc geometry, otherwise identical (accent
+/// read the same way off the ambient `plugin_visuals` scope, same
+/// touch/drag-wins-over-automation tracking). No stepped-format branch:
+/// nothing in this codebase drives a stepped pan control today.
+pub(crate) fn pan_knob_control_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+) -> egui::Response {
+    let ring_accent = ui.visuals().selection.bg_fill;
+    let mut v = control.value.get();
+    let resp = pan_knob_ui(
+        ui,
+        id,
+        &mut v,
+        control.min,
+        control.max,
+        size,
+        control.default,
+        format,
+        ring_accent,
+    );
+    control.value.set(v);
+    if resp.changed() {
+        parameters::record_control_touch(control);
+    }
+    if resp.drag_started() {
+        control.set_user_controlled(true);
+    } else if resp.drag_stopped() {
+        control.set_user_controlled(false);
+    }
+    resp
+}
+
 #[cfg(test)]
 mod stepped_knob_tests {
     use super::*;
@@ -573,6 +610,45 @@ pub(crate) fn knob_ui(
         KnobFace {
             fill: None,
             ring_accent,
+            centered: false,
+        },
+    )
+}
+
+/// `knob_ui`, but for a bipolar (pan-like) control: the accent arc is
+/// empty exactly at the midpoint of `min`..`max` and grows outward
+/// toward either extreme the further the value strays from it, instead
+/// of the usual sweep-from-one-end used for every other knob. A new,
+/// dedicated primitive (not a flag on `knob_ui`) so every existing
+/// caller stays completely untouched. Transparent face; see
+/// `vu_pan_knob_ui` for one with a VU-meter disc behind it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pan_knob_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+    ring_accent: egui::Color32,
+) -> egui::Response {
+    let size = size.px();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    knob_at_rect(
+        ui,
+        rect,
+        id,
+        value,
+        min,
+        max,
+        default,
+        format,
+        KnobFace {
+            fill: None,
+            ring_accent: Some(ring_accent),
+            centered: true,
         },
     )
 }
@@ -662,20 +738,71 @@ pub(crate) fn vu_knob_ui(
         KnobFace {
             fill: vu_fill,
             ring_accent,
+            centered: false,
         },
     );
     if clipping {
-        // Painted after the knob, on top: the flash should be the loudest
-        // thing on screen for a moment.
-        let time = ui.input(|i| i.time);
-        if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
-            ui.painter()
-                .circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
-        }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(
-                1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0),
-            ));
+        paint_clip_flicker(ui, rect, size, id);
+    }
+    response
+}
+
+/// The clip-warning flicker `vu_knob_ui`/`vu_pan_knob_ui` paint on top of
+/// the knob when clipping: a white disc that flashes irregularly (see
+/// `vu_clip_flicker_on`), the loudest thing on screen for a moment.
+/// Shared so the two don't each carry their own copy of the same logic.
+fn paint_clip_flicker(ui: &mut egui::Ui, rect: egui::Rect, size: f32, id: egui::Id) {
+    let time = ui.input(|i| i.time);
+    if vu_clip_flicker_on(time, vu_clip_flicker_phase(id), VU_CLIP_FLICKER_HZ) {
+        ui.painter()
+            .circle_filled(rect.center(), size / 2.0, egui::Color32::WHITE);
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs_f64(
+            1.0 / (VU_CLIP_FLICKER_HZ_2 * 2.0),
+        ));
+}
+
+/// `vu_knob_ui`, but for a bipolar (pan-like) control — see `pan_knob_ui`
+/// for the arc-geometry difference this makes; everything else (VU disc,
+/// clip flicker) is identical. Not wired to any real call site yet: the
+/// Mixer/Master Pan knob is still the plain disc-and-pointer style (a
+/// separate, not-yet-done pass) — groundwork ready for it, same as
+/// `adaptive_knob_ui` above.
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vu_pan_knob_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+    vu_fill: Option<egui::Color32>,
+    clipping: bool,
+    ring_accent: egui::Color32,
+) -> egui::Response {
+    let size_px = size.px();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size_px, size_px), egui::Sense::hover());
+    let response = knob_at_rect(
+        ui,
+        rect,
+        id,
+        value,
+        min,
+        max,
+        default,
+        format,
+        KnobFace {
+            fill: vu_fill,
+            ring_accent: Some(ring_accent),
+            centered: true,
+        },
+    );
+    if clipping {
+        paint_clip_flicker(ui, rect, size_px, id);
     }
     response
 }
@@ -821,6 +948,7 @@ fn nested_knob_ui(
     let face = KnobFace {
         fill: None,
         ring_accent: Some(accent),
+        centered: false,
     };
     let (outer_rect, _) =
         ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
@@ -868,6 +996,71 @@ pub(crate) struct KnobFace {
     /// `Some(accent)` switches to a dim full-circle track ring plus an
     /// accent-colored arc covering the value's own fraction of the sweep.
     pub ring_accent: Option<egui::Color32>,
+    /// Only meaningful with `ring_accent: Some(_)`. `false` (every
+    /// existing caller): the arc sweeps from the ring's own start angle
+    /// up to the value's fraction of the full sweep, same as before.
+    /// `true` (pan-like, bipolar controls — see `pan_knob_ui`): the arc
+    /// instead grows outward from the *center* of the sweep, vanishing
+    /// entirely when the value sits exactly at the midpoint of `min`..
+    /// `max` — an empty, "clear" ring at the neutral position, a longer
+    /// arc toward either extreme the further the value strays from it.
+    pub centered: bool,
+}
+
+/// `knob_at_rect`'s accent-arc start/end angle. `centered` (see
+/// `KnobFace::centered`): the arc grows from the sweep's own midpoint
+/// outward, collapsing to zero length exactly at `t == 0.5`; otherwise
+/// the ordinary sweep from `start_angle`. Pure, so the "empty exactly at
+/// center" invariant is testable without a real paint pass.
+fn arc_angles(start_angle: f32, sweep: f32, t: f32, centered: bool) -> (f32, f32) {
+    if centered {
+        let center_angle = start_angle + 0.5 * sweep;
+        (center_angle, center_angle + (t - 0.5) * sweep)
+    } else {
+        (start_angle, start_angle + t * sweep)
+    }
+}
+
+#[cfg(test)]
+mod arc_angles_tests {
+    use super::*;
+
+    #[test]
+    fn centered_arc_is_zero_length_exactly_at_the_midpoint() {
+        let (start, end) = arc_angles(0.0, std::f32::consts::TAU, 0.5, true);
+        assert_eq!(start, end, "no arc at all at t == 0.5");
+    }
+
+    #[test]
+    fn centered_arc_grows_toward_either_extreme_and_is_symmetric() {
+        let (start, low) = arc_angles(0.0, std::f32::consts::TAU, 0.0, true);
+        let (_, high) = arc_angles(0.0, std::f32::consts::TAU, 1.0, true);
+        let low_len = (low - start).abs();
+        let high_len = (high - start).abs();
+        assert!(low_len > 0.0 && high_len > 0.0, "both extremes draw an arc");
+        assert!(
+            (low_len - high_len).abs() < 1e-5,
+            "the two extremes should be equally far from center: {low_len} vs {high_len}"
+        );
+        // And they bow in opposite directions from center.
+        assert!((low - start) * (high - start) < 0.0);
+    }
+
+    #[test]
+    fn centered_arc_length_is_proportional_to_distance_from_center() {
+        let (start, quarter) = arc_angles(0.0, std::f32::consts::TAU, 0.75, true);
+        let (_, half) = arc_angles(0.0, std::f32::consts::TAU, 1.0, true);
+        assert!((quarter - start).abs() < (half - start).abs());
+    }
+
+    #[test]
+    fn non_centered_arc_is_unchanged_from_the_original_sweep() {
+        // Regression guard: adding `centered` must not perturb the
+        // existing (default) geometry every other knob still uses.
+        let (start, end) = arc_angles(1.0, 2.0, 0.3, false);
+        assert_eq!(start, 1.0);
+        assert_eq!(end, 1.0 + 0.3 * 2.0);
+    }
 }
 
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
@@ -1015,21 +1208,29 @@ fn knob_at_rect(
         let track_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
         painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, track_color));
 
-        let end_angle = start_angle + t * sweep;
-        const ARC_SEGMENTS: usize = 24;
-        let arc_points: Vec<egui::Pos2> = (0..=ARC_SEGMENTS)
-            .map(|i| {
-                let a = start_angle + (end_angle - start_angle) * (i as f32 / ARC_SEGMENTS as f32);
-                center + egui::vec2(a.cos(), a.sin()) * radius
-            })
-            .collect();
-        if arc_points.len() >= 2 {
-            painter.add(egui::Shape::line(
-                arc_points.clone(),
-                egui::Stroke::new(2.0_f32, accent),
-            ));
-            if let Some(&tip) = arc_points.last() {
-                painter.circle_filled(tip, 1.2, accent);
+        let (arc_start_angle, end_angle) = arc_angles(start_angle, sweep, t, face.centered);
+        // Centered mode collapses to a zero-length arc exactly at the
+        // range's own midpoint (t == 0.5) -- skip painting anything then
+        // (an empty/"clear" ring) rather than a degenerate zero-length
+        // polyline plus its own tip dot. The non-centered path is always
+        // drawn, unchanged from before.
+        if !face.centered || (t - 0.5).abs() > f32::EPSILON {
+            const ARC_SEGMENTS: usize = 24;
+            let arc_points: Vec<egui::Pos2> = (0..=ARC_SEGMENTS)
+                .map(|i| {
+                    let a = arc_start_angle
+                        + (end_angle - arc_start_angle) * (i as f32 / ARC_SEGMENTS as f32);
+                    center + egui::vec2(a.cos(), a.sin()) * radius
+                })
+                .collect();
+            if arc_points.len() >= 2 {
+                painter.add(egui::Shape::line(
+                    arc_points.clone(),
+                    egui::Stroke::new(2.0_f32, accent),
+                ));
+                if let Some(&tip) = arc_points.last() {
+                    painter.circle_filled(tip, 1.2, accent);
+                }
             }
         }
     } else {
@@ -1310,11 +1511,17 @@ pub(crate) fn picker_popup_with<R>(
 
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
-pub(crate) const PANE_MARGIN: f32 = 4.0;
+pub(crate) const PANE_MARGIN: f32 = 8.0;
 /// The width of the accent strip visible down a pane's own left edge —
-/// also the left margin's own extra room on top of `PANE_MARGIN`, since
-/// the margin's job is exactly to clear that strip.
+/// also part of the left margin's own extra room on top of `PANE_MARGIN`,
+/// since part of the margin's job is exactly to clear that strip.
 pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
+/// Further left-only padding, on top of `PANE_ACCENT_EDGE_WIDTH`, so a
+/// pane's content doesn't sit flush against the accent strip's own inner
+/// edge — reported live as needing "some room to the accent line", which
+/// `PANE_ACCENT_EDGE_WIDTH` alone doesn't give (its whole job is just to
+/// clear the strip, not to add breathing room past it).
+pub(crate) const PANE_LEFT_EXTRA_PADDING: f32 = 4.0;
 /// The corner radius every pane (and its accent plate) shares.
 const PANE_ROUNDING: f32 = 2.0;
 /// epaint's own default anti-aliasing feather width
@@ -1378,7 +1585,7 @@ pub(crate) fn styled_pane<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
     let margin = egui::Margin {
-        left: PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH,
+        left: PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH + PANE_LEFT_EXTRA_PADDING,
         right: PANE_MARGIN,
         top: PANE_MARGIN,
         bottom: PANE_MARGIN,
@@ -1637,6 +1844,30 @@ pub(crate) fn right_aligned_knob(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let resp = knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+            if label.is_empty() {
+                resp.on_hover_text("Amount");
+            }
+        });
+    });
+}
+
+/// `right_aligned_knob`, but for a bipolar (pan-like) control —
+/// `pan_knob_control_ui`'s centered-arc geometry instead of the ordinary
+/// sweep. Same layout, same empty-label-means-no-space convention.
+pub(crate) fn pan_right_aligned_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+) {
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let resp = pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
             if label.is_empty() {
                 resp.on_hover_text("Amount");
             }

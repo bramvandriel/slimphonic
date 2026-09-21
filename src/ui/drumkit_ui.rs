@@ -13,7 +13,9 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::AppDrag;
-use super::widgets::{pane_title, right_aligned_knob, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{
+    pan_right_aligned_knob, pane_title, right_aligned_knob, styled_pane, KnobFormat, KnobSize,
+};
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
@@ -409,7 +411,7 @@ fn pad_settings_contents(
         pane_title(ui, format!("Pad {} settings", pad + 1));
 
         right_aligned_knob(ui, "Vol", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
-        right_aligned_knob(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
+        pan_right_aligned_knob(ui, "Pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
         right_aligned_knob(ui, "Tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
         ui.separator();
 

@@ -17,9 +17,10 @@ use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_control_ui, pane_title, percent_of_control, push_to_floor,
-    right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
-    PANE_ACCENT_EDGE_WIDTH, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control,
+    push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
+    PANE_ACCENT_EDGE_WIDTH, PANE_LEFT_EXTRA_PADDING, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING,
+    PILL_WIDTH,
 };
 use crate::{effects, parameters, ClapInstrumentHandle};
 
@@ -37,18 +38,26 @@ const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
-/// Deliberate extra room on top of the Mod/Unison column's own natural
-/// content width, so the middle column reads less cramped — not derived
-/// from any measurement, a plain requested widening.
-const MOD_COLUMN_EXTRA_WIDTH: f32 = 20.0;
+/// Extra room on top of the Mod/Unison column's own natural content
+/// width. Was `20.0` (a plain requested widening, not derived from any
+/// measurement); reported live as now leaving visible empty space to the
+/// right of the 4-pill row once the pane margins grew, so this is `0.0`
+/// -- the column fits the pills tightly, no added slack.
+const MOD_COLUMN_EXTRA_WIDTH: f32 = 0.0;
 /// The Mod/Unison column's width: one row of 4 pills plus spacing and
-/// the pane margin, the widest thing in it. `styled_pane`'s own left
-/// margin is `PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH` (asymmetric, to clear
-/// its accent strip), not a plain symmetric `PANE_MARGIN` on both sides.
+/// the pane margin, the widest thing in it. `WIDE_PILL_SPACING`, not the
+/// shared `PILL_SPACING` -- `wide_pill_row` actually draws the pills
+/// that far apart, and using the wrong (narrower) spacing here is what
+/// left the column silently oversized even before `MOD_COLUMN_EXTRA_
+/// WIDTH` was reported too generous. `styled_pane`'s own left margin is
+/// `PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH + PANE_LEFT_EXTRA_PADDING`
+/// (asymmetric, to clear its accent strip plus give it some breathing
+/// room), not a plain symmetric `PANE_MARGIN` on both sides.
 const MOD_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0
-    + PILL_SPACING * 3.0
+    + WIDE_PILL_SPACING * 3.0
     + PANE_MARGIN * 2.0
     + PANE_ACCENT_EDGE_WIDTH
+    + PANE_LEFT_EXTRA_PADDING
     + MOD_COLUMN_EXTRA_WIDTH;
 const ROW_GAP: f32 = 4.0;
 /// Deliberate extra room added to the *measured* Amp Envelope/Filter
@@ -74,6 +83,11 @@ const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
 /// collide with the real draws of the same content.
 const HEIGHT_PROBE_SALT: usize = 0x9E37_79B9;
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
+const OSC_WIDTH_PROBE_SALT: usize = 0xC2B2_AE35;
+/// The Osc card's forced width over its own measured natural content
+/// width — requested live once the wider pane margins (`PANE_MARGIN`/
+/// `PANE_LEFT_EXTRA_PADDING`) made it read a little cramped.
+const OSC_CARD_WIDTH_EXTRA_FRACTION: f32 = 0.10;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -137,12 +151,23 @@ pub(crate) fn draw_triadic_synth_panel(
         });
         rect.width() + RIGHT_COLUMN_EXTRA_WIDTH
     };
+    let osc_card_width = {
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
+            osc_card_contents(ui, c, 1, salt.wrapping_add(OSC_WIDTH_PROBE_SALT));
+        });
+        rect.width() * (1.0 + OSC_CARD_WIDTH_EXTRA_FRACTION)
+    };
 
     egui::ScrollArea::both()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
-                draw_osc_card(ui, c, 1, salt, pane_height);
+                draw_osc_card(ui, c, 1, salt, pane_height, Some(osc_card_width));
                 draw_mod_box(ui, c, 1, 2, salt, pane_height);
                 draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
             });
@@ -151,11 +176,11 @@ pub(crate) fn draw_triadic_synth_panel(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        draw_osc_card(ui, c, 2, salt, pane_height);
+                        draw_osc_card(ui, c, 2, salt, pane_height, Some(osc_card_width));
                         draw_mod_box(ui, c, 2, 3, salt, pane_height);
                     });
                     ui.horizontal(|ui| {
-                        draw_osc_card(ui, c, 3, salt, pane_height);
+                        draw_osc_card(ui, c, 3, salt, pane_height, Some(osc_card_width));
                         draw_unison_box(ui, c, 3, salt, pane_height);
                     });
                 });
@@ -189,106 +214,133 @@ pub(crate) fn measure_panel_size(
     })
 }
 
+/// Like `widgets::pane_title`, but paints no rule underneath at all —
+/// not a neutral one either, just nothing. Local to the three "Osc N"
+/// headings only, requested live ("do not underline OSC1/OSC2/OSC3 —
+/// not with an accent color, but just nothing there"); every other
+/// TriadicSynth heading keeps the normal accent-ruled `pane_title`. Same
+/// text styling as `pane_title`; the trailing `add_space` matches its
+/// total label-to-content gap (2px rule clearance + 5px trailing space)
+/// so a card's content doesn't shift relative to its accent-ruled
+/// siblings just because this one heading has no rule to paint.
+fn osc_heading(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(
+        egui::RichText::new(text.into().to_uppercase())
+            .strong()
+            .size(10.5)
+            .extra_letter_spacing(1.1),
+    );
+    ui.add_space(7.0);
+}
+
 /// One oscillator's card: the 2x3 waveform-icon grid and a 2x2 grid of
-/// mid-sized knobs (Lvl/Pan, Step/Fine) bottom-aligned.
+/// mid-sized knobs (Lvl/Pan, Step/Fine) bottom-aligned. `fixed_width`:
+/// forced to `osc_card_width` (measured + widened 10%, see
+/// `draw_triadic_synth_panel`) at every real call site; `None` only from
+/// the width-measuring probe itself, which needs the card's own natural
+/// (unforced) width.
 fn draw_osc_card(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     osc_num: usize,
     salt: usize,
     min_height: f32,
+    fixed_width: Option<f32>,
 ) {
-    styled_pane(ui, min_height, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, format!("Osc {osc_num}"));
-            ui.horizontal(|ui| {
-                if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
-                    let current = wf.value.get().round() as u8;
-                    // Neutral (not accent-colored) unselected/hovered icon
-                    // borders: with 6 icons per oscillator x 3 oscillators
-                    // all on screen at once, an accent border on every one
-                    // read as "too green" once seen running (reported
-                    // live). Only the border fields are overridden — the
-                    // selected icon's own fill still reads `selection.
-                    // bg_fill` (the accent, untouched here), so the current
-                    // waveform still stands out.
-                    ui.scope(|ui| {
-                        let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
-                        ui.visuals_mut().widgets.inactive.fg_stroke.color = neutral;
-                        ui.visuals_mut().widgets.hovered.fg_stroke.color = neutral;
-                        ui.visuals_mut().widgets.active.fg_stroke.color = neutral;
-                        // `Grid` defaults `min_col_width` to `interact_size.x`
-                        // (~40px), which padded the 24px icon columns apart.
-                        egui::Grid::new((salt, "wfgrid", osc_num))
-                            .min_col_width(24.0)
-                            .spacing(egui::vec2(1.0, 2.0))
-                            .show(ui, |ui| {
-                                for chunk in WAVEFORM_ICONS.chunks(2) {
-                                    for (name, val) in chunk {
-                                        if super::effects_ui::waveform_icon_button(
-                                            ui,
-                                            *val,
-                                            current == *val,
-                                        )
-                                        .on_hover_text(*name)
-                                        .clicked()
-                                        {
-                                            wf.value.set(*val as f32);
-                                        }
-                                    }
-                                    ui.end_row();
+    styled_pane(ui, min_height, fixed_width, |ui| {
+        osc_card_contents(ui, c, osc_num, salt);
+    });
+}
+
+/// Split out so the width probe measures this exact content, same
+/// reasoning as `unison_contents`.
+fn osc_card_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+    ui.vertical(|ui| {
+        osc_heading(ui, format!("Osc {osc_num}"));
+        ui.horizontal(|ui| {
+            if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
+                let current = wf.value.get().round() as u8;
+                // Deliberately accent-colored, even unselected: an old
+                // oscilloscope-screen look (a dark "screen" behind an
+                // accent-colored trace), requested live after trying
+                // the neutral-gray version. The selected icon's own
+                // solid accent fill (`selection.bg_fill`, read by
+                // `waveform_icon_button` itself) is what still marks
+                // the current waveform.
+                // `Grid` defaults `min_col_width` to `interact_size.x`
+                // (~40px), which padded the 24px icon columns apart.
+                egui::Grid::new((salt, "wfgrid", osc_num))
+                    .min_col_width(24.0)
+                    .spacing(egui::vec2(1.0, 2.0))
+                    .show(ui, |ui| {
+                        for chunk in WAVEFORM_ICONS.chunks(2) {
+                            for (name, val) in chunk {
+                                if super::effects_ui::waveform_icon_button(
+                                    ui,
+                                    *val,
+                                    current == *val,
+                                )
+                                .on_hover_text(*name)
+                                .clicked()
+                                {
+                                    wf.value.set(*val as f32);
                                 }
-                            });
-                    });
-                }
-                // Top the ambient 4px spacing up to `OSC_COLUMN_GAP`.
-                ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    // Bottom-up stacking flips add order: Step/Fine (lower)
-                    // is added first, Level/Pan (upper) after.
-                    ui.horizontal(|ui| {
-                        if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
-                            labeled_knob(
-                                ui,
-                                "step",
-                                (salt, "crs", osc_num),
-                                ctrl,
-                                KnobFormat::Steps { suffix: " st" },
-                            );
-                        }
-                        if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
-                            labeled_knob(
-                                ui,
-                                "fine",
-                                (salt, "fin", osc_num),
-                                ctrl,
-                                KnobFormat::Raw {
-                                    decimals: 0,
-                                    suffix: "\u{a2}",
-                                },
-                            );
+                            }
+                            ui.end_row();
                         }
                     });
-                    ui.horizontal(|ui| {
-                        if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
-                            labeled_knob(
-                                ui,
-                                "lvl",
-                                (salt, "lvl", osc_num),
-                                ctrl,
-                                percent_of_control(ctrl),
-                            );
-                        }
-                        if let Some(ctrl) = find(c, &format!("Osc {osc_num} Pan")) {
-                            labeled_knob(
-                                ui,
-                                "pan",
-                                (salt, "pan", osc_num),
-                                ctrl,
-                                percent_of_control(ctrl),
-                            );
-                        }
-                    });
+            }
+            // Top the ambient 4px spacing up to `OSC_COLUMN_GAP`.
+            ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                // Bottom-up stacking flips add order: Step/Fine (lower)
+                // is added first, Level/Pan (upper) after.
+                ui.horizontal(|ui| {
+                    if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
+                        labeled_knob(
+                            ui,
+                            "step",
+                            (salt, "crs", osc_num),
+                            ctrl,
+                            KnobFormat::Steps { suffix: " st" },
+                            false,
+                        );
+                    }
+                    if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
+                        labeled_knob(
+                            ui,
+                            "fine",
+                            (salt, "fin", osc_num),
+                            ctrl,
+                            KnobFormat::Raw {
+                                decimals: 0,
+                                suffix: "\u{a2}",
+                            },
+                            false,
+                        );
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
+                        labeled_knob(
+                            ui,
+                            "lvl",
+                            (salt, "lvl", osc_num),
+                            ctrl,
+                            percent_of_control(ctrl),
+                            false,
+                        );
+                    }
+                    if let Some(ctrl) = find(c, &format!("Osc {osc_num} Pan")) {
+                        labeled_knob(
+                            ui,
+                            "pan",
+                            (salt, "pan", osc_num),
+                            ctrl,
+                            percent_of_control(ctrl),
+                            true,
+                        );
+                    }
                 });
             });
         });
@@ -300,12 +352,17 @@ fn draw_osc_card(
 /// it. Cross-axis `Align::Center` so a varying-width label sits centered,
 /// bounded via `allocate_ui_with_layout` since an unbounded centering
 /// frame ballooned to the full window (see `labeled_knob_control`).
+/// `centered`: `true` for Pan specifically — the new bipolar knob
+/// primitive (`pan_knob_control_ui`), empty at 50% and growing outward
+/// toward either extreme; every other label here (Step/Fine/Lvl) keeps
+/// the ordinary sweep-from-one-end `knob_control_ui`.
 fn labeled_knob(
     ui: &mut egui::Ui,
     label: &str,
     salt: impl std::hash::Hash,
     control: &effects::EffectControl,
     format: KnobFormat,
+    centered: bool,
 ) {
     // The knob's diameter alone wrapped "step"/"fine" onto two lines;
     // 1.5x fits every label here.
@@ -314,7 +371,11 @@ fn labeled_knob(
         desired,
         egui::Layout::bottom_up(egui::Align::Center),
         |ui| {
-            knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
+            if centered {
+                pan_knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
+            } else {
+                knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
+            }
             ui.label(label);
         },
     );
@@ -400,8 +461,11 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
         visuals.extreme_bg_color
     };
     let border = visuals.widgets.noninteractive.fg_stroke.color;
+    // Black on the bright accent fill when selected -- requested live as
+    // a test, since the fill itself is now full-brightness accent rather
+    // than the pale-blue `selection.stroke.color` default.
     let text_color = if selected {
-        visuals.selection.stroke.color
+        egui::Color32::BLACK
     } else {
         visuals.text_color()
     };
@@ -703,7 +767,7 @@ mod osc_card_width_regression_probe {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 width = ui
-                    .horizontal(|ui| draw_osc_card(ui, &controls, 1, 1, 0.0))
+                    .horizontal(|ui| draw_osc_card(ui, &controls, 1, 1, 0.0, None))
                     .response
                     .rect
                     .width();
@@ -736,6 +800,7 @@ mod osc_card_width_regression_probe {
                                     decimals: 0,
                                     suffix: " st",
                                 },
+                                false,
                             )
                         })
                         .response
