@@ -4,7 +4,10 @@
 //! Osc 2", Osc 2 with "Mod -> Osc 3", Osc 3 with Unison (Osc 3 only, by
 //! design). On the right, the Amp Envelope beside row 1 and one Filter
 //! pane spanning rows 2 and 3 (type pills, Cut/Res/Key, the LFO row,
-//! and the cutoff Fade in/out rows). Each osc card: a 2x3 waveform grid
+//! and the cutoff Fade in/out rows) — the two right-hand panes share a
+//! deliberately widened column with the Mod/Unison one (`MOD_COLUMN_
+//! EXTRA_WIDTH`/`RIGHT_COLUMN_EXTRA_WIDTH`), with no vertical separator
+//! between either pair of columns. Each osc card: a 2x3 waveform grid
 //! on the left, Lvl/Pan/Step/Fine knobs bottom-aligned on the right.
 //! Every box uses `widgets::styled_pane`.
 
@@ -14,11 +17,11 @@ use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_control_ui, percent_of_control, pill_row, push_to_floor,
+    draw_adsr_knob_cluster, knob_control_ui, percent_of_control, pill_button, push_to_floor,
     right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
     PANE_ACCENT_EDGE_WIDTH, PANE_MARGIN, PILL_SPACING, PILL_WIDTH,
 };
-use crate::{effects, ClapInstrumentHandle};
+use crate::{effects, parameters, ClapInstrumentHandle};
 
 /// `ADSR_PARAM_NAMES`; `draw_adsr_knob_cluster` only cares about order.
 const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
@@ -34,13 +37,31 @@ const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
+/// Deliberate extra room on top of the Mod/Unison column's own natural
+/// content width, so the middle column reads less cramped — not derived
+/// from any measurement, a plain requested widening.
+const MOD_COLUMN_EXTRA_WIDTH: f32 = 20.0;
 /// The Mod/Unison column's width: one row of 4 pills plus spacing and
 /// the pane margin, the widest thing in it. `styled_pane`'s own left
 /// margin is `PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH` (asymmetric, to clear
 /// its accent strip), not a plain symmetric `PANE_MARGIN` on both sides.
-const MOD_COLUMN_WIDTH: f32 =
-    PILL_WIDTH * 4.0 + PILL_SPACING * 3.0 + PANE_MARGIN * 2.0 + PANE_ACCENT_EDGE_WIDTH;
-const ROW_GAP: f32 = 3.0;
+const MOD_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0
+    + PILL_SPACING * 3.0
+    + PANE_MARGIN * 2.0
+    + PANE_ACCENT_EDGE_WIDTH
+    + MOD_COLUMN_EXTRA_WIDTH;
+const ROW_GAP: f32 = 4.0;
+/// Deliberate extra room added to the *measured* Amp Envelope/Filter
+/// column width (see `envelope_width` in `draw_triadic_synth_panel`),
+/// same reasoning as `MOD_COLUMN_EXTRA_WIDTH`.
+const RIGHT_COLUMN_EXTRA_WIDTH: f32 = 20.0;
+/// `PILL_SPACING` (`widgets.rs`, shared by every plugin's pill rows)
+/// plus a bit more, for just the Mod-type and Filter-type pill rows —
+/// kept as a local, TriadicSynth-only addition (`wide_pill_row`) rather
+/// than changing the shared constant, so every other plugin's pill
+/// spacing is untouched.
+const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
+
 /// Extra room between the waveform grid and the knob grid in an Osc
 /// card; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
@@ -114,7 +135,7 @@ pub(crate) fn draw_triadic_synth_panel(
                 salt.wrapping_add(WIDTH_PROBE_SALT),
             );
         });
-        rect.width()
+        rect.width() + RIGHT_COLUMN_EXTRA_WIDTH
     };
 
     egui::ScrollArea::both()
@@ -123,7 +144,6 @@ pub(crate) fn draw_triadic_synth_panel(
             ui.horizontal(|ui| {
                 draw_osc_card(ui, c, 1, salt, pane_height);
                 draw_mod_box(ui, c, 1, 2, salt, pane_height);
-                ui.separator();
                 draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
             });
             // Rows 2 and 3 share one Filter pane on the right, as tall as
@@ -139,7 +159,6 @@ pub(crate) fn draw_triadic_synth_panel(
                         draw_unison_box(ui, c, 3, salt, pane_height);
                     });
                 });
-                ui.separator();
                 draw_filter_box(ui, c, salt, pane_height * 2.0 + ROW_GAP, envelope_width);
             });
         })
@@ -306,19 +325,43 @@ fn draw_mod_box(
     styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| {
         ui.vertical(|ui| {
             ui.strong(format!("Mod -> Osc {target}"));
-            pill_row(ui, ty, &MOD_TYPE_LABELS);
-            // Pushed to the pane's floor, a full-size knob anchoring the bottom.
-            push_to_floor(ui, KnobSize::L.px(), |ui| {
+            wide_pill_row(ui, ty, &MOD_TYPE_LABELS, WIDE_PILL_SPACING);
+            // Pushed to the pane's floor, a mid-sized knob anchoring the
+            // bottom (was `KnobSize::L`; the budget below must match).
+            push_to_floor(ui, KnobSize::M.px(), |ui| {
                 right_aligned_knob(
                     ui,
                     "",
                     (salt, "modamt", source),
                     amount,
-                    KnobSize::L,
+                    KnobSize::M,
                     percent_of_control(amount),
                 );
             });
         });
+    });
+}
+
+/// [`widgets::pill_row`], but with a caller-supplied inter-button
+/// spacing instead of the shared `PILL_SPACING` default — kept local to
+/// this panel (see `WIDE_PILL_SPACING`'s own doc comment) rather than
+/// adding a parameter to the shared function, since only this panel
+/// wants it right now.
+fn wide_pill_row(
+    ui: &mut egui::Ui,
+    control: &effects::EffectControl,
+    labels: &[&str],
+    spacing: f32,
+) {
+    let current = control.value.get().round() as i32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        for (i, label) in labels.iter().enumerate() {
+            if pill_button(ui, label, current == i as i32).clicked() {
+                parameters::record_control_touch(control);
+                control.value.set(i as f32);
+            }
+        }
     });
 }
 
@@ -424,7 +467,7 @@ fn draw_filter_box(
         ui.vertical(|ui| {
             ui.strong("Filter");
             if let Some(ty) = find(c, "Filter Type") {
-                pill_row(ui, ty, &FILTER_TYPE_LABELS);
+                wide_pill_row(ui, ty, &FILTER_TYPE_LABELS, WIDE_PILL_SPACING);
             }
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, "Filter Cutoff") {
