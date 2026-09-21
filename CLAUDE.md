@@ -906,3 +906,8 @@ Letters are chronological. **Done** (`plans/done/`):
   button`, `hit_test_edges_generic`, ...), not copy-pasted per call
   site — several of the file's own doc comments exist specifically to
   explain which piece is the one reusable primitive.
+- **`rust-analyzer` is installed** (`rustup component add rust-analyzer`,
+  matching the active `rustc` toolchain) — use it for symbol lookup,
+  go-to-definition/references, inline type/error info and rename-
+  refactor instead of grepping or re-deriving a type by hand, especially
+  in the larger files (`audio.rs`, `ui/tracks.rs`, `ui/widgets.rs`).
