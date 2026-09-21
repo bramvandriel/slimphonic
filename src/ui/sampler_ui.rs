@@ -349,6 +349,7 @@ fn auto_width_knob(
             size,
             control.default,
             format,
+            Some(ui.visuals().selection.bg_fill),
         )
         .changed()
         {

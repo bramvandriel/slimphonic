@@ -230,6 +230,7 @@ fn time_knob(
                     decimals: 0,
                     suffix: " ms",
                 },
+                Some(ui.visuals().selection.bg_fill),
             );
             time_control.value.set(v);
             format!("{v:.0} ms")

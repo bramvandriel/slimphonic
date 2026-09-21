@@ -173,6 +173,12 @@ pub(crate) fn knob_control_ui(
             raw = stepped_raw_for(value);
         }
         let top = stepped_raw_top(control.max);
+        // Every caller of `knob_control_ui` is plugin-panel code, running
+        // inside a `theme::plugin_visuals(accent)` scope — the accent is
+        // already sitting in `selection.bg_fill`, so this reads it straight
+        // off `Visuals` rather than needing an extra parameter threaded
+        // through every one of this function's own call sites.
+        let ring_accent = Some(ui.visuals().selection.bg_fill);
         let resp = knob_ui(
             ui,
             id,
@@ -182,6 +188,7 @@ pub(crate) fn knob_control_ui(
             size,
             stepped_raw_for(control.default),
             format,
+            ring_accent,
         );
         raw = raw.clamp(control.min, top);
         ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
@@ -190,6 +197,7 @@ pub(crate) fn knob_control_ui(
             .set(stepped_value(raw, control.min, control.max));
         resp
     } else {
+        let ring_accent = Some(ui.visuals().selection.bg_fill);
         let mut v = control.value.get();
         let resp = knob_ui(
             ui,
@@ -200,6 +208,7 @@ pub(crate) fn knob_control_ui(
             size,
             control.default,
             format,
+            ring_accent,
         );
         control.value.set(v);
         resp
@@ -532,9 +541,12 @@ mod adsr_time_curve_tests {
     }
 }
 
-/// A hand-drawn knob: drag or scroll to adjust (with a live value
-/// popup), double-click to reset to `default`, right-click to type a
-/// value.
+/// A hand-drawn knob: drag or scroll to adjust (with a live value popup),
+/// double-click to reset to `default`, right-click to type a value.
+/// Transparent face (no VU meter behind it — see `vu_knob_ui` for that).
+/// `ring_accent`: `Some(accent)` draws the accent ring-arc style (every
+/// plugin-panel and Mixer/Tracks-pane caller); `None` keeps the original
+/// flat disc-and-pointer geometry.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn knob_ui(
     ui: &mut egui::Ui,
@@ -545,6 +557,7 @@ pub(crate) fn knob_ui(
     size: KnobSize,
     default: f32,
     format: KnobFormat,
+    ring_accent: Option<egui::Color32>,
 ) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -557,7 +570,10 @@ pub(crate) fn knob_ui(
         max,
         default,
         format,
-        ui.visuals().extreme_bg_color,
+        KnobFace {
+            fill: None,
+            ring_accent,
+        },
     )
 }
 
@@ -584,7 +600,7 @@ pub(crate) fn adaptive_knob_ui(
     format: KnobFormat,
 ) -> egui::Response {
     let size = pick_knob_size(ui.available_size().min_elem());
-    knob_ui(ui, id, value, min, max, size, default, format)
+    knob_ui(ui, id, value, min, max, size, default, format, None)
 }
 
 /// The clip-warning overlay's primary toggle rate; the on-screen rate
@@ -614,8 +630,10 @@ fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
 }
 
 /// `knob_ui` with a VU-meter disc painted behind it when `vu_fill` is
-/// `Some` (the mixer's volume knobs). `clipping` never changes the base
+/// `Some` (the Mixer/Tracks pane's own volume knobs) — `None` leaves the
+/// same transparent face `knob_ui` gets. `clipping` never changes the base
 /// color; it superimposes a white disc that flickers irregularly.
+/// `ring_accent`: see `knob_ui`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vu_knob_ui(
     ui: &mut egui::Ui,
@@ -628,11 +646,24 @@ pub(crate) fn vu_knob_ui(
     format: KnobFormat,
     vu_fill: Option<egui::Color32>,
     clipping: bool,
+    ring_accent: Option<egui::Color32>,
 ) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let fill = vu_fill.unwrap_or(ui.visuals().extreme_bg_color);
-    let response = knob_at_rect(ui, rect, id, value, min, max, default, format, fill);
+    let response = knob_at_rect(
+        ui,
+        rect,
+        id,
+        value,
+        min,
+        max,
+        default,
+        format,
+        KnobFace {
+            fill: vu_fill,
+            ring_accent,
+        },
+    );
     if clipping {
         // Painted after the knob, on top: the flash should be the loudest
         // thing on screen for a moment.
@@ -763,7 +794,9 @@ mod vu_clip_flicker_tests {
 
 /// Two knobs drawn concentrically in one layout slot; the inner one
 /// (drawn second) wins where the hit boxes overlap, so keep `inner_size`
-/// enough smaller that a real outer-only ring remains.
+/// enough smaller that a real outer-only ring remains. Plugin-panel-only,
+/// so always the accent ring style; `accent` is required rather than
+/// `Option`.
 #[allow(clippy::too_many_arguments)]
 fn nested_knob_ui(
     ui: &mut egui::Ui,
@@ -781,10 +814,14 @@ fn nested_knob_ui(
     inner_size: KnobSize,
     inner_default: f32,
     inner_format: KnobFormat,
+    accent: egui::Color32,
 ) -> (egui::Response, egui::Response) {
     let outer_size = outer_size.px();
     let inner_size = inner_size.px();
-    let fill = ui.visuals().extreme_bg_color;
+    let face = KnobFace {
+        fill: None,
+        ring_accent: Some(accent),
+    };
     let (outer_rect, _) =
         ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
     let outer_response = knob_at_rect(
@@ -796,7 +833,7 @@ fn nested_knob_ui(
         outer_max,
         outer_default,
         outer_format,
-        fill,
+        face,
     );
     let inner_rect =
         egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
@@ -809,16 +846,35 @@ fn nested_knob_ui(
         inner_max,
         inner_default,
         inner_format,
-        fill,
+        face,
     );
     (outer_response, inner_response)
+}
+
+/// A knob's paint-only appearance, separate from its interaction logic
+/// (unchanged below) — grouped into one struct rather than two adjacent
+/// `Option<Color32>` parameters specifically so a call site can't
+/// transpose them by accident.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct KnobFace {
+    /// `None` = the face is fully transparent (nothing painted behind the
+    /// ring, so the pane background — or a VU meter's own disc, drawn by
+    /// the caller underneath — shows through). `Some(color)` paints an
+    /// opaque disc first, in that color, before the ring: the Mixer's own
+    /// "the knob's face doubles as a VU meter" trick (`vu_knob_ui`).
+    pub fill: Option<egui::Color32>,
+    /// `None` keeps the original flat pointer-knob geometry (state-
+    /// dependent gray ring + a straight radial pointer line).
+    /// `Some(accent)` switches to a dim full-circle track ring plus an
+    /// accent-colored arc covering the value's own fraction of the sweep.
+    pub ring_accent: Option<egui::Color32>,
 }
 
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
 /// `nested_knob_ui` can place two around one center. Drag/scroll adjust
 /// with a live popup, double-click resets, right-click opens a text box
-/// (Enter confirms, clamped; Escape leaves it). `fill` paints a disc
-/// behind the ring; every knob has one.
+/// (Enter confirms, clamped; Escape leaves it). `face` controls the paint
+/// only — see `KnobFace`.
 #[allow(clippy::too_many_arguments)]
 fn knob_at_rect(
     ui: &mut egui::Ui,
@@ -829,7 +885,7 @@ fn knob_at_rect(
     max: f32,
     default: f32,
     format: KnobFormat,
-    fill: egui::Color32,
+    face: KnobFace,
 ) -> egui::Response {
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let mut show_value_popup = false;
@@ -936,23 +992,55 @@ fn knob_at_rect(
         ui.visuals().widgets.inactive.fg_stroke.color
     };
 
-    painter.circle_filled(center, radius, fill);
-    painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
+    if let Some(fill) = face.fill {
+        painter.circle_filled(center, radius, fill);
+    }
 
-    // The painted rotation reflects the drag position `t`, so the pointer
-    // angle matches what dragging there felt like.
+    // The painted rotation reflects the drag position `t`, so the pointer/
+    // arc angle matches what dragging there felt like.
     let t = match format {
         KnobFormat::SecondsFromMs => adsr_time_to_t(*value, min, max),
         _ => ((*value - min) / (max - min)).clamp(0.0, 1.0),
     };
     let start_angle = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
-    let angle = start_angle + t * sweep;
-    let dir = egui::vec2(angle.cos(), angle.sin());
-    painter.line_segment(
-        [center, center + dir * radius * 0.85],
-        egui::Stroke::new(2.0_f32, color),
-    );
+
+    if let Some(accent) = face.ring_accent {
+        // A dim full-circle "track" ring (the same neutral tone pane
+        // borders/separators already use), then an accent-colored partial
+        // arc on top covering the value's own fraction of the sweep --
+        // drawn as a polyline (`Shape::line`, no native arc primitive in
+        // this egui version), with a small filled dot at the tip standing
+        // in for a round line cap.
+        let track_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+        painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, track_color));
+
+        let end_angle = start_angle + t * sweep;
+        const ARC_SEGMENTS: usize = 24;
+        let arc_points: Vec<egui::Pos2> = (0..=ARC_SEGMENTS)
+            .map(|i| {
+                let a = start_angle + (end_angle - start_angle) * (i as f32 / ARC_SEGMENTS as f32);
+                center + egui::vec2(a.cos(), a.sin()) * radius
+            })
+            .collect();
+        if arc_points.len() >= 2 {
+            painter.add(egui::Shape::line(
+                arc_points.clone(),
+                egui::Stroke::new(2.0_f32, accent),
+            ));
+            if let Some(&tip) = arc_points.last() {
+                painter.circle_filled(tip, 1.2, accent);
+            }
+        }
+    } else {
+        painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
+        let angle = start_angle + t * sweep;
+        let dir = egui::vec2(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center, center + dir * radius * 0.85],
+            egui::Stroke::new(2.0_f32, color),
+        );
+    }
 
     response
 }
@@ -1218,6 +1306,20 @@ pub(crate) fn picker_popup_with<R>(
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
 pub(crate) const PANE_MARGIN: f32 = 4.0;
+/// The width of the accent strip visible down a pane's own left edge —
+/// also the left margin's own extra room on top of `PANE_MARGIN`, since
+/// the margin's job is exactly to clear that strip.
+pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
+/// The corner radius every pane (and its accent plate) shares.
+const PANE_ROUNDING: f32 = 2.0;
+/// How far the fill overlaps *past* the plate's own edge on every side
+/// except the exposed left strip. Two independently-tessellated,
+/// independently anti-aliased filled shapes don't perfectly cancel each
+/// other's edge anti-aliasing just because their boundary coordinates are
+/// numerically identical — a faint seam of the plate's own color leaks
+/// through a merely-flush edge. The fill must be measurably *larger* than
+/// the plate along every such edge, not just equal-sized.
+const PANE_FILL_OVERLAP: f32 = 1.0;
 /// Set once on every pane's content `Ui` (see [`styled_pane`]).
 pub(crate) const KNOB_SPACING: f32 = 4.0;
 /// Every pill button is this wide so a row lines up as equal segments.
@@ -1225,18 +1327,41 @@ pub(crate) const PILL_WIDTH: f32 = 26.0;
 pub(crate) const PILL_HEIGHT: f32 = 16.0;
 pub(crate) const PILL_SPACING: f32 = 2.0;
 
-/// The shared box for a dedicated plugin panel: a flat fill from
-/// `widgets.noninteractive` (the plugin theme's pane tone). `min_height`
-/// height-matches boxes in a row (`0.0` sizes to content); `fixed_width`
-/// forces a width.
+/// The shared box for a dedicated plugin panel: the pane's own flat fill
+/// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on
+/// top of a full accent-colored "backing plate". The fill is bigger than
+/// the plate on every side (`PANE_FILL_OVERLAP`) except the left, where
+/// it's inset by `PANE_ACCENT_EDGE_WIDTH` (less that same overlap) so a
+/// rounded accent strip — corners included — shows down that side only;
+/// everywhere else the fill fully swallows the plate, seam included. Both
+/// shapes share the exact same `PANE_ROUNDING` on every corner — no
+/// per-corner asymmetry — so the fill's own left corners round
+/// identically to the plate's (a per-corner mismatch there is what makes
+/// the two shapes read as not belonging to one consistently-rounded
+/// object). No separate border stroke at all — between the fill/plate
+/// contrast and the accent strip there's nothing left for a plain neutral
+/// outline to add. `min_height` height-matches boxes in a row (`0.0`
+/// sizes to content); `fixed_width` forces a width. The accent color is
+/// already sitting in `ui.visuals().selection.bg_fill` by the time any
+/// pane is drawn, so this needs no extra parameter.
 pub(crate) fn styled_pane<R>(
     ui: &mut egui::Ui,
     min_height: f32,
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
-    let margin = egui::Margin::same(PANE_MARGIN);
-    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let margin = egui::Margin {
+        left: PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH,
+        right: PANE_MARGIN,
+        top: PANE_MARGIN,
+        bottom: PANE_MARGIN,
+    };
+    // Two placeholders, reserved before `add_contents` runs, so both end up
+    // behind the real widgets it draws — `plate_idx` first (bottom),
+    // `fill_idx` second (middle), in that paint order.
+    let plate_idx = ui.painter().add(egui::Shape::Noop);
+    let fill_idx = ui.painter().add(egui::Shape::Noop);
+
     let outer_bounds = ui.available_rect_before_wrap();
     let mut inner_rect = outer_bounds - margin;
     if let Some(w) = fixed_width {
@@ -1257,17 +1382,112 @@ pub(crate) fn styled_pane<R>(
     }
 
     ui.painter().set(
-        bg_idx,
-        egui::Shape::rect_filled(final_rect, 2.0, ui.visuals().widgets.noninteractive.bg_fill),
+        plate_idx,
+        egui::Shape::rect_filled(final_rect, PANE_ROUNDING, ui.visuals().selection.bg_fill),
     );
-    ui.painter().rect_stroke(
-        final_rect,
-        2.0,
-        egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+    let fill_rect = pane_fill_rect(final_rect);
+    ui.painter().set(
+        fill_idx,
+        egui::Shape::rect_filled(
+            fill_rect,
+            PANE_ROUNDING,
+            ui.visuals().widgets.noninteractive.bg_fill,
+        ),
     );
     ui.allocate_rect(final_rect, egui::Sense::hover());
 
     (final_rect, ret)
+}
+
+/// The fill rect `styled_pane` paints over its own accent "backing
+/// plate" — strictly larger on the top/right/bottom (`PANE_FILL_OVERLAP`,
+/// see its own doc comment for why equal-sized isn't enough), inset on
+/// the left by `PANE_ACCENT_EDGE_WIDTH` less that same overlap, so a
+/// rounded accent strip shows only down that one side. Its own function
+/// so a test can assert the shape relationship directly rather than only
+/// eyeballing a screenshot.
+fn pane_fill_rect(plate_rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(
+            plate_rect.min.x + PANE_ACCENT_EDGE_WIDTH - PANE_FILL_OVERLAP,
+            plate_rect.min.y - PANE_FILL_OVERLAP,
+        ),
+        plate_rect.max + egui::vec2(PANE_FILL_OVERLAP, PANE_FILL_OVERLAP),
+    )
+}
+
+#[cfg(test)]
+mod pane_fill_rect_tests {
+    use super::*;
+
+    /// Regression guard for the pane-background bug this shape fixed
+    /// twice (see `2026-PluginLayout.md` section 6): the fill must be
+    /// strictly larger than the plate on every edge except the left
+    /// (where it's deliberately inset to expose the accent strip), never
+    /// merely flush/equal — a flush edge leaks a visible seam of the
+    /// plate's own color even when the fill is fully opaque.
+    #[test]
+    fn fill_overlaps_the_plate_on_every_edge_but_the_left() {
+        let plate = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 50.0));
+        let fill = pane_fill_rect(plate);
+        assert!(fill.min.y < plate.min.y, "top must overlap, not be flush");
+        assert!(
+            fill.max.y > plate.max.y,
+            "bottom must overlap, not be flush"
+        );
+        assert!(fill.max.x > plate.max.x, "right must overlap, not be flush");
+        assert_eq!(
+            fill.min.x,
+            plate.min.x + PANE_ACCENT_EDGE_WIDTH - PANE_FILL_OVERLAP,
+            "left is deliberately inset to expose the accent strip"
+        );
+    }
+
+    /// A per-corner rounding mismatch between the plate and its fill (the
+    /// second rejected attempt) reads as two shapes that don't belong
+    /// together — `styled_pane` applies the same `PANE_ROUNDING` to both
+    /// uniformly, so there's no per-corner value here to diverge; this
+    /// just pins the fill rect's own geometry so a future edit can't
+    /// silently reintroduce per-corner asymmetry in `styled_pane` itself
+    /// without this test's shape assertions moving too.
+    #[test]
+    fn visible_accent_strip_is_narrower_than_the_nominal_edge_width() {
+        let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
+        let fill = pane_fill_rect(plate);
+        let visible_strip = fill.min.x - plate.min.x;
+        assert!(
+            visible_strip < PANE_ACCENT_EDGE_WIDTH,
+            "the overlap trades a bit of nominal strip width for no seam"
+        );
+        assert!(visible_strip > 0.0, "the strip must still be visible");
+    }
+}
+
+/// A plugin pane's own heading — uppercase, letter-spaced, with a thin
+/// accent-colored rule underneath — in place of a bare `ui.strong(title)`
+/// as the first line inside a pane's content closure (the rule's width is
+/// read off `ui.available_width()` at that point, so it assumes that
+/// context — a `styled_pane` content closure's own fixed/min-width child
+/// `Ui` — rather than an arbitrary, unconstrained one). The rule's color
+/// is the same accent every knob ring and `styled_pane`'s own left edge
+/// already use, so a pane's title reads as belonging to it.
+#[allow(dead_code)] // wired in as the `ui.strong(title)` sweep lands per-panel
+pub(crate) fn pane_title(ui: &mut egui::Ui, text: impl Into<String>) {
+    let accent = ui.visuals().selection.bg_fill;
+    let resp = ui.label(
+        egui::RichText::new(text.into().to_uppercase())
+            .strong()
+            .size(10.5)
+            .extra_letter_spacing(1.1),
+    );
+    let rule_width = ui.available_width().max(resp.rect.width());
+    let y = resp.rect.bottom() + 2.0;
+    ui.painter().hline(
+        resp.rect.left()..=resp.rect.left() + rule_width,
+        y,
+        egui::Stroke::new(1.0_f32, accent),
+    );
+    ui.add_space(5.0);
 }
 
 /// Pushes `add_contents` to the floor of the remaining vertical space
@@ -1308,10 +1528,14 @@ pub(crate) fn pill_button_sized(
     } else {
         visuals.extreme_bg_color
     };
+    // Plugin-panel-only (no `mixer.rs`/`tracks.rs` caller), so the accent
+    // is always sitting in `selection.bg_fill` here — full-strength for
+    // both the unselected border and the selected fill, not dimmed: a
+    // dimmed unselected border was tried and read as muddy once seen.
     let stroke_color = if selected {
         visuals.selection.stroke.color
     } else {
-        visuals.widgets.inactive.fg_stroke.color
+        visuals.selection.bg_fill
     };
     let text_color = if selected {
         visuals.selection.stroke.color
@@ -1412,6 +1636,7 @@ fn nested_knob_control(
             inner_size,
             inner_control.default,
             percent_of_control(inner_control),
+            ui.visuals().selection.bg_fill,
         );
         if outer_resp.changed() {
             parameters::record_control_touch(outer_control);

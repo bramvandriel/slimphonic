@@ -1039,16 +1039,19 @@ fn draw_graph(
         }
         draw_type_menu(&response, band, b.kind, controls);
 
-        // Palette colors, as every other plugin panel: the plugin accent
-        // for a live band, the selected-note yellow for the selected one,
-        // the inactive widget fill for an Off band.
+        // Palette colors, as every other plugin panel: this instance's own
+        // accent (the same color the knob rings/pane strip already use —
+        // read off `Visuals` rather than `theme::palette()` directly, since
+        // it's per-instance now, not one shared static) for a live band,
+        // the selected-note yellow for the selected one, the inactive
+        // widget fill for an Off band.
         let palette = theme::palette();
         let fill = if is_off {
             visuals.widgets.inactive.bg_fill
         } else if *selected == band {
             palette.selected_note
         } else {
-            palette.plugin_accent
+            visuals.widgets.inactive.fg_stroke.color
         };
         painter.circle_filled(egui::pos2(x, y), token_size / 2.0, fill);
         painter.circle_stroke(

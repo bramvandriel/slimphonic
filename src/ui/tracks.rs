@@ -1714,9 +1714,10 @@ impl SlimphonicApp {
                                             crate::ui::HOST_PERCENT_FORMAT,
                                             Some(vu_fill),
                                             held_db >= metering::VU_FULL_AT_DBFS,
+                                            None,
                                         )
                                     }
-                                    None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT),
+                                    None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT, None),
                                 };
                                 if knob_response.clicked() {
                                     select_track_idx = Some(i);

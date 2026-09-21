@@ -36,7 +36,6 @@ struct RawPalette {
     plugin_window_fill: String,
     plugin_pane_fill: String,
     plugin_pane_stroke: String,
-    plugin_accent: String,
 }
 
 pub struct Palette {
@@ -62,7 +61,6 @@ pub struct Palette {
     pub plugin_window_fill: Color32,
     pub plugin_pane_fill: Color32,
     pub plugin_pane_stroke: Color32,
-    pub plugin_accent: Color32,
 }
 
 fn hex_to_color32(hex: &str) -> Color32 {
@@ -99,7 +97,6 @@ fn load() -> Palette {
         plugin_window_fill: hex_to_color32(&raw.plugin_window_fill),
         plugin_pane_fill: hex_to_color32(&raw.plugin_pane_fill),
         plugin_pane_stroke: hex_to_color32(&raw.plugin_pane_stroke),
-        plugin_accent: hex_to_color32(&raw.plugin_accent),
     }
 }
 
@@ -112,7 +109,13 @@ pub fn palette() -> &'static Palette {
 // Both visuals start from `Visuals::dark()` and retouch only the panel/
 // window background, the "noninteractive" fill/stroke `styled_pane`
 // reads (deliberately different from `panel_fill`, so a pane reads as a
-// raised box), and the selection/hyperlink accent.
+// raised box), and the selection/hyperlink accent. `fg_stroke_accent`
+// additionally drives every knob ring's rest/hover/drag color (and, by
+// reading the same `widgets.inactive.fg_stroke` field, a pill button's
+// unselected border) — `daw_visuals()` passes `None` so the DAW's own
+// chrome keeps egui's plain default stroke color; `plugin_visuals()`
+// passes `Some(accent)` so every plugin panel's knobs/pills read that
+// plugin's own identity color instead.
 
 fn build_visuals(
     panel_fill: Color32,
@@ -120,6 +123,7 @@ fn build_visuals(
     pane_fill: Color32,
     pane_stroke: Color32,
     accent: Color32,
+    fg_stroke_accent: Option<Color32>,
 ) -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = panel_fill;
@@ -129,11 +133,15 @@ fn build_visuals(
     visuals.widgets.noninteractive.bg_stroke.color = pane_stroke;
     visuals.selection.bg_fill = accent;
     visuals.hyperlink_color = accent;
+    if let Some(fg) = fg_stroke_accent {
+        visuals.widgets.inactive.fg_stroke.color = fg;
+        visuals.widgets.hovered.fg_stroke.color = fg;
+        visuals.widgets.active.fg_stroke.color = fg;
+    }
     visuals
 }
 
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
-static PLUGIN_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
 
 /// The DAW's own chrome, set once globally.
 pub fn daw_visuals() -> egui::Visuals {
@@ -146,24 +154,26 @@ pub fn daw_visuals() -> egui::Visuals {
                 p.daw_panel_fill,
                 Color32::from_gray(60),
                 p.daw_accent,
+                None,
             )
         })
         .clone()
 }
 
 /// A host-drawn plugin panel's content, applied as a nested `ui.scope`
-/// around just that content; a plugin's native GUI is unaffected.
-pub fn plugin_visuals() -> egui::Visuals {
-    PLUGIN_VISUALS
-        .get_or_init(|| {
-            let p = palette();
-            build_visuals(
-                p.plugin_panel_fill,
-                p.plugin_window_fill,
-                p.plugin_pane_fill,
-                p.plugin_pane_stroke,
-                p.plugin_accent,
-            )
-        })
-        .clone()
+/// around just that content; a plugin's own native GUI is unaffected.
+/// `accent` is that specific plugin instance's own identity color —
+/// computed fresh by the caller every time, never cached: unlike
+/// `daw_visuals()`, there's no one shared value to cache a `Visuals`
+/// struct under, since every plugin instance/track has its own.
+pub fn plugin_visuals(accent: Color32) -> egui::Visuals {
+    let p = palette();
+    build_visuals(
+        p.plugin_panel_fill,
+        p.plugin_window_fill,
+        p.plugin_pane_fill,
+        p.plugin_pane_stroke,
+        accent,
+        Some(accent),
+    )
 }

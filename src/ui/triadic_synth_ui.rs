@@ -15,8 +15,8 @@ use eframe::egui;
 use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, percent_of_control, pill_row, push_to_floor,
-    right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_MARGIN,
-    PILL_SPACING, PILL_WIDTH,
+    right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
+    PANE_ACCENT_EDGE_WIDTH, PANE_MARGIN, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, ClapInstrumentHandle};
 
@@ -35,8 +35,11 @@ const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
 /// The Mod/Unison column's width: one row of 4 pills plus spacing and
-/// the pane margin, the widest thing in it.
-const MOD_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0 + PILL_SPACING * 3.0 + PANE_MARGIN * 2.0;
+/// the pane margin, the widest thing in it. `styled_pane`'s own left
+/// margin is `PANE_MARGIN + PANE_ACCENT_EDGE_WIDTH` (asymmetric, to clear
+/// its accent strip), not a plain symmetric `PANE_MARGIN` on both sides.
+const MOD_COLUMN_WIDTH: f32 =
+    PILL_WIDTH * 4.0 + PILL_SPACING * 3.0 + PANE_MARGIN * 2.0 + PANE_ACCENT_EDGE_WIDTH;
 const ROW_GAP: f32 = 3.0;
 /// Extra room between the waveform grid and the knob grid in an Osc
 /// card; `KNOB_SPACING` alone read as cramped.

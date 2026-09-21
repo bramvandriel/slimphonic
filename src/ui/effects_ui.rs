@@ -838,6 +838,7 @@ fn draw_osc_control(
             KnobSize::L,
             level_control.default,
             percent_of_control(level_control),
+            Some(ui.visuals().selection.bg_fill),
         );
         if level_resp.changed() {
             parameters::record_control_touch(level_control);
@@ -1047,9 +1048,11 @@ fn draw_effect_editor_window(
         });
         egui::CentralPanel::default().show(ctx, |ui| {
             // Host-drawn panel content gets `theme::plugin_visuals()`; a
-            // plugin's own native GUI is unaffected.
+            // plugin's own native GUI is unaffected. Placeholder accent —
+            // the old static plugin_accent color — until per-instance
+            // accent resolution (this effect's own name, hashed) lands.
             ui.scope(|ui| {
-            *ui.visuals_mut() = theme::plugin_visuals();
+            *ui.visuals_mut() = theme::plugin_visuals(egui::Color32::from_rgb(0x3C, 0xDC, 0x8C));
             if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
                 draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
                 return;
@@ -2338,10 +2341,13 @@ impl SlimphonicApp {
                             }
                         });
                     });
-                // Same nested theme scope as the effect editor.
+                // Same nested theme scope as the effect editor. Placeholder
+                // accent until per-instance accent resolution (this track's
+                // own color) lands.
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.scope(|ui| {
-                        *ui.visuals_mut() = theme::plugin_visuals();
+                        *ui.visuals_mut() =
+                            theme::plugin_visuals(egui::Color32::from_rgb(0x3C, 0xDC, 0x8C));
                         match slot {
                             InstrumentSlot::Clap(handle) => {
                                 let access = InstrumentGuiAccess(track_handle);

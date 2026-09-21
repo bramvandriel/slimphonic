@@ -450,6 +450,7 @@ impl SlimphonicApp {
                                 crate::ui::HOST_PERCENT_FORMAT,
                                 Some(master_pan_vu_fill),
                                 master_pan_vu_clipping,
+                                None,
                             )
                             .rect;
                             master_vol_rect = vu_knob_ui(
@@ -463,6 +464,7 @@ impl SlimphonicApp {
                                 crate::ui::HOST_PERCENT_FORMAT,
                                 Some(master_vol_vu_fill),
                                 master_vol_vu_clipping,
+                                None,
                             )
                             .rect;
 
@@ -639,6 +641,7 @@ impl SlimphonicApp {
                                             pan_param.format,
                                             Some(pan_vu_fill),
                                             pan_vu_clipping,
+                                            None,
                                         );
                                         if pan_response.changed() {
                                             parameters::record_resolved_touch(
@@ -669,6 +672,7 @@ impl SlimphonicApp {
                                             volume_param.format,
                                             Some(vol_vu_fill),
                                             vol_vu_clipping,
+                                            None,
                                         );
                                         if volume_response.changed() {
                                             parameters::record_resolved_touch(
