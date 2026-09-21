@@ -794,16 +794,17 @@ pub(crate) fn waveform_icon_button(
     } else {
         visuals.extreme_bg_color
     };
-    let stroke_color = if selected {
-        visuals.selection.stroke.color
-    } else if response.hovered() {
-        visuals.widgets.hovered.fg_stroke.color
-    } else {
-        visuals.widgets.inactive.fg_stroke.color
-    };
+    // Border matches the pill buttons' own neutral gray in every state
+    // (`neutral_pill`'s exact same field) rather than the accent --
+    // requested live: "the border ... the same as the pill buttons."
+    let border_color = visuals.widgets.noninteractive.fg_stroke.color;
+    // The plotted waveform itself stays accent-colored regardless of
+    // selection state -- "the contents (the waveform) in the accent
+    // color."
+    let trace_color = visuals.selection.bg_fill;
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
     if waveform == 5 {
         // Noise: independent vertical bars at erratic heights (a bar-
         // chart/level-meter look), not one connected polyline -- the
@@ -820,7 +821,7 @@ pub(crate) fn waveform_icon_button(
             let y_top = y_center - y * (rect.height() * 0.35);
             painter.line_segment(
                 [egui::pos2(x, y_center), egui::pos2(x, y_top)],
-                egui::Stroke::new(1.3_f32, stroke_color),
+                egui::Stroke::new(1.3_f32, trace_color),
             );
         }
     } else {
@@ -837,7 +838,7 @@ pub(crate) fn waveform_icon_button(
             .collect();
         painter.add(egui::Shape::line(
             pts,
-            egui::Stroke::new(1.3_f32, stroke_color),
+            egui::Stroke::new(1.3_f32, trace_color),
         ));
     }
     response
