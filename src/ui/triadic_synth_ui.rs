@@ -1,15 +1,15 @@
-//! TriadicSynth's dedicated editor panel: its ~45 params outgrew the
-//! generic panel. Three rows, one per oscillator, each an osc card plus
-//! a row-specific box height-matched to the card: Osc 1 with "Mod ->
-//! Osc 2", Osc 2 with "Mod -> Osc 3", Osc 3 with Unison (Osc 3 only, by
-//! design). On the right, the Amp Envelope beside row 1 and one Filter
-//! pane spanning rows 2 and 3 (type pills, Cut/Res/Key, the LFO row,
-//! and the cutoff Fade in/out rows) — the two right-hand panes share a
-//! deliberately widened column with the Mod/Unison one (`MOD_COLUMN_
-//! EXTRA_WIDTH`/`RIGHT_COLUMN_EXTRA_WIDTH`), with no vertical separator
-//! between either pair of columns. Each osc card: a 2x3 waveform grid
-//! on the left, Lvl/Pan/Step/Fine knobs bottom-aligned on the right.
-//! Every box uses `widgets::styled_pane`.
+//! TriadicSynth's dedicated editor panel. Left column: one wider pane per
+//! oscillator (`draw_osc_row`/`osc_row_contents`) — the 2x3 waveform
+//! grid, the Lvl/Pan/Step/Fine 2x2 knob matrix, a vertical separator,
+//! then that row's own "extra" section inline in the same pane: Osc 1
+//! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison. This used
+//! to be a second column of its own (one Mod/Unison pane per row,
+//! `MOD_COLUMN_WIDTH` wide); merged into the Osc pane on request, since
+//! the two-column shape read as more separate concepts than it actually
+//! was. Right column, untouched by that merge: the Amp Envelope beside
+//! row 1 and one Filter pane spanning rows 2 and 3 (type pills, Cut/Res/
+//! Key, the LFO row, and the cutoff Fade in/out rows). Every pane uses
+//! `widgets::styled_pane`.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use super::effects_ui::WAVEFORM_ICONS;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control,
     push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING,
-    PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, ClapInstrumentHandle};
 
@@ -37,25 +37,10 @@ const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
-/// Extra room on top of the Mod/Unison column's own natural content
-/// width. Was `20.0` (a plain requested widening, not derived from any
-/// measurement); reported live as now leaving visible empty space to the
-/// right of the 4-pill row once the pane margins grew, so this is `0.0`
-/// -- the column fits the pills tightly, no added slack.
-const MOD_COLUMN_EXTRA_WIDTH: f32 = 0.0;
-/// The Mod/Unison column's width: one row of 4 pills plus spacing and
-/// the pane margin, the widest thing in it. `WIDE_PILL_SPACING`, not the
-/// shared `PILL_SPACING` -- `wide_pill_row` actually draws the pills
-/// that far apart, and using the wrong (narrower) spacing here is what
-/// left the column silently oversized even before `MOD_COLUMN_EXTRA_
-/// WIDTH` was reported too generous. `styled_pane`'s own margin is now
-/// plain and symmetric (`PANE_MARGIN` on every side).
-const MOD_COLUMN_WIDTH: f32 =
-    PILL_WIDTH * 4.0 + WIDE_PILL_SPACING * 3.0 + PANE_MARGIN * 2.0 + MOD_COLUMN_EXTRA_WIDTH;
 const ROW_GAP: f32 = 4.0;
 /// Deliberate extra room added to the *measured* Amp Envelope/Filter
-/// column width (see `envelope_width` in `draw_triadic_synth_panel`),
-/// same reasoning as `MOD_COLUMN_EXTRA_WIDTH`.
+/// column width (see `envelope_width` in `draw_triadic_synth_panel`) —
+/// a plain requested widening, not derived from any measurement.
 const RIGHT_COLUMN_EXTRA_WIDTH: f32 = 20.0;
 /// `PILL_SPACING` (`widgets.rs`, shared by every plugin's pill rows)
 /// plus a bit more, for just the Mod-type and Filter-type pill rows —
@@ -65,22 +50,23 @@ const RIGHT_COLUMN_EXTRA_WIDTH: f32 = 20.0;
 const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
 
 /// Extra room between the waveform grid and the knob grid in an Osc
-/// card; `KNOB_SPACING` alone read as cramped.
+/// row; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
 /// The AHDSR cluster's natural height (label, spacing, an `L` knob),
 /// measured with a headless probe: `KnobSize::L.px()` alone undershot
 /// by ~17px and `push_to_floor` turned that into the Envelope panes
-/// growing taller than Osc. Held exactly by the regression probe.
+/// growing taller than an Osc row. Held exactly by the regression probe.
 const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
 /// Salts for the invisible measurement passes, so their widget ids never
 /// collide with the real draws of the same content.
-const HEIGHT_PROBE_SALT: usize = 0x9E37_79B9;
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
-const OSC_WIDTH_PROBE_SALT: usize = 0xC2B2_AE35;
-/// The Osc card's forced width over its own measured natural content
-/// width — requested live once the wider pane margins (`PANE_MARGIN`/
-/// `PANE_LEFT_EXTRA_PADDING`) made it read a little cramped.
-const OSC_CARD_WIDTH_EXTRA_FRACTION: f32 = 0.10;
+const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
+const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
+/// The Osc row's forced width over its own measured natural content
+/// width (waveform grid + knob matrix + separator + Mod/Unison content)
+/// — requested live once the wider pane margins made it read a little
+/// cramped.
+const OSC_ROW_WIDTH_EXTRA_FRACTION: f32 = 0.10;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -112,20 +98,33 @@ pub(crate) fn draw_triadic_synth_panel(
 
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
 
-    // Every pane is forced to one shared height and one shared narrow
-    // width, measured up front (invisible layout, zero paint) from the
-    // panes that need the most room: Unison for height, an envelope
-    // cluster for width.
-    let pane_height = {
-        let mut probe = ui.new_child(
+    // Every pane is forced to one shared height and one shared width,
+    // measured up front (invisible layout, zero paint). The Osc rows'
+    // own height/width both come from whichever of the two distinct
+    // "extra" sections (Mod, on rows 1-2; Unison, on row 3) makes for
+    // the taller/wider combined row — they must share one size even
+    // though their extra content differs in shape.
+    let (osc_row_width, pane_height) = {
+        let mut mod_probe = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(ui.available_rect_before_wrap())
                 .invisible(),
         );
-        let (rect, ()) = styled_pane(&mut probe, 0.0, Some(MOD_COLUMN_WIDTH), |ui| {
-            unison_contents(ui, c, 3, salt.wrapping_add(HEIGHT_PROBE_SALT));
+        let (mod_rect, ()) = styled_pane(&mut mod_probe, 0.0, None, |ui| {
+            osc_row_contents(ui, c, 1, salt.wrapping_add(OSC_MOD_PROBE_SALT));
         });
-        rect.height()
+        let mut unison_probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        let (unison_rect, ()) = styled_pane(&mut unison_probe, 0.0, None, |ui| {
+            osc_row_contents(ui, c, 3, salt.wrapping_add(OSC_UNISON_PROBE_SALT));
+        });
+        let width =
+            mod_rect.width().max(unison_rect.width()) * (1.0 + OSC_ROW_WIDTH_EXTRA_FRACTION);
+        let height = mod_rect.height().max(unison_rect.height());
+        (width, height)
     };
     let envelope_width = {
         let mut probe = ui.new_child(
@@ -144,40 +143,23 @@ pub(crate) fn draw_triadic_synth_panel(
         });
         rect.width() + RIGHT_COLUMN_EXTRA_WIDTH
     };
-    let osc_card_width = {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
-        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
-            osc_card_contents(ui, c, 1, salt.wrapping_add(OSC_WIDTH_PROBE_SALT));
-        });
-        rect.width() * (1.0 + OSC_CARD_WIDTH_EXTRA_FRACTION)
-    };
 
     egui::ScrollArea::both()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
-                draw_osc_card(ui, c, 1, salt, pane_height, Some(osc_card_width));
-                draw_mod_box(ui, c, 1, 2, salt, pane_height);
-                draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
-            });
-            // Rows 2 and 3 share one Filter pane on the right, as tall as
-            // both rows together so its floor lines up with Unison's.
-            ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        draw_osc_card(ui, c, 2, salt, pane_height, Some(osc_card_width));
-                        draw_mod_box(ui, c, 2, 3, salt, pane_height);
-                    });
-                    ui.horizontal(|ui| {
-                        draw_osc_card(ui, c, 3, salt, pane_height, Some(osc_card_width));
-                        draw_unison_box(ui, c, 3, salt, pane_height);
-                    });
+                    draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width));
+                    draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width));
+                    draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width));
                 });
-                draw_filter_box(ui, c, salt, pane_height * 2.0 + ROW_GAP, envelope_width);
+                // Untouched by the Osc/Mod merge: Envelope beside row 1's
+                // own height, Filter spanning rows 2 and 3's combined
+                // height so its floor still lines up with row 3's.
+                ui.vertical(|ui| {
+                    draw_amp_envelope_box(ui, handle, salt, pane_height, envelope_width);
+                    draw_filter_box(ui, c, salt, pane_height * 2.0 + ROW_GAP, envelope_width);
+                });
             });
         })
         .content_size
@@ -226,13 +208,15 @@ fn osc_heading(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add_space(7.0);
 }
 
-/// One oscillator's card: the 2x3 waveform-icon grid and a 2x2 grid of
-/// mid-sized knobs (Lvl/Pan, Step/Fine) bottom-aligned. `fixed_width`:
-/// forced to `osc_card_width` (measured + widened 10%, see
-/// `draw_triadic_synth_panel`) at every real call site; `None` only from
-/// the width-measuring probe itself, which needs the card's own natural
-/// (unforced) width.
-fn draw_osc_card(
+/// One oscillator's row: the 2x3 waveform-icon grid, a 2x2 grid of
+/// mid-sized knobs (Lvl/Pan, Step/Fine) bottom-aligned, a vertical
+/// separator, then that row's own "extra" section inline in the same
+/// pane -- Mod for oscillators 1 and 2, Unison for oscillator 3 (see
+/// `osc_row_contents`). `fixed_width`: forced to `osc_row_width`
+/// (measured + widened 10%, see `draw_triadic_synth_panel`) at every
+/// real call site; `None` only from the width-measuring probe itself,
+/// which needs the row's own natural (unforced) width.
+fn draw_osc_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     osc_num: usize,
@@ -241,13 +225,18 @@ fn draw_osc_card(
     fixed_width: Option<f32>,
 ) {
     styled_pane(ui, min_height, fixed_width, |ui| {
-        osc_card_contents(ui, c, osc_num, salt);
+        osc_row_contents(ui, c, osc_num, salt);
     });
 }
 
-/// Split out so the width probe measures this exact content, same
-/// reasoning as `unison_contents`.
-fn osc_card_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+/// Split out so the width/height probes measure this exact content, same
+/// reasoning as `unison_contents`. Oscillators 1 and 2 get "Mod -> Osc
+/// {osc_num + 1}" as their own extra section; oscillator 3 gets Unison
+/// instead -- this used to be a second pane of its own next to the Osc
+/// card, merged into one pane on request (a vertical separator, not a
+/// second `styled_pane`, marks the boundary between the two sections
+/// now).
+fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
         osc_heading(ui, format!("Osc {osc_num}"));
         ui.horizontal(|ui| {
@@ -336,6 +325,15 @@ fn osc_card_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: u
                     }
                 });
             });
+            // Perpendicular to this horizontal row, so a plain vertical
+            // line spanning the row's height -- the boundary between
+            // this row's own osc content and its Mod/Unison section.
+            ui.separator();
+            if osc_num < 3 {
+                mod_contents(ui, c, osc_num, osc_num + 1, salt);
+            } else {
+                unison_contents(ui, c, osc_num, salt);
+            }
         });
     });
 }
@@ -374,38 +372,36 @@ fn labeled_knob(
     );
 }
 
-/// The "Mod `source` -> Osc `target`" box: an Off/FM/AM/RM pill row and
-/// a right-aligned Amount knob, for oscillators 1 and 2. Plain ASCII
+/// The "Mod `source` -> Osc `target`" section: an Off/FM/AM/RM pill row
+/// and a right-aligned Amount knob, inline inside oscillators 1 and 2's
+/// own row now (used to be a separate pane of its own). Plain ASCII
 /// `->`: the arrow glyph didn't render.
-fn draw_mod_box(
+fn mod_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     source: usize,
     target: usize,
     salt: usize,
-    min_height: f32,
 ) {
     let ty = find(c, &format!("Mod Osc {source} -> Osc {target} Type"));
     let amount = find(c, &format!("Mod Osc {source} -> Osc {target} Amount"));
     let (Some(ty), Some(amount)) = (ty, amount) else {
         return;
     };
-    styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, format!("Mod -> Osc {target}"));
-            wide_pill_row(ui, ty, &MOD_TYPE_LABELS, WIDE_PILL_SPACING);
-            // Pushed to the pane's floor, a mid-sized knob anchoring the
-            // bottom (was `KnobSize::L`; the budget below must match).
-            push_to_floor(ui, KnobSize::M.px(), |ui| {
-                right_aligned_knob(
-                    ui,
-                    "",
-                    (salt, "modamt", source),
-                    amount,
-                    KnobSize::M,
-                    percent_of_control(amount),
-                );
-            });
+    ui.vertical(|ui| {
+        pane_title(ui, format!("Mod -> Osc {target}"));
+        wide_pill_row(ui, ty, &MOD_TYPE_LABELS, WIDE_PILL_SPACING);
+        // Pushed to the row's own floor, a mid-sized knob anchoring the
+        // bottom (was `KnobSize::L`; the budget below must match).
+        push_to_floor(ui, KnobSize::M.px(), |ui| {
+            right_aligned_knob(
+                ui,
+                "",
+                (salt, "modamt", source),
+                amount,
+                KnobSize::M,
+                percent_of_control(amount),
+            );
         });
     });
 }
@@ -478,21 +474,8 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
 }
 
 /// Osc 3's Unison (Voices/Detune/Width), the only place unison is
-/// user-adjustable; same fixed-width column as `draw_mod_box`.
-fn draw_unison_box(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    osc_num: usize,
-    salt: usize,
-    min_height: f32,
-) {
-    styled_pane(ui, min_height, Some(MOD_COLUMN_WIDTH), |ui| {
-        unison_contents(ui, c, osc_num, salt)
-    });
-}
-
-/// Split out so the height probe measures this exact content, the
-/// panel's tallest pane.
+/// user-adjustable -- inline inside oscillator 3's own row now (used to
+/// be a separate pane of its own, like Mod on rows 1-2).
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
         pane_title(ui, "Unison");
@@ -726,7 +709,7 @@ fn bare_knob(
 }
 
 #[cfg(test)]
-mod osc_card_width_regression_probe {
+mod osc_row_width_regression_probe {
     use super::*;
 
     fn osc1_controls() -> Vec<effects::EffectControl> {
@@ -751,10 +734,13 @@ mod osc_card_width_regression_probe {
     }
 
     /// `widgets::width_ballooning_regression_probe` at the call site
-    /// that hit it: a content-sized Osc card handed `Align::Center` an
-    /// unbounded frame.
+    /// that hit it: a content-sized Osc row handed `Align::Center` an
+    /// unbounded frame. `osc1_controls` has no Mod controls, so the
+    /// row's own Mod section is absent (a plain no-op guard in
+    /// `mod_contents`) -- this only exercises the osc-only portion's own
+    /// sizing, which is exactly what this regression is about.
     #[test]
-    fn osc_card_does_not_balloon_in_an_ultra_wide_row() {
+    fn osc_row_does_not_balloon_in_an_ultra_wide_row() {
         let controls = osc1_controls();
         let ctx = egui::Context::default();
         let mut width = 0.0_f32;
@@ -762,7 +748,7 @@ mod osc_card_width_regression_probe {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 width = ui
-                    .horizontal(|ui| draw_osc_card(ui, &controls, 1, 1, 0.0, None))
+                    .horizontal(|ui| draw_osc_row(ui, &controls, 1, 1, 0.0, None))
                     .response
                     .rect
                     .width();
@@ -770,7 +756,7 @@ mod osc_card_width_regression_probe {
         });
         assert!(
             width < 300.0,
-            "Osc card ballooned to the row's width instead of its own content: {width}px"
+            "Osc row ballooned to the row's width instead of its own content: {width}px"
         );
     }
 
@@ -831,10 +817,14 @@ mod pane_height_regression_probe {
     }
 
     /// `Layout::bottom_up` wrapping a single child reports ~10px more
-    /// than its budget, which made the Mod and Envelope panes taller
-    /// than the Osc card; `push_to_floor` reports only used space.
+    /// than its budget, which made the Mod section taller than the row's
+    /// own Osc content; `push_to_floor` reports only used space. Wraps
+    /// `mod_contents` in its own `styled_pane` here (unlike production,
+    /// where it's inline inside the wider Osc row's pane) purely to give
+    /// it the same fixed height budget `draw_osc_row` would, so this
+    /// still catches the same regression in isolation.
     #[test]
-    fn mod_box_height_never_exceeds_its_target_min_height() {
+    fn mod_contents_height_never_exceeds_its_target_min_height() {
         let controls = mod_controls();
         let ctx = egui::Context::default();
         let mut height = 0.0_f32;
@@ -843,13 +833,17 @@ mod pane_height_regression_probe {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_height(400.0);
                 height = ui
-                    .horizontal(|ui| draw_mod_box(ui, &controls, 1, 2, 1, target_min_height))
-                    .response
-                    .rect
+                    .horizontal(|ui| {
+                        styled_pane(ui, target_min_height, None, |ui| {
+                            mod_contents(ui, &controls, 1, 2, 1)
+                        })
+                        .0
+                    })
+                    .inner
                     .height();
             });
         });
-        assert!(height <= target_min_height, "Mod box grew to {height}px, taller than its {target_min_height}px target (an Osc card's own height)");
+        assert!(height <= target_min_height, "Mod contents grew to {height}px, taller than its {target_min_height}px target (an Osc row's own height)");
     }
 }
 
