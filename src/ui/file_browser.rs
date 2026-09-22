@@ -664,6 +664,7 @@ pub(crate) fn draw_sample_picker(
         is_supported_audio_file,
         "🎵",
         "No supported audio files here.",
+        false,
     )
 }
 
@@ -677,7 +678,15 @@ pub(crate) fn draw_sample_picker(
 /// preset type), so a plain tuple avoids a third, redundant shape purely
 /// for this one call boundary. `file_icon`/`empty_message` are the only
 /// other caller-visible differences (folders always show 📁 regardless
-/// of kind). Returns the file picked this frame, if any.
+/// of kind). `strip_file_extension`: whether a listed *file*'s own
+/// extension is hidden from its displayed name (directories never show
+/// one regardless) — `false` for `draw_sample_picker` (a sample's
+/// extension, `.wav` vs `.aiff`, is real information), `true` for a
+/// per-plugin preset picker (`presets::preset_extension`'s own value is
+/// implied by which plugin's browser this is, so showing it on every
+/// row is just noise — requested live, "never show the extension, just
+/// the file name before the dot, for a clean look"). Returns the file
+/// picked this frame, if any.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_file_picker(
     ui: &mut egui::Ui,
@@ -687,6 +696,7 @@ pub(crate) fn draw_file_picker(
     is_supported: impl Fn(&Path) -> bool,
     file_icon: &str,
     empty_message: &str,
+    strip_file_extension: bool,
 ) -> Option<PathBuf> {
     if !libraries.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -747,11 +757,12 @@ pub(crate) fn draw_file_picker(
                 ui.weak(empty_message);
             }
             for file in &files {
-                let name = file
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
+                let shown = if strip_file_extension {
+                    file.file_stem()
+                } else {
+                    file.file_name()
+                };
+                let name = shown.unwrap_or_default().to_string_lossy().to_string();
                 if truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click())
                     .clicked()
                 {

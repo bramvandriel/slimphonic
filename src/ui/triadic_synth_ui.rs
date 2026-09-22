@@ -254,18 +254,28 @@ struct SaveDraft {
 /// whose own `content_size` that measurement otherwise relies on).
 fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize) -> egui::Rect {
     let plugin_id = handle.plugin_id.clone();
-    let load_open_id = egui::Id::new((salt, "preset_load_open"));
-    let save_open_id = egui::Id::new((salt, "preset_save_open"));
+    // The actual id `egui::Memory`'s own popup bookkeeping (`open_popup`/
+    // `is_popup_open`/`close_popup`) tracks -- not just a flag we read
+    // back ourselves. `picker_popup_with` (`widgets.rs`) is a thin
+    // wrapper over `egui::popup_below_widget`, which only ever renders
+    // its contents when `Memory::is_popup_open(popup_id)` is already
+    // true; a separate `ui.memory().data` boolean here that never
+    // actually calls `open_popup` left the button's own click/hover
+    // animation working (an ordinary `ui.button`) while the popup itself
+    // silently never opened -- reported live ("nothing happens... despite
+    // a small animation").
+    let load_popup_id = egui::Id::new((salt, "preset_load_popup"));
+    let save_popup_id = egui::Id::new((salt, "preset_save_popup"));
     let draft_id = egui::Id::new((salt, "preset_save_draft"));
     let last_id = egui::Id::new((salt, "preset_last"));
 
     ui.horizontal(|ui| {
         let load_resp = ui.button("Load");
         if load_resp.clicked() {
-            ui.memory_mut(|m| m.data.insert_temp(load_open_id, true));
+            ui.memory_mut(|m| m.open_popup(load_popup_id));
         }
-        if ui.memory(|m| m.data.get_temp(load_open_id).unwrap_or(false)) {
-            draw_load_popup(ui, &load_resp, &plugin_id, handle, load_open_id, last_id);
+        if ui.memory(|m| m.is_popup_open(load_popup_id)) {
+            draw_load_popup(ui, &load_resp, &plugin_id, handle, load_popup_id, last_id);
         }
 
         let save_resp = ui.button("Save");
@@ -299,16 +309,16 @@ fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize
             };
             ui.memory_mut(|m| {
                 m.data.insert_temp(draft_id, draft);
-                m.data.insert_temp(save_open_id, true);
+                m.open_popup(save_popup_id);
             });
         }
-        if ui.memory(|m| m.data.get_temp(save_open_id).unwrap_or(false)) {
+        if ui.memory(|m| m.is_popup_open(save_popup_id)) {
             draw_save_popup(
                 ui,
                 &save_resp,
                 &plugin_id,
                 handle,
-                save_open_id,
+                save_popup_id,
                 draft_id,
                 last_id,
             );
@@ -327,14 +337,10 @@ fn draw_load_popup(
     anchor: &egui::Response,
     plugin_id: &str,
     handle: &Arc<ClapInstrumentHandle>,
-    open_id: egui::Id,
+    popup_id: egui::Id,
     last_id: egui::Id,
 ) {
-    let dir_id = open_id.with("dir");
-    let mut current_dir = ui
-        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(|| presets::default_preset_browse_dir(plugin_id));
-
+    let dir_id = popup_id.with("dir");
     let mut libraries: Vec<(String, PathBuf)> = Vec::new();
     if let Some(factory) = presets::factory_preset_dir(plugin_id) {
         libraries.push(("Factory".to_string(), factory));
@@ -343,9 +349,29 @@ fn draw_load_popup(
         libraries.push((lib.name, lib.path));
     }
 
+    // First open (no remembered `dir_id` yet) lands on the first library
+    // tab -- Factory when it exists, since that's the one guaranteed to
+    // actually have something in it -- rather than `default_preset_
+    // browse_dir`'s general fallback folder, which is usually empty (no
+    // library tab even highlighted, since `current_dir` wouldn't be
+    // under any of them) and read as "the browser is broken" the first
+    // time Load was opened, right after the Factory library had six new
+    // presets added to it.
+    let mut current_dir = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+        .unwrap_or_else(|| {
+            libraries
+                .first()
+                .map(|(_, path)| path.clone())
+                .unwrap_or_else(|| presets::default_preset_browse_dir(plugin_id))
+        });
+
+    // `popup_id` itself -- this is the id `preset_bar` already called
+    // `open_popup` on, and `picker_popup_with` only renders when `egui`'s
+    // own `Memory::is_popup_open` agrees it's that same id.
     let result = picker_popup_with(
         ui,
-        open_id.with("popup"),
+        popup_id,
         anchor,
         260.0,
         egui::PopupCloseBehavior::CloseOnClickOutside,
@@ -353,11 +379,12 @@ fn draw_load_popup(
             draw_file_picker(
                 ui,
                 &mut current_dir,
-                open_id.with("scroll"),
+                popup_id.with("scroll"),
                 &libraries,
-                presets::is_preset_file,
+                |path| presets::is_preset_file(plugin_id, path),
                 "🎛",
                 "No presets here.",
+                true,
             )
         },
     );
@@ -400,7 +427,7 @@ fn draw_load_popup(
     };
     ui.memory_mut(|m| {
         m.data.insert_temp(last_id, last);
-        m.data.insert_temp(open_id, false);
+        m.close_popup();
     });
 }
 
@@ -412,6 +439,7 @@ fn draw_load_popup(
 fn validate_and_check_save(
     draft: &SaveDraft,
     libraries: &[settings::PresetLibraryEntry],
+    plugin_id: &str,
 ) -> Result<Option<PathBuf>, String> {
     presets::validate_preset_name(&draft.name)?;
     let library = draft
@@ -431,6 +459,7 @@ fn validate_and_check_save(
         return Ok(None);
     }
     Ok(presets::find_existing_preset_case_insensitive(
+        plugin_id,
         &dir,
         draft.name.trim(),
     ))
@@ -463,7 +492,7 @@ fn perform_save(
             dir.join(format!(
                 "{}.{}",
                 draft.name.trim(),
-                presets::PRESET_EXTENSION
+                presets::preset_extension(plugin_id)
             ))
         }
     };
@@ -490,16 +519,16 @@ fn draw_save_popup(
     anchor: &egui::Response,
     plugin_id: &str,
     handle: &Arc<ClapInstrumentHandle>,
-    open_id: egui::Id,
+    popup_id: egui::Id,
     draft_id: egui::Id,
     last_id: egui::Id,
 ) {
     let mut draft: SaveDraft = ui.memory(|m| m.data.get_temp(draft_id)).unwrap_or_default();
     let libraries = settings::load_preset_libraries(plugin_id);
 
-    let add_lib_open_id = open_id.with("add_lib_open");
-    let add_lib_path_id = open_id.with("add_lib_path");
-    let add_lib_name_id = open_id.with("add_lib_name");
+    let add_lib_open_id = popup_id.with("add_lib_open");
+    let add_lib_path_id = popup_id.with("add_lib_path");
+    let add_lib_name_id = popup_id.with("add_lib_name");
     let mut add_lib_open: bool = ui
         .memory(|m| m.data.get_temp(add_lib_open_id))
         .unwrap_or(false);
@@ -516,7 +545,7 @@ fn draw_save_popup(
 
     picker_popup_with(
         ui,
-        open_id.with("popup"),
+        popup_id,
         anchor,
         260.0,
         egui::PopupCloseBehavior::CloseOnClickOutside,
@@ -629,7 +658,7 @@ fn draw_save_popup(
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
                         draft.error = None;
-                        match validate_and_check_save(&draft, &libraries) {
+                        match validate_and_check_save(&draft, &libraries, plugin_id) {
                             Ok(None) => do_save = true,
                             Ok(Some(existing)) => draft.confirm_overwrite = Some(existing),
                             Err(e) => draft.error = Some(e),
@@ -682,7 +711,7 @@ fn draw_save_popup(
     }
 
     if close {
-        ui.memory_mut(|m| m.data.insert_temp(open_id, false));
+        ui.memory_mut(|m| m.close_popup());
     } else {
         ui.memory_mut(|m| m.data.insert_temp(draft_id, draft));
     }

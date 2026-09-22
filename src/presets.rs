@@ -1,12 +1,17 @@
-//! Preset persistence: one `.slimpreset` JSON file per preset, name-keyed
-//! params so applying one is just a lookup by `EffectControl::name` — no
-//! new serialization machinery, matching this project's own established
+//! Preset persistence: one JSON file per preset, name-keyed params so
+//! applying one is just a lookup by `EffectControl::name` — no new
+//! serialization machinery, matching this project's own established
 //! `project.rs`-style hand-written-schema convention rather than a raw
-//! `clap.state` blob. TriadicSynth's own C plugin implements no
-//! `clap.state` extension (verified, not assumed), so this is the only
-//! way to capture its state at all; a future bundled instrument that
-//! *does* implement `clap.state` may want a different strategy — not
-//! assumed to be a drop-in reuse of this one. See
+//! `clap.state` blob. Every bundled instrument shares this one JSON
+//! shape (`PresetFile`), but each gets its own file extension
+//! (`preset_extension`) — TriadicSynth's is `.triadic` — so two
+//! different synths' presets sitting in the same folder are still told
+//! apart by extension alone, the same way a user's OS/file manager
+//! would. TriadicSynth's own C plugin implements no `clap.state`
+//! extension (verified, not assumed), so this is the only way to
+//! capture its state at all; a future bundled instrument that *does*
+//! implement `clap.state` may want a different strategy — not assumed
+//! to be a drop-in reuse of this one. See
 //! `plans/20260922.PresetManagement.md` (gitignored local plan notes,
 //! not in this tree) for the full design and the adversarial-review pass
 //! this file's own filename/case-sensitivity handling comes from.
@@ -18,8 +23,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::effects;
 
-pub(crate) const PRESET_EXTENSION: &str = "slimpreset";
 const PRESET_FORMAT_VERSION: u32 = 1;
+
+/// Each bundled instrument's own preset file extension — deliberately
+/// per-plugin, not one extension shared by every synth: a later second
+/// bundled instrument's presets would otherwise sit in the same folder
+/// indistinguishable from TriadicSynth's by extension alone, even
+/// though the underlying JSON shape (`PresetFile`) below is identical
+/// for every plugin. A plugin with no entry here falls back to the
+/// plain, generic `"slimpreset"` extension rather than refusing to
+/// save/load — register a real one here once that plugin's own preset
+/// support ships.
+pub(crate) fn preset_extension(plugin_id: &str) -> &'static str {
+    if plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
+        "triadic"
+    } else {
+        "slimpreset"
+    }
+}
 
 /// The fixed category list, exactly as specified — a plain constant
 /// (like `MOD_TYPE_LABELS` elsewhere in this codebase), not a `serde`
@@ -40,9 +61,11 @@ pub(crate) const PRESET_CATEGORIES: [&str; 11] = [
     "Template",
 ];
 
-/// One `.slimpreset` file's own contents. The preset's *name* is
-/// deliberately not a field here — it's the filename, exactly as
-/// specified, so renaming a preset is a plain filesystem rename.
+/// One preset file's own contents — the shape every bundled instrument
+/// shares, whatever its own extension (`preset_extension`) is. The
+/// preset's *name* is deliberately not a field here — it's the
+/// filename, exactly as specified, so renaming a preset is a plain
+/// filesystem rename.
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct PresetFile {
     pub(crate) format_version: u32,
@@ -75,19 +98,21 @@ impl PresetFile {
     }
 }
 
-/// Whether `path`'s extension identifies it as a preset file, the
-/// picker's own file-type filter — the preset-side counterpart to
-/// `file_browser::is_supported_audio_file`.
-pub(crate) fn is_preset_file(path: &Path) -> bool {
+/// Whether `path`'s extension identifies it as `plugin_id`'s own preset
+/// file, the picker's own file-type filter — the preset-side
+/// counterpart to `file_browser::is_supported_audio_file`.
+pub(crate) fn is_preset_file(plugin_id: &str, path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(PRESET_EXTENSION))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(preset_extension(plugin_id)))
 }
 
-/// Loads and parses a `.slimpreset` file; `None` on any read/parse
-/// error or `plugin_id` mismatch — a corrupt, foreign, or wrong-plugin
-/// file is silently skipped by a caller walking a folder, never a panic
-/// or a misapplied preset.
+/// Loads and parses a preset file; `None` on any read/parse error or
+/// `plugin_id` mismatch — a corrupt, foreign, or wrong-plugin file is
+/// silently skipped by a caller walking a folder, never a panic or a
+/// misapplied preset. Doesn't check the extension itself (`load_preset`
+/// is handed an already-filtered path by a caller that used `is_preset_
+/// file`) — the `plugin_id` check below is the real guard.
 pub(crate) fn load_preset(path: &Path, expected_plugin_id: &str) -> Option<PresetFile> {
     let text = std::fs::read_to_string(path).ok()?;
     let preset: PresetFile = serde_json::from_str(&text).ok()?;
@@ -148,10 +173,10 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// Whether `name` (a bare preset name, no `.slimpreset` extension) is
-/// safe to use as a filename on every platform this project might ever
-/// run on. `Ok(())` means valid; `Err(reason)` names what's wrong, for
-/// the Save dialog to show directly.
+/// Whether `name` (a bare preset name, no extension) is safe to use as
+/// a filename on every platform this project might ever run on.
+/// `Ok(())` means valid; `Err(reason)` names what's wrong, for the Save
+/// dialog to show directly.
 pub(crate) fn validate_preset_name(name: &str) -> Result<(), String> {
     // Checked against the raw, untrimmed name -- trimming first would
     // silently swallow the exact thing this is meant to catch.
@@ -170,7 +195,7 @@ pub(crate) fn validate_preset_name(name: &str) -> Result<(), String> {
     }
     // The stem alone is what Windows reserves, even with an extension
     // this project would append itself (e.g. "NUL" is reserved whether
-    // or not ".slimpreset" would follow it).
+    // or not a preset extension would follow it).
     if WINDOWS_RESERVED_NAMES
         .iter()
         .any(|r| trimmed.eq_ignore_ascii_case(r))
@@ -182,16 +207,20 @@ pub(crate) fn validate_preset_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Case-insensitive existence check for `dir/name.slimpreset` — Linux's
-/// own filesystem (ext4) is case-sensitive, but NTFS (Windows) and APFS
-/// (Mac) aren't, so an overwrite check must never rely on a literal
-/// string/path comparison alone (section 5/9 of the plan, same
-/// reasoning as the filename-legality check above). Returns the actual
-/// on-disk path if a case-insensitive match exists, so the caller
-/// overwrites the real file rather than creating a second, differently-
-/// cased one next to it.
-pub(crate) fn find_existing_preset_case_insensitive(dir: &Path, name: &str) -> Option<PathBuf> {
-    let target = format!("{name}.{PRESET_EXTENSION}");
+/// Case-insensitive existence check for `dir/name.<plugin_id's own
+/// extension>` — Linux's own filesystem (ext4) is case-sensitive, but
+/// NTFS (Windows) and APFS (Mac) aren't, so an overwrite check must
+/// never rely on a literal string/path comparison alone (section 5/9 of
+/// the plan, same reasoning as the filename-legality check above).
+/// Returns the actual on-disk path if a case-insensitive match exists,
+/// so the caller overwrites the real file rather than creating a
+/// second, differently-cased one next to it.
+pub(crate) fn find_existing_preset_case_insensitive(
+    plugin_id: &str,
+    dir: &Path,
+    name: &str,
+) -> Option<PathBuf> {
+    let target = format!("{name}.{}", preset_extension(plugin_id));
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -255,10 +284,20 @@ mod tests {
 
     #[test]
     fn is_preset_file_matches_extension_case_insensitively() {
-        assert!(is_preset_file(Path::new("Lead.slimpreset")));
-        assert!(is_preset_file(Path::new("Lead.SLIMPRESET")));
-        assert!(!is_preset_file(Path::new("Lead.json")));
-        assert!(!is_preset_file(Path::new("Lead")));
+        let id = "com.slimphonic.triwave_synth";
+        assert!(is_preset_file(id, Path::new("Lead.triadic")));
+        assert!(is_preset_file(id, Path::new("Lead.TRIADIC")));
+        assert!(!is_preset_file(id, Path::new("Lead.json")));
+        assert!(!is_preset_file(id, Path::new("Lead")));
+        // TriadicSynth's own presets don't match the generic fallback
+        // extension a plugin with no registered one gets, and vice
+        // versa -- confirms the two are genuinely distinct, not just
+        // both happening to accept everything.
+        assert!(!is_preset_file(id, Path::new("Lead.slimpreset")));
+        assert!(is_preset_file(
+            "com.slimphonic.unregistered_synth",
+            Path::new("Lead.slimpreset")
+        ));
     }
 
     #[test]
@@ -366,10 +405,11 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Lead Pluck.slimpreset"), "{}").unwrap();
-        assert!(find_existing_preset_case_insensitive(&dir, "lead pluck").is_some());
-        assert!(find_existing_preset_case_insensitive(&dir, "LEAD PLUCK").is_some());
-        assert!(find_existing_preset_case_insensitive(&dir, "Bass Pluck").is_none());
+        let id = "com.slimphonic.triwave_synth";
+        std::fs::write(dir.join("Lead Pluck.triadic"), "{}").unwrap();
+        assert!(find_existing_preset_case_insensitive(id, &dir, "lead pluck").is_some());
+        assert!(find_existing_preset_case_insensitive(id, &dir, "LEAD PLUCK").is_some());
+        assert!(find_existing_preset_case_insensitive(id, &dir, "Bass Pluck").is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
