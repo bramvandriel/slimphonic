@@ -1511,13 +1511,17 @@ pub(crate) fn picker_popup_with<R>(
 
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
-/// Plain, symmetric on all four sides — briefly asymmetric (extra room
-/// on the left, to clear and then pad past the accent strip) before
-/// being reported as "a bit too much... make it symmetric with the
-/// right": at `PANE_MARGIN = 8.0`, the content margin was already well
-/// past the strip's own ~3px visible width even without the extra
-/// terms, so plain symmetry costs nothing real.
+/// The top/right/bottom margin — briefly asymmetric (extra room on the
+/// left, to clear and then pad past the accent strip) before being
+/// reported as "a bit too much... make it symmetric with the right" and
+/// made plain and symmetric; asymmetric again on request (`PANE_LEFT_
+/// MARGIN`, 50% wider), so every pane's own content sits noticeably
+/// clear of its left-edge accent strip without also padding the other
+/// three sides to match.
 pub(crate) const PANE_MARGIN: f32 = 8.0;
+/// The left margin specifically — 50% wider than `PANE_MARGIN`, applied
+/// via `styled_pane`'s own `margin` (see its doc comment).
+pub(crate) const PANE_LEFT_MARGIN: f32 = PANE_MARGIN * 1.5;
 /// The width of the accent strip visible down a pane's own left edge —
 /// purely a paint detail of `styled_pane`'s plate/fill geometry now
 /// (see `pane_fill_rect`); no longer part of the content margin.
@@ -1584,7 +1588,12 @@ pub(crate) fn styled_pane<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
-    let margin = egui::Margin::same(PANE_MARGIN);
+    let margin = egui::Margin {
+        left: PANE_LEFT_MARGIN,
+        right: PANE_MARGIN,
+        top: PANE_MARGIN,
+        bottom: PANE_MARGIN,
+    };
     // Two placeholders, reserved before `add_contents` runs, so both end up
     // behind the real widgets it draws — `plate_idx` first (bottom),
     // `fill_idx` second (middle), in that paint order.

@@ -21,7 +21,7 @@ use super::file_browser::draw_file_picker;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control,
     picker_popup_with, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat,
-    KnobSize, KNOB_SPACING, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
 
@@ -87,7 +87,8 @@ const OSC_ROW_WIDTH_EXTRA_FRACTION: f32 = 0.10;
 /// `mod_contents`/`unison_contents` now bound their own width to this
 /// constant directly (`ui.set_width`), independent of whatever the
 /// surrounding probe or real draw hands them.
-const MOD_UNISON_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0 + WIDE_PILL_SPACING * 3.0 + PANE_MARGIN * 2.0;
+const MOD_UNISON_COLUMN_WIDTH: f32 =
+    PILL_WIDTH * 4.0 + WIDE_PILL_SPACING * 3.0 + PANE_LEFT_MARGIN + PANE_MARGIN;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
