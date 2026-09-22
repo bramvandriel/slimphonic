@@ -21,7 +21,7 @@ use super::file_browser::draw_file_picker;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control,
     picker_popup_with, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat,
-    KnobSize, KNOB_SPACING, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    KnobSize, KNOB_SPACING, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
 
@@ -69,6 +69,25 @@ const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 /// — requested live once the wider pane margins made it read a little
 /// cramped.
 const OSC_ROW_WIDTH_EXTRA_FRACTION: f32 = 0.10;
+/// The Mod/Unison section's own fixed width, restored from the pre-merge
+/// `MOD_COLUMN_WIDTH` (one row of 4 pills plus spacing and the pane
+/// margin, the widest thing either section draws). `mod_contents`/
+/// `unison_contents` both end in a `right_aligned_knob` row, whose
+/// `Layout::right_to_left` has no natural width of its own — it always
+/// stretches to fill whatever it's given. Before the Osc/Mod merge, each
+/// section was its own separate `styled_pane` with `fixed_width: Some
+/// (MOD_COLUMN_WIDTH)`, which bounded that stretch; the merge folded
+/// both into one shared pane whose own width is *measured* (`fixed_
+/// width: None` on the invisible probe in `draw_triadic_synth_panel`),
+/// so `right_aligned_knob` ballooned out to the probe's own ambient
+/// available width instead — up to the ~10,000pt default `egui`
+/// falls back to when a headless pass never sets `screen_rect`, in turn
+/// requesting a native window that size and crashing MESA's DRI3
+/// pixmap allocator (reported live: dragging the Synth onto a track).
+/// `mod_contents`/`unison_contents` now bound their own width to this
+/// constant directly (`ui.set_width`), independent of whatever the
+/// surrounding probe or real draw hands them.
+const MOD_UNISON_COLUMN_WIDTH: f32 = PILL_WIDTH * 4.0 + WIDE_PILL_SPACING * 3.0 + PANE_MARGIN * 2.0;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -892,6 +911,7 @@ fn mod_contents(
         return;
     };
     ui.vertical(|ui| {
+        ui.set_width(MOD_UNISON_COLUMN_WIDTH);
         pane_title(ui, format!("Mod -> Osc {target}"));
         wide_pill_row(ui, ty, &MOD_TYPE_LABELS, WIDE_PILL_SPACING);
         // Pushed to the row's own floor, a mid-sized knob anchoring the
@@ -981,6 +1001,7 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
 /// be a separate pane of its own, like Mod on rows 1-2).
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
+        ui.set_width(MOD_UNISON_COLUMN_WIDTH);
         pane_title(ui, "Unison");
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Voices")) {
             right_aligned_knob(
@@ -1463,6 +1484,56 @@ mod filter_pane_regression_probe {
         assert!(
             height <= two_rows,
             "Filter box grew to {height}px, taller than the {two_rows}px two-row height it must align to"
+        );
+    }
+}
+
+#[cfg(test)]
+mod measure_panel_size_regression {
+    use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
+
+    /// Reported live: dragging TriadicSynth onto a track crashed the
+    /// whole app (MESA DRI3 `xcb_dri3_pixmap_from_buffer` allocation
+    /// failure, then a winit event-loop abort) the very first time this
+    /// panel was measured with real controls. Root cause: `mod_contents`/
+    /// `unison_contents` both end in a `right_aligned_knob`, whose
+    /// `Layout::right_to_left` has no natural width of its own -- it
+    /// always stretches to fill whatever it's given. The Osc/Mod merge
+    /// (`osc_row_contents`) dropped the fixed `MOD_COLUMN_WIDTH` bound
+    /// those sections used to be drawn at and measured them with `fixed_
+    /// width: None` instead, so on the *real* `measure_panel_size` path
+    /// (a fresh headless `egui::Context` with no `screen_rect` set) they
+    /// ballooned out to `egui`'s ~10,000pt fallback screen size instead
+    /// of their own small intrinsic width -- a synthetic test fixture
+    /// missing the Mod/Unison controls entirely masked this in the
+    /// existing `osc_row_width_regression_probe`. Mirrors `effects_ui.
+    /// rs`'s real call to `measure_panel_size` on the exact path a
+    /// drag-onto-a-track takes (`add_track` -> `open_editor_exclusively`),
+    /// with a real loaded TriadicSynth handle rather than a synthetic
+    /// fixture, so this exercises the Mod/Unison controls for real.
+    #[test]
+    fn measured_size_is_finite_and_sane() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let handle = handle.clone();
+        let track_handle = app.tracks[idx].track.clone();
+        let size = super::measure_panel_size(&handle, &track_handle);
+        assert!(
+            size.x.is_finite() && size.y.is_finite(),
+            "measured size is not finite: {size:?}"
+        );
+        assert!(
+            size.x > 0.0 && size.y > 0.0,
+            "measured size is not positive: {size:?}"
+        );
+        assert!(
+            size.x < 1000.0 && size.y < 1000.0,
+            "measured size is implausibly large -- likely ballooned to \
+             egui's unbounded-headless-pass fallback width again: {size:?}"
         );
     }
 }
