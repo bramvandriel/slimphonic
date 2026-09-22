@@ -640,21 +640,60 @@ pub(crate) fn default_sample_browse_dir() -> PathBuf {
 /// sample libraries are actually configured, instead of each hand-
 /// rolling its own directory walk from a guessed starting folder (the
 /// bug this replaced: the old per-pad browser started at the *first*
-/// library root with no way to reach any other one). Returns the file
+/// library root with no way to reach any other one). A thin wrapper
+/// over `draw_file_picker` — its own two call sites are untouched by
+/// that genericization (`plans/20260922.PresetManagement.md` section
+/// 4/8 phase 1: the preset browser needs this exact shape too, and this
+/// is the one piece of the sample browser cheap enough to genericize
+/// directly rather than build a parallel copy of). Returns the file
 /// picked this frame, if any.
 pub(crate) fn draw_sample_picker(
     ui: &mut egui::Ui,
     current_dir: &mut PathBuf,
     id_salt: impl std::hash::Hash,
 ) -> Option<PathBuf> {
-    let libraries = settings::load_sample_libraries();
+    let libraries: Vec<(String, PathBuf)> = settings::load_sample_libraries()
+        .into_iter()
+        .map(|e| (e.name, e.path))
+        .collect();
+    draw_file_picker(
+        ui,
+        current_dir,
+        id_salt,
+        &libraries,
+        is_supported_audio_file,
+        "🎵",
+        "No supported audio files here.",
+    )
+}
+
+/// The generic form `draw_sample_picker` wraps: a named-library-root row,
+/// an up-one-directory / current-folder row, then a scrollable folder
+/// tree filtered by `is_supported` — every bit of behavior `draw_sample_
+/// picker`'s own doc comment describes, minus which libraries/file types
+/// it's for. `libraries` is `(name, root)` pairs rather than a named
+/// type: the sample and preset library-entry shapes are both already
+/// exactly this (`settings::SampleLibraryEntry`, and the equivalent
+/// preset type), so a plain tuple avoids a third, redundant shape purely
+/// for this one call boundary. `file_icon`/`empty_message` are the only
+/// other caller-visible differences (folders always show 📁 regardless
+/// of kind). Returns the file picked this frame, if any.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_file_picker(
+    ui: &mut egui::Ui,
+    current_dir: &mut PathBuf,
+    id_salt: impl std::hash::Hash,
+    libraries: &[(String, PathBuf)],
+    is_supported: impl Fn(&Path) -> bool,
+    file_icon: &str,
+    empty_message: &str,
+) -> Option<PathBuf> {
     if !libraries.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            for lib in &libraries {
-                let at_this_library =
-                    *current_dir == lib.path || current_dir.starts_with(&lib.path);
-                if ui.selectable_label(at_this_library, &lib.name).clicked() {
-                    *current_dir = lib.path.clone();
+            for (name, path) in libraries {
+                let at_this_library = current_dir == path || current_dir.starts_with(path);
+                if ui.selectable_label(at_this_library, name).clicked() {
+                    *current_dir = path.clone();
                 }
             }
         });
@@ -681,7 +720,7 @@ pub(crate) fn draw_sample_picker(
             let entry_path = entry.path();
             if entry_path.is_dir() {
                 dirs.push(entry_path);
-            } else if is_supported_audio_file(&entry_path) {
+            } else if is_supported(&entry_path) {
                 files.push(entry_path);
             }
         }
@@ -705,7 +744,7 @@ pub(crate) fn draw_sample_picker(
                 }
             }
             if dirs.is_empty() && files.is_empty() {
-                ui.weak("No supported audio files here.");
+                ui.weak(empty_message);
             }
             for file in &files {
                 let name = file
@@ -713,7 +752,9 @@ pub(crate) fn draw_sample_picker(
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                if truncating_label(ui, format!("🎵 {name}"), egui::Sense::click()).clicked() {
+                if truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click())
+                    .clicked()
+                {
                     picked = Some(file.clone());
                 }
             }
