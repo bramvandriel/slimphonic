@@ -144,18 +144,56 @@ fn stepped_raw_for(value: f32) -> f32 {
     value + 0.5
 }
 
-/// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
-/// plus the touch and user-controlled hooks the automation pass relies
-/// on. A stepped `format` (`KnobFormat::is_stepped`) makes it a stepped
-/// knob: the knob itself turns continuously over `[min, max + 1)` (its
-/// raw position kept per widget in `ui.memory`, never rounded, so a drag
-/// glides instead of restarting from a snapped value every frame -- see
-/// `StyleGuideAndTips.md` section 4) and the control receives the raw
+/// The stepped-knob dance `knob_control_ui`/`pan_knob_control_ui` both
+/// need for a `KnobFormat::is_stepped` control: the knob itself turns
+/// continuously over `[min, max + 1)` (its raw position kept per widget
+/// in `ui.memory`, never rounded, so a drag glides instead of
+/// restarting from a snapped value every frame -- see
+/// `StyleGuideAndTips.md` section 4), and the control receives that raw
 /// position rounded down, so every step is equally easy to reach. The
 /// raw position is re-seeded mid-step from the control whenever the two
 /// disagree (a project load, automation, the plugin's own GUI), which
 /// can't happen mid-drag since the control then holds this knob's own
-/// last write.
+/// last write. `draw`'s only job is to paint the knob and update `raw`
+/// (drag/scroll/double-click/typed entry) via whichever of `knob_ui`/
+/// `pan_knob_ui` the caller wants -- pulled out so every caller gets the
+/// floor-to-a-whole-step guarantee once, rather than needing its own
+/// copy. Missing it silently let a stepped control drift to a
+/// fractional value that still *displayed* as a whole number
+/// (`KnobFormat::Steps::display` floors for display) -- TriadicSynth's
+/// own Coarse knob, once it became centered/bipolar and so started
+/// calling `pan_knob_ui` directly with no such dance at all, reported
+/// live as slow beating between two "identically tuned" oscillators
+/// that, underneath, no longer actually agreed to the same fraction of
+/// a semitone.
+fn stepped_knob_control(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    draw: impl FnOnce(&mut egui::Ui, &mut f32, f32, f32) -> egui::Response,
+) -> egui::Response {
+    let raw_id = id.with("stepped_raw");
+    let value = stepped_value(control.value.get(), control.min, control.max);
+    let mut raw: f32 = ui
+        .memory(|m| m.data.get_temp(raw_id))
+        .unwrap_or_else(|| stepped_raw_for(value));
+    if stepped_value(raw, control.min, control.max) != value {
+        raw = stepped_raw_for(value);
+    }
+    let top = stepped_raw_top(control.max);
+    let resp = draw(ui, &mut raw, control.min, top);
+    raw = raw.clamp(control.min, top);
+    ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
+    control
+        .value
+        .set(stepped_value(raw, control.min, control.max));
+    resp
+}
+
+/// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
+/// plus the touch and user-controlled hooks the automation pass relies
+/// on, and (`stepped_knob_control`) a stepped `format`'s own floor-to-a-
+/// whole-step guarantee.
 pub(crate) fn knob_control_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -163,41 +201,27 @@ pub(crate) fn knob_control_ui(
     size: KnobSize,
     format: KnobFormat,
 ) -> egui::Response {
+    // Every caller of `knob_control_ui` is plugin-panel code, running
+    // inside a `theme::plugin_visuals(accent)` scope — the accent is
+    // already sitting in `selection.bg_fill`, so this reads it straight
+    // off `Visuals` rather than needing an extra parameter threaded
+    // through every one of this function's own call sites.
+    let ring_accent = Some(ui.visuals().selection.bg_fill);
     let resp = if format.is_stepped() {
-        let raw_id = id.with("stepped_raw");
-        let value = stepped_value(control.value.get(), control.min, control.max);
-        let mut raw: f32 = ui
-            .memory(|m| m.data.get_temp(raw_id))
-            .unwrap_or_else(|| stepped_raw_for(value));
-        if stepped_value(raw, control.min, control.max) != value {
-            raw = stepped_raw_for(value);
-        }
-        let top = stepped_raw_top(control.max);
-        // Every caller of `knob_control_ui` is plugin-panel code, running
-        // inside a `theme::plugin_visuals(accent)` scope — the accent is
-        // already sitting in `selection.bg_fill`, so this reads it straight
-        // off `Visuals` rather than needing an extra parameter threaded
-        // through every one of this function's own call sites.
-        let ring_accent = Some(ui.visuals().selection.bg_fill);
-        let resp = knob_ui(
-            ui,
-            id,
-            &mut raw,
-            control.min,
-            top,
-            size,
-            stepped_raw_for(control.default),
-            format,
-            ring_accent,
-        );
-        raw = raw.clamp(control.min, top);
-        ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
-        control
-            .value
-            .set(stepped_value(raw, control.min, control.max));
-        resp
+        stepped_knob_control(ui, id, control, |ui, raw, min, top| {
+            knob_ui(
+                ui,
+                id,
+                raw,
+                min,
+                top,
+                size,
+                stepped_raw_for(control.default),
+                format,
+                ring_accent,
+            )
+        })
     } else {
-        let ring_accent = Some(ui.visuals().selection.bg_fill);
         let mut v = control.value.get();
         let resp = knob_ui(
             ui,
@@ -229,8 +253,8 @@ pub(crate) fn knob_control_ui(
 /// `knob_control_ui`, but for a bipolar (pan-like) `EffectControl` —
 /// `pan_knob_ui`'s centered-arc geometry, otherwise identical (accent
 /// read the same way off the ambient `plugin_visuals` scope, same
-/// touch/drag-wins-over-automation tracking). No stepped-format branch:
-/// nothing in this codebase drives a stepped pan control today.
+/// touch/drag-wins-over-automation tracking, same `stepped_knob_
+/// control` floor-to-a-whole-step guarantee for a stepped format).
 pub(crate) fn pan_knob_control_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -239,19 +263,36 @@ pub(crate) fn pan_knob_control_ui(
     format: KnobFormat,
 ) -> egui::Response {
     let ring_accent = ui.visuals().selection.bg_fill;
-    let mut v = control.value.get();
-    let resp = pan_knob_ui(
-        ui,
-        id,
-        &mut v,
-        control.min,
-        control.max,
-        size,
-        control.default,
-        format,
-        ring_accent,
-    );
-    control.value.set(v);
+    let resp = if format.is_stepped() {
+        stepped_knob_control(ui, id, control, |ui, raw, min, top| {
+            pan_knob_ui(
+                ui,
+                id,
+                raw,
+                min,
+                top,
+                size,
+                stepped_raw_for(control.default),
+                format,
+                ring_accent,
+            )
+        })
+    } else {
+        let mut v = control.value.get();
+        let resp = pan_knob_ui(
+            ui,
+            id,
+            &mut v,
+            control.min,
+            control.max,
+            size,
+            control.default,
+            format,
+            ring_accent,
+        );
+        control.value.set(v);
+        resp
+    };
     if resp.changed() {
         parameters::record_control_touch(control);
     }
@@ -334,6 +375,92 @@ mod stepped_knob_tests {
             "re-seeded mid-step from the external write"
         );
         assert_eq!(control.value.get(), 5.0);
+    }
+
+    /// Reported live: TriadicSynth's Coarse ("step") knob is `KnobFormat
+    /// ::Steps` and, since it became a centered/bipolar knob (`labeled_
+    /// knob`'s `centered: true`), draws through `pan_knob_control_ui`
+    /// rather than `knob_control_ui` -- and `pan_knob_control_ui` never
+    /// had this module's own stepped-raw/floor dance, only ever having
+    /// been used for genuinely continuous (Pan) controls before. A drag
+    /// therefore wrote a raw, unfloored value straight to the control:
+    /// still *displayed* as a whole number (`KnobFormat::Steps::display`
+    /// floors for display), but two separately-dragged knobs each
+    /// showing the same number could easily disagree by a fraction of a
+    /// semitone underneath -- inaudible on a short note, audible as slow
+    /// beating between two "identically tuned" oscillators on a long
+    /// held one, which is exactly what was reported.
+    #[test]
+    fn pan_knob_control_ui_floors_a_stepped_control_the_same_way_after_a_drag() {
+        let control = effects::EffectControl::new(
+            "Osc 1 Coarse".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+            -24.0,
+            24.0,
+            0.0,
+        );
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("coarse_probe");
+        let format = KnobFormat::Steps { suffix: " st" };
+
+        // Frame 0: draw once, untouched, just to find the knob's own
+        // screen rect (a headless pass still lays it out deterministically).
+        let mut knob_rect = egui::Rect::NOTHING;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp = pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
+                knob_rect = resp.rect;
+            });
+        });
+        let center = knob_rect.center();
+
+        // Frame 1: press on the knob.
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
+                });
+            },
+        );
+
+        // A handful of small incremental moves while still held -- a
+        // real drag needs several frames of accumulated motion before
+        // `egui` itself classifies it as a drag rather than a click.
+        let mut pos = center;
+        for _ in 0..8 {
+            pos += egui::vec2(0.0, -3.0);
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
+                    });
+                },
+            );
+        }
+
+        let value = control.value.get();
+        assert_eq!(
+            value,
+            value.floor(),
+            "a Steps-formatted control must always land on a whole step, \
+             even when drawn through the centered/bipolar knob path: got {value}"
+        );
     }
 }
 
