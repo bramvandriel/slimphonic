@@ -14,6 +14,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
 palette = "0.7"
+# Cross-platform base-directory resolution (config/data/document dirs).
+# Deliberately chosen over hand-rolling per-OS path logic: this project
+# builds for Linux only today, but avoids Linux-specific conventions
+# with no clear Windows/Mac equivalent even before those platforms are
+# actually built for (plans/20260922.PresetManagement.md section 7).
+dirs = "5"
 
 # Shared DSP/ABI crates under crates/. Each is a standalone Cargo project
 # referenced by path, so the bundled plugins (separate projects) can build
