@@ -15,7 +15,7 @@ use eframe::egui;
 use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
     checkbox_ui, compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid,
-    envelope_curve_overlay_ui, envelope_curve_points, knob_ui, labeled_knob_control_sized,
+    envelope_curve_overlay_ui, envelope_curve_points, labeled_knob_control_sized, pan_knob_ui,
     visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
     waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat,
     KnobSize, ADSR_PARAM_NAMES,
@@ -325,7 +325,12 @@ fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectCon
 
 /// A labeled knob whose column is as wide as the label or the knob,
 /// unlike `labeled_knob_control`'s knob-bound column. Safe here because
-/// it always sits in a width-bounded row.
+/// it always sits in a width-bounded row. Always the bipolar/centered
+/// arc (`pan_knob_ui`), not a flag: its only two callers are Coarse/
+/// Fine Tune, both symmetric around a 0 = "no tuning" default the same
+/// way Pan is symmetric around 0 = center, so an untouched knob reads
+/// as genuinely untouched (an empty ring) rather than showing a
+/// misleading half-swept arc at its default value.
 fn auto_width_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -340,7 +345,7 @@ fn auto_width_knob(
     ui.vertical(|ui| {
         ui.label(label);
         let mut value = control.value.get();
-        if knob_ui(
+        if pan_knob_ui(
             ui,
             egui::Id::new(salt),
             &mut value,
@@ -349,7 +354,7 @@ fn auto_width_knob(
             size,
             control.default,
             format,
-            Some(ui.visuals().selection.bg_fill),
+            ui.visuals().selection.bg_fill,
         )
         .changed()
         {

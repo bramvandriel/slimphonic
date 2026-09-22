@@ -831,13 +831,15 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                 // is added first, Level/Pan (upper) after.
                 ui.horizontal(|ui| {
                     if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
+                        // Centered: -24..24 semitones around a 0 = "no
+                        // tuning" default, same reasoning as Pan.
                         labeled_knob(
                             ui,
                             "step",
                             (salt, "crs", osc_num),
                             ctrl,
                             KnobFormat::Steps { suffix: " st" },
-                            false,
+                            true,
                         );
                     }
                     if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
@@ -850,7 +852,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                                 decimals: 0,
                                 suffix: "\u{a2}",
                             },
-                            false,
+                            true,
                         );
                     }
                 });
@@ -895,10 +897,11 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
 /// it. Cross-axis `Align::Center` so a varying-width label sits centered,
 /// bounded via `allocate_ui_with_layout` since an unbounded centering
 /// frame ballooned to the full window (see `labeled_knob_control`).
-/// `centered`: `true` for Pan specifically — the new bipolar knob
-/// primitive (`pan_knob_control_ui`), empty at 50% and growing outward
-/// toward either extreme; every other label here (Step/Fine/Lvl) keeps
-/// the ordinary sweep-from-one-end `knob_control_ui`.
+/// `centered`: `true` for the bipolar knobs (Pan, Step/Coarse, Fine) —
+/// the bipolar knob primitive (`pan_knob_control_ui`), empty exactly at
+/// their own default (each is symmetric around 0) and growing outward
+/// toward either extreme; Lvl alone keeps the ordinary sweep-from-one-
+/// end `knob_control_ui`, since its own range (0..1) isn't bipolar.
 fn labeled_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -1335,7 +1338,7 @@ mod osc_row_width_regression_probe {
                                     decimals: 0,
                                     suffix: " st",
                                 },
-                                false,
+                                true,
                             )
                         })
                         .response

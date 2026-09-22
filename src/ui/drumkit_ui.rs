@@ -413,7 +413,11 @@ fn pad_settings_contents(
 
         right_aligned_knob(ui, "volume", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
         pan_right_aligned_knob(ui, "pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
-        right_aligned_knob(ui, "tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
+        // `pan_right_aligned_knob`, not the plain one: -24..24 semitones,
+        // symmetric around a 0 = "no tuning" default, the same reasoning
+        // as Pan itself -- an untouched pad should show an empty ring,
+        // not a misleading half-swept arc.
+        pan_right_aligned_knob(ui, "tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
         ui.separator();
 
         let choke_group = choke_group_of(handle, pad);
