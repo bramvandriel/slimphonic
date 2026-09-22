@@ -14,6 +14,19 @@ use serde::{Deserialize, Serialize};
 struct SettingsFile {
     #[serde(default)]
     sample_libraries: Vec<SampleLibraryData>,
+    /// One entry per user-added preset library, across every plugin —
+    /// each tagged with which plugin it's for (a preset library is
+    /// never shared between plugins, unlike a sample library). The
+    /// bundled factory library for a plugin is *not* stored here at
+    /// all; it's a compile-time-known path (`presets::factory_preset_
+    /// dir`), never a user-editable "Add Library" entry.
+    #[serde(default)]
+    preset_libraries: Vec<PresetLibraryData>,
+    /// Remembered so the Save dialog's Author field doesn't need
+    /// retyping every time; `None` until the user saves a preset at
+    /// least once.
+    #[serde(default)]
+    default_preset_author: Option<String>,
     /// The MIDI input port last selected, preferred at the next startup.
     #[serde(default)]
     last_midi_port: Option<String>,
@@ -55,6 +68,24 @@ struct SampleLibraryData {
 
 /// One configured sample-library root, pure data.
 pub(crate) struct SampleLibraryEntry {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PresetLibraryData {
+    plugin_id: String,
+    name: String,
+    path: String,
+}
+
+/// One configured preset-library root for one specific plugin, pure
+/// data — same shape as `SampleLibraryEntry`, kept a separate type
+/// rather than reused directly: a sample library and a preset library
+/// are never the same folder, and callers (the preset picker) already
+/// take `(name, path)` pairs generically rather than either named type
+/// (`ui::file_browser::draw_file_picker`).
+pub(crate) struct PresetLibraryEntry {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
 }
@@ -142,6 +173,54 @@ pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<
             path: e.path.display().to_string(),
         })
         .collect();
+    write_settings_file(&file)
+}
+
+/// This plugin's own configured preset libraries — never another
+/// plugin's, and never the bundled factory library (that's a
+/// compile-time path, not a setting; see `presets::factory_preset_dir`).
+pub(crate) fn load_preset_libraries(plugin_id: &str) -> Vec<PresetLibraryEntry> {
+    read_settings_file()
+        .preset_libraries
+        .into_iter()
+        .filter(|d| d.plugin_id == plugin_id)
+        .map(|d| PresetLibraryEntry {
+            name: d.name,
+            path: PathBuf::from(d.path),
+        })
+        .collect()
+}
+
+/// Replaces this plugin's own preset libraries, leaving every other
+/// plugin's (and every other setting) untouched. Best-effort.
+pub(crate) fn save_preset_libraries(
+    plugin_id: &str,
+    libraries: &[PresetLibraryEntry],
+) -> Result<(), String> {
+    let mut file = read_settings_file();
+    file.preset_libraries.retain(|d| d.plugin_id != plugin_id);
+    file.preset_libraries
+        .extend(libraries.iter().map(|e| PresetLibraryData {
+            plugin_id: plugin_id.to_string(),
+            name: e.name.clone(),
+            path: e.path.display().to_string(),
+        }));
+    write_settings_file(&file)
+}
+
+/// The Author name to pre-fill a new preset's Save dialog with, if one
+/// has been saved before.
+pub(crate) fn load_default_preset_author() -> Option<String> {
+    read_settings_file().default_preset_author
+}
+
+/// Remembers `author` as the default for next time; an empty/
+/// whitespace-only string clears it back to `None` instead of storing
+/// an empty string.
+pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
+    let mut file = read_settings_file();
+    let trimmed = author.trim();
+    file.default_preset_author = (!trimmed.is_empty()).then(|| trimmed.to_string());
     write_settings_file(&file)
 }
 

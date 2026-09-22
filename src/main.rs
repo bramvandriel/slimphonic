@@ -34,6 +34,7 @@ mod parameters;
 mod piano_roll;
 mod plugin_gui;
 mod plugin_readouts;
+mod presets;
 mod project;
 mod sample_preview;
 mod settings;
