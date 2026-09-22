@@ -1509,6 +1509,75 @@ pub(crate) fn picker_popup_with<R>(
     })
 }
 
+/// A self-contained dialog popup below `anchor`, for content that may
+/// itself open another `egui`-managed popup (a `ComboBox`, in
+/// practice). `egui::Memory` only ever tracks ONE open popup globally
+/// (`Memory::popup: Option<Id>`, "only one can be open at a time" per
+/// its own doc comment) — `picker_popup_with` above is built on that
+/// single slot (via `egui::popup_below_widget`), so a `ComboBox` opening
+/// its own dropdown *inside* a `picker_popup_with` dialog steals the
+/// slot out from under the dialog itself, and the whole dialog vanishes
+/// the instant that inner dropdown opens (reported live: TriadicSynth's
+/// Save dialog's own Category dropdown "closes the entire Save
+/// dialog"). This owns its open/closed state itself (`open: &mut bool`,
+/// the caller's own persisted flag, e.g. a `ui.memory().data` bool) and
+/// detects a click outside itself directly, rather than through `Memory
+/// ::open_popup`/`is_popup_open`/`close_popup` — so nothing a nested
+/// `ComboBox` does can ever close this dialog by accident. `None` only
+/// while `*open` is already false; unlike `picker_popup_with` this never
+/// closes itself mid-call before `add_contents` runs, so a caller can
+/// rely on `add_contents` having drawn exactly when this returns `Some`.
+pub(crate) fn dialog_popup_with<R>(
+    ui: &egui::Ui,
+    id: egui::Id,
+    open: &mut bool,
+    anchor: &egui::Response,
+    min_width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    if !*open {
+        return None;
+    }
+    let area = egui::Area::new(id)
+        .kind(egui::UiKind::Popup)
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor.rect.left_bottom())
+        .default_width(min_width)
+        .pivot(egui::Align2::LEFT_TOP)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style())
+                .show(ui, |ui| {
+                    let style = ui.style_mut();
+                    style.spacing.button_padding = egui::vec2(2.0, 0.0);
+                    style.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+                    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                    style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                    ui.set_min_width(min_width);
+                    add_contents(ui)
+                })
+                .inner
+        });
+
+    let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+    let clicked_outside = ui.ctx().input(|i| i.pointer.any_click())
+        && ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !area.response.rect.contains(p) && !anchor.rect.contains(p));
+    // A `ComboBox` (or anything else built on the same single-slot
+    // popup system) opened somewhere inside `add_contents` this frame
+    // steals `Memory`'s one global popup slot; skip the outside-click
+    // check while that's the case, since its own dropdown commonly
+    // extends past this dialog's own rect, and a click inside IT would
+    // otherwise read as "outside" this dialog and close it too.
+    let nested_popup_open = ui.ctx().memory(|m| m.any_popup_open());
+    if !nested_popup_open && (escape || clicked_outside) {
+        *open = false;
+    }
+    Some(area.inner)
+}
+
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
 /// The top/right/bottom margin — briefly asymmetric (extra room on the

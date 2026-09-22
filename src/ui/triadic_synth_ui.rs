@@ -19,8 +19,8 @@ use eframe::egui;
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::draw_file_picker;
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control,
-    picker_popup_with, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat,
+    dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title,
+    percent_of_control, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat,
     KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
@@ -204,23 +204,19 @@ pub(crate) fn draw_triadic_synth_panel(
 // local plan notes, not in this tree). A menu bar above the plugin
 // content, matching Drum Kit's own "buttons first, content below"
 // convention (`drumkit_ui.rs::draw_panel`) rather than a separate
-// `TopBottomPanel` -- Load and Save are just the first row drawn.
+// `TopBottomPanel` -- Init/Load/Save are just the first row drawn.
 
 /// Info about the preset last loaded or saved this session, so the Save
-/// shortcut pre-fills the dialog with it instead of opening blank.
-/// Never persisted to the project file: reloading a project only needs
-/// the current param values (already saved in full), not which preset
-/// it started from.
+/// shortcut pre-fills the dialog with it instead of opening blank, and
+/// so Save knows whether to target the Factory folder directly (see
+/// `presets::save_target_dir`). Never persisted to the project file:
+/// reloading a project only needs the current param values (already
+/// saved in full), not which preset it started from.
 #[derive(Clone, Default)]
 struct LastPreset {
-    /// `None` if this instrument was never loaded from, or was loaded
-    /// from, a *configured* library (the bundled Factory library is
-    /// never a Save target, so a factory-loaded preset also leaves this
-    /// `None` -- Save has nothing valid to pre-select).
-    library_name: Option<String>,
-    /// Relative to the library root; empty means the library's own
-    /// top-level folder.
-    folder: String,
+    /// The exact directory this preset was loaded from or last saved
+    /// to -- `None` until something's happened this session.
+    source_dir: Option<PathBuf>,
     name: String,
     author: String,
     category: String,
@@ -228,11 +224,13 @@ struct LastPreset {
 }
 
 /// The Save dialog's own in-progress field values, kept in `ui.memory`
-/// between frames while the popup is open.
+/// between frames while the popup is open. No library/folder fields any
+/// more (removed on request, "it is confusing") -- `target_dir` is
+/// resolved once, when Save is opened (`presets::save_target_dir`), and
+/// shown as a plain caption rather than something to choose.
 #[derive(Clone, Default)]
 struct SaveDraft {
-    library_name: Option<String>,
-    folder: String,
+    target_dir: PathBuf,
     name: String,
     author: String,
     category: String,
@@ -248,35 +246,53 @@ struct SaveDraft {
     confirm_overwrite: Option<PathBuf>,
 }
 
-/// The Load/Save bar itself. Returns the row's own rect so
+/// Resets every control to the plugin's own declared default
+/// (`EffectControl::default`, the same value a knob's own double-click
+/// reset already uses) -- left of Load, replacing "browse to the
+/// bundled Init preset and load it" ("I do not want people to Load the
+/// init state of our Synth"). Reads straight off each control rather
+/// than applying the bundled `Init.<ext>` file, so it works identically
+/// even if that file were ever missing from a checkout; `Init.<ext>`'s
+/// own content is written to match these same defaults, but is no
+/// longer the mechanism this button uses.
+fn reset_to_init(handle: &Arc<ClapInstrumentHandle>) {
+    for control in &handle.controls {
+        control.value.set(control.default);
+        parameters::record_control_touch(control);
+    }
+}
+
+/// The Init/Load/Save bar itself. Returns the row's own rect so
 /// `draw_triadic_synth_panel` can add its height back into the
 /// panel's total measured size (it's drawn outside the `ScrollArea`
 /// whose own `content_size` that measurement otherwise relies on).
 fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize) -> egui::Rect {
     let plugin_id = handle.plugin_id.clone();
-    // The actual id `egui::Memory`'s own popup bookkeeping (`open_popup`/
-    // `is_popup_open`/`close_popup`) tracks -- not just a flag we read
-    // back ourselves. `picker_popup_with` (`widgets.rs`) is a thin
-    // wrapper over `egui::popup_below_widget`, which only ever renders
-    // its contents when `Memory::is_popup_open(popup_id)` is already
-    // true; a separate `ui.memory().data` boolean here that never
-    // actually calls `open_popup` left the button's own click/hover
-    // animation working (an ordinary `ui.button`) while the popup itself
-    // silently never opened -- reported live ("nothing happens... despite
-    // a small animation").
-    let load_popup_id = egui::Id::new((salt, "preset_load_popup"));
-    let save_popup_id = egui::Id::new((salt, "preset_save_popup"));
+    // A plain `ui.memory().data` boolean, not `egui::Memory`'s own
+    // single-slot `open_popup`/`is_popup_open`/`close_popup` -- see
+    // `widgets::dialog_popup_with`'s own doc comment for why: a
+    // `ComboBox` opened inside a dialog built on that single slot (the
+    // Save dialog's own Category dropdown) steals it and closes the
+    // whole dialog, reported live.
+    let load_open_id = egui::Id::new((salt, "preset_load_open"));
+    let save_open_id = egui::Id::new((salt, "preset_save_open"));
     let draft_id = egui::Id::new((salt, "preset_save_draft"));
     let last_id = egui::Id::new((salt, "preset_last"));
 
     ui.horizontal(|ui| {
+        if ui
+            .button("Init")
+            .on_hover_text("Reset every parameter to its default")
+            .clicked()
+        {
+            reset_to_init(handle);
+        }
+
         let load_resp = ui.button("Load");
         if load_resp.clicked() {
-            ui.memory_mut(|m| m.open_popup(load_popup_id));
+            ui.memory_mut(|m| m.data.insert_temp(load_open_id, true));
         }
-        if ui.memory(|m| m.is_popup_open(load_popup_id)) {
-            draw_load_popup(ui, &load_resp, &plugin_id, handle, load_popup_id, last_id);
-        }
+        draw_load_popup(ui, &load_resp, &plugin_id, handle, load_open_id, last_id);
 
         let save_resp = ui.button("Save");
         // egui's own platform-abstracted primary modifier: Cmd+S on Mac,
@@ -298,8 +314,7 @@ fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize
                 last.author.clone()
             };
             let draft = SaveDraft {
-                library_name: last.library_name.clone(),
-                folder: last.folder.clone(),
+                target_dir: presets::save_target_dir(&plugin_id, last.source_dir.as_deref()),
                 name: last.name.clone(),
                 author,
                 category: last.category.clone(),
@@ -309,158 +324,188 @@ fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize
             };
             ui.memory_mut(|m| {
                 m.data.insert_temp(draft_id, draft);
-                m.open_popup(save_popup_id);
+                m.data.insert_temp(save_open_id, true);
             });
         }
-        if ui.memory(|m| m.is_popup_open(save_popup_id)) {
-            draw_save_popup(
-                ui,
-                &save_resp,
-                &plugin_id,
-                handle,
-                save_popup_id,
-                draft_id,
-                last_id,
-            );
-        }
+        draw_save_popup(
+            ui,
+            &save_resp,
+            &plugin_id,
+            handle,
+            save_open_id,
+            draft_id,
+            last_id,
+        );
     })
     .response
     .rect
 }
 
-/// The Load popup: every configured library for this plugin, plus the
-/// bundled Factory one first if it exists, browsed with the same
-/// `draw_file_picker` Drum Kit's own sample browsers use. Applies the
-/// picked preset's params immediately and records it as `LastPreset`.
+/// The Load popup: Factory (when it exists), the always-present User
+/// folder, and every configured library, browsed with the same `draw_
+/// file_picker` Drum Kit's own sample browsers use. Applies the picked
+/// preset's params immediately and records it as `LastPreset`. Ends
+/// with its own "+ Add library…" flow, matching the Sample browser's
+/// own "Add sample libraries" button at the bottom of its picker --
+/// moved here from Save, which no longer has any library concept left
+/// to add to (Load is the one place library membership still matters,
+/// since it's still the multi-library browser).
 fn draw_load_popup(
     ui: &mut egui::Ui,
     anchor: &egui::Response,
     plugin_id: &str,
     handle: &Arc<ClapInstrumentHandle>,
-    popup_id: egui::Id,
+    open_id: egui::Id,
     last_id: egui::Id,
 ) {
-    let dir_id = popup_id.with("dir");
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+
+    let dir_id = open_id.with("dir");
+    let add_lib_open_id = open_id.with("add_lib_open");
+    let add_lib_path_id = open_id.with("add_lib_path");
+    let add_lib_name_id = open_id.with("add_lib_name");
+
+    let factory = presets::factory_preset_dir(plugin_id);
+    // The bundled "Init" template is deliberately not offered here any
+    // more -- reset to it via the dedicated Init button left of Load
+    // instead ("I do not want people to Load the init state").
+    let factory_init_path = factory
+        .as_ref()
+        .map(|dir| dir.join(format!("Init.{}", presets::preset_extension(plugin_id))));
+
     let mut libraries: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(factory) = presets::factory_preset_dir(plugin_id) {
+    if let Some(factory) = factory {
         libraries.push(("Factory".to_string(), factory));
     }
+    libraries.push(("User".to_string(), presets::user_preset_dir(plugin_id)));
     for lib in settings::load_preset_libraries(plugin_id) {
         libraries.push((lib.name, lib.path));
     }
 
-    // First open (no remembered `dir_id` yet) lands on the first library
-    // tab -- Factory when it exists, since that's the one guaranteed to
-    // actually have something in it -- rather than `default_preset_
-    // browse_dir`'s general fallback folder, which is usually empty (no
-    // library tab even highlighted, since `current_dir` wouldn't be
-    // under any of them) and read as "the browser is broken" the first
-    // time Load was opened, right after the Factory library had six new
-    // presets added to it.
     let mut current_dir = ui
         .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
         .unwrap_or_else(|| {
             libraries
                 .first()
                 .map(|(_, path)| path.clone())
-                .unwrap_or_else(|| presets::default_preset_browse_dir(plugin_id))
+                .unwrap_or_else(|| presets::user_preset_dir(plugin_id))
         });
-
-    // `popup_id` itself -- this is the id `preset_bar` already called
-    // `open_popup` on, and `picker_popup_with` only renders when `egui`'s
-    // own `Memory::is_popup_open` agrees it's that same id.
-    let result = picker_popup_with(
-        ui,
-        popup_id,
-        anchor,
-        260.0,
-        egui::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            draw_file_picker(
-                ui,
-                &mut current_dir,
-                popup_id.with("scroll"),
-                &libraries,
-                |path| presets::is_preset_file(plugin_id, path),
-                "🎛",
-                "No presets here.",
-                true,
-            )
-        },
-    );
-    ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir.clone()));
-
-    let Some(Some(picked_path)) = result else {
-        return;
-    };
-    let Some(preset) = presets::load_preset(&picked_path, plugin_id) else {
-        return;
-    };
-    presets::apply_preset(&preset, &handle.controls);
-    let name = picked_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
+    let mut add_lib_open: bool = ui
+        .memory(|m| m.data.get_temp(add_lib_open_id))
+        .unwrap_or(false);
+    let mut add_lib_path: String = ui
+        .memory(|m| m.data.get_temp(add_lib_path_id))
         .unwrap_or_default();
-    // Which *configured* library (if any) this came from, and the
-    // folder within it, so Save's shortcut can re-target the exact
-    // same spot -- "Factory" deliberately never matches here (it's
-    // filtered out below), since it's never a valid Save target.
-    let (library_name, folder) = settings::load_preset_libraries(plugin_id)
-        .into_iter()
-        .find(|lib| picked_path.starts_with(&lib.path))
-        .map(|lib| {
-            let rel = picked_path
-                .parent()
-                .and_then(|p| p.strip_prefix(&lib.path).ok())
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            (Some(lib.name), rel)
-        })
-        .unwrap_or((None, String::new()));
-    let last = LastPreset {
-        library_name,
-        folder,
-        name,
-        author: preset.author,
-        category: preset.category,
-        comment: preset.comment,
-    };
-    ui.memory_mut(|m| {
-        m.data.insert_temp(last_id, last);
-        m.close_popup();
+    let mut add_lib_name: String = ui
+        .memory(|m| m.data.get_temp(add_lib_name_id))
+        .unwrap_or_default();
+    let mut new_library: Option<settings::PresetLibraryEntry> = None;
+
+    let result = dialog_popup_with(ui, open_id.with("area"), &mut open, anchor, 260.0, |ui| {
+        let picked = draw_file_picker(
+            ui,
+            &mut current_dir,
+            open_id.with("scroll"),
+            &libraries,
+            |path| {
+                presets::is_preset_file(plugin_id, path)
+                    && factory_init_path.as_deref() != Some(path)
+            },
+            "🎛",
+            "No presets here.",
+            true,
+        );
+        ui.separator();
+        // Same minimal typed-path flow the Save dialog used to have
+        // (removed from there, section 3 above): name it, point it at a
+        // folder (existing or not -- it doesn't need to exist yet).
+        if add_lib_open {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut add_lib_name);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Path");
+                    ui.text_edit_singleline(&mut add_lib_path);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Add").clicked()
+                        && !add_lib_name.trim().is_empty()
+                        && !add_lib_path.trim().is_empty()
+                    {
+                        new_library = Some(settings::PresetLibraryEntry {
+                            name: add_lib_name.trim().to_string(),
+                            path: PathBuf::from(add_lib_path.trim()),
+                        });
+                        add_lib_open = false;
+                        add_lib_name.clear();
+                        add_lib_path.clear();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        add_lib_open = false;
+                    }
+                });
+            });
+        } else if ui.button("+ Add library…").clicked() {
+            add_lib_open = true;
+        }
+        picked
     });
+
+    ui.memory_mut(|m| {
+        m.data.insert_temp(dir_id, current_dir.clone());
+        m.data.insert_temp(add_lib_open_id, add_lib_open);
+        m.data.insert_temp(add_lib_path_id, add_lib_path);
+        m.data.insert_temp(add_lib_name_id, add_lib_name);
+    });
+
+    if let Some(new_lib) = new_library {
+        let mut libs = settings::load_preset_libraries(plugin_id);
+        libs.push(new_lib);
+        let _ = settings::save_preset_libraries(plugin_id, &libs);
+    }
+
+    if let Some(Some(picked_path)) = result {
+        if let Some(preset) = presets::load_preset(&picked_path, plugin_id) {
+            presets::apply_preset(&preset, &handle.controls);
+            let name = picked_path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let last = LastPreset {
+                source_dir: picked_path.parent().map(|p| p.to_path_buf()),
+                name,
+                author: preset.author,
+                category: preset.category,
+                comment: preset.comment,
+            };
+            ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+            open = false;
+        }
+    }
+
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
 }
 
-/// `Ok(None)`: no name/library problem and nothing to collide with, safe
-/// to save directly. `Ok(Some(path))`: a same-name preset already
-/// exists (case-insensitively, section 5/9 of the plan) at `path`, a
-/// confirm is needed before overwriting it. `Err`: the name itself is
-/// invalid, or no library is chosen yet.
-fn validate_and_check_save(
-    draft: &SaveDraft,
-    libraries: &[settings::PresetLibraryEntry],
-    plugin_id: &str,
-) -> Result<Option<PathBuf>, String> {
+/// `Ok(None)`: the name is valid and nothing collides in `draft.target_
+/// dir`, safe to save directly. `Ok(Some(path))`: a same-name preset
+/// already exists there (case-insensitively, section 5/9 of the plan),
+/// a confirm is needed before overwriting it. `Err`: the name itself is
+/// invalid.
+fn validate_and_check_save(draft: &SaveDraft, plugin_id: &str) -> Result<Option<PathBuf>, String> {
     presets::validate_preset_name(&draft.name)?;
-    let library = draft
-        .library_name
-        .as_ref()
-        .and_then(|name| libraries.iter().find(|l| &l.name == name))
-        .ok_or_else(|| "Choose a library first.".to_string())?;
-    let dir = if draft.folder.trim().is_empty() {
-        library.path.clone()
-    } else {
-        library.path.join(draft.folder.trim())
-    };
-    if !dir.is_dir() {
-        // Doesn't exist yet -- `save_preset` creates it (Save's own
-        // "create a new folder inline" behavior), so there's nothing it
-        // could already collide with.
+    if !draft.target_dir.is_dir() {
+        // Doesn't exist yet -- `save_preset` creates it, so there's
+        // nothing it could already collide with.
         return Ok(None);
     }
     Ok(presets::find_existing_preset_case_insensitive(
         plugin_id,
-        &dir,
+        &draft.target_dir,
         draft.name.trim(),
     ))
 }
@@ -468,33 +513,20 @@ fn validate_and_check_save(
 /// Actually writes the preset: to `draft.confirm_overwrite`'s exact
 /// path if a collision was already found and confirmed (so an
 /// overwrite lands on the real, possibly differently-cased, existing
-/// file rather than creating a second one beside it), else derived
-/// fresh from the library/folder/name fields.
+/// file rather than creating a second one beside it), else `draft.
+/// target_dir` joined with the typed name.
 fn perform_save(
     draft: &SaveDraft,
-    libraries: &[settings::PresetLibraryEntry],
     plugin_id: &str,
     controls: &[effects::EffectControl],
 ) -> Result<(), String> {
     let path = match &draft.confirm_overwrite {
         Some(existing) => existing.clone(),
-        None => {
-            let library = draft
-                .library_name
-                .as_ref()
-                .and_then(|name| libraries.iter().find(|l| &l.name == name))
-                .ok_or_else(|| "Choose a library first.".to_string())?;
-            let dir = if draft.folder.trim().is_empty() {
-                library.path.clone()
-            } else {
-                library.path.join(draft.folder.trim())
-            };
-            dir.join(format!(
-                "{}.{}",
-                draft.name.trim(),
-                presets::preset_extension(plugin_id)
-            ))
-        }
+        None => draft.target_dir.join(format!(
+            "{}.{}",
+            draft.name.trim(),
+            presets::preset_extension(plugin_id)
+        )),
     };
     let preset = presets::PresetFile::new(
         plugin_id.to_string(),
@@ -506,198 +538,100 @@ fn perform_save(
     presets::save_preset(&path, &preset)
 }
 
-/// The Save dialog: library (a dropdown of this plugin's own configured
-/// libraries — Factory excluded, never a Save target), folder (a plain
-/// text field; typing one that doesn't exist yet *is* "create inline",
-/// since `save_preset` creates missing parents on write), name, author
-/// (pre-filled from the remembered default), category (the fixed list),
-/// comment — then Save, which validates the name and checks for a
-/// case-insensitive collision before ever confirming an overwrite.
-#[allow(clippy::too_many_arguments)]
+/// The Save dialog: Name, Author (pre-filled from the remembered
+/// default), Category (the fixed list) and Comment -- no library or
+/// folder fields any more ("Let's ... Remove all the library
+/// functionality for now from the Save menu; it is confusing"). `draft.
+/// target_dir` (resolved once, when Save is opened -- see `preset_bar`)
+/// decides where this lands, shown as a plain caption rather than
+/// something to choose. Validates the name and checks for a case-
+/// insensitive collision before ever confirming an overwrite.
 fn draw_save_popup(
     ui: &mut egui::Ui,
     anchor: &egui::Response,
     plugin_id: &str,
     handle: &Arc<ClapInstrumentHandle>,
-    popup_id: egui::Id,
+    open_id: egui::Id,
     draft_id: egui::Id,
     last_id: egui::Id,
 ) {
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if !open {
+        return;
+    }
     let mut draft: SaveDraft = ui.memory(|m| m.data.get_temp(draft_id)).unwrap_or_default();
-    let libraries = settings::load_preset_libraries(plugin_id);
-
-    let add_lib_open_id = popup_id.with("add_lib_open");
-    let add_lib_path_id = popup_id.with("add_lib_path");
-    let add_lib_name_id = popup_id.with("add_lib_name");
-    let mut add_lib_open: bool = ui
-        .memory(|m| m.data.get_temp(add_lib_open_id))
-        .unwrap_or(false);
-    let mut add_lib_path: String = ui
-        .memory(|m| m.data.get_temp(add_lib_path_id))
-        .unwrap_or_default();
-    let mut add_lib_name: String = ui
-        .memory(|m| m.data.get_temp(add_lib_name_id))
-        .unwrap_or_default();
 
     let mut close = false;
     let mut do_save = false;
-    let mut new_library: Option<settings::PresetLibraryEntry> = None;
 
-    picker_popup_with(
-        ui,
-        popup_id,
-        anchor,
-        260.0,
-        egui::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.strong("Save preset");
-            if libraries.is_empty() {
-                ui.weak("No preset libraries configured yet for this instrument.");
-            }
-            egui::ComboBox::from_label("Library")
-                .selected_text(
-                    draft
-                        .library_name
-                        .clone()
-                        .unwrap_or_else(|| "Choose…".to_string()),
-                )
-                .show_ui(ui, |ui| {
-                    for lib in &libraries {
-                        ui.selectable_value(
-                            &mut draft.library_name,
-                            Some(lib.name.clone()),
-                            &lib.name,
-                        );
-                    }
-                });
-            // A minimal "Add Library" flow, deliberately a plain typed
-            // path rather than a full folder-tree browser (same
-            // pragmatism as the Folder field above): name it, point it
-            // at a folder (existing or not -- the folder itself doesn't
-            // need to exist yet; the first preset saved into it creates
-            // it, same as the Folder field's own "create inline"
-            // behavior).
-            if add_lib_open {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut add_lib_name);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Path");
-                        ui.text_edit_singleline(&mut add_lib_path);
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("Add").clicked()
-                            && !add_lib_name.trim().is_empty()
-                            && !add_lib_path.trim().is_empty()
-                        {
-                            new_library = Some(settings::PresetLibraryEntry {
-                                name: add_lib_name.trim().to_string(),
-                                path: PathBuf::from(add_lib_path.trim()),
-                            });
-                            add_lib_open = false;
-                            add_lib_name.clear();
-                            add_lib_path.clear();
-                        }
-                        if ui.button("Cancel").clicked() {
-                            add_lib_open = false;
-                        }
-                    });
-                });
-            } else if ui.button("+ Add library…").clicked() {
-                add_lib_open = true;
-            }
-            ui.horizontal(|ui| {
-                ui.label("Folder");
-                ui.text_edit_singleline(&mut draft.folder);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.text_edit_singleline(&mut draft.name);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Author");
-                ui.text_edit_singleline(&mut draft.author);
-            });
-            egui::ComboBox::from_label("Category")
-                .selected_text(if draft.category.is_empty() {
-                    "—"
-                } else {
-                    &draft.category
-                })
-                .show_ui(ui, |ui| {
-                    for cat in presets::PRESET_CATEGORIES {
-                        ui.selectable_value(&mut draft.category, cat.to_string(), cat);
-                    }
-                });
-            ui.label("Comment");
-            ui.text_edit_multiline(&mut draft.comment);
-
-            if let Some(err) = &draft.error {
-                ui.colored_label(ui.visuals().error_fg_color, err);
-            }
-
-            if let Some(existing) = draft.confirm_overwrite.clone() {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!(
-                        "\"{}\" already exists.",
-                        existing.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Overwrite").clicked() {
-                        do_save = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        draft.confirm_overwrite = None;
-                    }
-                });
+    dialog_popup_with(ui, open_id.with("area"), &mut open, anchor, 260.0, |ui| {
+        ui.strong("Save preset");
+        ui.weak(format!("Saving to: {}", draft.target_dir.display()));
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.text_edit_singleline(&mut draft.name);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Author");
+            ui.text_edit_singleline(&mut draft.author);
+        });
+        egui::ComboBox::from_label("Category")
+            .selected_text(if draft.category.is_empty() {
+                "—"
             } else {
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        draft.error = None;
-                        match validate_and_check_save(&draft, &libraries, plugin_id) {
-                            Ok(None) => do_save = true,
-                            Ok(Some(existing)) => draft.confirm_overwrite = Some(existing),
-                            Err(e) => draft.error = Some(e),
-                        }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            }
-        },
-    );
+                &draft.category
+            })
+            .show_ui(ui, |ui| {
+                for cat in presets::PRESET_CATEGORIES {
+                    ui.selectable_value(&mut draft.category, cat.to_string(), cat);
+                }
+            });
+        ui.label("Comment");
+        ui.text_edit_multiline(&mut draft.comment);
 
-    ui.memory_mut(|m| {
-        m.data.insert_temp(add_lib_open_id, add_lib_open);
-        m.data.insert_temp(add_lib_path_id, add_lib_path);
-        m.data.insert_temp(add_lib_name_id, add_lib_name);
+        if let Some(err) = &draft.error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+
+        if let Some(existing) = draft.confirm_overwrite.clone() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "\"{}\" already exists.",
+                    existing.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Overwrite").clicked() {
+                    do_save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    draft.confirm_overwrite = None;
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    draft.error = None;
+                    match validate_and_check_save(&draft, plugin_id) {
+                        Ok(None) => do_save = true,
+                        Ok(Some(existing)) => draft.confirm_overwrite = Some(existing),
+                        Err(e) => draft.error = Some(e),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        }
     });
 
-    // `libraries` is re-borrowed below (`perform_save`), so the new
-    // entry is appended to a fresh copy rather than mutating the one
-    // already captured by the closure above.
-    let libraries = if let Some(new_lib) = new_library {
-        let mut updated = libraries;
-        draft.library_name = Some(new_lib.name.clone());
-        updated.push(new_lib);
-        let _ = settings::save_preset_libraries(plugin_id, &updated);
-        updated
-    } else {
-        libraries
-    };
-
     if do_save {
-        match perform_save(&draft, &libraries, plugin_id, &handle.controls) {
+        match perform_save(&draft, plugin_id, &handle.controls) {
             Ok(()) => {
                 let _ = settings::save_default_preset_author(&draft.author);
                 let last = LastPreset {
-                    library_name: draft.library_name.clone(),
-                    folder: draft.folder.clone(),
+                    source_dir: Some(draft.target_dir.clone()),
                     name: draft.name.clone(),
                     author: draft.author.clone(),
                     category: draft.category.clone(),
@@ -711,10 +645,11 @@ fn draw_save_popup(
     }
 
     if close {
-        ui.memory_mut(|m| m.close_popup());
+        open = false;
     } else {
         ui.memory_mut(|m| m.data.insert_temp(draft_id, draft));
     }
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
 }
 
 /// A small pad on the measured size: egui's float slack could otherwise

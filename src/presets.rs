@@ -233,37 +233,59 @@ pub(crate) fn find_existing_preset_case_insensitive(
     None
 }
 
-/// The bundled, read-only factory presets for `plugin_id` — ships with
-/// the app itself (same convention as Drum Kit's own `assets/drumkits`,
-/// `default_drumkit_browse_dir`'s exact `CARGO_MANIFEST_DIR` pattern),
-/// never a Save target. `None` if the plugin has no factory folder (or
-/// it doesn't exist in this checkout) — a caller building the picker's
-/// library list simply omits it then, same as an empty sample-library
-/// list already renders as nothing today.
+/// The bundled factory presets for `plugin_id` — ships with the app
+/// itself (same convention as Drum Kit's own `assets/drumkits`,
+/// `default_drumkit_browse_dir`'s exact `CARGO_MANIFEST_DIR` pattern).
+/// Editable/overwritable by Save now, on request ("unprotect our
+/// factory presets so I can edit them and overwrite them when I feel
+/// they are good to go") — see `save_target_dir`, which resolves back
+/// to this exact folder whenever the preset Save is acting on was
+/// itself loaded from here. `None` if the plugin has no factory folder
+/// (or it doesn't exist in this checkout) — a caller building the
+/// picker's library list simply omits it then, same as an empty
+/// sample-library list already renders as nothing today.
 pub(crate) fn factory_preset_dir(plugin_id: &str) -> Option<PathBuf> {
     let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
     let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/presets")).join(short);
     dir.is_dir().then_some(dir)
 }
 
-/// The starting folder for a plugin's own preset browser: its first
-/// configured library, else the platform's own Documents folder (never
-/// a hand-written `~/Documents` join — `dirs::document_dir()` resolves
-/// each platform's real one), else `.` — same fallback shape as
-/// `file_browser::default_sample_browse_dir`.
-pub(crate) fn default_preset_browse_dir(plugin_id: &str) -> PathBuf {
-    crate::settings::load_preset_libraries(plugin_id)
-        .into_iter()
-        .next()
-        .map(|lib| lib.path)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| {
-            dirs::document_dir()
-                .or_else(dirs::home_dir)
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("Slimphonic")
-                .join("Presets")
-        })
+/// The always-present "User" library every plugin's Save writes a
+/// preset into by default — a per-plugin subfolder under the platform's
+/// own Documents folder (never a hand-written `~/Documents` join —
+/// `dirs::document_dir()` resolves each platform's real one), auto-
+/// added to Load's own library list the same way Factory is, so a saved
+/// preset is always immediately browsable again. Fixed and independent
+/// of whatever *browsing* libraries the user has added (unlike the
+/// removed `default_preset_browse_dir`, whose "first configured
+/// library" fallback would otherwise make Save's own default target
+/// shift around depending on library-list order) — Save's own default
+/// destination should stay put.
+pub(crate) fn user_preset_dir(plugin_id: &str) -> PathBuf {
+    let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
+    dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Slimphonic")
+        .join("Presets")
+        .join(short)
+        .join("User")
+}
+
+/// Where Save actually writes, given the directory the currently loaded
+/// preset (if any) came from: the exact same directory again if it was
+/// the Factory one — so Save-ing a tweaked factory preset overwrites it
+/// in place, the "unprotect factory" request above — else always the
+/// User folder. No folder/library picker any more (removed on request,
+/// "it is confusing"); Save resolves to exactly one of these two places
+/// and says which without asking.
+pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> PathBuf {
+    if let (Some(loaded_from), Some(factory)) = (loaded_from, factory_preset_dir(plugin_id)) {
+        if loaded_from == factory {
+            return factory;
+        }
+    }
+    user_preset_dir(plugin_id)
 }
 
 #[cfg(test)]
@@ -411,5 +433,26 @@ mod tests {
         assert!(find_existing_preset_case_insensitive(id, &dir, "LEAD PLUCK").is_some());
         assert!(find_existing_preset_case_insensitive(id, &dir, "Bass Pluck").is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_target_dir_defaults_to_user_with_nothing_loaded() {
+        let id = "com.slimphonic.triwave_synth";
+        assert_eq!(save_target_dir(id, None), user_preset_dir(id));
+    }
+
+    #[test]
+    fn save_target_dir_defaults_to_user_when_loaded_from_somewhere_else() {
+        let id = "com.slimphonic.triwave_synth";
+        let elsewhere = std::env::temp_dir().join("some_other_preset_folder");
+        assert_eq!(save_target_dir(id, Some(&elsewhere)), user_preset_dir(id));
+    }
+
+    #[test]
+    fn user_preset_dir_is_a_distinct_subfolder_per_plugin() {
+        let a = user_preset_dir("com.slimphonic.triwave_synth");
+        let b = user_preset_dir("com.slimphonic.some_other_synth");
+        assert_ne!(a, b, "each plugin's own User folder must not collide");
+        assert_eq!(a.file_name().unwrap(), "User");
     }
 }
