@@ -146,7 +146,15 @@ pub(crate) fn draw_triadic_synth_panel(
         });
         let width =
             mod_rect.width().max(unison_rect.width()) * (1.0 + OSC_ROW_WIDTH_EXTRA_FRACTION);
-        let height = mod_rect.height().max(unison_rect.height());
+        // Unison's own height alone, not the taller of the two --
+        // requested live once the Mod/Unison merge and the name-strip
+        // move made the rows noticeably more compact and Unison stayed
+        // the taller of the two. `styled_pane` only ever treats its own
+        // `min_height` as a floor, never a clip, so if Mod's content
+        // ever needed more room than this on some future change, that
+        // row would just grow a little taller rather than losing
+        // anything.
+        let height = unison_rect.height();
         (width, height)
     };
     let envelope_width = {
@@ -784,22 +792,47 @@ pub(crate) fn measure_panel_size(
 /// wide strip rather than a heading-topped card).
 fn osc_name_strip(ui: &mut egui::Ui, osc_num: usize) {
     let accent = ui.visuals().selection.bg_fill;
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for ch in [
-            'O',
-            'S',
-            'C',
-            char::from_digit(osc_num as u32, 10).unwrap_or('?'),
-        ] {
-            ui.label(
-                egui::RichText::new(ch)
-                    .strong()
-                    .size(crate::UI_FONT_SIZE)
-                    .color(accent),
-            );
-        }
-    });
+    let chars = [
+        'O',
+        'S',
+        'C',
+        char::from_digit(osc_num as u32, 10).unwrap_or('?'),
+    ];
+    // An explicit, bounded column width (the widest glyph's own measured
+    // width), not `ui.vertical_centered` -- centering needs a known
+    // width to center *within*, and during the invisible width-
+    // measuring probe this row's own width is unbounded (`fixed_width:
+    // None`), so centering inflated this strip to egui's ~10,000pt
+    // fallback and ballooned the whole row -- the exact crash class
+    // `measured_size_is_finite_and_sane` exists to catch.
+    let width = chars
+        .iter()
+        .map(|ch| {
+            ui.painter()
+                .layout_no_wrap(
+                    ch.to_string(),
+                    egui::FontId::proportional(crate::UI_FONT_SIZE),
+                    accent,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.available_height()),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for ch in chars {
+                ui.label(
+                    egui::RichText::new(ch)
+                        .strong()
+                        .size(crate::UI_FONT_SIZE)
+                        .color(accent),
+                );
+            }
+        },
+    );
 }
 
 /// One oscillator's row: the 2x3 waveform-icon grid, a 2x2 grid of
