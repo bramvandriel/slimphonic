@@ -656,6 +656,10 @@ pub(crate) fn draw_sample_picker(
         .into_iter()
         .map(|e| (e.name, e.path))
         .collect();
+    // `pick_on_double_click: false` (every click picks immediately, same
+    // as always) means the selection this tracks is never actually read
+    // by anything -- a plain scratch local, not backed by `ui.memory`.
+    let mut selected = None;
     draw_file_picker(
         ui,
         current_dir,
@@ -665,6 +669,8 @@ pub(crate) fn draw_sample_picker(
         "🎵",
         "No supported audio files here.",
         false,
+        false,
+        &mut selected,
     )
 }
 
@@ -685,8 +691,15 @@ pub(crate) fn draw_sample_picker(
 /// per-plugin preset picker (`presets::preset_extension`'s own value is
 /// implied by which plugin's browser this is, so showing it on every
 /// row is just noise — requested live, "never show the extension, just
-/// the file name before the dot, for a clean look"). Returns the file
-/// picked this frame, if any.
+/// the file name before the dot, for a clean look"). `pick_on_double_
+/// click`: `false` (the Sample picker) keeps a single click picking
+/// immediately, as always; `true` (TriadicSynth's own Load dialog, for
+/// its metadata preview column) makes a single click only update
+/// `selected` (highlighted the same way `plugin_row_ui`/`draw_plugin_
+/// list_section` already highlight a selected plugin row), and a
+/// double click is what actually picks — so the caller can show a
+/// preset's own details before committing to loading it. Returns the
+/// file picked (activated) this frame, if any.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_file_picker(
     ui: &mut egui::Ui,
@@ -697,6 +710,8 @@ pub(crate) fn draw_file_picker(
     file_icon: &str,
     empty_message: &str,
     strip_file_extension: bool,
+    pick_on_double_click: bool,
+    selected: &mut Option<PathBuf>,
 ) -> Option<PathBuf> {
     if !libraries.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -763,9 +778,28 @@ pub(crate) fn draw_file_picker(
                     file.file_name()
                 };
                 let name = shown.unwrap_or_default().to_string_lossy().to_string();
-                if truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click())
-                    .clicked()
-                {
+                let is_selected =
+                    pick_on_double_click && selected.as_deref() == Some(file.as_path());
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let response =
+                    truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click());
+                if is_selected {
+                    ui.painter().set(
+                        bg_idx,
+                        egui::Shape::rect_filled(
+                            response.rect.expand(1.0),
+                            2.0,
+                            selected_row_fill(ui, true),
+                        ),
+                    );
+                }
+                if pick_on_double_click {
+                    if response.double_clicked() {
+                        picked = Some(file.clone());
+                    } else if response.clicked() {
+                        *selected = Some(file.clone());
+                    }
+                } else if response.clicked() {
                     picked = Some(file.clone());
                 }
             }

@@ -11,7 +11,7 @@
 //! Key, the LFO row, and the cutoff Fade in/out rows). Every pane uses
 //! `widgets::styled_pane`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -341,15 +341,44 @@ fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize
     .rect
 }
 
+/// Which of `libraries` `path` lives under, by name -- for the Load
+/// dialog's own details column, so a previewed preset's "Library" field
+/// reads the same name its own tab in the browser above uses.
+fn library_containing<'a>(libraries: &'a [(String, PathBuf)], path: &Path) -> Option<&'a str> {
+    libraries
+        .iter()
+        .find(|(_, root)| path.starts_with(root))
+        .map(|(name, _)| name.as_str())
+}
+
+/// The details column's own "label: value" row, blank fields shown as
+/// an em dash rather than an empty gap.
+fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).weak());
+        ui.label(if value.is_empty() { "—" } else { value });
+    });
+}
+
 /// The Load popup: Factory (when it exists), the always-present User
 /// folder, and every configured library, browsed with the same `draw_
-/// file_picker` Drum Kit's own sample browsers use. Applies the picked
-/// preset's params immediately and records it as `LastPreset`. Ends
-/// with its own "+ Add library…" flow, matching the Sample browser's
-/// own "Add sample libraries" button at the bottom of its picker --
-/// moved here from Save, which no longer has any library concept left
-/// to add to (Load is the one place library membership still matters,
-/// since it's still the multi-library browser).
+/// file_picker` Drum Kit's own sample browsers use, in a left column;
+/// a right column shows the selected preset's own Library/Name/
+/// Category/Author/Comment before committing to it -- a single click
+/// only selects/previews (`draw_file_picker`'s own `pick_on_double_
+/// click`), a double click actually applies it and closes the dialog
+/// ("if the user selects a preset... the attributes... must become
+/// visible", with browsing multiple presets' own details in mind
+/// rather than changing the synth's sound on every single click).
+/// Records the applied preset as `LastPreset`. Ends with its own "+ Add
+/// library…" flow, matching the Sample browser's own "Add sample
+/// libraries" button at the bottom of its picker -- moved here from
+/// Save, which no longer has any library concept left to add to (Load
+/// is the one place library membership still matters, since it's still
+/// the multi-library browser).
+const LOAD_LEFT_COLUMN_WIDTH: f32 = 240.0;
+const LOAD_RIGHT_COLUMN_WIDTH: f32 = 200.0;
+
 fn draw_load_popup(
     ui: &mut egui::Ui,
     anchor: &egui::Response,
@@ -364,6 +393,7 @@ fn draw_load_popup(
     }
 
     let dir_id = open_id.with("dir");
+    let selected_id = open_id.with("selected");
     let add_lib_open_id = open_id.with("add_lib_open");
     let add_lib_path_id = open_id.with("add_lib_path");
     let add_lib_name_id = open_id.with("add_lib_name");
@@ -393,6 +423,7 @@ fn draw_load_popup(
                 .map(|(_, path)| path.clone())
                 .unwrap_or_else(|| presets::user_preset_dir(plugin_id))
         });
+    let mut selected: Option<PathBuf> = ui.memory(|m| m.data.get_temp(selected_id)).flatten();
     let mut add_lib_open: bool = ui
         .memory(|m| m.data.get_temp(add_lib_open_id))
         .unwrap_or(false);
@@ -404,60 +435,121 @@ fn draw_load_popup(
         .unwrap_or_default();
     let mut new_library: Option<settings::PresetLibraryEntry> = None;
 
-    let result = dialog_popup_with(ui, open_id.with("area"), &mut open, anchor, 260.0, |ui| {
-        let picked = draw_file_picker(
-            ui,
-            &mut current_dir,
-            open_id.with("scroll"),
-            &libraries,
-            |path| {
-                presets::is_preset_file(plugin_id, path)
-                    && factory_init_path.as_deref() != Some(path)
-            },
-            "🎛",
-            "No presets here.",
-            true,
-        );
-        ui.separator();
-        // Same minimal typed-path flow the Save dialog used to have
-        // (removed from there, section 3 above): name it, point it at a
-        // folder (existing or not -- it doesn't need to exist yet).
-        if add_lib_open {
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut add_lib_name);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Path");
-                    ui.text_edit_singleline(&mut add_lib_path);
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Add").clicked()
-                        && !add_lib_name.trim().is_empty()
-                        && !add_lib_path.trim().is_empty()
-                    {
-                        new_library = Some(settings::PresetLibraryEntry {
-                            name: add_lib_name.trim().to_string(),
-                            path: PathBuf::from(add_lib_path.trim()),
-                        });
-                        add_lib_open = false;
-                        add_lib_name.clear();
-                        add_lib_path.clear();
+    let dialog_width = LOAD_LEFT_COLUMN_WIDTH + LOAD_RIGHT_COLUMN_WIDTH + 24.0;
+    let result = dialog_popup_with(
+        ui,
+        open_id.with("area"),
+        &mut open,
+        anchor,
+        dialog_width,
+        |ui| {
+            ui.horizontal(|ui| {
+                let picked = ui
+                    .vertical(|ui| {
+                        ui.set_width(LOAD_LEFT_COLUMN_WIDTH);
+                        let picked = draw_file_picker(
+                            ui,
+                            &mut current_dir,
+                            open_id.with("scroll"),
+                            &libraries,
+                            |path| {
+                                presets::is_preset_file(plugin_id, path)
+                                    && factory_init_path.as_deref() != Some(path)
+                            },
+                            "🎛",
+                            "No presets here.",
+                            true,
+                            true,
+                            &mut selected,
+                        );
+                        ui.separator();
+                        // Same minimal typed-path flow the Save dialog used
+                        // to have (removed from there, section 3 above):
+                        // name it, point it at a folder (existing or not --
+                        // it doesn't need to exist yet).
+                        if add_lib_open {
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Name");
+                                    ui.text_edit_singleline(&mut add_lib_name);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Path");
+                                    ui.text_edit_singleline(&mut add_lib_path);
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Add").clicked()
+                                        && !add_lib_name.trim().is_empty()
+                                        && !add_lib_path.trim().is_empty()
+                                    {
+                                        new_library = Some(settings::PresetLibraryEntry {
+                                            name: add_lib_name.trim().to_string(),
+                                            path: PathBuf::from(add_lib_path.trim()),
+                                        });
+                                        add_lib_open = false;
+                                        add_lib_name.clear();
+                                        add_lib_path.clear();
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        add_lib_open = false;
+                                    }
+                                });
+                            });
+                        } else if ui.button("+ Add library…").clicked() {
+                            add_lib_open = true;
+                        }
+                        picked
+                    })
+                    .inner;
+
+                ui.separator();
+
+                ui.vertical(|ui| {
+                    ui.set_width(LOAD_RIGHT_COLUMN_WIDTH);
+                    ui.strong("Details");
+                    match &selected {
+                        None => {
+                            ui.weak("Select a preset to see its details.");
+                        }
+                        Some(path) => {
+                            let name = path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let library = library_containing(&libraries, path).unwrap_or("—");
+                            detail_row(ui, "Library", library);
+                            detail_row(ui, "Name", &name);
+                            match presets::load_preset(path, plugin_id) {
+                                Some(preset) => {
+                                    detail_row(ui, "Category", &preset.category);
+                                    detail_row(ui, "Author", &preset.author);
+                                    ui.label(egui::RichText::new("Comment").weak());
+                                    ui.label(if preset.comment.is_empty() {
+                                        "—"
+                                    } else {
+                                        &preset.comment
+                                    });
+                                }
+                                None => {
+                                    ui.colored_label(
+                                        ui.visuals().error_fg_color,
+                                        "Couldn't read this preset.",
+                                    );
+                                }
+                            }
+                        }
                     }
-                    if ui.button("Cancel").clicked() {
-                        add_lib_open = false;
-                    }
                 });
-            });
-        } else if ui.button("+ Add library…").clicked() {
-            add_lib_open = true;
-        }
-        picked
-    });
+
+                picked
+            })
+            .inner
+        },
+    );
 
     ui.memory_mut(|m| {
         m.data.insert_temp(dir_id, current_dir.clone());
+        m.data.insert_temp(selected_id, selected.clone());
         m.data.insert_temp(add_lib_open_id, add_lib_open);
         m.data.insert_temp(add_lib_path_id, add_lib_path);
         m.data.insert_temp(add_lib_name_id, add_lib_name);
