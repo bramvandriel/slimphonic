@@ -1303,8 +1303,29 @@ fn draw_effect_chain_ui(
         .flatten();
     let mut reorder: Option<(usize, usize)> = None;
 
-    // Middle-drag panning, as on the timeline. Must run right before the
-    // `ScrollArea` below consumes the delta.
+    // Middle-drag panning, as on the timeline -- but written straight
+    // into this ScrollArea's own persisted offset (by id, below) rather
+    // than through `Ui::scroll_with_delta`. That method queues onto
+    // `PassState::scroll_delta`, a *single value shared by every
+    // `ScrollArea` in the whole frame* (confirmed by reading egui's own
+    // `scroll_area.rs`: `Prepared::end` unconditionally `take()`s it,
+    // "to avoid them leaking to other scroll areas" -- which only holds
+    // if exactly one `ScrollArea` ever reads it per frame). Each effect
+    // slot below has its own *inner* vertical `ScrollArea` for its
+    // parameter list, and every one of those finishes (and drains the
+    // shared value) before this outer horizontal row's own `end()` ever
+    // runs, since they're nested inside its content closure -- so the
+    // first slot's own param list silently ate the pan delta every
+    // time, before the row itself saw any of it (reported live: a
+    // middle-drag over a slot scrolled its params vertically instead --
+    // egui's own built-in drag-to-scroll on that inner area, not
+    // anything this file draws -- and the row never panned at all,
+    // hovering a slot or the empty space between slots alike).
+    let scroll_id_salt = (
+        "effect_chain_scroll",
+        chain as *const effects::EffectChain as usize,
+    );
+    let mut pan_delta_x = 0.0_f32;
     if let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
         if row_rect.contains(pos)
             && ui
@@ -1312,21 +1333,22 @@ fn draw_effect_chain_ui(
                 .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            let delta_x = ui.ctx().input(|i| i.pointer.delta().x);
-            if delta_x != 0.0 {
-                ui.scroll_with_delta(egui::vec2(delta_x, 0.0));
-            }
+            pan_delta_x = ui.ctx().input(|i| i.pointer.delta().x);
         }
     }
 
-    egui::ScrollArea::horizontal()
-        .id_salt((
-            "effect_chain_scroll",
-            chain as *const effects::EffectChain as usize,
-        ))
+    let mut scroll_area = egui::ScrollArea::horizontal()
+        .id_salt(scroll_id_salt)
         // Only once the row overflows; a few effects that fit show no bar.
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show(ui, |ui| {
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+    if pan_delta_x != 0.0 {
+        let scroll_id = ui.make_persistent_id(scroll_id_salt);
+        let current_offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+            .map(|s| s.offset.x)
+            .unwrap_or(0.0);
+        scroll_area = scroll_area.horizontal_scroll_offset(current_offset - pan_delta_x);
+    }
+    scroll_area.show(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut remove_idx: Option<usize> = None;
                 {
