@@ -894,6 +894,12 @@ struct SlimphonicApp {
     /// `draw_bottom_panel`).
     effects_pane_master: bool,
     effects_pane_track_id: Option<u64>,
+    /// Which effect slot is selected in the Filters & Effects pane
+    /// (`EffectSlot::id`, globally unique — see `effects.rs`'s
+    /// `NEXT_EFFECT_ID`). Single click selects, double click opens the
+    /// editor; kept as real app state, not `ui.memory()`, so a future
+    /// keyboard-driven workflow has something durable to act on.
+    selected_effect_slot: Option<u64>,
     /// Pluck displacement of the last-touched routing rope and its spring
     /// velocity; `rope_pluck_key` says which rope.
     rope_pluck_key: Option<(u64, RouteTarget)>,
@@ -1127,6 +1133,7 @@ impl SlimphonicApp {
             master_selected: false,
             effects_pane_master: false,
             effects_pane_track_id: None,
+            selected_effect_slot: None,
             rope_pluck_key: None,
             rope_pluck_offset: 0.0,
             rope_pluck_velocity: 0.0,

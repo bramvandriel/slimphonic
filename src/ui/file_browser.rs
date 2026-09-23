@@ -88,7 +88,7 @@ fn handle_list_navigation<T: PartialEq + Clone>(
 /// The selected-row fill: the theme's selection tint while the Browser
 /// is active, neutral grey once the user clicked elsewhere. The
 /// selection itself stays.
-fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
+pub(crate) fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
     if active {
         ui.visuals().selection.bg_fill.gamma_multiply(0.5)
     } else {

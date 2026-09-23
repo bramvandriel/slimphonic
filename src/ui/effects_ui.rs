@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::file_browser::selected_row_fill;
 use super::tracks::track_color;
 use super::widgets::{
     draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
@@ -1275,6 +1276,7 @@ fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
 fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
     chain: &effects::EffectChain,
+    selected_slot: &mut Option<u64>,
     dragging_effect: Option<&AnyPluginInfo>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
@@ -1338,6 +1340,21 @@ fn draw_effect_chain_ui(
                         let bypassed = slot.bypassed.load(Ordering::Relaxed);
                         let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
                         let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
+                        // Selection highlight, painted first so the slot's
+                        // own opaque `Frame::group` fill draws over the
+                        // middle and only a ring shows at the edges — same
+                        // reserved-shape-index technique as `plugin_row_ui`.
+                        let select_bg_idx = ui.painter().add(egui::Shape::Noop);
+                        if *selected_slot == Some(slot.id) {
+                            ui.painter().set(
+                                select_bg_idx,
+                                egui::Shape::rect_filled(
+                                    slot_rect.expand(2.0),
+                                    3.0,
+                                    selected_row_fill(ui, true),
+                                ),
+                            );
+                        }
                         // The whole box is the drag source and right-click target,
                         // registered before its content so the smaller click widgets on
                         // top still win their clicks (egui's hit-test resolves this).
@@ -1353,10 +1370,14 @@ fn draw_effect_chain_ui(
                         if drag_response.dragged() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         }
-                        // A plain click anywhere on the box opens the editor,
-                        // not just on the name.
-                        if drag_response.clicked() {
+                        // A plain click anywhere on the box selects; double-
+                        // click opens the editor (plans/20260923.
+                        // ClickVsDoubleClick.md #3 — matches the file
+                        // browser's plugin-row select/activate split).
+                        if drag_response.double_clicked() {
                             open_slot_editor(ui, slot);
+                        } else if drag_response.clicked() {
+                            *selected_slot = Some(slot.id);
                         }
                         if drag_response.drag_started() {
                             ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
@@ -1390,11 +1411,13 @@ fn draw_effect_chain_ui(
                                                 .selectable(false),
                                             )
                                             .on_hover_text(format!(
-                                                "{} — click to edit parameters",
+                                                "{} — click to select, double-click to edit parameters",
                                                 slot.display_name
                                             ));
-                                        if label.clicked() {
+                                        if label.double_clicked() {
                                             open_slot_editor(ui, slot);
+                                        } else if label.clicked() {
+                                            *selected_slot = Some(slot.id);
                                         }
                                         // Bypass top-right, level with the name.
                                         ui.with_layout(
@@ -1805,6 +1828,7 @@ impl SlimphonicApp {
                             (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(
                                 ui,
                                 chain,
+                                &mut self.selected_effect_slot,
                                 dragging_effect.as_ref(),
                                 pointer_pos,
                                 pointer_released,
@@ -1819,6 +1843,7 @@ impl SlimphonicApp {
                         (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(
                             ui,
                             &track.effects,
+                            &mut self.selected_effect_slot,
                             dragging_effect.as_ref(),
                             pointer_pos,
                             pointer_released,
