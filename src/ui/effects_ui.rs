@@ -789,22 +789,29 @@ pub(crate) fn waveform_icon_button(
     let size = egui::vec2(24.0, PILL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals().clone();
+    // No border at all any more -- requested live once the panel
+    // background itself got noticeably lighter ("the slightly brighter
+    // panels enable us to remove the lines around the individual
+    // waveform buttons"): unselected is a black "display" (like the
+    // knob face's own solid-black fill), selected is a solid accent
+    // fill, and that contrast alone reads the button state without
+    // needing an outline.
     let bg = if selected {
         visuals.selection.bg_fill
     } else {
-        visuals.extreme_bg_color
+        egui::Color32::BLACK
     };
-    // Border matches the pill buttons' own neutral gray in every state
-    // (`neutral_pill`'s exact same field) rather than the accent --
-    // requested live: "the border ... the same as the pill buttons."
-    let border_color = visuals.widgets.noninteractive.fg_stroke.color;
-    // The plotted waveform itself stays accent-colored regardless of
-    // selection state -- "the contents (the waveform) in the accent
-    // color."
-    let trace_color = visuals.selection.bg_fill;
+    // Selected: the fill itself is already the accent, so the trace
+    // reads white on top of it. Unselected: the trace stays accent-
+    // colored against the black display -- the "old oscilloscope
+    // screen" look.
+    let trace_color = if selected {
+        egui::Color32::WHITE
+    } else {
+        visuals.selection.bg_fill
+    };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
     if waveform == 5 {
         // Noise: independent vertical bars at erratic heights (a bar-
         // chart/level-meter look), not one connected polyline -- the
