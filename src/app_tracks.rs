@@ -1414,6 +1414,67 @@ mod app_instrument_flow_tests {
     }
 
     #[test]
+    pub(crate) fn toggle_solo_exclusive_replaces_the_previously_soloed_track() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+
+        app.toggle_solo_exclusive(a);
+        assert!(app.tracks[a].solo);
+        assert!(!app.tracks[b].solo);
+
+        app.toggle_solo_exclusive(b);
+        assert!(
+            !app.tracks[a].solo,
+            "soloing b should have replaced a's solo, not added to it"
+        );
+        assert!(app.tracks[b].solo);
+        assert!(
+            app.tracks[a].daw_muted,
+            "daw_muted recomputed after the switch"
+        );
+        assert!(!app.tracks[b].daw_muted);
+    }
+
+    #[test]
+    pub(crate) fn toggle_solo_exclusive_on_the_sole_soloed_track_turns_solo_off() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+
+        app.toggle_solo_exclusive(a);
+        app.toggle_solo_exclusive(a);
+        assert!(!app.tracks[a].solo);
+        assert!(!app.tracks[b].solo);
+        assert!(
+            !app.tracks[a].daw_muted && !app.tracks[b].daw_muted,
+            "nothing soloed -> nothing daw-muted"
+        );
+    }
+
+    #[test]
+    pub(crate) fn toggle_solo_exclusive_on_a_preexisting_multi_solo_set_collapses_to_one() {
+        // A multi-solo set built some other way than the button (solo
+        // itself stays additive at the model level, per
+        // `recompute_daw_mutes`'s own doc comment) still collapses to
+        // just the clicked track on the next button click.
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+        let c = app.add_track(InstrumentKind::Sampler);
+        app.tracks[a].solo = true;
+        app.tracks[b].solo = true;
+
+        app.toggle_solo_exclusive(c);
+        assert!(!app.tracks[a].solo);
+        assert!(!app.tracks[b].solo);
+        assert!(app.tracks[c].solo);
+    }
+
+    #[test]
     pub(crate) fn a_users_own_mute_survives_soloing_a_different_track_and_unsoloing_it() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);

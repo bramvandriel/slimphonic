@@ -1539,8 +1539,9 @@ impl SlimphonicApp {
             // Set inside the row loop, applied after it: `push_app_undo` needs
             // `&mut self`.
             let mut push_undo_for_reorder = false;
-            // Same deferral: Solo changes other tracks' `daw_muted`.
-            let mut solo_toggled = false;
+            // Same deferral: exclusive solo needs every other track's
+            // `solo`/`daw_muted`, not just this row's own `&mut Track`.
+            let mut solo_clicked_idx: Option<usize> = None;
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
 
             // The dragged instance's length, looked up before the row loop so
@@ -2095,8 +2096,7 @@ impl SlimphonicApp {
                                             .on_hover_text("Solo")
                                             .clicked()
                                         {
-                                            track.solo = !track.solo;
-                                            solo_toggled = true;
+                                            solo_clicked_idx = Some(i);
                                             select_track_idx = Some(i);
                                         }
                                     });
@@ -2970,8 +2970,8 @@ impl SlimphonicApp {
             if push_undo_for_reorder {
                 self.push_app_undo();
             }
-            if solo_toggled {
-                self.recompute_daw_mutes();
+            if let Some(idx) = solo_clicked_idx {
+                self.toggle_solo_exclusive(idx);
             }
             if let Some((from, to)) = reorder_target {
                 self.move_track(from, to);
