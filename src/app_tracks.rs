@@ -1211,6 +1211,121 @@ mod app_instrument_flow_tests {
         assert!(side_at_max > 1.0, "Width=100 should clearly spread the 4 unison voices across the stereo field, got side energy {side_at_max}");
     }
 
+    /// `plans/20260924.PitchBendModWheel.md`: pitch bend folds into the
+    /// existing vibrato-ratio calculation, always on, no toggle. Proxy
+    /// for "the fundamental actually rose": a sine's own zero-crossing
+    /// count over a fixed window is monotonic in frequency.
+    #[test]
+    pub(crate) fn triadic_synth_pitch_bend_raises_pitch_when_bent_up() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let set = |app: &SlimphonicApp, name: &str, v: f32| {
+            let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+                panic!("expected Clap slot")
+            };
+            handle
+                .controls
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v);
+        };
+        set(&app, "Osc 1 Waveform", 1.0); // WAVE_SINE, for a clean crossing count
+        set(&app, "Attack", 0.0);
+        set(&app, "Sustain", 1.0);
+        app.tracks[idx].track.note_on(60, 127);
+
+        let zero_crossings = |app: &SlimphonicApp, bend_14bit: u16| -> u32 {
+            app.tracks[idx].track.pitch_bend(bend_14bit);
+            let mut block = vec![0.0f32; 8192 * 2];
+            app.tracks[idx]
+                .track
+                .render_for_test(&mut block, 2, 48000, 1.0, 1.0);
+            let mut crossings = 0u32;
+            let mut prev = block[0];
+            for frame in 1..block.len() / 2 {
+                let s = block[frame * 2];
+                if (s >= 0.0) != (prev >= 0.0) {
+                    crossings += 1;
+                }
+                prev = s;
+            }
+            crossings
+        };
+
+        let centered = zero_crossings(&app, 8192); // dead center, 14-bit
+        let bent_up = zero_crossings(&app, 16383); // max, 14-bit
+        assert!(
+            bent_up > centered,
+            "Bending pitch fully up should raise the fundamental (more zero crossings in the same window): centered={centered}, bent_up={bent_up}"
+        );
+    }
+
+    /// `plans/20260924.PitchBendModWheel.md`'s mod-wheel toggle: when on,
+    /// a cross-mod slot's Amount is scaled live by the mod wheel (CC1),
+    /// 0 at wheel-down (the default) muting it regardless of the knob.
+    /// Two separate track instances, not two sequential renders on one:
+    /// a single voice's own phase/envelope keeps evolving between
+    /// `render_for_test` calls, which would make two sequential blocks
+    /// differ anyway even with no mod-wheel effect at all, telling
+    /// nothing. Configuring two identical fresh notes and moving the CC
+    /// differently *before* either one's first render isolates the one
+    /// real variable under test.
+    #[test]
+    pub(crate) fn triadic_synth_mod_wheel_toggle_scales_modulation_by_the_wheel() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx_muted = app.add_track(InstrumentKind::TriadicSynth);
+        let idx_open = app.add_track(InstrumentKind::TriadicSynth);
+
+        let configure = |app: &mut SlimphonicApp, idx: usize, cc_value: u8| {
+            {
+                let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+                    panic!("expected Clap slot")
+                };
+                for (name, v) in [
+                    ("Osc 1 Waveform", 1.0), // WAVE_SINE
+                    ("Attack", 0.0),
+                    ("Sustain", 1.0),
+                    ("Osc 2 Level", 1.0),
+                    ("Mod Osc 1 -> Osc 2 Type", 1.0), // MOD_FM
+                    ("Mod Osc 1 -> Osc 2 Amount", 1.0),
+                    ("Mod Osc 1 -> Osc 2 Mod Wheel", 1.0), // toggle on
+                ] {
+                    handle
+                        .controls
+                        .iter()
+                        .find(|c| c.name == name)
+                        .unwrap_or_else(|| panic!("no control {name}"))
+                        .value
+                        .set(v);
+                }
+            }
+            app.tracks[idx].track.note_on(60, 127);
+            app.tracks[idx].track.control_change(1, cc_value);
+        };
+        configure(&mut app, idx_muted, 0);
+        configure(&mut app, idx_open, 127);
+
+        let render = |app: &SlimphonicApp, idx: usize| -> Vec<f32> {
+            let mut block = vec![0.0f32; 1024 * 2];
+            app.tracks[idx]
+                .track
+                .render_for_test(&mut block, 2, 48000, 1.0, 1.0);
+            block
+        };
+        let muted = render(&app, idx_muted);
+        let opened = render(&app, idx_open);
+        let diff_energy: f32 = muted
+            .iter()
+            .zip(opened.iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        assert!(diff_energy > 0.01, "With the mod-wheel toggle on, a wheel at 0 vs a wheel at max should audibly differ (FM muted vs FM at full Amount): diff energy {diff_energy}");
+    }
+
     #[test]
     pub(crate) fn add_track_loads_bundled_sampler_and_produces_audio() {
         let ctx = egui::Context::default();

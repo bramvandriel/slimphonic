@@ -19,9 +19,10 @@ use eframe::egui;
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::draw_file_picker;
 use super::widgets::{
-    dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, pan_knob_control_ui, pane_title,
-    percent_of_control, push_to_floor, right_aligned_knob, styled_pane, AdsrLabels, KnobFormat,
-    KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui,
+    pan_knob_control_ui, pane_title, percent_of_control, push_to_floor, right_aligned_knob,
+    styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN, PANE_MARGIN,
+    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
 
@@ -88,14 +89,22 @@ const MOD_PILL_WIDTH: f32 = 24.0;
 /// also tighten the (unrelated) waveform grid. Vertical gap is still
 /// shared: only the horizontal one was ever asked to change.
 const MOD_GRID_SPACING: egui::Vec2 = egui::vec2(0.0, OSC_GRID_SPACING.y);
+/// The mod-wheel toggle sitting above the Amount knob (`mod_contents`)
+/// — deliberately smaller than `daw_toggle_button`'s usual size (few
+/// users will ever touch it, per the live request that added it) but
+/// still needs to fit "wheel" at a small font.
+const MOD_WHEEL_TOGGLE_SIZE: egui::Vec2 = egui::vec2(32.0, PILL_HEIGHT);
+const MOD_WHEEL_TOGGLE_FONT_SIZE: f32 = 9.0;
 /// Mod's 2x2 type matrix plus its Amount knob beside it — the pure
 /// content width, no margins. Two `MOD_PILL_WIDTH` columns, the grid's
 /// own horizontal gap between them, a small gap before the knob, and
-/// the knob's own width (`KnobSize::M`'s `20.0` — a literal, not
-/// `.px()`, so this can stay a `const`). Feeds `mod_unison_column_
-/// width`'s own content-side budget (the title text usually wins, but
-/// this is the floor).
-const MOD_CONTENT_WIDTH: f32 = MOD_PILL_WIDTH * 2.0 + MOD_GRID_SPACING.x + KNOB_SPACING + 20.0;
+/// the wider of the knob's own width (`KnobSize::M`'s `20.0` — a
+/// literal, not `.px()`, so this can stay a `const`) or the mod-wheel
+/// toggle sitting above it. Feeds `mod_unison_column_width`'s own
+/// content-side budget (the title text usually wins, but this is the
+/// floor).
+const MOD_CONTENT_WIDTH: f32 =
+    MOD_PILL_WIDTH * 2.0 + MOD_GRID_SPACING.x + KNOB_SPACING + MOD_WHEEL_TOGGLE_SIZE.x;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -1062,6 +1071,7 @@ fn mod_contents(
 ) {
     let ty = find(c, &format!("Mod Osc {source} -> Osc {target} Type"));
     let amount = find(c, &format!("Mod Osc {source} -> Osc {target} Amount"));
+    let mod_wheel = find(c, &format!("Mod Osc {source} -> Osc {target} Mod Wheel"));
     let (Some(ty), Some(amount)) = (ty, amount) else {
         return;
     };
@@ -1085,22 +1095,53 @@ fn mod_contents(
                 mod_type_grid(ui, ty, (salt, "modgrid", source));
                 // The Amount knob sits in its own column, offset down by
                 // one grid row (Off/FM's own height) so its top clears
-                // that row entirely -- reserved space for the mod-wheel
-                // toggle `plans/20260924.PitchBendModWheel.md` adds
-                // there next, top-aligned with Off/FM like that plan
-                // asks. The knob's own bottom then lands flush with the
-                // grid's (AM/RM's) bottom, closer to where Unison's own
-                // last knob sits in its row (requested live).
+                // that row entirely, top-aligned with Off/FM -- the
+                // mod-wheel toggle goes there (`plans/20260924.
+                // PitchBendModWheel.md`'s own refined spec: smaller than
+                // `daw_toggle_button`'s usual size, since few users will
+                // ever touch it). The knob's own bottom then lands flush
+                // with the grid's (AM/RM's) bottom, closer to where
+                // Unison's own last knob sits in its row (requested
+                // live).
                 ui.vertical(|ui| {
-                    ui.add_space(PILL_HEIGHT + MOD_GRID_SPACING.y);
-                    knob_control_ui(
-                        ui,
-                        egui::Id::new((salt, "modamt", source)),
-                        amount,
-                        KnobSize::M,
-                        percent_of_control(amount),
-                    )
-                    .on_hover_text("Amount");
+                    if let Some(mod_wheel) = mod_wheel {
+                        let on = mod_wheel.value.get() >= 0.5;
+                        if daw_toggle_button(
+                            ui,
+                            MOD_WHEEL_TOGGLE_SIZE,
+                            on,
+                            "wheel",
+                            Some(MOD_WHEEL_TOGGLE_FONT_SIZE),
+                            ui.visuals().selection.bg_fill,
+                        )
+                        .on_hover_text("Connect to mod wheel of midi keyboard")
+                        .clicked()
+                        {
+                            parameters::record_control_touch(mod_wheel);
+                            mod_wheel.value.set(if on { 0.0 } else { 1.0 });
+                        }
+                    } else {
+                        ui.add_space(PILL_HEIGHT + MOD_GRID_SPACING.y);
+                    }
+                    // A little narrower than the toggle above it --
+                    // nudged right to sit roughly centered under it
+                    // rather than sharing its left edge (`ui.vertical`'s
+                    // own default alignment). Not `vertical_centered`:
+                    // this column has no explicit width of its own, and
+                    // that widget needs one during the invisible
+                    // measurement pass or it balloons (the same crash
+                    // class `osc_name_strip` was fixed for earlier).
+                    ui.horizontal(|ui| {
+                        ui.add_space((MOD_WHEEL_TOGGLE_SIZE.x - KnobSize::M.px()) / 2.0);
+                        knob_control_ui(
+                            ui,
+                            egui::Id::new((salt, "modamt", source)),
+                            amount,
+                            KnobSize::M,
+                            percent_of_control(amount),
+                        )
+                        .on_hover_text("Amount");
+                    });
                 });
             });
         });
