@@ -1777,7 +1777,14 @@ impl SlimphonicApp {
                                 // As an Instrument track's name: the first click
                                 // selects the track, a click on the already-selected
                                 // track opens its editor -- here the targets dialog.
-                                if name_response.clicked() {
+                                // Double-click is a direct shorthand for the same
+                                // "open" outcome regardless of prior selection,
+                                // matching the Instrument track's own
+                                // `open_and_focus` double-click arm below.
+                                if name_response.double_clicked() {
+                                    select_track_idx = Some(i);
+                                    ui.memory_mut(|m| m.open_popup(popup_id));
+                                } else if name_response.clicked() {
                                     if selected == Some(i) {
                                         ui.memory_mut(|m| m.toggle_popup(popup_id));
                                     } else {
@@ -1832,15 +1839,24 @@ impl SlimphonicApp {
                                 let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
-                                if name_response.clicked() {
+                                // Double-click is a direct shorthand for
+                                // "open the input dialog", regardless of
+                                // prior selection -- previously this arm only
+                                // selected, leaving double-click's "open"
+                                // outcome to happen only by accident (the two
+                                // clicks landing on separate frames with the
+                                // track already selected by the second one).
+                                if name_response.double_clicked() {
+                                    select_track_idx = Some(i);
+                                    refresh_sources_requested = true;
+                                    ui.memory_mut(|m| m.open_popup(input_popup_id));
+                                } else if name_response.clicked() {
                                     if selected == Some(i) {
                                         refresh_sources_requested = true;
                                         ui.memory_mut(|m| m.toggle_popup(input_popup_id));
                                     } else {
                                         select_track_idx = Some(i);
                                     }
-                                } else if name_response.double_clicked() {
-                                    select_track_idx = Some(i);
                                 }
                                 let action = audio_input_ui::draw_input_dialog_popup(
                                     ui,
