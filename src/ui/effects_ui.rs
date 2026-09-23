@@ -2578,8 +2578,23 @@ impl SlimphonicApp {
                 // the plugin for a feature that isn't even active.
                 match embedded_gui.as_mut() {
                     Some(gui) => {
-                        gui.set_keys_to_daw(*wrapper_keys_to_daw && keyboard_as_midi_enabled);
-                        if keyboard_as_midi_enabled {
+                        // Same signal `draw_native_gui_or_fallback` uses to
+                        // decide whether the companion window should even
+                        // stay mapped: has this app's own OS focus
+                        // genuinely left to another application (not just
+                        // moved to a different one of our own windows)?
+                        // Without this, a note started here then never
+                        // released -- the user alt-tabbed away mid-note,
+                        // so the eventual key-up never reaches this
+                        // window's own X11 grab -- sustained indefinitely
+                        // (reported live with Vital).
+                        let own_app_focused = main_window_focused
+                            || ctx.input(|i| i.focused)
+                            || gui.has_input_focus();
+                        gui.set_keys_to_daw(
+                            *wrapper_keys_to_daw && keyboard_as_midi_enabled && own_app_focused,
+                        );
+                        if keyboard_as_midi_enabled && own_app_focused {
                             for (key, pressed) in gui.take_alphanumeric_events() {
                                 if pressed {
                                     if let Some(note) =

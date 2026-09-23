@@ -847,8 +847,11 @@ struct SlimphonicApp {
     snap_enabled: bool,
     /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
     /// keyboard play the selected track like a scale-locked MIDI
-    /// keyboard. Never persisted -- always starts off, the same
-    /// deliberate-safety default a record-arm toggle would get.
+    /// keyboard. Defaults on at every launch (reversed from an earlier,
+    /// more cautious default after live testing: "the default should be
+    /// that the keyboard is used as MIDI... up to the user to turn it
+    /// off") -- never persisted, so this is the value every session
+    /// actually starts at, not just the first one.
     keyboard_as_midi_enabled: bool,
     keyboard_root: u8,
     keyboard_scale: computer_keyboard::KeyboardScale,
@@ -1122,7 +1125,7 @@ impl SlimphonicApp {
             time_sig_den: 4,
             grid_division: 2,
             snap_enabled: true,
-            keyboard_as_midi_enabled: false,
+            keyboard_as_midi_enabled: true,
             keyboard_root: preferred_keyboard_root_scale
                 .as_ref()
                 .map(|(root, _)| *root)
