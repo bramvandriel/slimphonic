@@ -149,10 +149,10 @@ fn stepped_raw_for(value: f32) -> f32 {
 /// trouble reading the value") once the panel background around it
 /// became noticeably lighter (`theme::palette().plugin_panel_fill`):
 /// an unfilled (transparent) knob face read as low-contrast against
-/// that lighter backdrop. `knob_control_ui`/`pan_knob_control_ui` are
-/// the only callers that should ever use this — anything drawn outside
-/// a plugin panel (the Mixer's VU knobs, the Tracks-pane input-gain
-/// knob) stays unfilled, `None`, unaffected.
+/// that lighter backdrop. `knob_control_ui`/`pan_knob_control_ui`/
+/// `nested_knob_ui` are the only callers that should ever use this —
+/// anything drawn outside a plugin panel (the Mixer's VU knobs, the
+/// Tracks-pane input-gain knob) stays unfilled, `None`, unaffected.
 const PLUGIN_KNOB_FILL: Option<egui::Color32> = Some(egui::Color32::BLACK);
 
 /// The stepped-knob dance `knob_control_ui`/`pan_knob_control_ui` both
@@ -1097,8 +1097,13 @@ fn nested_knob_ui(
 ) -> (egui::Response, egui::Response) {
     let outer_size = outer_size.px();
     let inner_size = inner_size.px();
+    // Both knobs need their own opaque black face, same as every other
+    // plugin-panel knob (`PLUGIN_KNOB_FILL`) -- an unfilled inner
+    // (tension) knob let the outer knob's own accent arc show through
+    // it where the two overlap, reported live as the Attack knob
+    // "shining through" the Attack-tension knob.
     let face = KnobFace {
-        fill: None,
+        fill: PLUGIN_KNOB_FILL,
         ring_accent: Some(accent),
         centered: false,
     };
