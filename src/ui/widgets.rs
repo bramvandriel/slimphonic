@@ -1888,36 +1888,70 @@ pub(crate) fn scale_keyboard_picker_button(
 /// what the instrument/effect wrapper's Native/Generic/Routing strip
 /// used before). Used only for that strip; not a general replacement
 /// for `SelectableLabel` elsewhere.
+/// An abstracted, flat take on the classic notebook-tab look (requested
+/// live: "abstract version of the old-fashioned tabs in Windows 95" —
+/// the previous version, a plain `SelectableLabel`-style pill, still
+/// read as a button). Not literal 3D bevels — nothing else in this
+/// app's flat palette has that — but the same *structural* cue: every
+/// inactive tab sits a few px shorter than the active one (receding
+/// behind it, the way an unselected notebook tab sits further back)
+/// with a duller face, and the strip's shared baseline groove runs
+/// under every inactive tab but stops under the active one, reading as
+/// "this tab opens straight through into the content below; the others
+/// are walled off from it." The groove is drawn per tab (skipped when
+/// `selected`) rather than once for the whole strip, so adjacent calls
+/// still read as one continuous line with a gap — this deliberately
+/// avoids trying to match the active tab's own fill to whatever the
+/// content area below actually shows, which for the Native tab is a
+/// foreign embedded window that can be any color at all.
 pub(crate) fn wrapper_tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
-    let rounding = egui::Rounding {
-        nw: 4.0,
-        ne: 4.0,
-        sw: 0.0,
-        se: 0.0,
-    };
-    let fill = if selected {
-        ui.visuals().extreme_bg_color
-    } else {
-        egui::Color32::TRANSPARENT
-    };
     let text_color = if selected {
         ui.visuals().text_color()
     } else {
         ui.visuals().weak_text_color()
     };
-    let response = ui.add(
-        egui::Button::new(egui::RichText::new(label).color(text_color))
-            .rounding(rounding)
-            .fill(fill)
-            .stroke(egui::Stroke::NONE),
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(crate::UI_FONT_SIZE),
+        text_color,
     );
-    if selected {
-        let rect = response.rect;
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 1.0,
-            egui::Stroke::new(2.0_f32, ui.visuals().selection.bg_fill),
-        );
+    let h_pad = 8.0;
+    let width = galley.size().x + h_pad * 2.0;
+    let (full_rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, ui.available_height()),
+        egui::Sense::click(),
+    );
+    // Recedes from the top when inactive; the bottom edge (where the
+    // baseline groove and the content boundary both sit) never moves.
+    let inset = if selected { 0.0 } else { 4.0 };
+    let tab_rect = egui::Rect::from_min_max(
+        egui::pos2(full_rect.left(), full_rect.top() + inset),
+        full_rect.max,
+    );
+    if ui.is_rect_visible(full_rect) {
+        let painter = ui.painter();
+        let rounding = egui::Rounding {
+            nw: 4.0,
+            ne: 4.0,
+            sw: 0.0,
+            se: 0.0,
+        };
+        let fill = if selected {
+            ui.visuals().extreme_bg_color
+        } else if response.hovered() {
+            ui.visuals().faint_bg_color
+        } else {
+            ui.visuals().faint_bg_color.gamma_multiply(0.6)
+        };
+        painter.rect_filled(tab_rect, rounding, fill);
+        painter.galley(tab_rect.center() - galley.size() / 2.0, galley, text_color);
+        if !selected {
+            painter.hline(
+                tab_rect.x_range(),
+                full_rect.bottom() - 1.0,
+                egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+            );
+        }
     }
     response
 }
