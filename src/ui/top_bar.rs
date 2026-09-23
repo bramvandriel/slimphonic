@@ -222,11 +222,6 @@ impl SlimphonicApp {
                             }
                         });
 
-                    if let Some(event_text) = self.midi.last_event_text() {
-                        ui.add_space(6.0);
-                        ui.monospace(event_text);
-                    }
-
                     ui.separator();
 
                     // Computer keyboard as a scale-locked MIDI keyboard
@@ -268,8 +263,16 @@ impl SlimphonicApp {
                 ui.horizontal(|ui| {
                     // Right-aligned and claimed first so the left-aligned
                     // messages get what's left. A temporary, dev-facing readout
-                    // of the last-touched parameter.
+                    // of the last-touched parameter, plus the MIDI note
+                    // monitor (moved here from the menu bar above) --
+                    // `right_to_left` adds right-most first, so the monitor
+                    // goes in before the separator and "Last touched" to end
+                    // up reading, left to right, "Last touched: X | C4 ↓".
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(event_text) = self.midi.last_event_text() {
+                            ui.monospace(event_text);
+                            ui.separator();
+                        }
                         let text = match &self.last_touched_parameter {
                             Some(touch) => format!("Last touched: {}", touch.display_name),
                             None => "Last touched: —".to_string(),
