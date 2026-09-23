@@ -1173,7 +1173,19 @@ fn draw_output_box(
                 envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt);
             },
         );
-        ui.separator();
+        // `egui::Separator` picks horizontal-vs-vertical from the
+        // current layout's own main direction unless told otherwise
+        // (`ui.layout().main_dir().is_horizontal()`); `styled_pane`'s
+        // `content_ui` inherits that from its own caller here -- the
+        // horizontal row `draw_triadic_synth_panel` lays the Osc column
+        // and this pane out in -- which made a bare `ui.separator()`
+        // read as a vertical rule despite Amp Envelope and Filter
+        // stacking top to bottom. Forced explicitly instead of
+        // rewrapping the whole block in its own `ui.vertical`, which
+        // added enough of its own spacing overhead to grow this pane
+        // past the three-Osc-rows-combined height it must match
+        // (`output_box_fits_the_three_row_height_it_is_given`).
+        ui.add(egui::Separator::default().horizontal());
         filter_contents(ui, c, salt);
     });
 }
