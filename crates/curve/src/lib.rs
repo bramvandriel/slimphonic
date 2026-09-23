@@ -26,19 +26,46 @@ pub struct CurvePoint {
     pub time: f32,
     /// The value at `time`, in caller-defined units.
     pub value: f32,
-    /// This segment's bow to the next point: `0.0` straight, negative
-    /// holds low then rises late, positive rises early then holds. Ignored
-    /// on the last point and on either side of a `Corner`.
+    /// This segment's bow to the next point: `0.0` straight, positive
+    /// holds low then rises late, negative rises early then holds
+    /// (verified against `interpolate`'s own formula, not just asserted
+    /// here — see `automation.rs`'s `positive_tension_holds_low_before_
+    /// rising`/`negative_tension_rises_above_linear_early`, the actual
+    /// source of truth this doc comment must keep matching). Ignored on
+    /// the last point and on either side of a `Corner`.
     pub tension: f32,
     /// See [`PointKind`].
     pub kind: PointKind,
 }
 
+/// The ADSR envelope's own ease-in/ease-out formula
+/// (`crates/resampling::envelope_curve`, mirrored again in
+/// `plugins/common/adsr.h` for the C TriadicSynth) -- ported here rather
+/// than shared as a real dependency, same reasoning `vst3_host.rs`'s own
+/// `adopt_plugin_param_value` doc comment gives for its two independent
+/// copies: a general two-point curve primitive depending on a synth-
+/// voice resampling crate (or a C plugin depending on this crate at
+/// all) would be a stranger coupling than duplicating one small, stable
+/// formula. `k` never drops below 1, so there's no infinite derivative
+/// at `t == 0` for any tension (the bug the ADSR side of this formula
+/// was itself fixed for earlier) -- unlike the plain quadratic warp
+/// this replaces, which could only ever bow gently. Both branches are
+/// monotonic on `t` in `0.0..=1.0` for every tension in `-1.0..=1.0`,
+/// preserving this module's own invariant (see its doc comment).
+fn eased(t: f32, tension: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let tension = tension.clamp(-1.0, 1.0);
+    let k = 2f32.powf(tension.abs() * 3.0);
+    if tension >= 0.0 {
+        t.powf(k)
+    } else {
+        1.0 - (1.0 - t).powf(k)
+    }
+}
+
 /// Interpolates between `a` and `b` at `time` using `a.tension`, unless
 /// either endpoint is a `Corner`, in which case the segment is straight
 /// (pinning both of a corner's segments is what guarantees the kink).
-/// The time fraction is warped (`t' = t - tension * t * (1 - t)`), which
-/// stays monotonic over the whole tension range.
 pub fn interpolate(a: &CurvePoint, b: &CurvePoint, time: f32) -> f32 {
     let span = (b.time - a.time).max(f32::EPSILON);
     let t = ((time - a.time) / span).clamp(0.0, 1.0);
@@ -47,7 +74,7 @@ pub fn interpolate(a: &CurvePoint, b: &CurvePoint, time: f32) -> f32 {
     } else {
         a.tension
     };
-    let warped = (t - effective_tension * t * (1.0 - t)).clamp(0.0, 1.0);
+    let warped = eased(t, effective_tension);
     a.value + (b.value - a.value) * warped
 }
 
@@ -104,9 +131,19 @@ mod tests {
         for tension in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let points = [point(1, 0.0, 10.0, tension), point(2, 4.0, 90.0, 0.0)];
             assert_eq!(evaluate_curve(&points, 0.0), Some(10.0));
+            // `evaluate_curve` snaps to the exact endpoint value at or past
+            // `last.time`, regardless of tension.
+            assert_eq!(evaluate_curve(&points, 4.0), Some(90.0));
+            assert_eq!(evaluate_curve(&points, 5.0), Some(90.0));
+            // Just shy of the endpoint, `eased`'s own steepness at the
+            // tension extremes means how close the value gets varies by
+            // design (unlike the old, gentler quadratic warp) -- the
+            // invariant this loop actually needs is boundedness, not a
+            // fixed near-90 number.
+            let near_end = evaluate_curve(&points, 3.999).unwrap();
             assert!(
-                (evaluate_curve(&points, 3.999).unwrap() - 89.98).abs() < 0.05,
-                "tension {tension}"
+                (10.0..=90.0).contains(&near_end),
+                "tension {tension}: {near_end} outside [10, 90]"
             );
         }
     }

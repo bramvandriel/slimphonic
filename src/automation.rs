@@ -297,9 +297,14 @@ mod tests {
                 clips: vec![clip],
             };
             assert_eq!(evaluate_track(&track, 0.0), Some(10.0), "tension {tension}");
+            assert_eq!(evaluate_track(&track, 4.0), Some(90.0), "tension {tension}");
+            // Just shy of the endpoint, how close the value gets varies by
+            // tension (the new formula is steeper at the extremes than the
+            // old quadratic warp) -- boundedness is the real invariant.
+            let near_end = evaluate_track(&track, 3.999).unwrap();
             assert!(
-                (evaluate_track(&track, 3.999).unwrap() - 89.98).abs() < 0.05,
-                "tension {tension}"
+                (10.0..=90.0).contains(&near_end),
+                "tension {tension}: {near_end} outside [10, 90]"
             );
         }
     }
