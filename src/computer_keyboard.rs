@@ -45,7 +45,7 @@ impl KeyboardScale {
     pub fn name(self) -> &'static str {
         match self {
             Self::Major => "Major (Ionian)",
-            Self::NaturalMinor => "Natural minor (Aeolian)",
+            Self::NaturalMinor => "Minor (Aeolian)",
             Self::MajorPentatonic => "Major pentatonic",
             Self::MinorPentatonic => "Minor pentatonic",
             Self::Blues => "Blues",

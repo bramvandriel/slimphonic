@@ -1785,12 +1785,12 @@ fn scale_keyboard_icon(
     // in this context (e.g. "Audio") -- not a fixed guess, so it always
     // matches, theme changes included.
     let height = ui.spacing().interact_size.y;
-    // Black rather than the default themed grey: a nice hitbox with
-    // less visual clutter at this small a size (requested live after
-    // the first cramped pass).
+    // Fully transparent rather than a solid fill: a nice hitbox with no
+    // extra visual clutter at this small a size (requested live after
+    // an intermediate black-fill pass).
     let response = ui.add_sized(
         [width, height],
-        egui::Button::new("").fill(egui::Color32::BLACK),
+        egui::Button::new("").fill(egui::Color32::TRANSPARENT),
     );
     if ui.is_rect_visible(response.rect) {
         let rect = response.rect;
@@ -1814,8 +1814,11 @@ fn scale_keyboard_icon(
         // the button's own top edge, the white-key row's bottom pixels
         // touch its bottom edge.
         let r = (height * 0.16).min(width / 7.0 * 0.36);
-        let white_cy = rect.bottom() - r;
-        let black_cy = rect.top() + r;
+        // A further 1px inward from each edge (requested live) -- the
+        // black-key row now sits a shade below the button's own top
+        // edge, the white-key row a shade above its bottom edge.
+        let white_cy = rect.bottom() - r - 1.0;
+        let black_cy = rect.top() + r + 1.0;
         for (i, &pc) in SCALE_KEYBOARD_WHITE_KEY_PC.iter().enumerate() {
             let cx = rect.left() + (i as f32 + 0.5) * rect.width() / 7.0;
             painter.circle(
@@ -1876,12 +1879,24 @@ pub(crate) fn scale_keyboard_picker_button(
                 }
             });
             ui.add_space(4.0);
+            ui.separator();
             ui.label("Scale");
-            egui::ComboBox::from_id_salt(response.id.with("scale_keyboard_scale_combo"))
-                .selected_text(scale.name())
-                .show_ui(ui, |ui| {
-                    for candidate in crate::computer_keyboard::KeyboardScale::ALL {
-                        ui.selectable_value(scale, candidate, candidate.name());
+            egui::Grid::new(response.id.with("scale_keyboard_scale_grid"))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (i, candidate) in crate::computer_keyboard::KeyboardScale::ALL
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if ui
+                            .selectable_label(*scale == candidate, candidate.name())
+                            .clicked()
+                        {
+                            *scale = candidate;
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
                     }
                 });
         },
