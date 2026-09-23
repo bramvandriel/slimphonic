@@ -74,28 +74,27 @@ const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 /// — requested live once the wider pane margins made it read a little
 /// cramped.
 const OSC_ROW_WIDTH_EXTRA_FRACTION: f32 = 0.10;
-/// Mod's own pill width for its 2x2 type matrix — back to the shared
-/// `PILL_WIDTH` (an earlier 40%-smaller value, from when the Mod/Unison
-/// sections read as too wide, left "Off"/"FM"/"AM"/"RM" too small to
-/// fit their own text once actually built — reported live). Filter's
-/// own Off/LP/HP/BP row (`wide_pill_row`) already proves this size
-/// fits text of this shape fine.
-const MOD_PILL_WIDTH: f32 = PILL_WIDTH;
+/// Mod's own pill width for its 2x2 type matrix. Went from the shared
+/// `PILL_WIDTH` down to 60% (too small to fit "Off"/"FM"/"AM"/"RM") and
+/// back up to the full size once — this is a middle ground, pulled in
+/// again once the full size read as needing the buttons "closer
+/// together" (requested live). `mod_pill_width_fits_every_label`
+/// guards the actual failure mode (text no longer fitting), so this
+/// can be tuned by eye without silently regressing into that again.
+const MOD_PILL_WIDTH: f32 = 24.0;
 /// `mod_type_grid`'s own gap — no longer shared with the waveform
-/// grid's `OSC_GRID_SPACING`: once the pills above grew back to full
-/// width, the horizontal gap specifically was asked to shrink, without
-/// asking to also tighten the (unrelated) waveform grid.
-const MOD_GRID_SPACING: egui::Vec2 = egui::vec2(1.0, OSC_GRID_SPACING.y);
+/// grid's `OSC_GRID_SPACING`: the horizontal gap specifically was asked
+/// to shrink (twice now — "pulled closer together"), without asking to
+/// also tighten the (unrelated) waveform grid. Vertical gap is still
+/// shared: only the horizontal one was ever asked to change.
+const MOD_GRID_SPACING: egui::Vec2 = egui::vec2(0.0, OSC_GRID_SPACING.y);
 /// Mod's 2x2 type matrix plus its Amount knob beside it — the pure
 /// content width, no margins. Two `MOD_PILL_WIDTH` columns, the grid's
 /// own horizontal gap between them, a small gap before the knob, and
 /// the knob's own width (`KnobSize::M`'s `20.0` — a literal, not
-/// `.px()`, so this can stay a `const`). Used both as
-/// `mod_unison_column_width`'s own content-side budget and as the
-/// accent rule's explicit width in `mod_pane_title`, so the rule still
-/// ends at the Amount knob's own right edge even once the column
-/// itself is stretched wider to fit the title text (see that
-/// function's own doc comment).
+/// `.px()`, so this can stay a `const`). Feeds `mod_unison_column_
+/// width`'s own content-side budget (the title text usually wins, but
+/// this is the floor).
 const MOD_CONTENT_WIDTH: f32 = MOD_PILL_WIDTH * 2.0 + MOD_GRID_SPACING.x + KNOB_SPACING + 20.0;
 
 fn find<'a>(
@@ -1050,32 +1049,6 @@ fn mod_unison_column_width(ui: &egui::Ui) -> f32 {
     MOD_CONTENT_WIDTH.max(title_width) + PANE_LEFT_MARGIN + PANE_MARGIN
 }
 
-/// [`pane_title`], but with an explicit rule width instead of
-/// stretching to `ui.available_width()` — the Mod pane's own column is
-/// now sized to fit its title text, which can be wider than the
-/// pills+knob content sitting below it, and the accent rule should
-/// still end exactly at the Amount knob's own right edge, not the
-/// column's own (requested live). Kept local rather than adding a
-/// parameter to the shared function, same reasoning as this file's
-/// other local pill/title variants.
-fn mod_pane_title(ui: &mut egui::Ui, text: &str, rule_width: f32) {
-    let accent = ui.visuals().selection.bg_fill;
-    let resp = ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .strong()
-            .size(crate::UI_FONT_SIZE)
-            .extra_letter_spacing(1.1),
-    );
-    let width = rule_width.max(resp.rect.width());
-    let y = resp.rect.bottom() + 2.0;
-    ui.painter().hline(
-        resp.rect.left()..=resp.rect.left() + width,
-        y,
-        egui::Stroke::new(1.0_f32, accent),
-    );
-    ui.add_space(5.0);
-}
-
 /// The "Mod `source` -> Osc `target`" section: an Off/FM/AM/RM pill row
 /// and a right-aligned Amount knob, inline inside oscillators 1 and 2's
 /// own row now (used to be a separate pane of its own). Plain ASCII
@@ -1094,28 +1067,41 @@ fn mod_contents(
     };
     ui.vertical(|ui| {
         ui.set_width(mod_unison_column_width(ui));
-        mod_pane_title(ui, &format!("Mod -> Osc {target}"), MOD_CONTENT_WIDTH);
+        // Plain `pane_title`, matching `unison_contents`' own call
+        // exactly (same function, same shared column width) so the two
+        // accent rules are guaranteed the same width rather than each
+        // computed separately (requested live: they read as different
+        // widths, and should be identical).
+        pane_title(ui, format!("Mod -> Osc {target}"));
         // Off/FM/AM/RM as a 2x2 matrix (was a single row of four) so it
-        // lines up with the waveform grid's own lowest two rows, with
-        // the Amount knob sitting right beside it -- both pushed to the
-        // row's own floor, same reasoning `mod_contents` already used
-        // for the knob alone (the 2x2 grid is taller than one knob, so
-        // it now sets the budget). `egui::Grid`'s own real height lands
-        // a shade taller than this estimate; see the small slack in
-        // `mod_contents_height_never_exceeds_its_target_min_height`
-        // rather than chasing an exact match here.
+        // lines up with the waveform grid's own lowest two rows.
+        // `egui::Grid`'s own real height lands a shade taller than this
+        // estimate; see the small slack in `mod_contents_height_never_
+        // exceeds_its_target_min_height` rather than chasing an exact
+        // match here.
         let content_height = 2.0 * PILL_HEIGHT + MOD_GRID_SPACING.y;
         push_to_floor(ui, content_height, |ui| {
             ui.horizontal(|ui| {
                 mod_type_grid(ui, ty, (salt, "modgrid", source));
-                knob_control_ui(
-                    ui,
-                    egui::Id::new((salt, "modamt", source)),
-                    amount,
-                    KnobSize::M,
-                    percent_of_control(amount),
-                )
-                .on_hover_text("Amount");
+                // The Amount knob sits in its own column, offset down by
+                // one grid row (Off/FM's own height) so its top clears
+                // that row entirely -- reserved space for the mod-wheel
+                // toggle `plans/20260924.PitchBendModWheel.md` adds
+                // there next, top-aligned with Off/FM like that plan
+                // asks. The knob's own bottom then lands flush with the
+                // grid's (AM/RM's) bottom, closer to where Unison's own
+                // last knob sits in its row (requested live).
+                ui.vertical(|ui| {
+                    ui.add_space(PILL_HEIGHT + MOD_GRID_SPACING.y);
+                    knob_control_ui(
+                        ui,
+                        egui::Id::new((salt, "modamt", source)),
+                        amount,
+                        KnobSize::M,
+                        percent_of_control(amount),
+                    )
+                    .on_hover_text("Amount");
+                });
             });
         });
     });
@@ -1622,6 +1608,37 @@ mod pane_height_regression_probe {
         // pixel-perfect budgeting.
         let slack = 4.0_f32;
         assert!(height <= target_min_height + slack, "Mod contents grew to {height}px, well past its {target_min_height}px target plus slack (an Osc row's own height)");
+    }
+
+    /// `MOD_PILL_WIDTH` has been tuned by eye more than once (see its own
+    /// doc comment) -- this is the actual failure mode to guard rather
+    /// than a specific pixel value: "Off" (the widest of the four
+    /// labels) must still fit inside its own pill, with a little
+    /// breathing room, at whatever width gets picked.
+    #[test]
+    fn mod_pill_width_fits_every_label() {
+        let ctx = egui::Context::default();
+        let mut widest = 0.0_f32;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for label in MOD_TYPE_LABELS {
+                    let w = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            label.to_string(),
+                            egui::FontId::proportional(crate::UI_FONT_SIZE),
+                            egui::Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                    });
+                    widest = widest.max(w);
+                }
+            });
+        });
+        assert!(
+            MOD_PILL_WIDTH >= widest + 2.0,
+            "MOD_PILL_WIDTH ({MOD_PILL_WIDTH}px) is too narrow for the widest label ({widest}px) plus a little breathing room"
+        );
     }
 }
 
