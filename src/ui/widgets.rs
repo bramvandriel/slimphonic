@@ -1712,7 +1712,18 @@ pub(crate) fn dialog_popup_with<R>(
     }
     let area = egui::Area::new(id)
         .kind(egui::UiKind::Popup)
-        .order(egui::Order::Foreground)
+        // `Order::Tooltip`, not the more usual `Order::Foreground`: the
+        // Mixer's own routing-cable painter (`mixer.rs`) also draws at
+        // `Order::Foreground`, and since the Mixer pane is laid out
+        // after the top bar every frame, same-order layers are
+        // composited in that same submission order -- the cables ended
+        // up drawn over this popup instead of under it (reported live:
+        // the root/scale picker "does not land on top of a
+        // connector"). `Order::Tooltip` is the level this codebase
+        // already uses for "must always be on top regardless of what
+        // else is Foreground" (`draw_drag_ghost`'s own drag-ghost
+        // overlay).
+        .order(egui::Order::Tooltip)
         .fixed_pos(anchor.rect.left_bottom())
         .default_width(min_width)
         .pivot(egui::Align2::LEFT_TOP)

@@ -444,7 +444,11 @@ impl SlimphonicApp {
         }
         let mut child_combo_open = false;
         let frame = egui::Frame::popup(ui.style());
-        let area_response = egui::Area::new(ui.make_persistent_id("audio_settings_popup")).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(button.rect.left_bottom()).pivot(egui::Align2::LEFT_TOP).show(ui.ctx(), |ui| {
+        // `Order::Tooltip`, same reasoning as `widgets::dialog_popup_with`:
+        // the Mixer's own routing-cable painter also uses `Order::
+        // Foreground` and draws after the top bar every frame, so a
+        // same-order top-menu popup could end up drawn under it.
+        let area_response = egui::Area::new(ui.make_persistent_id("audio_settings_popup")).kind(egui::UiKind::Popup).order(egui::Order::Tooltip).fixed_pos(button.rect.left_bottom()).pivot(egui::Align2::LEFT_TOP).show(ui.ctx(), |ui| {
             frame.show(ui, |ui| {
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
             ui.set_min_width(220.0);
