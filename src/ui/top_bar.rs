@@ -149,7 +149,6 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    ui.label("Tempo");
                     ui.add(
                         egui::DragValue::new(&mut self.tempo_bpm)
                             .speed(0.5)
@@ -157,9 +156,6 @@ impl SlimphonicApp {
                             .suffix(" BPM"),
                     );
 
-                    ui.separator();
-
-                    ui.label("Time Sig");
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
                     egui::ComboBox::from_id_salt("time_sig_combo")
                         .width(42.0)
