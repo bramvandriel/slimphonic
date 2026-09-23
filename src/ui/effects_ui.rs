@@ -544,8 +544,30 @@ pub(crate) struct AppDrag<'a> {
     pub released: bool,
 }
 
+/// True for a bundled instrument that has its own Slimphonic-drawn
+/// panel (`draw_instrument_panel`'s own by-id dispatch below) but no
+/// real `clap.gui` of its own to embed. Unlike a hosted third-party
+/// synth's Native tab (a genuinely separate embedded window), these
+/// have no such window at all -- but they still have a *preferred,
+/// non-generic* view, the same shape as Native/Generic conceptually,
+/// just drawn in-process instead of embedded. Lets the wrapper offer
+/// the same two-tab choice either way instead of collapsing to a
+/// single, misleadingly-labeled "Generic" tab for these three
+/// specifically (requested live: TriadicSynth's own wrapper read as a
+/// different, simplified wrapper next to a third-party synth's, rather
+/// than the same wrapper whose first tab means something slightly
+/// different).
+pub(crate) fn bundled_instrument_has_dedicated_panel(plugin_id: &str) -> bool {
+    plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID
+        || plugin_id == crate::BUNDLED_SAMPLER_ID
+        || plugin_id == crate::BUNDLED_DRUMKIT_ID
+}
+
 /// Picks the dedicated panel for a bundled instrument by exact plugin
-/// id (never by name), else the generic panel. `drumkit_drag`/
+/// id (never by name), else the generic panel -- unless `force_generic`
+/// (the Generic tab explicitly picked), which always shows the generic
+/// raw parameter list regardless of plugin id, the same list a
+/// third-party synth's own Generic tab already showed. `drumkit_drag`/
 /// `drumkit_drag_resolved` only matter for the Drum Kit arm — see
 /// `AppDrag`'s own doc comment. Every *other* arm's drop handling
 /// (a sample landing anywhere on its editor loads it the same way
@@ -563,10 +585,11 @@ fn draw_instrument_panel(
     beats_per_bar: u32,
     drumkit_drag: Option<AppDrag<'_>>,
     drumkit_drag_resolved: &mut bool,
+    force_generic: bool,
 ) {
-    if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
+    if !force_generic && handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
         super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
-    } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
+    } else if !force_generic && handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
         super::sampler_ui::draw_sampler_panel(
             ui,
             handle,
@@ -575,7 +598,7 @@ fn draw_instrument_panel(
             tempo_bpm,
             beats_per_bar,
         );
-    } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
+    } else if !force_generic && handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
         *drumkit_drag_resolved = super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag);
     } else {
         draw_generic_instrument_panel(ui, handle, track, test_note_held);
@@ -2163,7 +2186,17 @@ impl SlimphonicApp {
                     .with_native_gui_mut(|gui| gui.supported())
                     .unwrap_or(false)
             });
-            let effective_tab = track.wrapper_tab.unwrap_or(if gui_supported {
+            // Real `clap.gui` embedding (`gui_supported`) or one of our
+            // own bundled instruments' dedicated panel -- either way,
+            // the wrapper offers a real two-tab choice; see
+            // `bundled_instrument_has_dedicated_panel`'s own doc
+            // comment. Only `gui_supported` itself (not this) governs
+            // `native_size_hint`/`default_size` below or `draw_native_
+            // gui_or_fallback`'s embedding attempt further down -- a
+            // dedicated panel is drawn in-process, never embedded.
+            let has_dedicated_panel = matches!(&track.slot, InstrumentSlot::Clap(handle) if bundled_instrument_has_dedicated_panel(&handle.plugin_id));
+            let has_preferred_view = gui_supported || has_dedicated_panel;
+            let effective_tab = track.wrapper_tab.unwrap_or(if has_preferred_view {
                 crate::WrapperTab::Native
             } else {
                 crate::WrapperTab::Generic
@@ -2399,18 +2432,30 @@ impl SlimphonicApp {
                     }
                 }
                 // The wrapper bar: the Native/Generic tab strip every
-                // instrument gets; without `clap.gui` only Generic is shown,
-                // permanently active.
+                // instrument gets, real `clap.gui` or one of our own
+                // bundled instruments' dedicated panel alike (labeled
+                // "Slimphonic" instead of "Native" for the latter --
+                // it's a genuinely different first tab, drawn in-process
+                // rather than a real embedded window, but the same
+                // two-tab *shape*). Only when neither applies (a
+                // third-party plugin with no `clap.gui` at all) does the
+                // bar collapse to a single, permanently-active Generic
+                // tab.
                 egui::TopBottomPanel::top("instrument_wrapper_bar")
                     .exact_height(WRAPPER_BAR_HEIGHT)
                     .show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
-                            if gui_supported {
+                            if has_preferred_view {
+                                let first_tab_label = if gui_supported {
+                                    "Native"
+                                } else {
+                                    "Slimphonic"
+                                };
                                 if wrapper_tab_button(
                                     ui,
                                     effective_tab == crate::WrapperTab::Native,
-                                    "Native",
+                                    first_tab_label,
                                 )
                                 .clicked()
                                 {
@@ -2437,18 +2482,28 @@ impl SlimphonicApp {
                                 // feature on this track instead. Space itself
                                 // is unaffected either way -- it's always
                                 // grabbed for the transport, independent of
-                                // this toggle.
-                                ui.add_space(6.0);
-                                ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
-                                    "On: alphanumeric keys play this track from the \
+                                // this toggle. Gated on real `gui_supported`
+                                // specifically, not `has_preferred_view`: a
+                                // dedicated panel (TriadicSynth/Sampler/Drum
+                                // Kit) is drawn in-process, so it never steals
+                                // X11 keyboard focus the way a real embedded
+                                // native window can -- showing this toggle
+                                // there would be a control with nothing to do.
+                                if gui_supported {
+                                    ui.add_space(6.0);
+                                    ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
+                                        "On: alphanumeric keys play this track from the \
                                          computer keyboard, even while this window's own \
                                          native GUI has focus.\n\
                                          Off: alphanumeric keys go to the plugin's own GUI \
                                          (e.g. to type into it).\n\
                                          Space always goes to the DAW either way.",
-                                );
+                                    );
+                                }
                             } else {
-                                // No native GUI: just the Generic tab. Ordinary
+                                // No preferred view at all (a third-party
+                                // plugin with no `clap.gui`): just the
+                                // Generic tab, permanently active. Ordinary
                                 // egui keyboard input already reaches the DAW
                                 // here (this viewport has no X11-grabbing
                                 // companion window to steal it), so the
@@ -2529,6 +2584,7 @@ impl SlimphonicApp {
                                             beats_per_bar,
                                             drumkit_drag,
                                             &mut drumkit_drag_resolved,
+                                            effective_tab == crate::WrapperTab::Generic,
                                         )
                                     },
                                 );
