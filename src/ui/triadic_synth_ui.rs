@@ -54,11 +54,6 @@ const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
 /// Extra room between the waveform grid and the knob grid in an Osc
 /// row; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
-/// The AHDSR cluster's natural height (label, spacing, an `L` knob),
-/// measured with a headless probe: `KnobSize::L.px()` alone undershot
-/// by ~17px and `push_to_floor` turned that into the Envelope panes
-/// growing taller than an Osc row. Held exactly by the regression probe.
-const ADSR_CLUSTER_HEIGHT: f32 = 46.0;
 /// Salts for the invisible measurement passes, so their widget ids never
 /// collide with the real draws of the same content.
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
@@ -1202,11 +1197,13 @@ fn envelope_contents(
     ui.vertical(|ui| {
         pane_title(ui, title);
         if let Some(indices) = adsr_indices(&handle.controls, names) {
-            // Pushed to the pane's floor; the label sits above the knob, so
-            // `ADSR_CLUSTER_HEIGHT`, not the knob's diameter.
-            push_to_floor(ui, ADSR_CLUSTER_HEIGHT, |ui| {
-                draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
-            });
+            // No more floor-push: that anchored the knobs to the bottom
+            // of a short, standalone Envelope pane so they lined up with
+            // an Osc row's own bottom-aligned knobs beside it. Now that
+            // Envelope sits above Filter in one taller merged pane
+            // instead, the knobs read more naturally right under the
+            // title, with the ordinary pane spacing between them.
+            draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
         }
     });
 }
