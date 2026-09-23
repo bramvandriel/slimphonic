@@ -1785,7 +1785,13 @@ fn scale_keyboard_icon(
     // in this context (e.g. "Audio") -- not a fixed guess, so it always
     // matches, theme changes included.
     let height = ui.spacing().interact_size.y;
-    let response = ui.add_sized([width, height], egui::Button::new(""));
+    // Black rather than the default themed grey: a nice hitbox with
+    // less visual clutter at this small a size (requested live after
+    // the first cramped pass).
+    let response = ui.add_sized(
+        [width, height],
+        egui::Button::new("").fill(egui::Color32::BLACK),
+    );
     if ui.is_rect_visible(response.rect) {
         let rect = response.rect;
         let painter = ui.painter();
@@ -1802,12 +1808,14 @@ fn scale_keyboard_icon(
             }
         };
         // Both rows share one radius (a row-dependent radius read as
-        // "not all circles are the same size") and sit close together,
-        // slightly overlapping vertically like a real piano's black/
-        // white keys -- not spaced across the button's full height.
-        let r = (height * 0.19).min(width / 7.0 * 0.42);
-        let white_cy = rect.center().y + r * 0.7;
-        let black_cy = rect.center().y - r * 0.7;
+        // "not all circles are the same size"), a bit smaller than the
+        // first pass. Each row is pushed to its own extreme instead of
+        // huddling near center: the black-key row's top pixels touch
+        // the button's own top edge, the white-key row's bottom pixels
+        // touch its bottom edge.
+        let r = (height * 0.16).min(width / 7.0 * 0.36);
+        let white_cy = rect.bottom() - r;
+        let black_cy = rect.top() + r;
         for (i, &pc) in SCALE_KEYBOARD_WHITE_KEY_PC.iter().enumerate() {
             let cx = rect.left() + (i as f32 + 0.5) * rect.width() / 7.0;
             painter.circle(
