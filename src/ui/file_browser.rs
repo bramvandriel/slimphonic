@@ -807,6 +807,77 @@ pub(crate) fn draw_file_picker(
     picked
 }
 
+/// The outcome of one frame's interaction with [`draw_folder_browser`].
+pub(crate) enum FolderPick {
+    None,
+    /// Navigate into (or up out of) a folder; the caller re-draws next
+    /// frame with this as the new `dir`.
+    BrowseInto(PathBuf),
+    /// "Use This Folder" was clicked.
+    Confirmed(PathBuf),
+    Cancel,
+}
+
+/// A folder-only browser for picking a directory to use as a new
+/// library root: up-one-level, navigate into a subfolder, "Use This
+/// Folder"/"Cancel". Originally the Samples browser's own "Manage
+/// sample libraries" -> "+ Add Library…" flow; factored out here so
+/// TriadicSynth's own preset-library "+ Add library…" flow can reuse
+/// the exact same widget instead of a bare typed-path text field
+/// (requested live: "re-use that library browser... make it a generic
+/// ui element"). Purely a function of `dir` — the caller owns all
+/// persisted state (which directory is currently shown, whether the
+/// picker is even open) and decides what a `Confirmed` pick means.
+pub(crate) fn draw_folder_browser(
+    ui: &mut egui::Ui,
+    dir: &Path,
+    scroll_id: impl std::hash::Hash,
+) -> FolderPick {
+    let mut result = FolderPick::None;
+    ui.horizontal(|ui| {
+        if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+            if let Some(parent) = dir.parent() {
+                result = FolderPick::BrowseInto(parent.to_path_buf());
+            }
+        }
+        ui.add(egui::Label::new(dir.display().to_string()).truncate());
+    });
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .id_salt(scroll_id)
+        .max_height(220.0)
+        .show(ui, |ui| {
+            if let Ok(read_dir) = std::fs::read_dir(dir) {
+                let mut dirs: Vec<PathBuf> = read_dir
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                dirs.sort();
+                for d in dirs {
+                    let name = d
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    if ui.selectable_label(false, format!("📁 {name}")).clicked() {
+                        result = FolderPick::BrowseInto(d);
+                    }
+                }
+            }
+        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button("Use This Folder").clicked() {
+            result = FolderPick::Confirmed(dir.to_path_buf());
+        }
+        if ui.button("Cancel").clicked() {
+            result = FolderPick::Cancel;
+        }
+    });
+    result
+}
+
 /// Whether `path`'s extension identifies it as a plugin file this DAW
 /// knows how to host — LADSPA's `.so` or CLAP's `.clap`.
 fn is_supported_plugin_file(path: &Path) -> bool {
@@ -2407,49 +2478,15 @@ impl SlimphonicApp {
                     Some(dir) => {
                         ui.label("Choose a folder to add as a sample library:");
                         ui.separator();
-                        ui.horizontal(|ui| {
-                            if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                                if let Some(parent) = dir.parent() {
-                                    browse_into = Some(parent.to_path_buf());
-                                }
-                            }
-                            ui.add(egui::Label::new(dir.display().to_string()).truncate());
-                        });
-                        ui.separator();
-                        egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                if let Ok(read_dir) = std::fs::read_dir(dir) {
-                                    let mut dirs: Vec<PathBuf> = read_dir
-                                        .flatten()
-                                        .map(|e| e.path())
-                                        .filter(|p| p.is_dir())
-                                        .collect();
-                                    dirs.sort();
-                                    for d in dirs {
-                                        let name = d
-                                            .file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                            .to_string();
-                                        if ui
-                                            .selectable_label(false, format!("📁 {name}"))
-                                            .clicked()
-                                        {
-                                            browse_into = Some(d);
-                                        }
-                                    }
-                                }
-                            });
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if ui.button("Use This Folder").clicked() {
-                                confirm_add = Some(dir.clone());
-                            }
-                            if ui.button("Cancel").clicked() {
+                        match draw_folder_browser(ui, dir, "sample_library_manager_folder_browser")
+                        {
+                            FolderPick::None => {}
+                            FolderPick::BrowseInto(d) => browse_into = Some(d),
+                            FolderPick::Confirmed(d) => confirm_add = Some(d),
+                            FolderPick::Cancel => {
                                 cancel_adding = true;
                             }
-                        });
+                        }
                     }
                 }
             });

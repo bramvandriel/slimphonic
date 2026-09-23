@@ -17,7 +17,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
-use super::file_browser::draw_file_picker;
+use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui,
     pan_knob_control_ui, pane_title, percent_of_control, push_to_floor, right_aligned_knob,
@@ -412,6 +412,12 @@ fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
 /// the multi-library browser).
 const LOAD_LEFT_COLUMN_WIDTH: f32 = 240.0;
 const LOAD_RIGHT_COLUMN_WIDTH: f32 = 200.0;
+/// At least 20 rows of presets visible before the list needs to
+/// scroll (requested live: it had shrunk to a sliver). Approximate --
+/// `draw_file_picker`'s own row height is whatever a single line of
+/// body text plus the surrounding style's item spacing comes out to,
+/// not a fixed constant this file owns.
+const LOAD_PRESET_LIST_MIN_HEIGHT: f32 = 400.0;
 
 fn draw_load_popup(
     ui: &mut egui::Ui,
@@ -429,7 +435,10 @@ fn draw_load_popup(
     let dir_id = open_id.with("dir");
     let selected_id = open_id.with("selected");
     let add_lib_open_id = open_id.with("add_lib_open");
-    let add_lib_path_id = open_id.with("add_lib_path");
+    // `true` while showing the folder browser itself; `false` once a
+    // folder's been picked and only the name is left to confirm.
+    let add_lib_browsing_id = open_id.with("add_lib_browsing");
+    let add_lib_dir_id = open_id.with("add_lib_dir");
     let add_lib_name_id = open_id.with("add_lib_name");
 
     let factory = presets::factory_preset_dir(plugin_id);
@@ -461,9 +470,12 @@ fn draw_load_popup(
     let mut add_lib_open: bool = ui
         .memory(|m| m.data.get_temp(add_lib_open_id))
         .unwrap_or(false);
-    let mut add_lib_path: String = ui
-        .memory(|m| m.data.get_temp(add_lib_path_id))
-        .unwrap_or_default();
+    let mut add_lib_browsing: bool = ui
+        .memory(|m| m.data.get_temp(add_lib_browsing_id))
+        .unwrap_or(true);
+    let mut add_lib_dir: PathBuf = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(add_lib_dir_id))
+        .unwrap_or_else(|| current_dir.clone());
     let mut add_lib_name: String = ui
         .memory(|m| m.data.get_temp(add_lib_name_id))
         .unwrap_or_default();
@@ -481,56 +493,110 @@ fn draw_load_popup(
                 let picked = ui
                     .vertical(|ui| {
                         ui.set_width(LOAD_LEFT_COLUMN_WIDTH);
-                        let picked = draw_file_picker(
-                            ui,
-                            &mut current_dir,
-                            open_id.with("scroll"),
-                            &libraries,
-                            |path| {
-                                presets::is_preset_file(plugin_id, path)
-                                    && factory_init_path.as_deref() != Some(path)
-                            },
-                            "🎛",
-                            "No presets here.",
-                            true,
-                            true,
-                            &mut selected,
-                        );
+                        // Reserves at least 20 rows for the preset list
+                        // itself, regardless of whatever else (the
+                        // library tabs, the Add-library flow below) sits
+                        // in this same column -- it had shrunk to a
+                        // sliver once that flow grew (reported live).
+                        // `draw_file_picker`'s own `ScrollArea` has no
+                        // height of its own; without a floor here it just
+                        // took whatever was left over.
+                        let picked = ui
+                            .allocate_ui(
+                                egui::vec2(LOAD_LEFT_COLUMN_WIDTH, LOAD_PRESET_LIST_MIN_HEIGHT),
+                                |ui| {
+                                    draw_file_picker(
+                                        ui,
+                                        &mut current_dir,
+                                        open_id.with("scroll"),
+                                        &libraries,
+                                        |path| {
+                                            presets::is_preset_file(plugin_id, path)
+                                                && factory_init_path.as_deref() != Some(path)
+                                        },
+                                        "🎛",
+                                        "No presets here.",
+                                        true,
+                                        true,
+                                        &mut selected,
+                                    )
+                                },
+                            )
+                            .inner;
                         ui.separator();
-                        // Same minimal typed-path flow the Save dialog used
-                        // to have (removed from there, section 3 above):
-                        // name it, point it at a folder (existing or not --
-                        // it doesn't need to exist yet).
+                        // The exact same folder-browser widget the
+                        // Samples browser's own "Manage sample
+                        // libraries" -> "+ Add Library…" flow uses
+                        // (`draw_folder_browser`, factored out of that
+                        // dialog for this) instead of a bare typed-path
+                        // text field -- requested live ("re-use that
+                        // library browser"). Two steps: browse to a
+                        // folder, then confirm/edit its name (TriadicSynth's
+                        // own libraries keep the editable name the old
+                        // flow already had; the Samples browser's own
+                        // version skips this step and just uses the
+                        // folder's own name, since it has no separate
+                        // per-library display name).
                         if add_lib_open {
                             ui.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("Name");
-                                    ui.text_edit_singleline(&mut add_lib_name);
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Path");
-                                    ui.text_edit_singleline(&mut add_lib_path);
-                                });
-                                ui.horizontal(|ui| {
-                                    if ui.button("Add").clicked()
-                                        && !add_lib_name.trim().is_empty()
-                                        && !add_lib_path.trim().is_empty()
-                                    {
-                                        new_library = Some(settings::PresetLibraryEntry {
-                                            name: add_lib_name.trim().to_string(),
-                                            path: PathBuf::from(add_lib_path.trim()),
-                                        });
-                                        add_lib_open = false;
-                                        add_lib_name.clear();
-                                        add_lib_path.clear();
+                                if add_lib_browsing {
+                                    match draw_folder_browser(
+                                        ui,
+                                        &add_lib_dir,
+                                        open_id.with("add_lib_browse_scroll"),
+                                    ) {
+                                        FolderPick::None => {}
+                                        FolderPick::BrowseInto(d) => add_lib_dir = d,
+                                        FolderPick::Confirmed(d) => {
+                                            if add_lib_name.trim().is_empty() {
+                                                add_lib_name = d
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_default();
+                                            }
+                                            add_lib_dir = d;
+                                            add_lib_browsing = false;
+                                        }
+                                        FolderPick::Cancel => {
+                                            add_lib_open = false;
+                                            add_lib_name.clear();
+                                        }
                                     }
-                                    if ui.button("Cancel").clicked() {
-                                        add_lib_open = false;
-                                    }
-                                });
+                                } else {
+                                    ui.label(format!("Adding: {}", add_lib_dir.display()));
+                                    ui.horizontal(|ui| {
+                                        ui.label("Name");
+                                        ui.text_edit_singleline(&mut add_lib_name);
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !add_lib_name.trim().is_empty(),
+                                                egui::Button::new("Add"),
+                                            )
+                                            .clicked()
+                                        {
+                                            new_library = Some(settings::PresetLibraryEntry {
+                                                name: add_lib_name.trim().to_string(),
+                                                path: add_lib_dir.clone(),
+                                            });
+                                            add_lib_open = false;
+                                            add_lib_name.clear();
+                                        }
+                                        if ui.button("Change folder…").clicked() {
+                                            add_lib_browsing = true;
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            add_lib_open = false;
+                                            add_lib_name.clear();
+                                        }
+                                    });
+                                }
                             });
                         } else if ui.button("+ Add library…").clicked() {
                             add_lib_open = true;
+                            add_lib_browsing = true;
+                            add_lib_dir = current_dir.clone();
                         }
                         picked
                     })
@@ -583,9 +649,10 @@ fn draw_load_popup(
 
     ui.memory_mut(|m| {
         m.data.insert_temp(dir_id, current_dir.clone());
+        m.data.insert_temp(add_lib_browsing_id, add_lib_browsing);
+        m.data.insert_temp(add_lib_dir_id, add_lib_dir.clone());
         m.data.insert_temp(selected_id, selected.clone());
         m.data.insert_temp(add_lib_open_id, add_lib_open);
-        m.data.insert_temp(add_lib_path_id, add_lib_path);
         m.data.insert_temp(add_lib_name_id, add_lib_name);
     });
 
