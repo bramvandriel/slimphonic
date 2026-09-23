@@ -340,6 +340,33 @@ fn draw_track_name_button(
     .inner
 }
 
+/// The outcome of a "select, or select-then-open, or double-click-to-
+/// open-directly" gesture: a click on an unselected object selects it;
+/// a click on an already-selected object opens it; a double-click opens
+/// it directly regardless of prior selection. Shared by every track-
+/// name button and an effect slot (`plans/done/20260923.
+/// SelectThenOpenPattern.md`) -- previously four independent copies of
+/// the same `if/else` across the four track kinds.
+pub(crate) enum SelectOpen {
+    None,
+    Select,
+    Open,
+}
+
+pub(crate) fn select_or_open(response: &egui::Response, already_selected: bool) -> SelectOpen {
+    if response.double_clicked() {
+        SelectOpen::Open
+    } else if response.clicked() {
+        if already_selected {
+            SelectOpen::Open
+        } else {
+            SelectOpen::Select
+        }
+    } else {
+        SelectOpen::None
+    }
+}
+
 /// The shared right-click menu on a track's name button: Rename and
 /// Remove Track everywhere, plus whatever `extra` adds (drawing its own
 /// leading separator).
@@ -1774,22 +1801,23 @@ impl SlimphonicApp {
                                 let popup_id = egui::Id::new(("automation_targets_popup", track.id));
                                 let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
-                                // As an Instrument track's name: the first click
-                                // selects the track, a click on the already-selected
-                                // track opens its editor -- here the targets dialog.
-                                // Double-click is a direct shorthand for the same
-                                // "open" outcome regardless of prior selection,
-                                // matching the Instrument track's own
-                                // `open_and_focus` double-click arm below.
-                                if name_response.double_clicked() {
-                                    select_track_idx = Some(i);
-                                    ui.memory_mut(|m| m.open_popup(popup_id));
-                                } else if name_response.clicked() {
-                                    if selected == Some(i) {
-                                        ui.memory_mut(|m| m.toggle_popup(popup_id));
-                                    } else {
+                                // Same select-then-open shape as every other
+                                // track kind's name button, via the shared
+                                // `select_or_open` helper -- a double-click
+                                // always lands the popup open (never toggles
+                                // it closed), a click-again-once-selected
+                                // toggles it, same as before.
+                                match select_or_open(&name_response, selected == Some(i)) {
+                                    SelectOpen::Open => {
                                         select_track_idx = Some(i);
+                                        if name_response.double_clicked() {
+                                            ui.memory_mut(|m| m.open_popup(popup_id));
+                                        } else {
+                                            ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                        }
                                     }
+                                    SelectOpen::Select => select_track_idx = Some(i),
+                                    SelectOpen::None => {}
                                 }
                                 let action = super::automation_targets_ui::draw_automation_targets_popup(
                                     ui,
@@ -1839,24 +1867,21 @@ impl SlimphonicApp {
                                 let highlight = track_color(track);
                                 let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
                                 let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
-                                // Double-click is a direct shorthand for
-                                // "open the input dialog", regardless of
-                                // prior selection -- previously this arm only
-                                // selected, leaving double-click's "open"
-                                // outcome to happen only by accident (the two
-                                // clicks landing on separate frames with the
-                                // track already selected by the second one).
-                                if name_response.double_clicked() {
-                                    select_track_idx = Some(i);
-                                    refresh_sources_requested = true;
-                                    ui.memory_mut(|m| m.open_popup(input_popup_id));
-                                } else if name_response.clicked() {
-                                    if selected == Some(i) {
-                                        refresh_sources_requested = true;
-                                        ui.memory_mut(|m| m.toggle_popup(input_popup_id));
-                                    } else {
+                                // Same select-then-open shape as every other
+                                // track kind's name button, via the shared
+                                // `select_or_open` helper.
+                                match select_or_open(&name_response, selected == Some(i)) {
+                                    SelectOpen::Open => {
                                         select_track_idx = Some(i);
+                                        refresh_sources_requested = true;
+                                        if name_response.double_clicked() {
+                                            ui.memory_mut(|m| m.open_popup(input_popup_id));
+                                        } else {
+                                            ui.memory_mut(|m| m.toggle_popup(input_popup_id));
+                                        }
                                     }
+                                    SelectOpen::Select => select_track_idx = Some(i),
+                                    SelectOpen::None => {}
                                 }
                                 let action = audio_input_ui::draw_input_dialog_popup(
                                     ui,
@@ -1955,18 +1980,17 @@ impl SlimphonicApp {
                                     if name_response.clicked() || name_response.double_clicked() {
                                         select_track_idx = Some(i);
                                     }
-                                } else if name_response.double_clicked() {
-                                                // Double-click: activate and open.
-                                    select_track_idx = Some(i);
-                                    open_and_focus = Some(i);
-                                } else if name_response.clicked() {
-                                                // A single click opens the editor only
-                                                // if this track is already active;
-                                                // otherwise it activates it.
-                                    if selected == Some(i) {
-                                        open_and_focus = Some(i);
-                                    } else {
-                                        select_track_idx = Some(i);
+                                } else {
+                                    // The reference select-then-open shape
+                                    // every other track kind's name button
+                                    // now also goes through.
+                                    match select_or_open(&name_response, selected == Some(i)) {
+                                        SelectOpen::Open => {
+                                            select_track_idx = Some(i);
+                                            open_and_focus = Some(i);
+                                        }
+                                        SelectOpen::Select => select_track_idx = Some(i),
+                                        SelectOpen::None => {}
                                     }
                                 }
                                 if is_empty_instrument {

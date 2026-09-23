@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::file_browser::selected_row_fill;
-use super::tracks::track_color;
+use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
     AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
@@ -1370,14 +1370,18 @@ fn draw_effect_chain_ui(
                         if drag_response.dragged() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         }
-                        // A plain click anywhere on the box selects; double-
-                        // click opens the editor (plans/20260923.
-                        // ClickVsDoubleClick.md #3 — matches the file
-                        // browser's plugin-row select/activate split).
-                        if drag_response.double_clicked() {
-                            open_slot_editor(ui, slot);
-                        } else if drag_response.clicked() {
-                            *selected_slot = Some(slot.id);
+                        // Same select-then-open shape as a track's own name
+                        // button (plans/done/20260923.
+                        // SelectThenOpenPattern.md): a click selects; a
+                        // click on an already-selected slot opens it; a
+                        // double-click opens it directly either way.
+                        match select_or_open(&drag_response, *selected_slot == Some(slot.id)) {
+                            SelectOpen::Open => {
+                                *selected_slot = Some(slot.id);
+                                open_slot_editor(ui, slot);
+                            }
+                            SelectOpen::Select => *selected_slot = Some(slot.id),
+                            SelectOpen::None => {}
                         }
                         if drag_response.drag_started() {
                             ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
@@ -1411,13 +1415,16 @@ fn draw_effect_chain_ui(
                                                 .selectable(false),
                                             )
                                             .on_hover_text(format!(
-                                                "{} — click to select, double-click to edit parameters",
+                                                "{} — click to select, click again (or double-click) to edit parameters",
                                                 slot.display_name
                                             ));
-                                        if label.double_clicked() {
-                                            open_slot_editor(ui, slot);
-                                        } else if label.clicked() {
-                                            *selected_slot = Some(slot.id);
+                                        match select_or_open(&label, *selected_slot == Some(slot.id)) {
+                                            SelectOpen::Open => {
+                                                *selected_slot = Some(slot.id);
+                                                open_slot_editor(ui, slot);
+                                            }
+                                            SelectOpen::Select => *selected_slot = Some(slot.id),
+                                            SelectOpen::None => {}
                                         }
                                         // Bypass top-right, level with the name.
                                         ui.with_layout(
