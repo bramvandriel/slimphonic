@@ -1867,6 +1867,46 @@ pub(crate) fn scale_keyboard_picker_button(
     response
 }
 
+/// A tab-strip button: flat, only its top corners rounded, no visible
+/// border, with a thin accent underline while selected -- reads as an
+/// actual tab rather than a toggle-button pill (a plain `SelectableLabel`,
+/// what the instrument/effect wrapper's Native/Generic/Routing strip
+/// used before). Used only for that strip; not a general replacement
+/// for `SelectableLabel` elsewhere.
+pub(crate) fn wrapper_tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
+    let rounding = egui::Rounding {
+        nw: 4.0,
+        ne: 4.0,
+        sw: 0.0,
+        se: 0.0,
+    };
+    let fill = if selected {
+        ui.visuals().extreme_bg_color
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let text_color = if selected {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let response = ui.add(
+        egui::Button::new(egui::RichText::new(label).color(text_color))
+            .rounding(rounding)
+            .fill(fill)
+            .stroke(egui::Stroke::NONE),
+    );
+    if selected {
+        let rect = response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 1.0,
+            egui::Stroke::new(2.0_f32, ui.visuals().selection.bg_fill),
+        );
+    }
+    response
+}
+
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
 /// The top/right/bottom margin — briefly asymmetric (extra room on the

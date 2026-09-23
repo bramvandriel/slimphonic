@@ -659,6 +659,20 @@ struct Track {
     wrapper_tab: Option<WrapperTab>,
     /// The plugin's embedded native GUI, live while the Native tab shows.
     embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
+    /// While the plugin's own native GUI has X11 focus, do plain
+    /// alphanumeric keystrokes reach the DAW (computer-keyboard-as-MIDI
+    /// on this track) instead of the plugin's own GUI? Defaults on --
+    /// most plugins have no use for typed text, and a special synth
+    /// that does can flip this off. Space always reaches the DAW either
+    /// way (`embedded_gui::EmbeddedPluginGui`'s own fixed grab).
+    wrapper_keys_to_daw: bool,
+    /// Physical key -> the exact note it sent while the plugin's own
+    /// native GUI had focus and `wrapper_keys_to_daw` was on -- the
+    /// wrapper-focused counterpart of `SlimphonicApp::keyboard_held_
+    /// notes`, kept separate because it targets *this* track
+    /// specifically rather than whichever track the Tracks pane has
+    /// selected.
+    wrapper_keyboard_held_notes: std::collections::HashMap<egui::Key, u8>,
     /// When the GUI was soft-hidden; `destroy_long_hidden_editors`
     /// reclaims it after a while.
     gui_hidden_since: Option<f64>,
@@ -717,6 +731,8 @@ impl Track {
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
             wrapper_tab: None,
             embedded_gui: None,
+            wrapper_keys_to_daw: true,
+            wrapper_keyboard_held_notes: std::collections::HashMap::new(),
             gui_hidden_since: None,
             last_wrapper_pos: None,
             cached_effect_slots: Vec::new(),

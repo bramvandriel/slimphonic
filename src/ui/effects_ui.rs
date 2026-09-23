@@ -14,7 +14,7 @@ use super::file_browser::selected_row_fill;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
-    AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
+    wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
 };
 use crate::clap_host::ClapMenuItem;
 use crate::{
@@ -1044,13 +1044,13 @@ fn draw_effect_editor_window(
                 {
                     let mut wrapper_tab = slot.wrapper_tab.lock_ignore_poison();
                     if gui_supported {
-                        if ui.selectable_label(effective_tab == crate::WrapperTab::Native, "Native").clicked() {
+                        if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Native, "Native").clicked() {
                             *wrapper_tab = Some(crate::WrapperTab::Native);
                         }
-                        if ui.selectable_label(effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
+                        if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
                             *wrapper_tab = Some(crate::WrapperTab::Generic);
                         }
-                    } else if ui.selectable_label(effective_tab != crate::WrapperTab::Routing, "Generic").clicked() {
+                    } else if wrapper_tab_button(ui, effective_tab != crate::WrapperTab::Routing, "Generic").clicked() {
                         *wrapper_tab = Some(crate::WrapperTab::Generic);
                     }
                     if has_sidechain_port {
@@ -1058,7 +1058,7 @@ fn draw_effect_editor_window(
                         // (its track was deleted); cleared on opening the tab.
                         let cleared = slot.sidechain_source_cleared.load(Ordering::Relaxed);
                         let label = if cleared { "Routing ⚠" } else { "Routing" };
-                        if ui.selectable_label(effective_tab == crate::WrapperTab::Routing, label).clicked() {
+                        if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Routing, label).clicked() {
                             *wrapper_tab = Some(crate::WrapperTab::Routing);
                             slot.sidechain_source_cleared.store(false, Ordering::Relaxed);
                         }
@@ -1973,6 +1973,10 @@ impl SlimphonicApp {
         // For the Sampler's tempo/bar grid.
         let tempo_bpm = self.tempo_bpm;
         let beats_per_bar = self.time_sig_num;
+        // For the wrapper's alphanumeric-keys-to-DAW passthrough.
+        let keyboard_as_midi_enabled = self.keyboard_as_midi_enabled;
+        let keyboard_root = self.keyboard_root;
+        let keyboard_scale = self.keyboard_scale;
         // The main window's outer rect (this runs from `update`, so `ctx`
         // is the root viewport), for an explicit starting position instead
         // of the window manager's guess.
@@ -2227,6 +2231,8 @@ impl SlimphonicApp {
             let sampler_waveform_cache = &mut track.sampler_waveform_cache;
             let wrapper_tab = &mut track.wrapper_tab;
             let embedded_gui = &mut track.embedded_gui;
+            let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
+            let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
             let gui_hidden_since = &mut track.gui_hidden_since;
             let last_wrapper_pos = &mut track.last_wrapper_pos;
             // The engine's handle, named apart from the GUI-side `track`.
@@ -2362,27 +2368,53 @@ impl SlimphonicApp {
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
                             if gui_supported {
-                                if ui
-                                    .selectable_label(
-                                        effective_tab == crate::WrapperTab::Native,
-                                        "Native",
-                                    )
-                                    .clicked()
+                                if wrapper_tab_button(
+                                    ui,
+                                    effective_tab == crate::WrapperTab::Native,
+                                    "Native",
+                                )
+                                .clicked()
                                 {
                                     *wrapper_tab = Some(crate::WrapperTab::Native);
                                 }
-                                if ui
-                                    .selectable_label(
-                                        effective_tab == crate::WrapperTab::Generic,
-                                        "Generic",
-                                    )
-                                    .clicked()
+                                if wrapper_tab_button(
+                                    ui,
+                                    effective_tab == crate::WrapperTab::Generic,
+                                    "Generic",
+                                )
+                                .clicked()
                                 {
                                     *wrapper_tab = Some(crate::WrapperTab::Generic);
                                 }
+                                // Computer keyboard alphanumeric passthrough
+                                // (`plans/` computer-keyboard work): while the
+                                // plugin's own native GUI has X11 focus, plain
+                                // alphanumeric keys normally never reach egui
+                                // at all (they go straight to the plugin's own
+                                // toolkit). This toggle grabs them at the X11
+                                // level instead, the same technique already
+                                // used for Space (`EmbeddedPluginGui`), so they
+                                // reach the DAW's own computer-keyboard-as-MIDI
+                                // feature on this track instead. Space itself
+                                // is unaffected either way -- it's always
+                                // grabbed for the transport, independent of
+                                // this toggle.
+                                ui.add_space(6.0);
+                                ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
+                                    "On: alphanumeric keys play this track from the \
+                                         computer keyboard, even while this window's own \
+                                         native GUI has focus.\n\
+                                         Off: alphanumeric keys go to the plugin's own GUI \
+                                         (e.g. to type into it).\n\
+                                         Space always goes to the DAW either way.",
+                                );
                             } else {
-                                // No native GUI: just the Generic tab.
-                                let _ = ui.selectable_label(true, "Generic");
+                                // No native GUI: just the Generic tab. Ordinary
+                                // egui keyboard input already reaches the DAW
+                                // here (this viewport has no X11-grabbing
+                                // companion window to steal it), so the
+                                // passthrough toggle has nothing to do.
+                                let _ = wrapper_tab_button(ui, true, "Generic");
                             }
 
                             // `clap.preset-load`, as in the effect wrapper.
@@ -2521,6 +2553,55 @@ impl SlimphonicApp {
                     && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
                 {
                     space_toggled = true;
+                }
+                // Computer-keyboard-as-MIDI wrapper passthrough: only
+                // meaningful while the plugin's own native GUI is
+                // embedded (a Generic-only instrument's wrapper is an
+                // ordinary egui viewport, already reachable through the
+                // main window's own handler with no X11 grab to
+                // manage). The grab also requires the global feature to
+                // be on -- otherwise keys would be grabbed away from
+                // the plugin for a feature that isn't even active.
+                match embedded_gui.as_mut() {
+                    Some(gui) => {
+                        gui.set_keys_to_daw(*wrapper_keys_to_daw && keyboard_as_midi_enabled);
+                        if keyboard_as_midi_enabled {
+                            for (key, pressed) in gui.take_alphanumeric_events() {
+                                if pressed {
+                                    if let Some(note) =
+                                        crate::computer_keyboard::note_for_physical_key(
+                                            key,
+                                            keyboard_root,
+                                            keyboard_scale,
+                                        )
+                                    {
+                                        if let std::collections::hash_map::Entry::Vacant(e) =
+                                            wrapper_keyboard_held_notes.entry(key)
+                                        {
+                                            track_handle.note_on(note, 100);
+                                            e.insert(note);
+                                        }
+                                    }
+                                } else if let Some(note) = wrapper_keyboard_held_notes.remove(&key)
+                                {
+                                    track_handle.note_off(note);
+                                }
+                            }
+                        } else if !wrapper_keyboard_held_notes.is_empty() {
+                            for (_, note) in wrapper_keyboard_held_notes.drain() {
+                                track_handle.note_off(note);
+                            }
+                        }
+                    }
+                    None if !wrapper_keyboard_held_notes.is_empty() => {
+                        // The embedded GUI just closed/was torn down with
+                        // keys still held -- release them rather than
+                        // stranding a note.
+                        for (_, note) in wrapper_keyboard_held_notes.drain() {
+                            track_handle.note_off(note);
+                        }
+                    }
+                    None => {}
                 }
             });
 
