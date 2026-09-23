@@ -74,33 +74,29 @@ const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 /// — requested live once the wider pane margins made it read a little
 /// cramped.
 const OSC_ROW_WIDTH_EXTRA_FRACTION: f32 = 0.10;
-/// Mod's own pill width for its 2x2 type matrix, 40% smaller than the
-/// shared `PILL_WIDTH` (requested live: "the Mod and unison sections
-/// are too wide") — kept local to Mod/Unison rather than changing
-/// `PILL_WIDTH` itself, which Filter's own Off/LP/HP/BP row
-/// (`wide_pill_row`) still needs at its original size.
-const MOD_PILL_WIDTH: f32 = PILL_WIDTH * 0.6;
-/// Mod's 2x2 type matrix plus its Amount knob beside it, and Unison's
-/// own three knobs, now share this one width (Unison "matching" Mod's,
-/// requested live). Two `MOD_PILL_WIDTH` columns, the grid's own
-/// horizontal gap between them (`OSC_GRID_SPACING.x`, matching the
-/// waveform grid exactly), a small gap before the knob, the knob's own
-/// width (`KnobSize::M`'s `20.0` — a literal, not `.px()`, so this can
-/// stay a `const`), and the pane's own margins. `mod_contents`/
-/// `unison_contents` both end in a knob whose own layout has no natural
-/// width of its own to fall back to if left unbounded (`right_aligned_
-/// knob`'s `Layout::right_to_left` always stretches to fill whatever
-/// it's given; `mod_contents`'s own `knob_control_ui` doesn't stretch,
-/// but is still sized here for the same one-shared-width reason) — see
-/// `measured_size_is_finite_and_sane`'s own doc comment for the real
-/// crash this bound exists to prevent if either section's width is ever
-/// left to the invisible measuring probe's own unbounded pass instead.
-const MOD_UNISON_COLUMN_WIDTH: f32 = MOD_PILL_WIDTH * 2.0
-    + OSC_GRID_SPACING.x
-    + KNOB_SPACING
-    + 20.0
-    + PANE_LEFT_MARGIN
-    + PANE_MARGIN;
+/// Mod's own pill width for its 2x2 type matrix — back to the shared
+/// `PILL_WIDTH` (an earlier 40%-smaller value, from when the Mod/Unison
+/// sections read as too wide, left "Off"/"FM"/"AM"/"RM" too small to
+/// fit their own text once actually built — reported live). Filter's
+/// own Off/LP/HP/BP row (`wide_pill_row`) already proves this size
+/// fits text of this shape fine.
+const MOD_PILL_WIDTH: f32 = PILL_WIDTH;
+/// `mod_type_grid`'s own gap — no longer shared with the waveform
+/// grid's `OSC_GRID_SPACING`: once the pills above grew back to full
+/// width, the horizontal gap specifically was asked to shrink, without
+/// asking to also tighten the (unrelated) waveform grid.
+const MOD_GRID_SPACING: egui::Vec2 = egui::vec2(1.0, OSC_GRID_SPACING.y);
+/// Mod's 2x2 type matrix plus its Amount knob beside it — the pure
+/// content width, no margins. Two `MOD_PILL_WIDTH` columns, the grid's
+/// own horizontal gap between them, a small gap before the knob, and
+/// the knob's own width (`KnobSize::M`'s `20.0` — a literal, not
+/// `.px()`, so this can stay a `const`). Used both as
+/// `mod_unison_column_width`'s own content-side budget and as the
+/// accent rule's explicit width in `mod_pane_title`, so the rule still
+/// ends at the Amount knob's own right edge even once the column
+/// itself is stretched wider to fit the title text (see that
+/// function's own doc comment).
+const MOD_CONTENT_WIDTH: f32 = MOD_PILL_WIDTH * 2.0 + MOD_GRID_SPACING.x + KNOB_SPACING + 20.0;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -1014,6 +1010,72 @@ fn labeled_knob(
     );
 }
 
+/// Measures "Mod -> Osc N"'s own natural single-line width, using
+/// `pane_title`'s exact text styling (upper-cased, strong,
+/// `extra_letter_spacing`) — `mod_unison_column_width` needs this
+/// because the pills+knob content alone can be narrower than the
+/// title, which then wraps onto a second line (reported live).
+/// `TextWrapMode::Extend` plus an effectively unbounded `available_
+/// width` forces a genuine single-line measurement rather than an
+/// estimate, the same reasoning `draw_triadic_synth_panel`'s own
+/// invisible width-measuring probe pass already relies on elsewhere in
+/// this file.
+fn mod_title_width(ui: &egui::Ui, text: &str) -> f32 {
+    let widget_text: egui::WidgetText = egui::RichText::new(text.to_uppercase())
+        .strong()
+        .size(crate::UI_FONT_SIZE)
+        .extra_letter_spacing(1.1)
+        .into();
+    widget_text
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
+}
+
+/// The Mod/Unison column's shared width: wide enough for the pills+
+/// knob content (`MOD_CONTENT_WIDTH`) *or* the wider of the two "Mod ->
+/// Osc N" titles, whichever needs more room, plus the pane's own
+/// margins. A compile-time const (the old `MOD_UNISON_COLUMN_WIDTH`)
+/// had no way to know the title's own measured width, so it wrapped
+/// once the pills grew back to a legible size — resolved at runtime
+/// instead, the same way `envelope_width` already is elsewhere in this
+/// file.
+fn mod_unison_column_width(ui: &egui::Ui) -> f32 {
+    let title_width = mod_title_width(ui, "Mod -> Osc 2").max(mod_title_width(ui, "Mod -> Osc 3"));
+    MOD_CONTENT_WIDTH.max(title_width) + PANE_LEFT_MARGIN + PANE_MARGIN
+}
+
+/// [`pane_title`], but with an explicit rule width instead of
+/// stretching to `ui.available_width()` — the Mod pane's own column is
+/// now sized to fit its title text, which can be wider than the
+/// pills+knob content sitting below it, and the accent rule should
+/// still end exactly at the Amount knob's own right edge, not the
+/// column's own (requested live). Kept local rather than adding a
+/// parameter to the shared function, same reasoning as this file's
+/// other local pill/title variants.
+fn mod_pane_title(ui: &mut egui::Ui, text: &str, rule_width: f32) {
+    let accent = ui.visuals().selection.bg_fill;
+    let resp = ui.label(
+        egui::RichText::new(text.to_uppercase())
+            .strong()
+            .size(crate::UI_FONT_SIZE)
+            .extra_letter_spacing(1.1),
+    );
+    let width = rule_width.max(resp.rect.width());
+    let y = resp.rect.bottom() + 2.0;
+    ui.painter().hline(
+        resp.rect.left()..=resp.rect.left() + width,
+        y,
+        egui::Stroke::new(1.0_f32, accent),
+    );
+    ui.add_space(5.0);
+}
+
 /// The "Mod `source` -> Osc `target`" section: an Off/FM/AM/RM pill row
 /// and a right-aligned Amount knob, inline inside oscillators 1 and 2's
 /// own row now (used to be a separate pane of its own). Plain ASCII
@@ -1031,8 +1093,8 @@ fn mod_contents(
         return;
     };
     ui.vertical(|ui| {
-        ui.set_width(MOD_UNISON_COLUMN_WIDTH);
-        pane_title(ui, format!("Mod -> Osc {target}"));
+        ui.set_width(mod_unison_column_width(ui));
+        mod_pane_title(ui, &format!("Mod -> Osc {target}"), MOD_CONTENT_WIDTH);
         // Off/FM/AM/RM as a 2x2 matrix (was a single row of four) so it
         // lines up with the waveform grid's own lowest two rows, with
         // the Amount knob sitting right beside it -- both pushed to the
@@ -1042,7 +1104,7 @@ fn mod_contents(
         // a shade taller than this estimate; see the small slack in
         // `mod_contents_height_never_exceeds_its_target_min_height`
         // rather than chasing an exact match here.
-        let content_height = 2.0 * PILL_HEIGHT + OSC_GRID_SPACING.y;
+        let content_height = 2.0 * PILL_HEIGHT + MOD_GRID_SPACING.y;
         push_to_floor(ui, content_height, |ui| {
             ui.horizontal(|ui| {
                 mod_type_grid(ui, ty, (salt, "modgrid", source));
@@ -1066,7 +1128,7 @@ fn mod_contents(
 fn mod_type_grid(ui: &mut egui::Ui, control: &effects::EffectControl, salt: impl std::hash::Hash) {
     let current = control.value.get().round() as i32;
     egui::Grid::new(salt)
-        .spacing(OSC_GRID_SPACING)
+        .spacing(MOD_GRID_SPACING)
         .show(ui, |ui| {
             for (row, chunk) in MOD_TYPE_LABELS.chunks(2).enumerate() {
                 for (col, label) in chunk.iter().enumerate() {
@@ -1153,7 +1215,7 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
 /// be a separate pane of its own, like Mod on rows 1-2).
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
-        ui.set_width(MOD_UNISON_COLUMN_WIDTH);
+        ui.set_width(mod_unison_column_width(ui));
         pane_title(ui, "Unison");
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Voices")) {
             right_aligned_knob(
@@ -1215,27 +1277,27 @@ fn draw_output_box(
     envelope_height: f32,
 ) {
     styled_pane(ui, min_height, Some(fixed_width), |ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), envelope_height),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt);
-            },
-        );
-        // `egui::Separator` picks horizontal-vs-vertical from the
-        // current layout's own main direction unless told otherwise
-        // (`ui.layout().main_dir().is_horizontal()`); `styled_pane`'s
-        // `content_ui` inherits that from its own caller here -- the
-        // horizontal row `draw_triadic_synth_panel` lays the Osc column
-        // and this pane out in -- which made a bare `ui.separator()`
-        // read as a vertical rule despite Amp Envelope and Filter
-        // stacking top to bottom. Forced explicitly instead of
-        // rewrapping the whole block in its own `ui.vertical`, which
-        // added enough of its own spacing overhead to grow this pane
-        // past the three-Osc-rows-combined height it must match
-        // (`output_box_fits_the_three_row_height_it_is_given`).
-        ui.add(egui::Separator::default().horizontal());
-        filter_contents(ui, c, salt);
+        // `styled_pane`'s own `content_ui` inherits the *layout
+        // direction* of whatever `Ui` built it, never resets to a fresh
+        // top-down default (`StyleGuideAndTips.md`'s own documented
+        // pitfall) -- here that's the horizontal row
+        // `draw_triadic_synth_panel` lays the Osc column and this pane
+        // out in. Wrapping the whole body in `ui.vertical` (the guide's
+        // own fix, same shape `unison_contents` already uses) forces it
+        // back, so the bare `ui.separator()` between Amp Envelope and
+        // Filter draws as the horizontal rule it should be, not a
+        // stray vertical one.
+        ui.vertical(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), envelope_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt);
+                },
+            );
+            ui.separator();
+            filter_contents(ui, c, salt);
+        });
     });
 }
 
