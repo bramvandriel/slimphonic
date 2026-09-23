@@ -1758,25 +1758,32 @@ const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
-/// One octave of a real piano drawn as circles -- no native widget,
-/// same hand-painted convention every knob in this file already uses.
-/// White fill = the root, accent fill = another note in the scale,
-/// outline only = not in the scale. The root's dot sits at wherever
-/// that pitch class actually falls on the drawn keyboard (root D
-/// highlights the second white key); the keyboard shape itself never
-/// rearranges. The whole rect is a single click target -- the 12
-/// circles are painted, never laid out as separate widgets, so nothing
-/// about them is individually clickable.
+/// One octave of a real piano drawn as uniformly-sized circles, on top
+/// of an ordinary `egui::Button`'s own chrome (its grey-pill fill and
+/// hover/press states, the same as every other top-bar button, "Audio"
+/// included) rather than a hand-painted background -- only the circles
+/// themselves are custom-drawn. White fill = the root, accent fill =
+/// another note in the scale, outline only (transparent fill) = not in
+/// the scale. The root's dot sits at wherever that pitch class actually
+/// falls on the drawn keyboard (root D highlights the second white
+/// key); the keyboard shape itself never rearranges. The whole button
+/// is a single click target -- the 12 circles are painted, never laid
+/// out as separate widgets, so nothing about them is individually
+/// clickable.
 fn scale_keyboard_icon(
     ui: &mut egui::Ui,
     root: u8,
     scale: crate::computer_keyboard::KeyboardScale,
 ) -> egui::Response {
-    let size = egui::vec2(84.0, 34.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    if ui.is_rect_visible(rect) {
+    let width = 58.0;
+    // The same height egui gives any other default single-line button
+    // in this context (e.g. "Audio") -- not a fixed guess, so it always
+    // matches, theme changes included.
+    let height = ui.spacing().interact_size.y;
+    let response = ui.add_sized([width, height], egui::Button::new(""));
+    if ui.is_rect_visible(response.rect) {
+        let rect = response.rect;
         let painter = ui.painter();
-        painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
         let accent = ui.visuals().selection.bg_fill;
         let outline = ui.visuals().text_color();
         let key_color = |pc: i32| {
@@ -1789,24 +1796,27 @@ fn scale_keyboard_icon(
                 egui::Color32::TRANSPARENT
             }
         };
-        let white_r = rect.height() * 0.16;
+        // Both rows share one radius (a row-dependent radius read as
+        // "not all circles are the same size") and sit close together,
+        // slightly overlapping vertically like a real piano's black/
+        // white keys -- not spaced across the button's full height.
+        let r = (height * 0.19).min(width / 7.0 * 0.42);
+        let white_cy = rect.center().y + r * 0.7;
+        let black_cy = rect.center().y - r * 0.7;
         for (i, &pc) in SCALE_KEYBOARD_WHITE_KEY_PC.iter().enumerate() {
             let cx = rect.left() + (i as f32 + 0.5) * rect.width() / 7.0;
-            let cy = rect.bottom() - white_r - 2.0;
             painter.circle(
-                egui::pos2(cx, cy),
-                white_r,
+                egui::pos2(cx, white_cy),
+                r,
                 key_color(pc),
                 egui::Stroke::new(1.0_f32, outline),
             );
         }
-        let black_r = white_r * 0.85;
         for (i, &pc) in SCALE_KEYBOARD_BLACK_KEY_PC.iter().enumerate() {
             let cx = rect.left() + (SCALE_KEYBOARD_BLACK_KEY_COLS[i] + 0.5) * rect.width() / 7.0;
-            let cy = rect.top() + black_r + 2.0;
             painter.circle(
-                egui::pos2(cx, cy),
-                black_r,
+                egui::pos2(cx, black_cy),
+                r,
                 key_color(pc),
                 egui::Stroke::new(1.0_f32, outline),
             );
