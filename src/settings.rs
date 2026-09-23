@@ -281,14 +281,14 @@ fn keyboard_scale_id(scale: crate::computer_keyboard::KeyboardScale) -> &'static
         NaturalMinor => "natural_minor",
         MajorPentatonic => "major_pentatonic",
         MinorPentatonic => "minor_pentatonic",
-        Blues => "blues",
+        Lydian => "lydian",
         Dorian => "dorian",
         Mixolydian => "mixolydian",
-        HarmonicMinor => "harmonic_minor",
-        MelodicMinor => "melodic_minor",
         Phrygian => "phrygian",
-        Lydian => "lydian",
-        Chromatic => "chromatic",
+        MajorBlues => "major_blues",
+        HarmonicMinor => "harmonic_minor",
+        WholeTone => "whole_tone",
+        MelodicMinor => "melodic_minor",
     }
 }
 
@@ -299,14 +299,18 @@ fn keyboard_scale_from_id(id: &str) -> Option<crate::computer_keyboard::Keyboard
         "natural_minor" => NaturalMinor,
         "major_pentatonic" => MajorPentatonic,
         "minor_pentatonic" => MinorPentatonic,
-        "blues" => Blues,
+        "lydian" => Lydian,
         "dorian" => Dorian,
         "mixolydian" => Mixolydian,
-        "harmonic_minor" => HarmonicMinor,
-        "melodic_minor" => MelodicMinor,
         "phrygian" => Phrygian,
-        "lydian" => Lydian,
-        "chromatic" => Chromatic,
+        "major_blues" => MajorBlues,
+        "harmonic_minor" => HarmonicMinor,
+        "whole_tone" => WholeTone,
+        "melodic_minor" => MelodicMinor,
+        // Pre-1.0, no migration owed to an old settings file naming a
+        // scale that no longer exists (`blues`, the old minor-flavored
+        // scale; `chromatic`) -- falls through to `None`, same as any
+        // other unrecognized id.
         _ => return None,
     })
 }

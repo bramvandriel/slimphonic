@@ -16,30 +16,41 @@ pub enum KeyboardScale {
     NaturalMinor,
     MajorPentatonic,
     MinorPentatonic,
-    Blues,
+    Lydian,
     Dorian,
     Mixolydian,
-    HarmonicMinor,
-    MelodicMinor,
     Phrygian,
-    Lydian,
-    Chromatic,
+    MajorBlues,
+    HarmonicMinor,
+    WholeTone,
+    MelodicMinor,
 }
 
 impl KeyboardScale {
+    /// Order matches the picker's own 2-column grid, read row by row
+    /// (`scale_keyboard_picker_button`'s plain sequential iteration into
+    /// a `num_columns(2)` grid): every even index lands in the left
+    /// (major-family) column, every odd index in the right (minor-
+    /// family) one -- major/minor counterparts share a row (requested
+    /// live). Chromatic dropped entirely (agreed: it doesn't pair with
+    /// anything as a major/minor counterpart, and every other scale
+    /// already covers "no key is silent" well enough); Whole tone takes
+    /// its slot instead, paired with Melodic minor only because both
+    /// were the two "leftover" scales once every other one had a
+    /// natural counterpart.
     pub const ALL: [Self; 12] = [
         Self::Major,
         Self::NaturalMinor,
         Self::MajorPentatonic,
         Self::MinorPentatonic,
-        Self::Blues,
+        Self::Lydian,
         Self::Dorian,
         Self::Mixolydian,
-        Self::HarmonicMinor,
-        Self::MelodicMinor,
         Self::Phrygian,
-        Self::Lydian,
-        Self::Chromatic,
+        Self::MajorBlues,
+        Self::HarmonicMinor,
+        Self::WholeTone,
+        Self::MelodicMinor,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,14 +59,14 @@ impl KeyboardScale {
             Self::NaturalMinor => "Minor (Aeolian)",
             Self::MajorPentatonic => "Major pentatonic",
             Self::MinorPentatonic => "Minor pentatonic",
-            Self::Blues => "Blues",
+            Self::Lydian => "Lydian",
             Self::Dorian => "Dorian",
             Self::Mixolydian => "Mixolydian",
-            Self::HarmonicMinor => "Harmonic minor",
-            Self::MelodicMinor => "Melodic minor",
             Self::Phrygian => "Phrygian",
-            Self::Lydian => "Lydian",
-            Self::Chromatic => "Chromatic",
+            Self::MajorBlues => "Major blues",
+            Self::HarmonicMinor => "Harmonic minor",
+            Self::WholeTone => "Whole tone",
+            Self::MelodicMinor => "Melodic minor",
         }
     }
 
@@ -66,14 +77,19 @@ impl KeyboardScale {
             Self::NaturalMinor => &[0, 2, 3, 5, 7, 8, 10],
             Self::MajorPentatonic => &[0, 2, 4, 7, 9],
             Self::MinorPentatonic => &[0, 3, 5, 7, 10],
-            Self::Blues => &[0, 3, 5, 6, 7, 10],
+            Self::Lydian => &[0, 2, 4, 6, 7, 9, 11],
             Self::Dorian => &[0, 2, 3, 5, 7, 9, 10],
             Self::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
-            Self::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
-            Self::MelodicMinor => &[0, 2, 3, 5, 7, 9, 11],
             Self::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
-            Self::Lydian => &[0, 2, 4, 6, 7, 9, 11],
-            Self::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            // Major pentatonic plus the added "blue" flat third.
+            Self::MajorBlues => &[0, 2, 3, 4, 7, 9],
+            Self::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            // Symmetric: six whole steps, so this is the one scale in
+            // the list whose `intervals()` is root-independent up to
+            // transposition by a single semitone (the other "whole
+            // tone" collection).
+            Self::WholeTone => &[0, 2, 4, 6, 8, 10],
+            Self::MelodicMinor => &[0, 2, 3, 5, 7, 9, 11],
         }
     }
 
@@ -184,9 +200,12 @@ mod tests {
 
     #[test]
     fn changing_root_transposes_every_row_uniformly() {
+        // `root` is purely additive in `note_for_physical_key` --
+        // independent of which scale is picked -- so any scale proves
+        // this; Major is as good as any.
         for key in ROW_LOW.iter().chain(ROW_MID.iter()).chain(ROW_HIGH.iter()) {
-            let c = note_for_physical_key(*key, 0, KeyboardScale::Chromatic).unwrap();
-            let d = note_for_physical_key(*key, 2, KeyboardScale::Chromatic).unwrap();
+            let c = note_for_physical_key(*key, 0, KeyboardScale::Major).unwrap();
+            let d = note_for_physical_key(*key, 2, KeyboardScale::Major).unwrap();
             assert_eq!(d, c + 2);
         }
     }
@@ -213,13 +232,6 @@ mod tests {
             assert!(scale.contains_pitch_class(0));
             assert!(scale.contains_pitch_class(12));
             assert!(scale.contains_pitch_class(-12));
-        }
-    }
-
-    #[test]
-    fn chromatic_scale_contains_every_pitch_class() {
-        for pc in 0..12 {
-            assert!(KeyboardScale::Chromatic.contains_pitch_class(pc));
         }
     }
 
