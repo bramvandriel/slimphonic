@@ -1717,7 +1717,7 @@ impl SlimphonicApp {
                                             None,
                                         )
                                     }
-                                    None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT, None),
+                                    None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT, None, None),
                                 };
                                 if knob_response.clicked() {
                                     select_track_idx = Some(i);

@@ -876,6 +876,7 @@ fn draw_osc_control(
             KnobSize::L,
             level_control.default,
             percent_of_control(level_control),
+            Some(egui::Color32::BLACK),
             Some(ui.visuals().selection.bg_fill),
         );
         if level_resp.changed() {

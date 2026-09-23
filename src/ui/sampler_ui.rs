@@ -354,6 +354,7 @@ fn auto_width_knob(
             size,
             control.default,
             format,
+            Some(egui::Color32::BLACK),
             ui.visuals().selection.bg_fill,
         )
         .changed()

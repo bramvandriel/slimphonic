@@ -144,6 +144,17 @@ fn stepped_raw_for(value: f32) -> f32 {
     value + 0.5
 }
 
+/// Every plugin-panel knob's own face fill — solid black, requested
+/// live ("invert the color of the grey circle... I found that I have
+/// trouble reading the value") once the panel background around it
+/// became noticeably lighter (`theme::palette().plugin_panel_fill`):
+/// an unfilled (transparent) knob face read as low-contrast against
+/// that lighter backdrop. `knob_control_ui`/`pan_knob_control_ui` are
+/// the only callers that should ever use this — anything drawn outside
+/// a plugin panel (the Mixer's VU knobs, the Tracks-pane input-gain
+/// knob) stays unfilled, `None`, unaffected.
+const PLUGIN_KNOB_FILL: Option<egui::Color32> = Some(egui::Color32::BLACK);
+
 /// The stepped-knob dance `knob_control_ui`/`pan_knob_control_ui` both
 /// need for a `KnobFormat::is_stepped` control: the knob itself turns
 /// continuously over `[min, max + 1)` (its raw position kept per widget
@@ -218,6 +229,7 @@ pub(crate) fn knob_control_ui(
                 size,
                 stepped_raw_for(control.default),
                 format,
+                PLUGIN_KNOB_FILL,
                 ring_accent,
             )
         })
@@ -232,6 +244,7 @@ pub(crate) fn knob_control_ui(
             size,
             control.default,
             format,
+            PLUGIN_KNOB_FILL,
             ring_accent,
         );
         control.value.set(v);
@@ -274,6 +287,7 @@ pub(crate) fn pan_knob_control_ui(
                 size,
                 stepped_raw_for(control.default),
                 format,
+                PLUGIN_KNOB_FILL,
                 ring_accent,
             )
         })
@@ -288,6 +302,7 @@ pub(crate) fn pan_knob_control_ui(
             size,
             control.default,
             format,
+            PLUGIN_KNOB_FILL,
             ring_accent,
         );
         control.value.set(v);
@@ -707,10 +722,17 @@ mod adsr_time_curve_tests {
 
 /// A hand-drawn knob: drag or scroll to adjust (with a live value popup),
 /// double-click to reset to `default`, right-click to type a value.
-/// Transparent face (no VU meter behind it — see `vu_knob_ui` for that).
-/// `ring_accent`: `Some(accent)` draws the accent ring-arc style (every
-/// plugin-panel and Mixer/Tracks-pane caller); `None` keeps the original
-/// flat disc-and-pointer geometry.
+/// `fill`: `None` leaves the face transparent (the pane background shows
+/// through — the Tracks-pane/Mixer style, `ring_accent: None` too); `Some
+/// (color)` paints an opaque disc first (every plugin-panel caller passes
+/// `Some(Color32::BLACK)` here, for contrast against the lighter panel
+/// background — requested live, "the grey circle that now indicates a
+/// knob" read as low-contrast once un-filled). See `vu_knob_ui` for a
+/// knob whose face is a VU meter instead of a flat fill. `ring_accent`:
+/// `Some(accent)` draws the accent ring-arc style (every plugin-panel
+/// caller) plus a thin white pointer line at the value's own current
+/// angle (`knob_at_rect`); `None` keeps the original flat disc-and-
+/// pointer geometry (Mixer/Tracks-pane).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn knob_ui(
     ui: &mut egui::Ui,
@@ -721,6 +743,7 @@ pub(crate) fn knob_ui(
     size: KnobSize,
     default: f32,
     format: KnobFormat,
+    fill: Option<egui::Color32>,
     ring_accent: Option<egui::Color32>,
 ) -> egui::Response {
     let size = size.px();
@@ -735,7 +758,7 @@ pub(crate) fn knob_ui(
         default,
         format,
         KnobFace {
-            fill: None,
+            fill,
             ring_accent,
             centered: false,
         },
@@ -747,8 +770,9 @@ pub(crate) fn knob_ui(
 /// toward either extreme the further the value strays from it, instead
 /// of the usual sweep-from-one-end used for every other knob. A new,
 /// dedicated primitive (not a flag on `knob_ui`) so every existing
-/// caller stays completely untouched. Transparent face; see
-/// `vu_pan_knob_ui` for one with a VU-meter disc behind it.
+/// caller stays completely untouched. `fill`: same convention as
+/// `knob_ui`'s own; see `vu_pan_knob_ui` for one with a VU-meter disc
+/// behind it instead.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pan_knob_ui(
     ui: &mut egui::Ui,
@@ -759,6 +783,7 @@ pub(crate) fn pan_knob_ui(
     size: KnobSize,
     default: f32,
     format: KnobFormat,
+    fill: Option<egui::Color32>,
     ring_accent: egui::Color32,
 ) -> egui::Response {
     let size = size.px();
@@ -773,7 +798,7 @@ pub(crate) fn pan_knob_ui(
         default,
         format,
         KnobFace {
-            fill: None,
+            fill,
             ring_accent: Some(ring_accent),
             centered: true,
         },
@@ -803,7 +828,7 @@ pub(crate) fn adaptive_knob_ui(
     format: KnobFormat,
 ) -> egui::Response {
     let size = pick_knob_size(ui.available_size().min_elem());
-    knob_ui(ui, id, value, min, max, size, default, format, None)
+    knob_ui(ui, id, value, min, max, size, default, format, None, None)
 }
 
 /// The clip-warning overlay's primary toggle rate; the on-screen rate
@@ -1121,7 +1146,10 @@ pub(crate) struct KnobFace {
     /// `None` keeps the original flat pointer-knob geometry (state-
     /// dependent gray ring + a straight radial pointer line).
     /// `Some(accent)` switches to a dim full-circle track ring plus an
-    /// accent-colored arc covering the value's own fraction of the sweep.
+    /// accent-colored arc covering the value's own fraction of the
+    /// sweep, plus a thin white pointer line at the value's own current
+    /// angle (drawn regardless of the arc, so the exact setting is
+    /// always readable even when the arc itself is empty).
     pub ring_accent: Option<egui::Color32>,
     /// Only meaningful with `ring_accent: Some(_)`. `false` (every
     /// existing caller): the arc sweeps from the ring's own start angle
@@ -1360,6 +1388,18 @@ fn knob_at_rect(
                 }
             }
         }
+
+        // A thin white pointer line at the value's own current angle --
+        // always drawn, even when the accent arc itself is empty
+        // (centered mode exactly at its own midpoint), since seeing
+        // exactly where a knob sits matters most exactly when there's
+        // no arc to show it. Requested live: "I have trouble reading
+        // the value of the buttons since we removed the white line."
+        let pointer_dir = egui::vec2(end_angle.cos(), end_angle.sin());
+        painter.line_segment(
+            [center, center + pointer_dir * radius * 0.85],
+            egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+        );
     } else {
         painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
         let angle = start_angle + t * sweep;

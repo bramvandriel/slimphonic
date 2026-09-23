@@ -17,8 +17,8 @@
   "daw_window_fill": "#1B1B1B",
   "daw_accent": "#5AA0DC",
 
-  "plugin_panel_fill": "#1C1C1F",
-  "plugin_window_fill": "#1C1C1F",
+  "plugin_panel_fill": "#484D4D",
+  "plugin_window_fill": "#484D4D",
   "plugin_pane_fill": "#26262A",
   "plugin_pane_stroke": "#38383E"
 }
