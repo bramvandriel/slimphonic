@@ -2212,6 +2212,16 @@ impl SlimphonicApp {
                                                 }
                                             }
                                             select_track_idx = Some(i);
+                                        } else {
+                                        // Empty space, double-clicked: start a
+                                        // brand new automation clip right away.
+                                        // A single click here only selects
+                                        // (below) -- a plain click on empty
+                                        // lane space must never spontaneously
+                                        // create content.
+                                            let beat = view.x_to_beat(lane_rect, pos.x);
+                                            place_new_automation_at = Some((i, beat.max(0.0)));
+                                            select_track_idx = Some(i);
                                         }
                                     }
                                 } else if lane_response.clicked() {
@@ -2230,13 +2240,18 @@ impl SlimphonicApp {
                                             }
                                             select_track_idx = Some(i);
                                         }
+                                        // Empty space, single click: only
+                                        // "stamp" a clip that's already loaded
+                                        // on the cursor (a deliberate exception
+                                        // -- see
+                                        // plans/20260923.ClickVsDoubleClick.md).
+                                        // Spontaneously creating new content
+                                        // here is the double-click branch's
+                                        // job now.
                                         (false, None) => {
                                             if let (Some(ClipRef::Automation(clip_id)), Some(pos)) = (self.loaded_clip, lane_response.interact_pointer_pos()) {
                                                 let beat = view.x_to_beat(lane_rect, pos.x);
                                                 place_loaded_automation_at = Some((i, beat, clip_id));
-                                            } else if let Some(pos) = lane_response.interact_pointer_pos() {
-                                                let beat = view.x_to_beat(lane_rect, pos.x);
-                                                place_new_automation_at = Some((i, beat.max(0.0)));
                                             }
                                             select_track_idx = Some(i);
                                         }
@@ -2265,11 +2280,24 @@ impl SlimphonicApp {
                             } else if lane_response.double_clicked() {
                                 if let Some(pos) = lane_response.interact_pointer_pos() {
                                     let beat = view.x_to_beat(lane_rect, pos.x);
-                                    if let Some(instance_id) = hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
-                                        if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
-                                            open_piano_roll_for = Some(inst.midi_id);
+                                    match hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
+                                        Some(instance_id) => {
+                                            if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
+                                                open_piano_roll_for = Some(inst.midi_id);
+                                            }
+                                            select_track_idx = Some(i);
                                         }
-                                        select_track_idx = Some(i);
+                                        // Empty space, double-clicked: start a
+                                        // brand new MIDI clip and open its piano
+                                        // roll right away. A single click here
+                                        // only selects (below) -- a plain click
+                                        // on empty lane space must never
+                                        // spontaneously create content.
+                                        None if !matches!(track.slot, InstrumentSlot::Empty) => {
+                                            place_new_midi_at = Some((i, beat));
+                                            select_track_idx = Some(i);
+                                        }
+                                        None => {}
                                     }
                                 }
                             } else if lane_response.clicked() {
@@ -2290,11 +2318,15 @@ impl SlimphonicApp {
                                             }
                                             select_track_idx = Some(i);
                                         }
+                                        // Empty space, single click: only "stamp"
+                                        // a clip that's already loaded on the
+                                        // cursor (a deliberate exception -- see
+                                        // plans/20260923.ClickVsDoubleClick.md).
+                                        // Spontaneously creating new content here
+                                        // is the double-click branch's job now.
                                         None if !matches!(track.slot, InstrumentSlot::Empty) => {
                                             if let Some(ClipRef::Midi(midi_id)) = self.loaded_clip {
                                                 place_loaded_midi_at = Some((i, beat, midi_id));
-                                            } else {
-                                                place_new_midi_at = Some((i, beat));
                                             }
                                             select_track_idx = Some(i);
                                         }
