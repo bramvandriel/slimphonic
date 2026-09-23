@@ -31,6 +31,12 @@
  * changes, still merely defensive, never silently wrong) fixed cap for
  * the per-block LFO buffer (see `plugin_process`) rather than a VLA. */
 #define MAX_BLOCK_FRAMES 8192
+/* The de facto MIDI default absent an explicit RPN range message --
+ * every keyboard and DAW assumes this, so pitch bend "just works" the
+ * moment a keyboard sends it, same as on virtually every synth. No
+ * configurable range: simple, no new surface area, easy to add later
+ * if it turns out to matter (plans/20260924.PitchBendModWheel.md). */
+#define PITCH_BEND_RANGE_SEMITONES 2.0
 /* How many cycles of extra phase rotation a Mod Amount of 1.0 (100%) can
  * add via FM — see `plugin_process`'s cross-mod section. Not derived
  * from anything physical, just picked to span a useful range from
@@ -276,6 +282,13 @@ typedef struct {
      * "Osc 2 -> Osc 3". `osc_mod_type` holds a `ModType`, stepped. */
     double osc_mod_type[NUM_OSC - 1];
     double osc_mod_amount[NUM_OSC - 1]; /* 0..1 */
+    /* 0/1 stepped bool: when on, this slot's *effective* Amount (used in
+     * `plugin_process`'s cross-mod section) is scaled by `mod_wheel`
+     * live, 0 at wheel-down muting the modulation regardless of the
+     * knob, 1 at wheel-up passing the knob's own value through
+     * unchanged. Off (the default) ignores the wheel entirely — nobody's
+     * patch changes just from rebuilding this plugin. */
+    double osc_mod_wheel_enabled[NUM_OSC - 1];
     double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
     /* Filter — one 2-pole SVF (LP/HP/BP) per voice, coefficients
      * recomputed per sample from `filter_cutoff` swept by the per-voice
@@ -298,6 +311,14 @@ typedef struct {
     double lfo_pitch_depth; /* 0..100 -> +-50 cents */
     double lfo_filter_depth; /* 0..100 */
     double lfo_amp_depth;    /* 0..100 */
+    /* Raw MIDI, not CLAP params -- set from `CLAP_EVENT_MIDI` in
+     * `plugin_process`, never persisted (`clap.state`) and never listed
+     * by `params_get_info`, the same way a real hardware synth's pitch
+     * wheel/mod wheel aren't "settings." Channel-wide, not per-voice: a
+     * pitch/mod wheel move is a single message, not addressed to one
+     * note. */
+    double pitch_bend; /* -1..+1 (~), 0 centered */
+    double mod_wheel;  /* 0..1 */
 } SynthPlugin;
 
 enum {
@@ -339,11 +360,14 @@ enum {
     PARAM_OSC3_UNISON_VOICES,
     PARAM_OSC3_UNISON_DETUNE,
     PARAM_OSC3_UNISON_WIDTH,
-    /* Cross-mod: 2 slots (Type, Amount) — see `osc_mod_param_info`. */
+    /* Cross-mod: 3 slots (Type, Amount, Mod Wheel enabled) — see
+     * `osc_mod_param_info`. */
     PARAM_MOD1_TYPE,   /* Osc 1 -> Osc 2 */
     PARAM_MOD1_AMOUNT,
+    PARAM_MOD1_MODWHEEL,
     PARAM_MOD2_TYPE,   /* Osc 2 -> Osc 3 */
     PARAM_MOD2_AMOUNT,
+    PARAM_MOD2_MODWHEEL,
     PARAM_FILTER_TYPE,
     PARAM_FILTER_CUTOFF,
     PARAM_FILTER_RESONANCE,
@@ -446,13 +470,14 @@ static bool osc_unison_param_info(uint32_t index, int *osc, int *which) {
     return true;
 }
 
-/* Same idea again, for the 2-slot cross-mod block (Type, Amount) x
- * (1->2, 2->3). `*slot` is 0 for "Osc 1 -> Osc 2", 1 for "Osc 2 -> Osc 3". */
+/* Same idea again, for the 3-slot cross-mod block (Type, Amount, Mod
+ * Wheel enabled) x (1->2, 2->3). `*slot` is 0 for "Osc 1 -> Osc 2", 1
+ * for "Osc 2 -> Osc 3". */
 static bool osc_mod_param_info(uint32_t index, int *slot, int *which) {
-    if (index < PARAM_MOD1_TYPE || index > PARAM_MOD2_AMOUNT) return false;
+    if (index < PARAM_MOD1_TYPE || index > PARAM_MOD2_MODWHEEL) return false;
     uint32_t offset = index - PARAM_MOD1_TYPE;
-    *slot = (int)(offset / 2);
-    *which = (int)(offset % 2); /* 0 = type, 1 = amount */
+    *slot = (int)(offset / 3);
+    *which = (int)(offset % 3); /* 0 = type, 1 = amount, 2 = mod wheel enabled */
     return true;
 }
 
@@ -671,9 +696,15 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
                     info->min_value = 0.0;
                     info->max_value = 3.0;
                     info->default_value = (double)MOD_OFF;
-                } else {
+                } else if (which == 1) {
                     snprintf(info->name, CLAP_NAME_SIZE, "Mod %s Amount", target);
                     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                    info->min_value = 0.0;
+                    info->max_value = 1.0;
+                    info->default_value = 0.0;
+                } else {
+                    snprintf(info->name, CLAP_NAME_SIZE, "Mod %s Mod Wheel", target);
+                    info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
                     info->min_value = 0.0;
                     info->max_value = 1.0;
                     info->default_value = 0.0;
@@ -697,7 +728,7 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
     }
     int slot;
     if (osc_mod_param_info(id, &slot, &which)) {
-        *out = which == 0 ? s->osc_mod_type[slot] : s->osc_mod_amount[slot];
+        *out = which == 0 ? s->osc_mod_type[slot] : which == 1 ? s->osc_mod_amount[slot] : s->osc_mod_wheel_enabled[slot];
         return true;
     }
     switch (id) {
@@ -759,7 +790,8 @@ static void apply_param(SynthPlugin *s, clap_id id, double value) {
     int slot;
     if (osc_mod_param_info(id, &slot, &which)) {
         if (which == 0) s->osc_mod_type[slot] = value;
-        else s->osc_mod_amount[slot] = value;
+        else if (which == 1) s->osc_mod_amount[slot] = value;
+        else s->osc_mod_wheel_enabled[slot] = value;
         return;
     }
     switch (id) {
@@ -913,6 +945,24 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
                     }
                 }
             }
+        } else if (h->type == CLAP_EVENT_MIDI) {
+            /* Raw MIDI passthrough -- the host already forwards pitch
+             * bend/CC generically to any plugin that reads this event
+             * type (plans/20260924.PitchBendModWheel.md); this plugin
+             * didn't ask for it before now. Channel-wide state, not
+             * per-voice: neither message is addressed to one note. */
+            const clap_event_midi_t *ev = (const clap_event_midi_t *)h;
+            uint8_t status = ev->data[0] & 0xF0;
+            if (status == 0xE0) {
+                /* 14-bit pitch bend, LSB then MSB, centered at 8192. */
+                int raw14 = ((int)ev->data[2] << 7) | (int)ev->data[1];
+                s->pitch_bend = ((double)raw14 - 8192.0) / 8192.0;
+            } else if (status == 0xB0 && ev->data[1] == 1) {
+                /* CC 1 specifically -- the mod wheel; any other CC
+                 * number is ignored (simple, not a generic CC-learn
+                 * system). */
+                s->mod_wheel = (double)ev->data[2] / 127.0;
+            }
         }
     }
 
@@ -973,7 +1023,15 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
      * *source*). `mod_type_of[o]`/`mod_amount_of[o]` is the slot feeding
      * *into* oscillator `o` (meaningless, never read, for o = 0). */
     int mod_type_into[NUM_OSC] = {MOD_OFF, (int)s->osc_mod_type[0], (int)s->osc_mod_type[1]};
-    double mod_amount_into[NUM_OSC] = {0.0, s->osc_mod_amount[0], s->osc_mod_amount[1]};
+    /* Each slot's own Amount knob, live-scaled by the mod wheel when
+     * that slot's own toggle is on -- wheel at 0 mutes the modulation
+     * regardless of the knob, wheel at max passes the knob's value
+     * through unchanged. Off (the default) uses the knob as-is. */
+    double mod_amount_into[NUM_OSC] = {
+        0.0,
+        s->osc_mod_wheel_enabled[0] >= 0.5 ? s->osc_mod_amount[0] * s->mod_wheel : s->osc_mod_amount[0],
+        s->osc_mod_wheel_enabled[1] >= 0.5 ? s->osc_mod_amount[1] * s->mod_wheel : s->osc_mod_amount[1],
+    };
 
     int filter_type = (int)s->filter_type;
     double filter_q = 0.5 + (s->filter_resonance / 100.0) * (8.0 - 0.5);
@@ -1001,10 +1059,13 @@ static clap_process_status plugin_process(const clap_plugin_t *plugin, const cla
             float level = env_advance(&voice->env, dt, &adsr);
             double lfo_value = f < lfo_frames ? lfo_buf[f] : 0.0;
 
-            /* Vibrato: a single shared ratio applied to every oscillator
-             * (and every one of their unison voices) alike, on top of
-             * each one's own Coarse/Fine/unison-detune ratio. */
-            double vibrato_ratio = pow(2.0, lfo_value * lfo_pitch_semitones_at_full / 12.0);
+            /* Vibrato and pitch bend: one shared ratio applied to every
+             * oscillator (and every one of their unison voices) alike,
+             * on top of each one's own Coarse/Fine/unison-detune ratio.
+             * Combined additively in the exponent (semitones) before
+             * the single pow() -- exact, since multiplying two ratios
+             * is the same as adding their own semitone offsets first. */
+            double vibrato_ratio = pow(2.0, (lfo_value * lfo_pitch_semitones_at_full + s->pitch_bend * PITCH_BEND_RANGE_SEMITONES) / 12.0);
 
             float sample_l = 0.0f;
             float sample_r = 0.0f;
