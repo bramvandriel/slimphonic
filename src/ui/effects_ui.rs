@@ -1341,24 +1341,6 @@ fn draw_effect_chain_ui(
                         let bypassed = slot.bypassed.load(Ordering::Relaxed);
                         let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
                         let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
-                        // Selection highlight: an outline in the owning
-                        // track's own accent color (the same bright accent
-                        // its name button uses), not a shade drawn behind
-                        // or around the slot -- painted first, reserved-
-                        // shape-index technique as `plugin_row_ui`, so the
-                        // slot's own opaque `Frame::group` fill still draws
-                        // over the middle and only the outline shows.
-                        let select_bg_idx = ui.painter().add(egui::Shape::Noop);
-                        if *selected_slot == Some(slot.id) {
-                            ui.painter().set(
-                                select_bg_idx,
-                                egui::Shape::rect_stroke(
-                                    slot_rect.expand(2.0),
-                                    3.0,
-                                    egui::Stroke::new(2.0_f32, accent),
-                                ),
-                            );
-                        }
                         // The whole box is the drag source and right-click target,
                         // registered before its content so the smaller click widgets on
                         // top still win their clicks (egui's hit-test resolves this).
@@ -1371,7 +1353,13 @@ fn draw_effect_chain_ui(
                             ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
                         // The cursor only changes once a drag is really under
                         // way; a grab hand on mere hover read as "can't click".
-                        if drag_response.dragged() {
+                        // Primary button specifically -- `Response::dragged()`
+                        // fires for *any* button by default (per its own doc
+                        // comment: "to find out which button(s), use
+                        // dragged_by"), so a middle-mouse pan gesture over
+                        // this slot picked up and reordered it instead of
+                        // panning the row (reported live).
+                        if drag_response.dragged_by(egui::PointerButton::Primary) {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         }
                         // Same select-then-open shape as a track's own name
@@ -1387,7 +1375,7 @@ fn draw_effect_chain_ui(
                             SelectOpen::Select => *selected_slot = Some(slot.id),
                             SelectOpen::None => {}
                         }
-                        if drag_response.drag_started() {
+                        if drag_response.drag_started_by(egui::PointerButton::Primary) {
                             ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
                         }
                         drag_response.context_menu(|ui| {
@@ -1398,7 +1386,22 @@ fn draw_effect_chain_ui(
                             }
                         });
 
+                        // Selection is just this frame's own border color
+                        // changing to the owning track's accent (the same
+                        // bright accent its name button uses) -- no
+                        // separate pane/shade drawn behind or around it,
+                        // per the earlier fix's own regression (a second,
+                        // larger accent-colored outline drawn outside this
+                        // frame's already-visible default border read as
+                        // "another pane behind it," not one changed
+                        // border).
+                        let border = if *selected_slot == Some(slot.id) {
+                            egui::Stroke::new(2.0_f32, accent)
+                        } else {
+                            ui.visuals().widgets.noninteractive.bg_stroke
+                        };
                         let slot_response = egui::Frame::group(ui.style())
+                            .stroke(border)
                             .fill(if bypassed {
                                 ui.visuals().faint_bg_color
                             } else {
