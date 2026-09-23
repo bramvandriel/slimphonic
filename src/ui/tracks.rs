@@ -10,7 +10,7 @@ use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
 };
-use super::widgets::{knob_ui, picker_popup, vu_knob_ui};
+use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
 use crate::app_midi::{first_instance_of, tracks_placing};
 use crate::audio_input::{InputChannels, InputSource};
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
@@ -2069,32 +2069,30 @@ impl SlimphonicApp {
                                     ui.spacing_mut().interact_size = egui::Vec2::ZERO;
                                     ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                                     ui.vertical(|ui| {
-                                        if ui
-                                            .add_sized(
-                                                [MUTE_COL_WIDTH, MUTE_BTN_HEIGHT],
-                                                egui::Button::new(egui::RichText::new("M").size(MUTE_SOLO_FONT_SIZE)).fill(if track.effective_muted() {
-                                                    theme::palette().mute_active
-                                                } else {
-                                                    ui.visuals().widgets.inactive.bg_fill
-                                                }),
-                                            )
-                                            .on_hover_text("Mute")
-                                            .clicked()
+                                        if daw_toggle_button(
+                                            ui,
+                                            egui::vec2(MUTE_COL_WIDTH, MUTE_BTN_HEIGHT),
+                                            track.effective_muted(),
+                                            "M",
+                                            Some(MUTE_SOLO_FONT_SIZE),
+                                            theme::palette().mute_active,
+                                        )
+                                        .on_hover_text("Mute")
+                                        .clicked()
                                         {
                                             track.muted = !track.muted;
                                             select_track_idx = Some(i);
                                         }
-                                        if ui
-                                            .add_sized(
-                                                [MUTE_COL_WIDTH, SOLO_BTN_HEIGHT],
-                                                egui::Button::new(egui::RichText::new("S").size(MUTE_SOLO_FONT_SIZE)).fill(if track.solo {
-                                                    theme::palette().active_note
-                                                } else {
-                                                    ui.visuals().widgets.inactive.bg_fill
-                                                }),
-                                            )
-                                            .on_hover_text("Solo")
-                                            .clicked()
+                                        if daw_toggle_button(
+                                            ui,
+                                            egui::vec2(MUTE_COL_WIDTH, SOLO_BTN_HEIGHT),
+                                            track.solo,
+                                            "S",
+                                            Some(MUTE_SOLO_FONT_SIZE),
+                                            theme::palette().active_note,
+                                        )
+                                        .on_hover_text("Solo")
+                                        .clicked()
                                         {
                                             solo_clicked_idx = Some(i);
                                             select_track_idx = Some(i);

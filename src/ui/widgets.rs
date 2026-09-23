@@ -1817,7 +1817,7 @@ fn scale_keyboard_icon(
         // A further 1px inward from each edge (requested live) -- the
         // black-key row now sits a shade below the button's own top
         // edge, the white-key row a shade above its bottom edge.
-        let white_cy = rect.bottom() - r - 1.0;
+        let white_cy = rect.bottom() - r - 3.0;
         let black_cy = rect.top() + r + 1.0;
         for (i, &pc) in SCALE_KEYBOARD_WHITE_KEY_PC.iter().enumerate() {
             let cx = rect.left() + (i as f32 + 0.5) * rect.width() / 7.0;
@@ -1977,6 +1977,43 @@ pub(crate) fn wrapper_tab_button(ui: &mut egui::Ui, selected: bool, label: &str)
         }
     }
     response
+}
+
+/// A small on/off glyph button shared by the main window's own toggle-
+/// style controls (the transport row's Record/Metronome, a track's
+/// Mute/Solo): filled with `on_fill` while on, the theme's own neutral
+/// inactive fill while off, with white text/glyph while on regardless
+/// of hover -- a plain `egui::Button`'s own text color follows hover/
+/// interaction state, not a caller-supplied fill, so an "on" button
+/// read as washed-out grey against its own bright fill until actually
+/// hovered (reported live: Metronome, Record, Snap). `button_size`: the
+/// caller's own fixed button size, so a row of same-sized toggles
+/// doesn't resize itself in and out of alignment as buttons switch on
+/// and off. `font_size: None` uses the theme's own default button text
+/// size; `Some(px)` for a smaller glyph (Mute/Solo's own "M"/"S").
+pub(crate) fn daw_toggle_button(
+    ui: &mut egui::Ui,
+    button_size: egui::Vec2,
+    on: bool,
+    glyph: &str,
+    font_size: Option<f32>,
+    on_fill: egui::Color32,
+) -> egui::Response {
+    let text_color = if on {
+        egui::Color32::WHITE
+    } else {
+        ui.visuals().text_color()
+    };
+    let fill = if on {
+        on_fill
+    } else {
+        ui.visuals().widgets.inactive.bg_fill
+    };
+    let mut text = egui::RichText::new(glyph).color(text_color);
+    if let Some(size) = font_size {
+        text = text.size(size);
+    }
+    ui.add_sized(button_size, egui::Button::new(text).fill(fill))
 }
 
 // Pane + pill button: the look shared by every dedicated plugin panel.

@@ -148,14 +148,23 @@ pub fn daw_visuals() -> egui::Visuals {
     DAW_VISUALS
         .get_or_init(|| {
             let p = palette();
-            build_visuals(
+            let mut visuals = build_visuals(
                 p.daw_panel_fill,
                 p.daw_window_fill,
                 p.daw_panel_fill,
                 Color32::from_gray(60),
                 p.daw_accent,
                 None,
-            )
+            );
+            // A `SelectableLabel`-based toggle's own selected-state text
+            // (Snap, computer-keyboard-as-MIDI, ...) otherwise uses
+            // egui's own default pale ice-blue `selection.stroke`, which
+            // read as washed-out against a saturated accent fill
+            // (reported live, "must be white"); full white instead,
+            // matching the fix applied to every custom-painted toggle
+            // button (`widgets::daw_toggle_button`).
+            visuals.selection.stroke.color = Color32::WHITE;
+            visuals
         })
         .clone()
 }

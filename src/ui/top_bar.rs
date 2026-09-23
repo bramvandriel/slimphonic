@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use super::widgets::{scale_keyboard_picker_button, vu_light_ui, KnobSize};
+use super::widgets::{daw_toggle_button, scale_keyboard_picker_button, vu_light_ui, KnobSize};
 use crate::{
     audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
@@ -109,17 +109,18 @@ impl SlimphonicApp {
                     {
                         self.toggle_playback();
                     }
-                    let record_button = egui::Button::new("⏺").fill(if self.recording {
-                        theme::palette().record_active
-                    } else {
-                        ui.visuals().widgets.inactive.bg_fill
-                    });
-                    if ui
-                        .add_sized(transport_button_size, record_button)
-                        .on_hover_text(
-                            "Record on armed tracks (Arm with DAW) whenever the transport plays",
-                        )
-                        .clicked()
+                    if daw_toggle_button(
+                        ui,
+                        transport_button_size,
+                        self.recording,
+                        "⏺",
+                        None,
+                        theme::palette().record_active,
+                    )
+                    .on_hover_text(
+                        "Record on armed tracks (Arm with DAW) whenever the transport plays",
+                    )
+                    .clicked()
                     {
                         self.recording = !self.recording;
                     }
@@ -134,15 +135,16 @@ impl SlimphonicApp {
                     // the DAW's global `selection.bg_fill`) rather than
                     // Record's red, so two lit buttons side by side still
                     // read as two different things.
-                    let metronome_button = egui::Button::new("♩").fill(if self.metronome_enabled {
-                        theme::palette().daw_accent
-                    } else {
-                        ui.visuals().widgets.inactive.bg_fill
-                    });
-                    if ui
-                        .add_sized(transport_button_size, metronome_button)
-                        .on_hover_text("Metronome click while the transport plays")
-                        .clicked()
+                    if daw_toggle_button(
+                        ui,
+                        transport_button_size,
+                        self.metronome_enabled,
+                        "♩",
+                        None,
+                        theme::palette().daw_accent,
+                    )
+                    .on_hover_text("Metronome click while the transport plays")
+                    .clicked()
                     {
                         self.metronome_enabled = !self.metronome_enabled;
                     }
