@@ -18,6 +18,7 @@ mod app_undo;
 mod atomic_value;
 mod clap_host;
 mod clip_placement;
+mod computer_keyboard;
 mod edit_history;
 mod effects;
 mod embedded_gui;
@@ -828,6 +829,21 @@ struct SlimphonicApp {
     /// Snap grid as "1 beat divided into N".
     grid_division: u32,
     snap_enabled: bool,
+    /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
+    /// keyboard play the selected track like a scale-locked MIDI
+    /// keyboard. Never persisted -- always starts off, the same
+    /// deliberate-safety default a record-arm toggle would get.
+    keyboard_as_midi_enabled: bool,
+    keyboard_root: u8,
+    keyboard_scale: computer_keyboard::KeyboardScale,
+    /// Physical key -> the exact note it sent, so a release always
+    /// note-offs what its own press note-on'd, even if root/scale
+    /// changed mid-hold. Never persisted.
+    keyboard_held_notes: std::collections::HashMap<egui::Key, u8>,
+    /// The track `keyboard_held_notes` was actually sent to, tracked
+    /// separately from `selected_track` so switching tracks mid-hold
+    /// can release notes on the *old* track rather than stranding them.
+    keyboard_target_track: Option<Arc<audio::TrackHandle>>,
     master_volume: f32,
     master_pan: f32,
     /// VU ballistics for the Master strip's Pan (left channel) and Gain
@@ -1071,6 +1087,7 @@ impl SlimphonicApp {
         audio_error: Option<String>,
     ) -> Self {
         let preferred_midi_port = settings::load_last_midi_port();
+        let preferred_keyboard_root_scale = settings::load_computer_keyboard_root_scale();
         let egui_ctx = ctx.clone();
         #[cfg_attr(test, allow(unused_mut))]
         let mut midi = midi::MidiManager::new(ctx);
@@ -1089,6 +1106,16 @@ impl SlimphonicApp {
             time_sig_den: 4,
             grid_division: 2,
             snap_enabled: true,
+            keyboard_as_midi_enabled: false,
+            keyboard_root: preferred_keyboard_root_scale
+                .as_ref()
+                .map(|(root, _)| *root)
+                .unwrap_or(0),
+            keyboard_scale: preferred_keyboard_root_scale
+                .map(|(_, scale)| scale)
+                .unwrap_or(computer_keyboard::KeyboardScale::Major),
+            keyboard_held_notes: std::collections::HashMap::new(),
+            keyboard_target_track: None,
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
             master_vu_peak_hold_l: metering::PeakHold::new(
@@ -1229,6 +1256,18 @@ impl SlimphonicApp {
             waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),
             midi_browser: ui::FileBrowser::new(),
             preferred_midi_port,
+        }
+    }
+
+    /// Releases every note the computer keyboard currently holds on
+    /// `track` (`plans/20260923.ComputerKeyboardAsMidi.md`) -- not the
+    /// bigger-hammer `TrackHandle::stop_all_notes`, which would also
+    /// cut off a real MIDI keyboard's or a playing clip's own notes on
+    /// that track. Called when the toggle switches off, the selected
+    /// track changes mid-hold, or the main window loses keyboard focus.
+    fn release_all_held_keyboard_notes(&mut self, track: &Arc<audio::TrackHandle>) {
+        for (_, note) in self.keyboard_held_notes.drain() {
+            track.note_off(note);
         }
     }
 }
@@ -1482,6 +1521,77 @@ impl eframe::App for SlimphonicApp {
             } else if redo_pressed {
                 self.redo();
             }
+        }
+
+        // Computer keyboard as a scale-locked MIDI keyboard
+        // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets
+        // whichever track is selected, the same way `self.midi` above
+        // targets it for real hardware -- both are just producers into
+        // the same per-track live-event queue (`TrackHandle::note_on`/
+        // `note_off`), so a real MIDI keyboard and this one coexist
+        // with nothing to coordinate.
+        let keyboard_target = self
+            .selected_track
+            .and_then(|i| self.tracks.get(i))
+            .map(|c| c.track.clone());
+        let keyboard_target_changed = match (&self.keyboard_target_track, &keyboard_target) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if keyboard_target_changed {
+            // The track that's about to stop being the target -- not
+            // the new one -- owns whatever notes are still held, so
+            // switching tracks mid-hold never strands a note.
+            if let Some(old_track) = self.keyboard_target_track.take() {
+                self.release_all_held_keyboard_notes(&old_track);
+            }
+        }
+        self.keyboard_target_track = keyboard_target.clone();
+        let keyboard_eligible =
+            self.keyboard_as_midi_enabled && main_focused_now && !ctx.wants_keyboard_input();
+        if !keyboard_eligible {
+            // Covers the toggle switching off, a text field gaining
+            // focus, or the main window losing OS focus (a hosted
+            // plugin's own native GUI window, or a popped-out piano
+            // roll, taking it instead) -- any of which could otherwise
+            // strand a note whose key-release event this handler will
+            // never see.
+            if let Some(track) = self.keyboard_target_track.clone() {
+                self.release_all_held_keyboard_notes(&track);
+            }
+        } else if let Some(track) = keyboard_target {
+            ctx.input(|i| {
+                for event in &i.events {
+                    let egui::Event::Key {
+                        physical_key: Some(key),
+                        pressed,
+                        repeat,
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    if *pressed && !*repeat {
+                        if let Some(note) = computer_keyboard::note_for_physical_key(
+                            *key,
+                            self.keyboard_root,
+                            self.keyboard_scale,
+                        ) {
+                            if let std::collections::hash_map::Entry::Vacant(e) =
+                                self.keyboard_held_notes.entry(*key)
+                            {
+                                track.note_on(note, 100);
+                                e.insert(note);
+                            }
+                        }
+                    } else if !*pressed {
+                        if let Some(note) = self.keyboard_held_notes.remove(key) {
+                            track.note_off(note);
+                        }
+                    }
+                }
+            });
         }
 
         // A ghost label follows the cursor while dragging (`ui::draw_drag_

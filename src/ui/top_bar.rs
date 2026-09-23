@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use super::widgets::{vu_light_ui, KnobSize};
+use super::widgets::{scale_keyboard_picker_button, vu_light_ui, KnobSize};
 use crate::{
     audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
@@ -229,6 +229,32 @@ impl SlimphonicApp {
                     if let Some(event_text) = self.midi.last_event_text() {
                         ui.add_space(6.0);
                         ui.monospace(event_text);
+                    }
+
+                    ui.separator();
+
+                    // Computer keyboard as a scale-locked MIDI keyboard
+                    // (`plans/20260923.ComputerKeyboardAsMidi.md`); the
+                    // actual key handling lives in
+                    // `SlimphonicApp::update()`, next to the app-level
+                    // undo/redo block -- this is only the toggle and
+                    // the root/scale picker.
+                    ui.toggle_value(&mut self.keyboard_as_midi_enabled, "🎹")
+                        .on_hover_text(
+                            "Play the selected track from the computer keyboard \
+                             (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
+                        );
+                    let (root_before, scale_before) = (self.keyboard_root, self.keyboard_scale);
+                    scale_keyboard_picker_button(
+                        ui,
+                        &mut self.keyboard_root,
+                        &mut self.keyboard_scale,
+                    );
+                    if (self.keyboard_root, self.keyboard_scale) != (root_before, scale_before) {
+                        let _ = crate::settings::save_computer_keyboard_root_scale(
+                            self.keyboard_root,
+                            self.keyboard_scale,
+                        );
                     }
 
                     if let Some(err) = &self.audio_error {

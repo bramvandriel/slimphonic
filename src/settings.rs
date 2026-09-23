@@ -35,6 +35,14 @@ struct SettingsFile {
     /// mtime.
     #[serde(default)]
     recent_projects: Vec<String>,
+    /// The computer-keyboard-as-MIDI root/scale
+    /// (`plans/20260923.ComputerKeyboardAsMidi.md`). The on/off toggle
+    /// itself is deliberately never persisted here -- see
+    /// `SlimphonicApp::keyboard_as_midi_enabled`'s own doc comment.
+    #[serde(default)]
+    keyboard_root: Option<u8>,
+    #[serde(default)]
+    keyboard_scale: Option<String>,
 }
 
 /// Cap on the "Recent" list.
@@ -236,6 +244,73 @@ pub(crate) fn save_last_midi_port(port_name: &str) -> Result<(), String> {
     write_settings_file(&file)
 }
 
+/// The remembered computer-keyboard root/scale, if either was ever
+/// saved and both parse cleanly -- a partially-corrupt or pre-upgrade
+/// settings file just falls back to the app's own defaults rather than
+/// erroring.
+pub(crate) fn load_computer_keyboard_root_scale(
+) -> Option<(u8, crate::computer_keyboard::KeyboardScale)> {
+    let file = read_settings_file();
+    let root = file.keyboard_root?;
+    let scale = file
+        .keyboard_scale
+        .as_deref()
+        .and_then(keyboard_scale_from_id)?;
+    Some((root, scale))
+}
+
+/// Saves the computer-keyboard root/scale, leaving other settings
+/// untouched.
+pub(crate) fn save_computer_keyboard_root_scale(
+    root: u8,
+    scale: crate::computer_keyboard::KeyboardScale,
+) -> Result<(), String> {
+    let mut file = read_settings_file();
+    file.keyboard_root = Some(root);
+    file.keyboard_scale = Some(keyboard_scale_id(scale).to_string());
+    write_settings_file(&file)
+}
+
+/// A stable, hand-picked on-disk identifier per scale -- independent of
+/// `KeyboardScale::name()`'s own display text, which is free to reword
+/// without breaking a saved settings file.
+fn keyboard_scale_id(scale: crate::computer_keyboard::KeyboardScale) -> &'static str {
+    use crate::computer_keyboard::KeyboardScale::*;
+    match scale {
+        Major => "major",
+        NaturalMinor => "natural_minor",
+        MajorPentatonic => "major_pentatonic",
+        MinorPentatonic => "minor_pentatonic",
+        Blues => "blues",
+        Dorian => "dorian",
+        Mixolydian => "mixolydian",
+        HarmonicMinor => "harmonic_minor",
+        MelodicMinor => "melodic_minor",
+        Phrygian => "phrygian",
+        Lydian => "lydian",
+        Chromatic => "chromatic",
+    }
+}
+
+fn keyboard_scale_from_id(id: &str) -> Option<crate::computer_keyboard::KeyboardScale> {
+    use crate::computer_keyboard::KeyboardScale::*;
+    Some(match id {
+        "major" => Major,
+        "natural_minor" => NaturalMinor,
+        "major_pentatonic" => MajorPentatonic,
+        "minor_pentatonic" => MinorPentatonic,
+        "blues" => Blues,
+        "dorian" => Dorian,
+        "mixolydian" => Mixolydian,
+        "harmonic_minor" => HarmonicMinor,
+        "melodic_minor" => MelodicMinor,
+        "phrygian" => Phrygian,
+        "lydian" => Lydian,
+        "chromatic" => Chromatic,
+        _ => return None,
+    })
+}
+
 /// The "Recent" list, newest first; renamed or deleted projects still
 /// appear.
 pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
@@ -338,6 +413,23 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("settings.json"), "not valid json").unwrap();
             assert!(load_sample_libraries().is_empty());
+        });
+    }
+
+    #[test]
+    fn missing_computer_keyboard_settings_loads_as_none() {
+        with_temp_config_home(|| {
+            assert_eq!(load_computer_keyboard_root_scale(), None);
+        });
+    }
+
+    #[test]
+    fn computer_keyboard_root_scale_round_trips_for_every_scale() {
+        with_temp_config_home(|| {
+            for scale in crate::computer_keyboard::KeyboardScale::ALL {
+                save_computer_keyboard_root_scale(3, scale).expect("save should succeed");
+                assert_eq!(load_computer_keyboard_root_scale(), Some((3, scale)));
+            }
         });
     }
 

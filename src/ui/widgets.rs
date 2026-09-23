@@ -1745,6 +1745,128 @@ pub(crate) fn dialog_popup_with<R>(
     Some(area.inner)
 }
 
+// Computer-keyboard-as-MIDI root/scale picker
+// (`plans/20260923.ComputerKeyboardAsMidi.md`).
+
+const SCALE_KEYBOARD_WHITE_KEY_PC: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+const SCALE_KEYBOARD_BLACK_KEY_PC: [i32; 5] = [1, 3, 6, 8, 10];
+/// Column position (in white-key units) of each black key, left to
+/// right -- the two gaps (after index 2 and after index 6) are the
+/// real E/F and B/C piano gaps, not evenly spaced.
+const SCALE_KEYBOARD_BLACK_KEY_COLS: [f32; 5] = [0.5, 1.5, 3.5, 4.5, 5.5];
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+/// One octave of a real piano drawn as circles -- no native widget,
+/// same hand-painted convention every knob in this file already uses.
+/// White fill = the root, accent fill = another note in the scale,
+/// outline only = not in the scale. The root's dot sits at wherever
+/// that pitch class actually falls on the drawn keyboard (root D
+/// highlights the second white key); the keyboard shape itself never
+/// rearranges. The whole rect is a single click target -- the 12
+/// circles are painted, never laid out as separate widgets, so nothing
+/// about them is individually clickable.
+fn scale_keyboard_icon(
+    ui: &mut egui::Ui,
+    root: u8,
+    scale: crate::computer_keyboard::KeyboardScale,
+) -> egui::Response {
+    let size = egui::vec2(84.0, 34.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+        let accent = ui.visuals().selection.bg_fill;
+        let outline = ui.visuals().text_color();
+        let key_color = |pc: i32| {
+            let rel = (pc - root as i32).rem_euclid(12);
+            if rel == 0 {
+                egui::Color32::WHITE
+            } else if scale.contains_pitch_class(rel) {
+                accent
+            } else {
+                egui::Color32::TRANSPARENT
+            }
+        };
+        let white_r = rect.height() * 0.16;
+        for (i, &pc) in SCALE_KEYBOARD_WHITE_KEY_PC.iter().enumerate() {
+            let cx = rect.left() + (i as f32 + 0.5) * rect.width() / 7.0;
+            let cy = rect.bottom() - white_r - 2.0;
+            painter.circle(
+                egui::pos2(cx, cy),
+                white_r,
+                key_color(pc),
+                egui::Stroke::new(1.0_f32, outline),
+            );
+        }
+        let black_r = white_r * 0.85;
+        for (i, &pc) in SCALE_KEYBOARD_BLACK_KEY_PC.iter().enumerate() {
+            let cx = rect.left() + (SCALE_KEYBOARD_BLACK_KEY_COLS[i] + 0.5) * rect.width() / 7.0;
+            let cy = rect.top() + black_r + 2.0;
+            painter.circle(
+                egui::pos2(cx, cy),
+                black_r,
+                key_color(pc),
+                egui::Stroke::new(1.0_f32, outline),
+            );
+        }
+    }
+    response
+}
+
+/// The icon above plus its picker popup: a root-note "options list" (12
+/// plain selectable buttons, immediate write) and a scale `ComboBox`
+/// (`KeyboardScale::ALL`, immediate write) -- both changes are visible
+/// at once through the icon's own live-redrawn colors, the same way a
+/// knob's paint always reflects its control's current value. Built on
+/// `dialog_popup_with` specifically because the scale `ComboBox` must
+/// live safely inside this dialog without stealing `egui::Memory`'s
+/// single popup slot out from under it (see that function's own doc
+/// comment).
+pub(crate) fn scale_keyboard_picker_button(
+    ui: &mut egui::Ui,
+    root: &mut u8,
+    scale: &mut crate::computer_keyboard::KeyboardScale,
+) -> egui::Response {
+    let response = scale_keyboard_icon(ui, *root, *scale);
+    let response =
+        response.on_hover_text("Computer keyboard root note and scale -- click to change");
+    let open_id = response.id.with("scale_keyboard_popup_open");
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if response.clicked() {
+        open = !open;
+    }
+    dialog_popup_with(
+        ui,
+        response.id.with("scale_keyboard_popup"),
+        &mut open,
+        &response,
+        200.0,
+        |ui| {
+            ui.label("Root note");
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in NOTE_NAMES.iter().enumerate() {
+                    if ui.selectable_label(*root == i as u8, *name).clicked() {
+                        *root = i as u8;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label("Scale");
+            egui::ComboBox::from_id_salt(response.id.with("scale_keyboard_scale_combo"))
+                .selected_text(scale.name())
+                .show_ui(ui, |ui| {
+                    for candidate in crate::computer_keyboard::KeyboardScale::ALL {
+                        ui.selectable_value(scale, candidate, candidate.name());
+                    }
+                });
+        },
+    );
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+    response
+}
+
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
 /// The top/right/bottom margin — briefly asymmetric (extra room on the

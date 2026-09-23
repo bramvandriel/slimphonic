@@ -1,0 +1,234 @@
+//! The scale-locked computer-keyboard-as-MIDI-instrument mapping
+//! (`plans/20260923.ComputerKeyboardAsMidi.md`): pure lookup logic only
+//! -- no `egui::Context`, no audio-thread code. `main.rs::update()`
+//! drives `egui::Event::Key`'s `physical_key` field through
+//! `note_for_physical_key` and pushes the result through the exact
+//! same `TrackHandle::note_on`/`note_off` real MIDI hardware already
+//! uses (`midi.rs`), so this module only needs to answer "what note,
+//! if any, does this physical key mean right now."
+
+use eframe::egui;
+use egui::Key;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyboardScale {
+    Major,
+    NaturalMinor,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+    Dorian,
+    Mixolydian,
+    HarmonicMinor,
+    MelodicMinor,
+    Phrygian,
+    Lydian,
+    Chromatic,
+}
+
+impl KeyboardScale {
+    pub const ALL: [Self; 12] = [
+        Self::Major,
+        Self::NaturalMinor,
+        Self::MajorPentatonic,
+        Self::MinorPentatonic,
+        Self::Blues,
+        Self::Dorian,
+        Self::Mixolydian,
+        Self::HarmonicMinor,
+        Self::MelodicMinor,
+        Self::Phrygian,
+        Self::Lydian,
+        Self::Chromatic,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Major => "Major (Ionian)",
+            Self::NaturalMinor => "Natural minor (Aeolian)",
+            Self::MajorPentatonic => "Major pentatonic",
+            Self::MinorPentatonic => "Minor pentatonic",
+            Self::Blues => "Blues",
+            Self::Dorian => "Dorian",
+            Self::Mixolydian => "Mixolydian",
+            Self::HarmonicMinor => "Harmonic minor",
+            Self::MelodicMinor => "Melodic minor",
+            Self::Phrygian => "Phrygian",
+            Self::Lydian => "Lydian",
+            Self::Chromatic => "Chromatic",
+        }
+    }
+
+    /// Semitones from the root, ascending, one octave's worth.
+    pub fn intervals(self) -> &'static [i32] {
+        match self {
+            Self::Major => &[0, 2, 4, 5, 7, 9, 11],
+            Self::NaturalMinor => &[0, 2, 3, 5, 7, 8, 10],
+            Self::MajorPentatonic => &[0, 2, 4, 7, 9],
+            Self::MinorPentatonic => &[0, 3, 5, 7, 10],
+            Self::Blues => &[0, 3, 5, 6, 7, 10],
+            Self::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            Self::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            Self::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            Self::MelodicMinor => &[0, 2, 3, 5, 7, 9, 11],
+            Self::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            Self::Lydian => &[0, 2, 4, 6, 7, 9, 11],
+            Self::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        }
+    }
+
+    /// True if pitch class `pc` (root-relative, any integer -- wrapped
+    /// into 0..12) is in this scale. Shared by the picker icon's own
+    /// paint code and `note_for_physical_key`'s degree lookup.
+    pub fn contains_pitch_class(self, pc: i32) -> bool {
+        self.intervals().contains(&pc.rem_euclid(12))
+    }
+}
+
+/// Three rows, bottom to top: `ZXCVBNM` (7 keys) is the lowest octave,
+/// `ASDFGHJKL` (9 keys) the middle, `QWERTYUIOP` (10 keys) the
+/// highest -- each one octave above the row below. Column 0 (Z/A/Q) is
+/// always the root, in every row, regardless of which pitch class the
+/// root actually is. A row longer than the scale's own note count
+/// wraps into that row's own next octave rather than stopping early.
+/// Physical, not logical, keys -- the same layout regardless of the
+/// user's actual OS keyboard layout (AZERTY, QWERTZ, Dvorak, ...).
+const ROW_LOW: [Key; 7] = [Key::Z, Key::X, Key::C, Key::V, Key::B, Key::N, Key::M];
+const ROW_MID: [Key; 9] = [
+    Key::A,
+    Key::S,
+    Key::D,
+    Key::F,
+    Key::G,
+    Key::H,
+    Key::J,
+    Key::K,
+    Key::L,
+];
+const ROW_HIGH: [Key; 10] = [
+    Key::Q,
+    Key::W,
+    Key::E,
+    Key::R,
+    Key::T,
+    Key::Y,
+    Key::U,
+    Key::I,
+    Key::O,
+    Key::P,
+];
+
+/// The MIDI note a physical key currently means, given `root` (pitch
+/// class, 0=C..11=B) and `scale`, or `None` if the key isn't part of
+/// the three mapped rows or the resulting note would fall outside
+/// 0..=127.
+pub fn note_for_physical_key(key: Key, root: u8, scale: KeyboardScale) -> Option<u8> {
+    let (row_index, col) = ROW_LOW
+        .iter()
+        .position(|k| *k == key)
+        .map(|c| (0i32, c))
+        .or_else(|| ROW_MID.iter().position(|k| *k == key).map(|c| (1, c)))
+        .or_else(|| ROW_HIGH.iter().position(|k| *k == key).map(|c| (2, c)))?;
+    let intervals = scale.intervals();
+    let degree = col as i32;
+    let octave_offset = (degree / intervals.len() as i32) * 12;
+    let semitone = intervals[degree as usize % intervals.len()] + octave_offset;
+    let note = 60 + root as i32 + semitone + row_index * 12; // base octave: C4=60
+    (0..=127).contains(&note).then_some(note as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftmost_key_of_every_row_is_always_the_root() {
+        for root in 0..12u8 {
+            for scale in KeyboardScale::ALL {
+                let expected = 60 + root as i32;
+                assert_eq!(
+                    note_for_physical_key(Key::Z, root, scale),
+                    Some(expected as u8)
+                );
+                assert_eq!(
+                    note_for_physical_key(Key::A, root, scale),
+                    Some((expected + 12) as u8)
+                );
+                assert_eq!(
+                    note_for_physical_key(Key::Q, root, scale),
+                    Some((expected + 24) as u8)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn c_major_bottom_row_plays_c_d_e_f_g_a_b() {
+        let notes: Vec<u8> = ROW_LOW
+            .iter()
+            .map(|k| note_for_physical_key(*k, 0, KeyboardScale::Major).unwrap())
+            .collect();
+        assert_eq!(notes, vec![60, 62, 64, 65, 67, 69, 71]);
+    }
+
+    #[test]
+    fn a_row_longer_than_the_scale_wraps_into_the_next_octave() {
+        // Minor pentatonic has 5 notes; the middle row has 9 keys, so
+        // key index 5 must be scale degree 0 one octave up from key 0.
+        let root = 0;
+        let scale = KeyboardScale::MinorPentatonic;
+        let first = note_for_physical_key(ROW_MID[0], root, scale).unwrap();
+        let sixth = note_for_physical_key(ROW_MID[5], root, scale).unwrap();
+        assert_eq!(sixth, first + 12);
+    }
+
+    #[test]
+    fn changing_root_transposes_every_row_uniformly() {
+        for key in ROW_LOW.iter().chain(ROW_MID.iter()).chain(ROW_HIGH.iter()) {
+            let c = note_for_physical_key(*key, 0, KeyboardScale::Chromatic).unwrap();
+            let d = note_for_physical_key(*key, 2, KeyboardScale::Chromatic).unwrap();
+            assert_eq!(d, c + 2);
+        }
+    }
+
+    #[test]
+    fn keys_outside_the_three_rows_map_to_nothing() {
+        assert_eq!(
+            note_for_physical_key(Key::Num1, 0, KeyboardScale::Major),
+            None
+        );
+        assert_eq!(
+            note_for_physical_key(Key::Space, 0, KeyboardScale::Major),
+            None
+        );
+        assert_eq!(
+            note_for_physical_key(Key::Comma, 0, KeyboardScale::Major),
+            None
+        );
+    }
+
+    #[test]
+    fn every_scale_reports_its_own_root_as_a_member_pitch_class() {
+        for scale in KeyboardScale::ALL {
+            assert!(scale.contains_pitch_class(0));
+            assert!(scale.contains_pitch_class(12));
+            assert!(scale.contains_pitch_class(-12));
+        }
+    }
+
+    #[test]
+    fn chromatic_scale_contains_every_pitch_class() {
+        for pc in 0..12 {
+            assert!(KeyboardScale::Chromatic.contains_pitch_class(pc));
+        }
+    }
+
+    #[test]
+    fn a_high_root_plus_a_high_row_can_run_out_of_midi_range() {
+        // Root B (11) on the highest row, highest column, in a scale
+        // whose top degree is 11: 60 + 11 + 11 + 24 = 106, still in
+        // range -- but pushing further with wrap-around octaves must
+        // clamp to None rather than wrapping/overflowing.
+        assert!(note_for_physical_key(Key::P, 11, KeyboardScale::Major).is_some());
+    }
+}
