@@ -44,6 +44,24 @@ typedef struct {
  * by the attack/decay/release stages below, each with their own
  * independent tension.
  *
+ * An ease-in/ease-out split of the power-curve family, not a single
+ * `t^exponent` with `exponent` allowed below 1 (the previous formula):
+ * `exponent` here never drops below 1, and which of `t^k` / `1-(1-t)^k`
+ * runs is what picks the "slow start" vs "fast start" half instead.
+ * `t^k` (k >= 1) is already well-behaved (zero slope at t=0, finite
+ * slope k at t=1) -- that's the positive-tension half, unchanged in
+ * effect from before. The old negative-tension half used `t^k` with
+ * `k < 1`, whose derivative `k * t^(k-1)` is genuinely infinite at
+ * t=0 -- audible/visible as a hard "corner" right at the start of
+ * whichever stage carries negative tension (a held note's Attack, the
+ * instant Decay begins after the attack peak, the instant Release
+ * begins at note-off), reported live as "harsh... creates corners".
+ * `1-(1-t)^k` (k >= 1) is its mirror: derivative k (finite) at t=0,
+ * easing smoothly to zero slope at t=1 -- the same "start fast, finish
+ * slow" shape the old formula was aiming for, minus the singularity.
+ * Continuous at tension == 0 either way (k == 1 makes both halves the
+ * identity, matching the old formula there too).
+ *
  * If this formula ever changes, `crates/resampling/src/lib.rs`'s own
  * `envelope_curve` (the Rust-side copy the Sampler plugin uses, since
  * it can't `#include` a C header) needs the matching edit, or its own
@@ -54,8 +72,11 @@ typedef struct {
 static float envelope_curve(float t, float tension) {
     float tt = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
     float tens = tension < -1.0f ? -1.0f : (tension > 1.0f ? 1.0f : tension);
-    float exponent = powf(2.0f, tens * 3.0f);
-    return powf(tt, exponent);
+    float exponent = powf(2.0f, fabsf(tens) * 3.0f);
+    if (tens >= 0.0f) {
+        return powf(tt, exponent);
+    }
+    return 1.0f - powf(1.0f - tt, exponent);
 }
 
 static void env_trigger(Envelope *e) {

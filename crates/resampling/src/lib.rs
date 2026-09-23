@@ -207,13 +207,21 @@ impl Default for AdsrParams {
 }
 
 /// Bends a linear ramp `t` into a power curve via `tension`; `adsr.h`'s
-/// `envelope_curve` verbatim (`exponent = 2^(tension*3)`).
+/// `envelope_curve` verbatim -- an ease-in/ease-out split (`exponent`
+/// never below 1) rather than one `t^exponent` with `exponent` allowed
+/// below 1, which had an infinite derivative at `t == 0` for any
+/// negative tension (audible/visible as a hard corner at the start of
+/// that stage). See `adsr.h`'s own copy for the full writeup.
 #[inline]
 pub fn envelope_curve(t: f32, tension: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let tension = tension.clamp(-1.0, 1.0);
-    let exponent = 2f32.powf(tension * 3.0);
-    t.powf(exponent)
+    let exponent = 2f32.powf(tension.abs() * 3.0);
+    if tension >= 0.0 {
+        t.powf(exponent)
+    } else {
+        1.0 - (1.0 - t).powf(exponent)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -796,9 +804,34 @@ mod tests {
 
     #[test]
     fn envelope_curve_matches_adsr_h_formula_at_extremes() {
-        // exponent = 2^(tension*3): 8 at tension 1, 1/8 at tension -1.
+        // exponent = 2^(|tension|*3): 8 at tension +-1. Positive tension
+        // is the unchanged t^exponent half; negative is its 1-(1-t)^exponent
+        // mirror.
         assert!((envelope_curve(0.5, 1.0) - 0.5f32.powf(8.0)).abs() < 1e-4);
-        assert!((envelope_curve(0.5, -1.0) - 0.5f32.powf(0.125)).abs() < 1e-4);
+        assert!((envelope_curve(0.5, -1.0) - (1.0 - 0.5f32.powf(8.0))).abs() < 1e-4);
+    }
+
+    #[test]
+    fn envelope_curve_has_no_singular_derivative_at_either_end() {
+        // The bug this whole formula exists to fix: the old t^exponent
+        // (exponent < 1 for any negative tension) had an infinite slope
+        // at t == 0. A finite forward-difference slope at both ends,
+        // across the full tension range, confirms that's gone.
+        const EPS: f32 = 1e-4;
+        for i in 0..=20 {
+            let tension = -1.0 + 2.0 * i as f32 / 20.0;
+            let slope_at_0 = (envelope_curve(EPS, tension) - envelope_curve(0.0, tension)) / EPS;
+            let slope_at_1 =
+                (envelope_curve(1.0, tension) - envelope_curve(1.0 - EPS, tension)) / EPS;
+            assert!(
+                slope_at_0.is_finite() && slope_at_0.abs() < 1000.0,
+                "tension={tension}: slope at t=0 blew up: {slope_at_0}"
+            );
+            assert!(
+                slope_at_1.is_finite() && slope_at_1.abs() < 1000.0,
+                "tension={tension}: slope at t=1 blew up: {slope_at_1}"
+            );
+        }
     }
 
     /// `adsr_h_envelope_curve` is `adsr.h`'s `envelope_curve` transcribed
@@ -807,8 +840,12 @@ mod tests {
     fn adsr_h_envelope_curve(t: f32, tension: f32) -> f32 {
         let tt = t.clamp(0.0, 1.0);
         let tens = tension.clamp(-1.0, 1.0);
-        let exponent = 2.0f32.powf(tens * 3.0);
-        tt.powf(exponent)
+        let exponent = 2.0f32.powf(tens.abs() * 3.0);
+        if tens >= 0.0 {
+            tt.powf(exponent)
+        } else {
+            1.0 - (1.0 - tt).powf(exponent)
+        }
     }
 
     #[test]
