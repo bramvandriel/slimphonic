@@ -2128,7 +2128,7 @@ impl SlimphonicApp {
                             // An Automation instance has no edge-resize gesture yet:
                             // body-drag only.
                             let is_automation_track = track.kind == crate::TrackKind::Automation;
-                            let resizing_now = !is_automation_track && lane_response.dragged() && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
+                            let resizing_now = !is_automation_track && lane_response.dragged_by(egui::PointerButton::Primary) && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
                             let near_edge = resizing_now
                                 || (lane_response
                                         .hover_pos()
@@ -2393,7 +2393,15 @@ impl SlimphonicApp {
                             // the same way as the resize state below.
                             let point_drag_id = lane_response.id.with("automation_point_drag");
                             let segment_drag_id = lane_response.id.with("automation_segment_drag");
-                            if lane_response.drag_started() {
+                            // Middle-mouse over a clip/lane must pan the view
+                            // (`apply_timeline_pan`, above), never pick up or
+                            // resize anything underneath the cursor --
+                            // `Response::dragged`/`drag_started` are button-
+                            // agnostic by default (reported live; same class
+                            // of bug already fixed in `effects_ui.rs`'s own
+                            // reorder-drag), so every site below is scoped
+                            // to `PointerButton::Primary` explicitly.
+                            if lane_response.drag_started_by(egui::PointerButton::Primary) {
                                 // Classify the drag from the press point, not
                                 // `interact_pointer_pos()`: by the time `drag_started`
                                 // fires the pointer has moved past the drag threshold,
@@ -2513,7 +2521,7 @@ impl SlimphonicApp {
                                     ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, None::<(u64, u64)>));
                                 }
                             }
-                            if lane_response.dragged() {
+                            if lane_response.dragged_by(egui::PointerButton::Primary) {
                                 if let Some(Some((instance_id, point_id, value_only))) = ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id)) {
                                     // Priority 1: an interior or end point drag in
                                     // progress. Recomputed fresh each frame from the
@@ -2536,7 +2544,7 @@ impl SlimphonicApp {
                                                         clip_id: inst.clip_id,
                                                         point_id,
                                                         value,
-                                                        first_frame: lane_response.drag_started(),
+                                                        first_frame: lane_response.drag_started_by(egui::PointerButton::Primary),
                                                     }
                                                 } else {
                                                     let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap_step);
@@ -2545,7 +2553,7 @@ impl SlimphonicApp {
                                                         point_id,
                                                         time_beats,
                                                         value,
-                                                        first_frame: lane_response.drag_started(),
+                                                        first_frame: lane_response.drag_started_by(egui::PointerButton::Primary),
                                                     }
                                                 });
                                             }
@@ -2566,7 +2574,7 @@ impl SlimphonicApp {
                                                 left_point_id,
                                                 delta_y_px,
                                                 height_px: map.usable_height(),
-                                                first_frame: lane_response.drag_started(),
+                                                first_frame: lane_response.drag_started_by(egui::PointerButton::Primary),
                                             });
                                         }
                                     }
