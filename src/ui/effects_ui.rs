@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::file_browser::selected_row_fill;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
@@ -1273,10 +1272,12 @@ fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
 /// `Arc<EffectSlot>`s directly, so this is a free function. Returns the
 /// effect to add, if any, and whether a slot's native GUI was torn down
 /// (the caller updates `any_gui_destroyed_at`).
+#[allow(clippy::too_many_arguments)]
 fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
     chain: &effects::EffectChain,
     selected_slot: &mut Option<u64>,
+    accent: egui::Color32,
     dragging_effect: Option<&AnyPluginInfo>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
@@ -1340,18 +1341,21 @@ fn draw_effect_chain_ui(
                         let bypassed = slot.bypassed.load(Ordering::Relaxed);
                         let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
                         let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
-                        // Selection highlight, painted first so the slot's
-                        // own opaque `Frame::group` fill draws over the
-                        // middle and only a ring shows at the edges — same
-                        // reserved-shape-index technique as `plugin_row_ui`.
+                        // Selection highlight: an outline in the owning
+                        // track's own accent color (the same bright accent
+                        // its name button uses), not a shade drawn behind
+                        // or around the slot -- painted first, reserved-
+                        // shape-index technique as `plugin_row_ui`, so the
+                        // slot's own opaque `Frame::group` fill still draws
+                        // over the middle and only the outline shows.
                         let select_bg_idx = ui.painter().add(egui::Shape::Noop);
                         if *selected_slot == Some(slot.id) {
                             ui.painter().set(
                                 select_bg_idx,
-                                egui::Shape::rect_filled(
+                                egui::Shape::rect_stroke(
                                     slot_rect.expand(2.0),
                                     3.0,
-                                    selected_row_fill(ui, true),
+                                    egui::Stroke::new(2.0_f32, accent),
                                 ),
                             );
                         }
@@ -1708,6 +1712,14 @@ impl SlimphonicApp {
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15))
         };
+        // The selected effect slot's own outline color: the owning
+        // track's accent (same as its name button), or the theme's
+        // plain selection accent for Master, which has no name-derived
+        // color of its own.
+        let slot_selection_accent = shown_track
+            .and_then(|i| self.tracks.get(i))
+            .map(track_color)
+            .unwrap_or(ctx.style().visuals.selection.bg_fill);
 
         let panel_frame = egui::Frame::side_top_panel(&ctx.style());
         // Reverse the frame's inner margin so the tint reaches the pane's
@@ -1836,6 +1848,7 @@ impl SlimphonicApp {
                                 ui,
                                 chain,
                                 &mut self.selected_effect_slot,
+                                slot_selection_accent,
                                 dragging_effect.as_ref(),
                                 pointer_pos,
                                 pointer_released,
@@ -1851,6 +1864,7 @@ impl SlimphonicApp {
                             ui,
                             &track.effects,
                             &mut self.selected_effect_slot,
+                            slot_selection_accent,
                             dragging_effect.as_ref(),
                             pointer_pos,
                             pointer_released,
