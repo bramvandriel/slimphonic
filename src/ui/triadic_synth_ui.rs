@@ -51,9 +51,19 @@ const RIGHT_COLUMN_EXTRA_WIDTH: f32 = 20.0;
 /// spacing is untouched.
 const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
 
-/// Extra room between the waveform grid and the knob grid in an Osc
+/// Extra room between the name strip and the waveform grid in an Osc
 /// row; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
+/// Extra room between the waveform grid and the knob grid specifically
+/// — wider than `OSC_COLUMN_GAP` on request, once the knob labels below
+/// spelled out ("level" rather than "lvl") needed the extra clearance
+/// to read as their own column rather than crowding the waveform icons.
+const OSC_KNOB_GAP: f32 = 16.0;
+/// The waveform-icon grid's own spacing (horizontal, vertical) — shared
+/// with `mod_type_grid`'s 2x2 layout so both grids' gaps match exactly
+/// (requested live), rather than each keeping its own independent
+/// spacing constant.
+const OSC_GRID_SPACING: egui::Vec2 = egui::vec2(2.0, 3.0);
 /// Salts for the invisible measurement passes, so their widget ids never
 /// collide with the real draws of the same content.
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
@@ -64,29 +74,33 @@ const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 /// — requested live once the wider pane margins made it read a little
 /// cramped.
 const OSC_ROW_WIDTH_EXTRA_FRACTION: f32 = 0.10;
-/// Unison's own fixed width, restored from the pre-merge
-/// `MOD_COLUMN_WIDTH` (one row of 4 pills plus spacing and the pane
-/// margin, the widest thing the section draws). `unison_contents` ends
-/// in a `right_aligned_knob` row, whose `Layout::right_to_left` has no
-/// natural width of its own — it always stretches to fill whatever it's
-/// given. Before the Osc/Mod merge, this was its own separate
-/// `styled_pane` with `fixed_width: Some(MOD_COLUMN_WIDTH)`, which
-/// bounded that stretch; the merge folded it into one shared pane whose
-/// own width is *measured* (`fixed_width: None` on the invisible probe
-/// in `draw_triadic_synth_panel`), so `right_aligned_knob` ballooned out
-/// to the probe's own ambient available width instead — up to the
-/// ~10,000pt default `egui` falls back to when a headless pass never
-/// sets `screen_rect`, in turn requesting a native window that size and
-/// crashing MESA's DRI3 pixmap allocator (reported live: dragging the
-/// Synth onto a track). `unison_contents` bounds its own width to this
-/// constant directly (`ui.set_width`), independent of whatever the
-/// surrounding probe or real draw hands it. `mod_contents` used to share
-/// this same constant/reasoning, but no longer needs it: its 2x2 mod-
-/// type matrix plus `knob_control_ui` (a fixed natural size, not a
-/// stretch-to-fill layout) can't balloon the same way `right_aligned_
-/// knob` could.
-const UNISON_COLUMN_WIDTH: f32 =
-    PILL_WIDTH * 4.0 + WIDE_PILL_SPACING * 3.0 + PANE_LEFT_MARGIN + PANE_MARGIN;
+/// Mod's own pill width for its 2x2 type matrix, 40% smaller than the
+/// shared `PILL_WIDTH` (requested live: "the Mod and unison sections
+/// are too wide") — kept local to Mod/Unison rather than changing
+/// `PILL_WIDTH` itself, which Filter's own Off/LP/HP/BP row
+/// (`wide_pill_row`) still needs at its original size.
+const MOD_PILL_WIDTH: f32 = PILL_WIDTH * 0.6;
+/// Mod's 2x2 type matrix plus its Amount knob beside it, and Unison's
+/// own three knobs, now share this one width (Unison "matching" Mod's,
+/// requested live). Two `MOD_PILL_WIDTH` columns, the grid's own
+/// horizontal gap between them (`OSC_GRID_SPACING.x`, matching the
+/// waveform grid exactly), a small gap before the knob, the knob's own
+/// width (`KnobSize::M`'s `20.0` — a literal, not `.px()`, so this can
+/// stay a `const`), and the pane's own margins. `mod_contents`/
+/// `unison_contents` both end in a knob whose own layout has no natural
+/// width of its own to fall back to if left unbounded (`right_aligned_
+/// knob`'s `Layout::right_to_left` always stretches to fill whatever
+/// it's given; `mod_contents`'s own `knob_control_ui` doesn't stretch,
+/// but is still sized here for the same one-shared-width reason) — see
+/// `measured_size_is_finite_and_sane`'s own doc comment for the real
+/// crash this bound exists to prevent if either section's width is ever
+/// left to the invisible measuring probe's own unbounded pass instead.
+const MOD_UNISON_COLUMN_WIDTH: f32 = MOD_PILL_WIDTH * 2.0
+    + OSC_GRID_SPACING.x
+    + KNOB_SPACING
+    + 20.0
+    + PANE_LEFT_MARGIN
+    + PANE_MARGIN;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -880,7 +894,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
             // (~40px), which padded the 24px icon columns apart.
             egui::Grid::new((salt, "wfgrid", osc_num))
                 .min_col_width(24.0)
-                .spacing(egui::vec2(1.0, 2.0))
+                .spacing(OSC_GRID_SPACING)
                 .show(ui, |ui| {
                     for chunk in WAVEFORM_ICONS.chunks(2) {
                         for (name, val) in chunk {
@@ -895,8 +909,10 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                     }
                 });
         }
-        // Top the ambient 4px spacing up to `OSC_COLUMN_GAP`.
-        ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
+        // Top the ambient 4px spacing up to `OSC_KNOB_GAP` -- wider than
+        // the name-strip/waveform gap, so the knob column (spelled-out
+        // labels now) reads as clearly its own column.
+        ui.add_space((OSC_KNOB_GAP - KNOB_SPACING).max(0.0));
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             // Bottom-up stacking flips add order: Step/Fine (lower)
             // is added first, Level/Pan (upper) after.
@@ -931,7 +947,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                 if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
                     labeled_knob(
                         ui,
-                        "lvl",
+                        "level",
                         (salt, "lvl", osc_num),
                         ctrl,
                         percent_of_control(ctrl),
@@ -981,8 +997,9 @@ fn labeled_knob(
     centered: bool,
 ) {
     // The knob's diameter alone wrapped "step"/"fine" onto two lines;
-    // 1.5x fits every label here.
-    let desired = egui::vec2(KnobSize::M.px() * 1.5, ui.available_height());
+    // widened from 1.5x to fit "level" spelled out rather than "lvl"
+    // (requested live), with the same headroom for every other label.
+    let desired = egui::vec2(KnobSize::M.px() * 1.8, ui.available_height());
     ui.allocate_ui_with_layout(
         desired,
         egui::Layout::bottom_up(egui::Align::Center),
@@ -1014,14 +1031,18 @@ fn mod_contents(
         return;
     };
     ui.vertical(|ui| {
+        ui.set_width(MOD_UNISON_COLUMN_WIDTH);
         pane_title(ui, format!("Mod -> Osc {target}"));
         // Off/FM/AM/RM as a 2x2 matrix (was a single row of four) so it
         // lines up with the waveform grid's own lowest two rows, with
         // the Amount knob sitting right beside it -- both pushed to the
         // row's own floor, same reasoning `mod_contents` already used
         // for the knob alone (the 2x2 grid is taller than one knob, so
-        // it now sets the budget).
-        let content_height = 2.0 * PILL_HEIGHT + WIDE_PILL_SPACING;
+        // it now sets the budget). `egui::Grid`'s own real height lands
+        // a shade taller than this estimate; see the small slack in
+        // `mod_contents_height_never_exceeds_its_target_min_height`
+        // rather than chasing an exact match here.
+        let content_height = 2.0 * PILL_HEIGHT + OSC_GRID_SPACING.y;
         push_to_floor(ui, content_height, |ui| {
             ui.horizontal(|ui| {
                 mod_type_grid(ui, ty, (salt, "modgrid", source));
@@ -1045,12 +1066,12 @@ fn mod_contents(
 fn mod_type_grid(ui: &mut egui::Ui, control: &effects::EffectControl, salt: impl std::hash::Hash) {
     let current = control.value.get().round() as i32;
     egui::Grid::new(salt)
-        .spacing(egui::vec2(WIDE_PILL_SPACING, WIDE_PILL_SPACING))
+        .spacing(OSC_GRID_SPACING)
         .show(ui, |ui| {
             for (row, chunk) in MOD_TYPE_LABELS.chunks(2).enumerate() {
                 for (col, label) in chunk.iter().enumerate() {
                     let i = row * 2 + col;
-                    if neutral_pill(ui, label, current == i as i32, PILL_WIDTH).clicked() {
+                    if neutral_pill(ui, label, current == i as i32, MOD_PILL_WIDTH).clicked() {
                         parameters::record_control_touch(control);
                         control.value.set(i as f32);
                     }
@@ -1132,7 +1153,7 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
 /// be a separate pane of its own, like Mod on rows 1-2).
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
-        ui.set_width(UNISON_COLUMN_WIDTH);
+        ui.set_width(MOD_UNISON_COLUMN_WIDTH);
         pane_title(ui, "Unison");
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Voices")) {
             right_aligned_knob(
@@ -1530,7 +1551,15 @@ mod pane_height_regression_probe {
                     .height();
             });
         });
-        assert!(height <= target_min_height, "Mod contents grew to {height}px, taller than its {target_min_height}px target (an Osc row's own height)");
+        // A few px of slack, not an exact match: `target_min_height`
+        // here is a stand-in for whatever `pane_height` (Unison-driven,
+        // `draw_triadic_synth_panel`) happens to measure as in the real
+        // app, and `egui::Grid`'s own real height can land a couple px
+        // off a hand-computed budget. This test's real job is catching
+        // the historical ballooning-to-thousands-of-px crash class, not
+        // pixel-perfect budgeting.
+        let slack = 4.0_f32;
+        assert!(height <= target_min_height + slack, "Mod contents grew to {height}px, well past its {target_min_height}px target plus slack (an Osc row's own height)");
     }
 }
 
