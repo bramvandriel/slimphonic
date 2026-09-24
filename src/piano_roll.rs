@@ -1261,12 +1261,14 @@ pub fn draw_panel(
             ui.id().with("piano_roll_loop_handle"),
             egui::Sense::click_and_drag(),
         );
-        if loop_response.dragged() {
+        // Primary only: the ruler sits inside the middle-drag pan area.
+        let loop_dragged = loop_response.dragged_by(egui::PointerButton::Primary);
+        if loop_dragged {
             if let Some(pos) = loop_response.interact_pointer_pos() {
                 *loop_point = snap(view.x_to_beat(ruler_grid_rect, pos.x), *grid_division).max(0.0);
             }
         }
-        let handle_color = if loop_response.dragged() || loop_response.hovered() {
+        let handle_color = if loop_dragged || loop_response.hovered() {
             loop_color
         } else {
             loop_color.gamma_multiply(0.75)
@@ -2090,11 +2092,16 @@ pub fn draw_panel(
             }
 
             // A plain click, a drag, and every frame the button is held
-            // must all paint velocity.
+            // must all paint velocity -- primary button only, since a
+            // middle-drag over this lane is the timeline pan and
+            // `is_pointer_button_down_on` has no per-button variant.
+            let primary_held = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
             let lane_interacting = lane_response.clicked()
-                || lane_response.dragged()
-                || lane_response.is_pointer_button_down_on();
-            if lane_response.drag_started() || lane_response.clicked() {
+                || lane_response.dragged_by(egui::PointerButton::Primary)
+                || (primary_held && lane_response.is_pointer_button_down_on());
+            if lane_response.drag_started_by(egui::PointerButton::Primary)
+                || lane_response.clicked()
+            {
                 push_undo(notes, selected_notes, history);
             }
             if lane_interacting {
@@ -2382,7 +2389,7 @@ pub fn draw_panel(
                 }
             }
 
-            if lane_response.dragged() {
+            if lane_response.dragged_by(egui::PointerButton::Primary) {
                 if let Some(Some((instance_id, point_id, value_only))) =
                     ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id))
                 {
@@ -2411,7 +2418,8 @@ pub fn draw_panel(
                                         clip_id: inst.clip_id,
                                         point_id,
                                         value,
-                                        first_frame: lane_response.drag_started(),
+                                        first_frame: lane_response
+                                            .drag_started_by(egui::PointerButton::Primary),
                                     }
                                 } else {
                                     let time_beats = crate::ui::automation_ui::snap_time(
@@ -2423,7 +2431,8 @@ pub fn draw_panel(
                                         point_id,
                                         time_beats,
                                         value,
-                                        first_frame: lane_response.drag_started(),
+                                        first_frame: lane_response
+                                            .drag_started_by(egui::PointerButton::Primary),
                                     }
                                 });
                             }
@@ -2455,7 +2464,8 @@ pub fn draw_panel(
                                     left_point_id,
                                     delta_y_px,
                                     height_px: map.usable_height(),
-                                    first_frame: lane_response.drag_started(),
+                                    first_frame: lane_response
+                                        .drag_started_by(egui::PointerButton::Primary),
                                 });
                         }
                     }

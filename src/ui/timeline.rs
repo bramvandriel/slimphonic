@@ -155,6 +155,14 @@ pub(crate) fn apply_timeline_zoom(
     *visible_bars = visible_beats / beats_per_bar;
 }
 
+/// True while a mouse button other than the primary one is held -- i.e.
+/// a pan (or other non-edit) gesture is in progress. For editors whose
+/// press handling reads `press_origin()`, which has no per-button
+/// variant (`StyleGuideAndTips.md` section 6, button-agnostic drags).
+pub(crate) fn non_primary_button_held(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.pointer.any_down() && !i.pointer.button_down(egui::PointerButton::Primary))
+}
+
 /// Middle-drag panning while over `area`: a "grab and pull" hand tool.
 pub(crate) fn apply_timeline_pan(
     ctx: &egui::Context,
@@ -226,7 +234,8 @@ pub(crate) fn draw_ruler(
 ) -> Option<f32> {
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let mut seek_to = None;
-    if response.clicked() || response.dragged() {
+    // Primary only: a middle-drag starting on the ruler is a pan.
+    if response.clicked() || response.dragged_by(egui::PointerButton::Primary) {
         if let Some(pos) = response.interact_pointer_pos() {
             seek_to = Some(view.x_to_beat(rect, pos.x));
         }
@@ -290,7 +299,9 @@ pub(crate) fn draw_span_scrollbar(
         ),
     );
 
-    if response.dragged() {
+    // Primary only: a middle-drag here is also the pan gesture, which
+    // moves the opposite way and would fight this one.
+    if response.dragged_by(egui::PointerButton::Primary) {
         let delta_frac = response.drag_delta().x / rect.width().max(1.0);
         *scroll = (*scroll + delta_frac * total).clamp(0.0, max_scroll);
     } else if response.clicked() {
@@ -309,7 +320,7 @@ pub(crate) fn draw_span_scrollbar(
     let visuals = ui.visuals();
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    let thumb_color = if response.dragged() {
+    let thumb_color = if response.dragged_by(egui::PointerButton::Primary) {
         visuals.widgets.active.bg_fill
     } else if response.hovered() {
         visuals.widgets.hovered.bg_fill

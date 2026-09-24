@@ -37,8 +37,8 @@ pub(crate) use file_browser::{
 };
 pub(crate) use timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, grid_division_combo, grid_snap_controls, preserve_zoom_across_resize,
-    TimelineView, OVERSCROLL_BARS,
+    draw_playhead, grid_division_combo, grid_snap_controls, non_primary_button_held,
+    preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
 };
 pub(crate) use top_bar::FolderPicker;
 pub(crate) use widgets::{draw_drag_ghost, undo_redo_controls};

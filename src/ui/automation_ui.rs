@@ -14,7 +14,7 @@ use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    grid_snap_controls, TimelineView, OVERSCROLL_BARS,
+    grid_snap_controls, non_primary_button_held, TimelineView, OVERSCROLL_BARS,
 };
 use crate::{snap_beat, theme, SlimphonicApp};
 
@@ -280,7 +280,13 @@ fn handle_point_and_curve_interaction(
 ) {
     let id = ui.id().with("automation_grid");
     let response = ui.interact(grid_rect, id, egui::Sense::click_and_drag());
-    if response.drag_started() {
+    // A middle-drag over this grid is the timeline pan; `press_origin()`,
+    // `dragged()` and `drag_point_2d` are all button-agnostic, so without
+    // this a pan would also bend a segment or move a point.
+    if non_primary_button_held(ui) {
+        return;
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
         clip.history.push(clip.points.clone());
     }
     // Shared with the lane's own preview/hit-testing (`ui/tracks.rs`), just
@@ -355,7 +361,7 @@ fn handle_point_and_curve_interaction(
     };
 
     if let Some(point_id) = grabbed_point {
-        if response.dragged() {
+        if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
                 let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
                 let value = snap_value(y_to_value(pos.y), snap_step.is_some());
@@ -382,7 +388,7 @@ fn handle_point_and_curve_interaction(
             resolved
         });
 
-    if response.dragged() {
+    if response.dragged_by(egui::PointerButton::Primary) {
         // Dragging up always bows the curve up on screen, down always
         // bows it down, whichever way the segment itself rises or falls
         // -- `bend_segment` (shared with the lane's identical gesture,
@@ -1164,5 +1170,73 @@ mod tests {
             clip.length_beats, 8.0,
             "a last-point value drag must never resize the clip, unlike `move_point`'s own"
         );
+    }
+
+    /// Drags from the middle point (beat 8, value 50) with `button`
+    /// through the real editor interaction, one input event per frame,
+    /// and returns the clip afterwards.
+    fn drag_middle_point_with(button: egui::PointerButton) -> AutomationLibraryClip {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let y_to_value = |y: f32| (rect.bottom() - y) / rect.height() * 100.0;
+        let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
+        insert_point(&mut clip, 8.0, 50.0);
+        let start = egui::pos2(view.beat_to_x(rect, 8.0), value_to_y(50.0));
+        let pressed = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            egui::Event::PointerMoved(start),
+            pressed(true, start),
+            egui::Event::PointerMoved(start + egui::vec2(20.0, 30.0)),
+            egui::Event::PointerMoved(start + egui::vec2(40.0, 50.0)),
+            pressed(false, start + egui::vec2(40.0, 50.0)),
+        ];
+        let ctx = egui::Context::default();
+        for event in frames {
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    handle_point_and_curve_interaction(
+                        ui, rect, &view, &mut clip, None, value_to_y, y_to_value,
+                    );
+                });
+            });
+        }
+        clip
+    }
+
+    /// A middle-drag over the editor grid is the timeline pan; it must
+    /// never also move the point it happened to start on.
+    #[test]
+    fn middle_drag_on_a_point_does_not_move_it() {
+        let clip = drag_middle_point_with(egui::PointerButton::Middle);
+        let middle = clip
+            .points
+            .iter()
+            .find(|p| p.time_beats > 0.0 && p.time_beats < 16.0);
+        let middle = middle.expect("the inserted point should still be there, unmoved");
+        assert_eq!((middle.time_beats, middle.value), (8.0, 50.0));
+        assert!(
+            clip.points.iter().all(|p| p.tension == 0.0),
+            "no segment bent either"
+        );
+    }
+
+    /// The control case: the same gesture with the primary button really
+    /// does move the point, so the test above isn't passing vacuously.
+    #[test]
+    fn primary_drag_on_a_point_moves_it() {
+        let clip = drag_middle_point_with(egui::PointerButton::Primary);
+        let moved = clip.points.iter().any(|p| {
+            p.time_beats != 0.0 && p.time_beats != 16.0 && (p.time_beats, p.value) != (8.0, 50.0)
+        });
+        assert!(moved, "points after a primary drag: {:?}", clip.points);
     }
 }
