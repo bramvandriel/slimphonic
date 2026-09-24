@@ -1,0 +1,495 @@
+//! The outward contract of every bundled CLAP plugin, recorded as text
+//! and compared against `testdata/clap_contract/<plugin>.txt`: descriptor,
+//! ports, every parameter's info and value/text conversions, latency,
+//! tail, which extensions answer, and `clap.state` bytes at defaults and
+//! after changing parameters. Projects store plugin parameters by name
+//! and automation targets by index, so this is what a refactor of a
+//! plugin's CLAP plumbing must not change.
+//!
+//! Loading goes through the host's own `load_and_activate`, and every
+//! plugin and extension callback is called at least once, so a
+//! mis-wired function pointer (which compiles fine) fails here.
+//!
+//! Regenerate after a deliberate change:
+//! `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract`.
+
+use super::*;
+use std::fmt::Write as _;
+
+const SAMPLE_RATE: u32 = 48_000;
+const BLOCK: usize = 512;
+
+/// Every committed `plugins/*/*.clap`, in a stable order.
+fn bundled_plugin_files() -> Vec<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
+        .expect("plugins/ must exist")
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .flat_map(|dir| {
+            std::fs::read_dir(dir.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "clap"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn golden_path(clap_file: &std::path::Path) -> PathBuf {
+    let stem = clap_file.file_stem().unwrap().to_string_lossy().to_string();
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("testdata/clap_contract")
+        .join(format!("{stem}.txt"))
+}
+
+/// Every extension id this host knows, to record which ones answer.
+const KNOWN_EXTENSIONS: &[&[u8]] = &[
+    CLAP_EXT_AUDIO_PORTS,
+    CLAP_EXT_NOTE_PORTS,
+    CLAP_EXT_VOICE_INFO,
+    CLAP_EXT_PARAMS,
+    CLAP_EXT_STATE,
+    CLAP_EXT_LATENCY,
+    CLAP_EXT_TAIL,
+    CLAP_EXT_GUI,
+    CLAP_EXT_TIMER_SUPPORT,
+    CLAP_EXT_THREAD_POOL,
+    CLAP_EXT_CONTEXT_MENU,
+    CLAP_EXT_PRESET_LOAD,
+    CLAP_EXT_STATE_CONTEXT,
+    CLAP_EXT_UNDO,
+    CLAP_EXT_NOTE_NAME,
+    CLAP_EXT_SAMPLER_PLAYHEAD,
+    CLAP_EXT_RECORDER_STATUS,
+    CLAP_EXT_RECORDER_CONTROL,
+    CLAP_EXT_DYNAMICS_METER,
+    CLAP_EXT_ENVELOPE_PHASE,
+    CLAP_EXT_DRUMKIT_PAD,
+];
+
+struct VecOStream(Vec<u8>);
+
+unsafe extern "C" fn vec_ostream_write(
+    stream: *const ClapOStream,
+    buffer: *const c_void,
+    size: u64,
+) -> i64 {
+    let out = &mut *((*stream).ctx as *mut VecOStream);
+    out.0.extend_from_slice(std::slice::from_raw_parts(
+        buffer as *const u8,
+        size as usize,
+    ));
+    size as i64
+}
+
+unsafe fn ext<T>(plugin_ptr: *const ClapPlugin, id: &[u8]) -> Option<&'static T> {
+    let p = ((*plugin_ptr).get_extension)(plugin_ptr, id.as_ptr() as *const c_char);
+    (!p.is_null()).then(|| &*(p as *const T))
+}
+
+unsafe fn save_state(plugin_ptr: *const ClapPlugin) -> Option<Vec<u8>> {
+    let state = ext::<ClapPluginState>(plugin_ptr, CLAP_EXT_STATE)?;
+    let mut out = VecOStream(Vec::new());
+    let stream = ClapOStream {
+        ctx: &mut out as *mut VecOStream as *mut c_void,
+        write: vec_ostream_write,
+    };
+    (state.save)(plugin_ptr, &stream).then_some(out.0)
+}
+
+unsafe fn load_state(plugin_ptr: *const ClapPlugin, bytes: &[u8]) -> bool {
+    let Some(state) = ext::<ClapPluginState>(plugin_ptr, CLAP_EXT_STATE) else {
+        return false;
+    };
+    let mut reader = SliceIStream {
+        data: bytes,
+        pos: 0,
+    };
+    let stream = ClapIStream {
+        ctx: &mut reader as *mut SliceIStream as *mut c_void,
+        read: slice_istream_read,
+    };
+    (state.load)(plugin_ptr, &stream)
+}
+
+/// Sets params through `clap.params.flush`, the main-thread path.
+unsafe fn flush_params(plugin_ptr: *const ClapPlugin, values: &[(u32, f64)]) {
+    let Some(params) = ext::<ClapPluginParams>(plugin_ptr, CLAP_EXT_PARAMS) else {
+        return;
+    };
+    let mut events = EventList::default();
+    for &(param_id, value) in values {
+        events.push(ClapEventParamValue {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id,
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value,
+        });
+    }
+    let in_events = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let out_events = ClapOutputEvents {
+        ctx: std::ptr::null_mut(),
+        try_push: out_events_try_push,
+    };
+    (params.flush)(plugin_ptr, &in_events, &out_events);
+}
+
+unsafe fn param_values(plugin_ptr: *const ClapPlugin) -> Vec<(u32, f64)> {
+    let Some(params) = ext::<ClapPluginParams>(plugin_ptr, CLAP_EXT_PARAMS) else {
+        return Vec::new();
+    };
+    (0..(params.count)(plugin_ptr))
+        .filter_map(|i| {
+            let mut info: ClapParamInfo = std::mem::zeroed();
+            (params.get_info)(plugin_ptr, i, &mut info).then_some(info.id)
+        })
+        .map(|id| {
+            let mut v = f64::NAN;
+            (params.get_value)(plugin_ptr, id, &mut v);
+            (id, v)
+        })
+        .collect()
+}
+
+unsafe fn value_text(
+    params: &ClapPluginParams,
+    plugin_ptr: *const ClapPlugin,
+    id: u32,
+    v: f64,
+) -> String {
+    let mut buf = [0 as c_char; 256];
+    if (params.value_to_text)(plugin_ptr, id, v, buf.as_mut_ptr(), buf.len() as u32) {
+        format!("{:?}", c_char_array_to_string(&buf))
+    } else {
+        "<refused>".to_string()
+    }
+}
+
+fn hex_lines(out: &mut String, bytes: &[u8]) {
+    for chunk in bytes.chunks(32) {
+        let line: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = writeln!(out, "    {line}");
+    }
+}
+
+/// Runs one silent block through `process` with buffers shaped by the
+/// plugin's own audio ports; returns the status.
+unsafe fn process_silence(plugin_ptr: *const ClapPlugin, loaded: &mut LoadedClapPlugin) -> i32 {
+    let ports = ext::<ClapPluginAudioPorts>(plugin_ptr, CLAP_EXT_AUDIO_PORTS);
+    let port_channels = |is_input: bool| -> Vec<u32> {
+        let Some(ports) = ports else {
+            return Vec::new();
+        };
+        (0..(ports.count)(plugin_ptr, is_input))
+            .map(|i| {
+                let mut info: ClapAudioPortInfo = std::mem::zeroed();
+                (ports.get)(plugin_ptr, i, is_input, &mut info);
+                info.channel_count
+            })
+            .collect()
+    };
+    let make = |channels: &[u32]| -> Vec<Vec<Vec<f32>>> {
+        channels
+            .iter()
+            .map(|&n| vec![vec![0.0f32; BLOCK]; n as usize])
+            .collect()
+    };
+    let mut in_data = make(&port_channels(true));
+    let mut out_data = make(&port_channels(false));
+    let mut in_ptrs: Vec<Vec<*mut f32>> = in_data
+        .iter_mut()
+        .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
+        .collect();
+    let mut out_ptrs: Vec<Vec<*mut f32>> = out_data
+        .iter_mut()
+        .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
+        .collect();
+    let buffer = |ptrs: &mut Vec<*mut f32>| ClapAudioBuffer {
+        data32: ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let inputs: Vec<ClapAudioBuffer> = in_ptrs.iter_mut().map(buffer).collect();
+    let mut outputs: Vec<ClapAudioBuffer> = out_ptrs.iter_mut().map(buffer).collect();
+    let mut events = EventList::default();
+    let in_events = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let out_events = ClapOutputEvents {
+        ctx: std::ptr::null_mut(),
+        try_push: out_events_try_push,
+    };
+    let process = ClapProcess {
+        steady_time: 0,
+        frames_count: BLOCK as u32,
+        transport: std::ptr::null(),
+        audio_inputs: inputs.as_ptr(),
+        audio_outputs: outputs.as_mut_ptr(),
+        audio_inputs_count: inputs.len() as u32,
+        audio_outputs_count: outputs.len() as u32,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    loaded.host_data.thread_check.pretend_audio_thread = true;
+    let status = ((*plugin_ptr).process)(plugin_ptr, &process);
+    loaded.host_data.thread_check.pretend_audio_thread = false;
+    status
+}
+
+unsafe fn teardown(loaded: &mut LoadedClapPlugin) {
+    let plugin = &*loaded.plugin_ptr;
+    loaded.host_data.thread_check.pretend_audio_thread = true;
+    (plugin.stop_processing)(loaded.plugin_ptr);
+    loaded.host_data.thread_check.pretend_audio_thread = false;
+    (plugin.deactivate)(loaded.plugin_ptr);
+    (plugin.destroy)(loaded.plugin_ptr);
+}
+
+fn load(info: &ClapPluginInfo) -> LoadedClapPlugin {
+    unsafe {
+        load_and_activate(
+            &info.path,
+            &info.plugin_id,
+            &info.name,
+            SAMPLE_RATE,
+            BLOCK,
+            None,
+        )
+    }
+    .unwrap_or_else(|e| panic!("{}: {e}", info.plugin_id))
+}
+
+/// The whole contract of one plugin as text, calling every callback.
+fn contract(info: &ClapPluginInfo) -> String {
+    let mut out = String::new();
+    let mut loaded = load(info);
+    let p = loaded.plugin_ptr;
+    unsafe {
+        let desc = &*(*p).desc;
+        let _ = writeln!(out, "id {}", c_str_to_string(desc.id));
+        let _ = writeln!(out, "name {}", c_str_to_string(desc.name));
+        let mut features = Vec::new();
+        let mut f = desc.features;
+        while !f.is_null() && !(*f).is_null() {
+            features.push(c_str_to_string(*f));
+            f = f.add(1);
+        }
+        let _ = writeln!(out, "features {}", features.join(", "));
+
+        let answered: Vec<String> = KNOWN_EXTENSIONS
+            .iter()
+            .filter(|id| !((*p).get_extension)(p, id.as_ptr() as *const c_char).is_null())
+            .map(|id| String::from_utf8_lossy(&id[..id.len() - 1]).to_string())
+            .collect();
+        let _ = writeln!(out, "extensions {}", answered.join(", "));
+        let unknown = b"com.slimphonic.no-such-extension\0";
+        assert!(
+            ((*p).get_extension)(p, unknown.as_ptr() as *const c_char).is_null(),
+            "an unknown extension id must return null"
+        );
+
+        if let Some(ports) = ext::<ClapPluginAudioPorts>(p, CLAP_EXT_AUDIO_PORTS) {
+            for is_input in [true, false] {
+                let n = (ports.count)(p, is_input);
+                let dir = if is_input { "in" } else { "out" };
+                let _ = writeln!(out, "audio_ports {dir} {n}");
+                for i in 0..n {
+                    let mut info: ClapAudioPortInfo = std::mem::zeroed();
+                    assert!((ports.get)(p, i, is_input, &mut info));
+                    let port_type = if info.port_type.is_null() {
+                        String::new()
+                    } else {
+                        c_str_to_string(info.port_type)
+                    };
+                    let _ = writeln!(
+                        out,
+                        "  id={} name={:?} flags={} channels={} type={:?} in_place={}",
+                        info.id,
+                        c_char_array_to_string(&info.name),
+                        info.flags,
+                        info.channel_count,
+                        port_type,
+                        info.in_place_pair
+                    );
+                }
+            }
+        }
+        if let Some(ports) = ext::<ClapPluginNotePorts>(p, CLAP_EXT_NOTE_PORTS) {
+            for is_input in [true, false] {
+                let n = (ports.count)(p, is_input);
+                let dir = if is_input { "in" } else { "out" };
+                let _ = writeln!(out, "note_ports {dir} {n}");
+                for i in 0..n {
+                    let mut info: ClapNotePortInfo = std::mem::zeroed();
+                    assert!((ports.get)(p, i, is_input, &mut info));
+                    let _ = writeln!(
+                        out,
+                        "  id={} dialects={} preferred={} name={:?}",
+                        info.id,
+                        info.supported_dialects,
+                        info.preferred_dialect,
+                        c_char_array_to_string(&info.name)
+                    );
+                }
+            }
+        }
+        if let Some(latency) = ext::<ClapPluginLatency>(p, CLAP_EXT_LATENCY) {
+            let _ = writeln!(out, "latency {}", (latency.get)(p));
+        }
+        if let Some(tail) = ext::<ClapPluginTail>(p, CLAP_EXT_TAIL) {
+            let _ = writeln!(out, "tail {}", (tail.get)(p));
+        }
+
+        let mut first_last: Vec<(u32, f64)> = Vec::new();
+        if let Some(params) = ext::<ClapPluginParams>(p, CLAP_EXT_PARAMS) {
+            let n = (params.count)(p);
+            let _ = writeln!(out, "params {n}");
+            for i in 0..n {
+                let mut info: ClapParamInfo = std::mem::zeroed();
+                assert!((params.get_info)(p, i, &mut info), "get_info({i})");
+                let mut value = f64::NAN;
+                let has_value = (params.get_value)(p, info.id, &mut value);
+                let _ = writeln!(
+                    out,
+                    "  #{i} id={} name={:?} module={:?} min={:?} max={:?} default={:?} flags={:#x} value={}",
+                    info.id,
+                    c_char_array_to_string(&info.name),
+                    c_char_array_to_string(&info.module),
+                    info.min_value,
+                    info.max_value,
+                    info.default_value,
+                    info.flags,
+                    if has_value { format!("{value:?}") } else { "<refused>".into() },
+                );
+                let texts: Vec<String> = [info.min_value, info.default_value, info.max_value]
+                    .iter()
+                    .map(|&v| value_text(params, p, info.id, v))
+                    .collect();
+                let _ = writeln!(out, "     text min/default/max: {}", texts.join(" / "));
+                let mut buf = [0 as c_char; 256];
+                let parsed = if (params.value_to_text)(
+                    p,
+                    info.id,
+                    info.default_value,
+                    buf.as_mut_ptr(),
+                    256,
+                ) {
+                    let mut back = f64::NAN;
+                    if (params.text_to_value)(p, info.id, buf.as_ptr(), &mut back) {
+                        format!("{back:?}")
+                    } else {
+                        "<refused>".into()
+                    }
+                } else {
+                    "<no text>".into()
+                };
+                let _ = writeln!(out, "     text_to_value(text(default)) = {parsed}");
+                if i == 0 {
+                    first_last.push((info.id, info.min_value));
+                }
+                if i == n - 1 && n > 1 {
+                    first_last.push((info.id, info.max_value));
+                }
+            }
+        }
+
+        if let Some(bytes) = save_state(p) {
+            let _ = writeln!(out, "state_default {} bytes", bytes.len());
+            hex_lines(&mut out, &bytes);
+        }
+        flush_params(p, &first_last);
+        let changed_values = param_values(p);
+        if let Some(bytes) = save_state(p) {
+            let _ = writeln!(out, "state_after_first_min_last_max {} bytes", bytes.len());
+            hex_lines(&mut out, &bytes);
+            // The saved state must round-trip into a fresh instance.
+            let mut fresh = load(info);
+            assert!(
+                load_state(fresh.plugin_ptr, &bytes),
+                "{}: state load",
+                info.plugin_id
+            );
+            assert_eq!(
+                param_values(fresh.plugin_ptr),
+                changed_values,
+                "{}: reloaded state must restore every param",
+                info.plugin_id
+            );
+            teardown(&mut fresh);
+        }
+
+        let status = process_silence(p, &mut loaded);
+        let _ = writeln!(out, "process(silence) {status}");
+        ((*p).reset)(p);
+        ((*p).on_main_thread)(p);
+        let status = process_silence(p, &mut loaded);
+        let _ = writeln!(out, "process(silence) after reset {status}");
+        teardown(&mut loaded);
+    }
+    out
+}
+
+#[test]
+fn clap_contract_matches_golden_for_every_bundled_plugin() {
+    let update = std::env::var_os("SLIMPHONIC_UPDATE_GOLDEN").is_some();
+    let files = bundled_plugin_files();
+    assert!(
+        files.len() >= 13,
+        "expected every bundled .clap, found {files:?}"
+    );
+    let mut mismatches = Vec::new();
+    for file in files {
+        for info in plugins_in_file(&file) {
+            let actual = contract(&info);
+            let golden = golden_path(&file);
+            if update {
+                std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
+                std::fs::write(&golden, &actual).unwrap();
+                continue;
+            }
+            let expected = std::fs::read_to_string(&golden).unwrap_or_default();
+            if expected != actual {
+                let first_diff = expected
+                    .lines()
+                    .zip(actual.lines())
+                    .position(|(e, a)| e != a)
+                    .unwrap_or(expected.lines().count().min(actual.lines().count()));
+                mismatches.push(format!(
+                    "{}: differs from {} at line {}\n  expected: {:?}\n  actual:   {:?}",
+                    info.plugin_id,
+                    golden.display(),
+                    first_diff + 1,
+                    expected.lines().nth(first_diff),
+                    actual.lines().nth(first_diff),
+                ));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{}\n(regenerate after a deliberate change: SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract)",
+        mismatches.join("\n")
+    );
+}

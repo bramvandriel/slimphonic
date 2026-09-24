@@ -1,0 +1,142 @@
+id com.slimphonic.parametric-eq
+name Slim Parametric EQ
+features audio-effect, equalizer
+extensions clap.audio-ports, clap.params, clap.state, clap.latency
+audio_ports in 1
+  id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
+audio_ports out 1
+  id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
+latency 0
+params 36
+  #0 id=0 name="Band 1 Type" module="Sub" min=0.0 max=7.0 default=2.0 flags=0x21 value=2.0
+     text min/default/max: "Off" / "High Pass" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #1 id=1 name="Band 1 Freq" module="Sub" min=20.0 max=20000.0 default=40.0 flags=0x20 value=40.0
+     text min/default/max: "20.0 Hz" / "40.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 40.0
+  #2 id=2 name="Band 1 Gain" module="Sub" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #3 id=3 name="Band 1 Q" module="Sub" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #4 id=4 name="Band 1 Slope" module="Sub" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #5 id=10 name="Band 2 Type" module="Bass" min=0.0 max=7.0 default=5.0 flags=0x21 value=5.0
+     text min/default/max: "Off" / "Peaking" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #6 id=11 name="Band 2 Freq" module="Bass" min=20.0 max=20000.0 default=150.0 flags=0x20 value=150.0
+     text min/default/max: "20.0 Hz" / "150.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 150.0
+  #7 id=12 name="Band 2 Gain" module="Bass" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #8 id=13 name="Band 2 Q" module="Bass" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #9 id=14 name="Band 2 Slope" module="Bass" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #10 id=20 name="Band 3 Type" module="Low Mid" min=0.0 max=7.0 default=5.0 flags=0x21 value=5.0
+     text min/default/max: "Off" / "Peaking" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #11 id=21 name="Band 3 Freq" module="Low Mid" min=20.0 max=20000.0 default=350.0 flags=0x20 value=350.0
+     text min/default/max: "20.0 Hz" / "350.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 350.0
+  #12 id=22 name="Band 3 Gain" module="Low Mid" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #13 id=23 name="Band 3 Q" module="Low Mid" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #14 id=24 name="Band 3 Slope" module="Low Mid" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #15 id=30 name="Band 4 Type" module="Mid" min=0.0 max=7.0 default=5.0 flags=0x21 value=5.0
+     text min/default/max: "Off" / "Peaking" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #16 id=31 name="Band 4 Freq" module="Mid" min=20.0 max=20000.0 default=1000.0 flags=0x20 value=1000.0
+     text min/default/max: "20.0 Hz" / "1000.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 1000.0
+  #17 id=32 name="Band 4 Gain" module="Mid" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #18 id=33 name="Band 4 Q" module="Mid" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #19 id=34 name="Band 4 Slope" module="Mid" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #20 id=40 name="Band 5 Type" module="High Mid" min=0.0 max=7.0 default=5.0 flags=0x21 value=5.0
+     text min/default/max: "Off" / "Peaking" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #21 id=41 name="Band 5 Freq" module="High Mid" min=20.0 max=20000.0 default=3000.0 flags=0x20 value=3000.0
+     text min/default/max: "20.0 Hz" / "3000.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 3000.0
+  #22 id=42 name="Band 5 Gain" module="High Mid" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #23 id=43 name="Band 5 Q" module="High Mid" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #24 id=44 name="Band 5 Slope" module="High Mid" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #25 id=50 name="Band 6 Type" module="Presence" min=0.0 max=7.0 default=7.0 flags=0x21 value=7.0
+     text min/default/max: "Off" / "High Shelf" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #26 id=51 name="Band 6 Freq" module="Presence" min=20.0 max=20000.0 default=5000.0 flags=0x20 value=5000.0
+     text min/default/max: "20.0 Hz" / "5000.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 5000.0
+  #27 id=52 name="Band 6 Gain" module="Presence" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #28 id=53 name="Band 6 Q" module="Presence" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #29 id=54 name="Band 6 Slope" module="Presence" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #30 id=60 name="Band 7 Type" module="Air" min=0.0 max=7.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "Off" / "Low Pass" / "High Shelf"
+     text_to_value(text(default)) = <refused>
+  #31 id=61 name="Band 7 Freq" module="Air" min=20.0 max=20000.0 default=10000.0 flags=0x20 value=10000.0
+     text min/default/max: "20.0 Hz" / "10000.0 Hz" / "20000.0 Hz"
+     text_to_value(text(default)) = 10000.0
+  #32 id=62 name="Band 7 Gain" module="Air" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+  #33 id=63 name="Band 7 Q" module="Air" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.10" / "1.00" / "18.00"
+     text_to_value(text(default)) = 1.0
+  #34 id=64 name="Band 7 Slope" module="Air" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
+     text_to_value(text(default)) = 12.0
+  #35 id=1000 name="Output Gain" module="" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
+     text_to_value(text(default)) = 0.0
+state_default 296 bytes
+    5145505302000000000000000000004000000000000044400000000000000000
+    000000000000f03f000000000000f03f00000000000014400000000000c06240
+    0000000000000000000000000000f03f000000000000f03f0000000000001440
+    0000000000e075400000000000000000000000000000f03f000000000000f03f
+    00000000000014400000000000408f400000000000000000000000000000f03f
+    000000000000f03f0000000000001440000000000070a7400000000000000000
+    000000000000f03f000000000000f03f0000000000001c40000000000088b340
+    0000000000000000000000000000f03f000000000000f03f000000000000f03f
+    000000000088c3400000000000000000000000000000f03f000000000000f03f
+    0000000000000000
+state_after_first_min_last_max 296 bytes
+    5145505302000000000000000000000000000000000044400000000000000000
+    000000000000f03f000000000000f03f00000000000014400000000000c06240
+    0000000000000000000000000000f03f000000000000f03f0000000000001440
+    0000000000e075400000000000000000000000000000f03f000000000000f03f
+    00000000000014400000000000408f400000000000000000000000000000f03f
+    000000000000f03f0000000000001440000000000070a7400000000000000000
+    000000000000f03f000000000000f03f0000000000001c40000000000088b340
+    0000000000000000000000000000f03f000000000000f03f000000000000f03f
+    000000000088c3400000000000000000000000000000f03f000000000000f03f
+    0000000000003040
+process(silence) 1
+process(silence) after reset 1

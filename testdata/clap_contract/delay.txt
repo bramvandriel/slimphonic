@@ -1,0 +1,66 @@
+id com.slimphonic.delay
+name Slim Delay
+features audio-effect, delay
+extensions clap.audio-ports, clap.params, clap.state
+audio_ports in 1
+  id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
+audio_ports out 1
+  id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
+params 15
+  #0 id=0 name="Sync" module="Time" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "Free" / "Synced" / "Synced"
+     text_to_value(text(default)) = <refused>
+  #1 id=1 name="Time L" module="Time" min=1.0 max=2000.0 default=350.0 flags=0x20 value=350.0
+     text min/default/max: "1 ms" / "350 ms" / "2000 ms"
+     text_to_value(text(default)) = 350.0
+  #2 id=2 name="Time R" module="Time" min=1.0 max=2000.0 default=350.0 flags=0x20 value=350.0
+     text min/default/max: "1 ms" / "350 ms" / "2000 ms"
+     text_to_value(text(default)) = 350.0
+  #3 id=3 name="Div L" module="Time" min=0.0 max=12.0 default=8.0 flags=0x21 value=8.0
+     text min/default/max: "1/1" / "1/8" / "1/16T"
+     text_to_value(text(default)) = 1.0
+  #4 id=4 name="Div R" module="Time" min=0.0 max=12.0 default=8.0 flags=0x21 value=8.0
+     text min/default/max: "1/1" / "1/8" / "1/16T"
+     text_to_value(text(default)) = 1.0
+  #5 id=5 name="Feedback L" module="Feedback" min=0.0 max=100.0 default=35.0 flags=0x20 value=35.0
+     text min/default/max: "0%" / "35%" / "100%"
+     text_to_value(text(default)) = 35.0
+  #6 id=6 name="Feedback R" module="Feedback" min=0.0 max=100.0 default=35.0 flags=0x20 value=35.0
+     text min/default/max: "0%" / "35%" / "100%"
+     text_to_value(text(default)) = 35.0
+  #7 id=7 name="Ping-Pong" module="Feedback" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #8 id=8 name="Low Cut" module="Filter" min=20.0 max=2000.0 default=20.0 flags=0x20 value=20.0
+     text min/default/max: "20 Hz" / "20 Hz" / "2000 Hz"
+     text_to_value(text(default)) = 20.0
+  #9 id=9 name="High Cut" module="Filter" min=500.0 max=20000.0 default=20000.0 flags=0x20 value=20000.0
+     text min/default/max: "500 Hz" / "20000 Hz" / "20000 Hz"
+     text_to_value(text(default)) = 20000.0
+  #10 id=10 name="Drive" module="Character" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0%" / "0%" / "100%"
+     text_to_value(text(default)) = 0.0
+  #11 id=11 name="Mod Rate" module="Character" min=0.02 max=8.0 default=0.4 flags=0x20 value=0.4000000059604645
+     text min/default/max: "0.02 Hz" / "0.40 Hz" / "8.00 Hz"
+     text_to_value(text(default)) = 0.4
+  #12 id=12 name="Mod Depth" module="Character" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0%" / "0%" / "100%"
+     text_to_value(text(default)) = 0.0
+  #13 id=13 name="Diffusion" module="Character" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0%" / "0%" / "100%"
+     text_to_value(text(default)) = 0.0
+  #14 id=14 name="Mix" module="Output" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
+     text min/default/max: "0%" / "30%" / "100%"
+     text_to_value(text(default)) = 30.0
+state_default 128 bytes
+    4c44505301000000000000000000f03f0000000000e075400000000000e07540
+    0000000000002040000000000000204000000000008041400000000000804140
+    00000000000000000000000000003440000000000088d3400000000000000000
+    000000a09999d93f000000000000000000000000000000000000000000003e40
+state_after_first_min_last_max 128 bytes
+    4c4450530100000000000000000000000000000000e075400000000000e07540
+    0000000000002040000000000000204000000000008041400000000000804140
+    00000000000000000000000000003440000000000088d3400000000000000000
+    000000a09999d93f000000000000000000000000000000000000000000005940
+process(silence) 1
+process(silence) after reset 1

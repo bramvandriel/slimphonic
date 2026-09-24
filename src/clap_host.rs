@@ -24,6 +24,9 @@ use eframe::egui;
 // bundled Rust plugins.
 use clap_abi::*;
 
+#[cfg(test)]
+mod contract_tests;
+
 /// Host-callback state reachable from inside `process()`
 /// (`clap.thread-check`, `clap.thread-pool`); lives on the owning
 /// struct, under its mutex.

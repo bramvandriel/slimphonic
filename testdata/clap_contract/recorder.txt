@@ -1,0 +1,29 @@
+id com.slimphonic.recorder
+name Slim Recorder
+features audio-effect, utility
+extensions clap.audio-ports, clap.params, com.slimphonic.recorder.status, com.slimphonic.recorder.control
+audio_ports in 1
+  id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
+audio_ports out 1
+  id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
+params 6
+  #0 id=0 name="Arm" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "Armed"
+     text_to_value(text(default)) = <refused>
+  #1 id=1 name="Input Mode" module="" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Stereo" / "Stereo" / "Mono (Right)"
+     text_to_value(text(default)) = <refused>
+  #2 id=2 name="Punch In Enabled" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #3 id=3 name="Punch In Beat" module="" min=0.0 max=100000.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0.00" / "0.00" / "100000.00"
+     text_to_value(text(default)) = 0.0
+  #4 id=4 name="Punch Out Enabled" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #5 id=5 name="Punch Out Beat" module="" min=0.0 max=100000.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0.00" / "0.00" / "100000.00"
+     text_to_value(text(default)) = 0.0
+process(silence) 1
+process(silence) after reset 1
