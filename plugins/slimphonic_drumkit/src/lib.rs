@@ -17,6 +17,16 @@ use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use sample_asset::SampleAsset;
 use std::ffi::{c_char, c_void, CStr};
 
+#[cfg(test)]
+mod alloc_tracking;
+
+/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
+/// doc comment.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
+
 const PAD_COUNT: usize = 16;
 /// Pad 1 = MIDI note 36 (the MPC/Maschine low-note layout), ascending
 /// through pad 16 = note 51.
@@ -215,6 +225,21 @@ impl Pad {
     }
 }
 
+/// One bucketed note event within a block, kept alongside its own
+/// sample offset (`PluginInstance::segments`) so the block renders in
+/// offset-aligned segments. Was a `plugin_process`-local enum; moved to
+/// module scope so `segments` -- previously a local `Vec` rebuilt every
+/// block -- can live on `PluginInstance` instead and be drained rather
+/// than reallocated (an adversarial performance review flagged this
+/// file's own per-block `Vec::new()`).
+enum PadEvent {
+    // The note's normalized velocity, carried to the voice's gain (this
+    // used to be discarded).
+    NoteOn { pad_index: usize, velocity: f32 },
+    NoteOff { pad_index: usize },
+    ChokeAll,
+}
+
 struct PluginInstance {
     /// Kept for symmetry with the other plugins; nothing here needs a host
     /// callback yet.
@@ -227,6 +252,11 @@ struct PluginInstance {
     compressor: compressor::Compressor,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    /// Per-block scratch for `plugin_process` -- persisted and fully
+    /// drained (never reallocated) each call via `mem::take` and back,
+    /// rather than a local `Vec::new()` rebuilt every block. See
+    /// `PadEvent`'s own doc comment.
+    segments: Vec<(u32, PadEvent)>,
 }
 
 impl PluginInstance {
@@ -243,6 +273,7 @@ impl PluginInstance {
             compressor: compressor::Compressor::new(sample_rate as f32),
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
             scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
+            segments: Vec::new(),
         }
     }
 
@@ -394,15 +425,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     out_r.fill(0.0);
 
     // Note events bucketed by sample offset, applied between render
-    // segments; `PARAM_VALUE` stays block-granular.
-    enum PadEvent {
-        // The note's normalized velocity, carried to the voice's gain (this
-        // used to be discarded).
-        NoteOn { pad_index: usize, velocity: f32 },
-        NoteOff { pad_index: usize },
-        ChokeAll,
-    }
-    let mut segments: Vec<(u32, PadEvent)> = Vec::new();
+    // segments; `PARAM_VALUE` stays block-granular. `inst.segments` is
+    // always fully drained below, so it's already empty here on every
+    // call -- no separate clear needed.
     if !proc.in_events.is_null() {
         let events = &*proc.in_events;
         let n = (events.size)(proc.in_events);
@@ -424,7 +449,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
                         // Clamped defensively: FFI-sourced.
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                        segments.push((
+                        inst.segments.push((
                             (*header).time,
                             PadEvent::NoteOn {
                                 pad_index,
@@ -439,20 +464,27 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
                     {
                         let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                        segments.push(((*header).time, PadEvent::NoteOff { pad_index }));
+                        inst.segments
+                            .push(((*header).time, PadEvent::NoteOff { pad_index }));
                     }
                 }
                 CLAP_EVENT_NOTE_CHOKE => {
-                    segments.push(((*header).time, PadEvent::ChokeAll));
+                    inst.segments.push(((*header).time, PadEvent::ChokeAll));
                 }
                 _ => {}
             }
         }
     }
-    segments.sort_by_key(|(time, _)| *time);
+    inst.segments.sort_by_key(|(time, _)| *time);
 
     let mut cursor = 0u32;
-    for (time, event) in segments {
+    // Moved out of `inst` for the rest of this function -- see the
+    // Sampler's own identical `mem::take` reasoning (`render_pads_
+    // segment` below takes `&mut PluginInstance` as a whole, which the
+    // borrow checker can't reconcile with also holding a live borrow
+    // into `inst.segments` across that call).
+    let mut segments = std::mem::take(&mut inst.segments);
+    for (time, event) in segments.drain(..) {
         let time = time.min(frame_count as u32);
         if time > cursor {
             render_pads_segment(inst, cursor as usize, time as usize, out_l, out_r);
@@ -490,6 +522,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     if (cursor as usize) < frame_count {
         render_pads_segment(inst, cursor as usize, frame_count, out_l, out_r);
     }
+    // Fully drained by now; moved back so next block's growth (if any)
+    // builds on today's capacity instead of starting from zero.
+    inst.segments = segments;
 
     let warmth = (inst.warmth_amount.get() / 100.0).clamp(0.0, 1.0);
     if warmth > 0.0 {
@@ -1147,3 +1182,38 @@ static clap_entry: ClapPluginEntry = ClapPluginEntry {
     deinit: entry_deinit,
     get_factory: entry_get_factory,
 };
+
+#[cfg(test)]
+mod scratch_alloc_tests {
+    use super::*;
+
+    /// The bug this guards: `segments` used to be a local `Vec::new()`
+    /// rebuilt every `plugin_process` call (found by an adversarial
+    /// performance review). Now it's a persisted `PluginInstance`
+    /// field, moved out via `mem::take` and back rather than
+    /// reallocated. Exercises the same push/drain/mem::take cycle
+    /// directly on the field, rather than through the full C-ABI
+    /// `plugin_process` entry point (no existing harness for that in
+    /// this crate).
+    #[test]
+    fn segments_does_not_reallocate_once_warmed_up() {
+        let mut inst = PluginInstance::new(std::ptr::null());
+
+        // Warm-up: the Vec grows once, deliberately excluded from the
+        // count.
+        inst.segments.push((0, PadEvent::ChokeAll));
+        let mut segments = std::mem::take(&mut inst.segments);
+        segments.clear();
+        inst.segments = segments;
+
+        let before = crate::alloc_tracking::thread_alloc_count();
+        for _ in 0..50 {
+            let mut segments = std::mem::take(&mut inst.segments);
+            segments.push((0, PadEvent::ChokeAll));
+            for _ in segments.drain(..) {}
+            inst.segments = segments;
+        }
+        let after = crate::alloc_tracking::thread_alloc_count();
+        assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once segments has grown past zero capacity once");
+    }
+}
