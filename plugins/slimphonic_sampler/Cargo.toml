@@ -19,6 +19,8 @@ clap_abi = { path = "../../crates/clap_abi" }
 
 [profile.release]
 opt-level = 2
+lto = true
+codegen-units = 1
 
 # Standalone workspace root: not part of the main binary's build.
 [workspace]
