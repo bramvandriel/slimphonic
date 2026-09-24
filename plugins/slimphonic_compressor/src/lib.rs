@@ -18,6 +18,16 @@ use clap_abi::*;
 use dynamics_core::{DetectorMode, DynamicsProcessor, GainComputer, GainMode, MakeupGain};
 use std::ffi::{c_char, c_void, CStr};
 
+#[cfg(test)]
+mod alloc_tracking;
+
+/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
+/// doc comment.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
+
 // Parameters
 
 const PARAM_THRESHOLD: u32 = 0;
@@ -156,6 +166,11 @@ struct PluginInstance {
     /// Release's feedback signal, and an atomic because the meter reads it
     /// from the main thread.
     last_gain_reduction_db: AtomicF32,
+    /// This block's own `(time, param_id, value)` events, bucketed once
+    /// up front -- persisted and `clear()`-ed (never reallocated) each
+    /// `plugin_process` call, rather than a local `Vec::new()` rebuilt
+    /// every block (found by an adversarial performance review).
+    events: Vec<(u32, u32, f64)>,
 }
 
 impl PluginInstance {
@@ -171,6 +186,7 @@ impl PluginInstance {
             sidechain_hp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].default as f32,
             sidechain_lp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].default as f32,
             last_gain_reduction_db: AtomicF32::new(0.0),
+            events: Vec::new(),
         }
     }
 
@@ -280,7 +296,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-    let mut events: Vec<(u32, u32, f64)> = Vec::new();
+    inst.events.clear();
     if !proc.in_events.is_null() {
         let ev_list = &*proc.in_events;
         let n = (ev_list.size)(proc.in_events);
@@ -294,9 +310,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
             let ev = &*(header as *const ClapEventParamValue);
             inst.apply_param_value(ev.param_id, ev.value);
-            events.push(((*header).time, ev.param_id, ev.value));
+            inst.events.push(((*header).time, ev.param_id, ev.value));
         }
-        events.sort_by_key(|&(time, _, _)| time);
+        inst.events.sort_by_key(|&(time, _, _)| time);
     }
     inst.apply_derived_state();
 
@@ -346,14 +362,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let mut segment_start = 0usize;
     loop {
         let mut any_applied = false;
-        while event_idx < events.len() && events[event_idx].0 as usize <= segment_start {
+        while event_idx < inst.events.len() && inst.events[event_idx].0 as usize <= segment_start {
             event_idx += 1;
             any_applied = true;
         }
         if any_applied {
             inst.apply_derived_state();
         }
-        let segment_end = events
+        let segment_end = inst
+            .events
             .get(event_idx)
             .map(|&(t, _, _)| (t as usize).min(frame_count))
             .unwrap_or(frame_count);
@@ -794,3 +811,29 @@ pub static clap_entry: ClapPluginEntry = ClapPluginEntry {
     deinit: entry_deinit,
     get_factory: entry_get_factory,
 };
+
+#[cfg(test)]
+mod scratch_alloc_tests {
+    use super::*;
+
+    /// `events` used to be a local `Vec::new()` rebuilt every
+    /// `plugin_process` call (found by an adversarial performance
+    /// review) -- now a persisted `PluginInstance` field, `clear()`-ed
+    /// rather than reallocated.
+    #[test]
+    fn events_does_not_reallocate_once_warmed_up() {
+        let mut inst = PluginInstance::new(std::ptr::null());
+
+        // Warm-up, deliberately excluded from the count.
+        inst.events.push((0, 0, 0.0));
+        inst.events.clear();
+
+        let before = crate::alloc_tracking::thread_alloc_count();
+        for _ in 0..50 {
+            inst.events.clear();
+            inst.events.push((0, 0, 0.0));
+        }
+        let after = crate::alloc_tracking::thread_alloc_count();
+        assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once events has grown past zero capacity once");
+    }
+}
