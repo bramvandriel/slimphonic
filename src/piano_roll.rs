@@ -1808,18 +1808,17 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
                         selected_notes.clear();
                         selected_notes.insert(id);
                     }
-                } else if !selected_notes.is_empty() {
-                    // A click on empty space with an active selection
-                    // just deselects, the common editor convention
-                    // that clicking away from a selection dismisses
-                    // it before it does anything else -- a later
-                    // click, once nothing's selected, places a note
-                    // as usual.
-                    selected_notes.clear();
                 } else {
+                    // One click on empty space both drops any selection
+                    // and places a note (with the last-used length and
+                    // velocity) -- requested live over the earlier
+                    // "first click only deselects" behavior. The undo
+                    // snapshot is taken first, so one Undo restores the
+                    // selection too.
                     let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
                     let note = y_to_note(pos.y);
                     push_undo(notes, selected_notes, history);
+                    selected_notes.clear();
                     let id = *next_note_id;
                     *next_note_id += 1;
                     notes.push(MidiNote {
@@ -3347,6 +3346,64 @@ mod tests {
     /// click and drag across the whole window, in Velocity mode and in a
     /// clip-bound automation mode, must never panic, and must reach the
     /// note grid for real (a click on empty grid space adds a note).
+    /// One click on empty grid space with a note selected both drops the
+    /// selection and places a new note -- not a first click that only
+    /// deselects.
+    #[test]
+    fn one_click_on_empty_space_deselects_and_places_a_note() {
+        let ctx = egui::Context::default();
+        let mut clip = MidiClip::new(1, "OneClick".to_string());
+        clip.notes = vec![note(90, 60, 0.0, 1.0)];
+        clip.selected_notes = [90u64].into_iter().collect();
+        let mut snap_enabled = true;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, clip: &mut MidiClip| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_panel(
+                        ui,
+                        clip,
+                        4,
+                        &[],
+                        None,
+                        &[],
+                        &[],
+                        &mut snap_enabled,
+                        |_note: u8| false,
+                        |_pitch: u8, _vel: u8| {},
+                        |_pitch: u8| {},
+                    );
+                });
+            });
+        };
+        let button = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(Vec::new(), &mut clip);
+        // Far right of the grid: well past the one short note at beat 0.
+        let pos = egui::pos2(800.0, 200.0);
+        frame(
+            vec![egui::Event::PointerMoved(pos), button(true, pos)],
+            &mut clip,
+        );
+        frame(vec![button(false, pos)], &mut clip);
+        assert_eq!(clip.notes.len(), 2, "the click must place a note");
+        assert!(clip.selected_notes.is_empty(), "and drop the old selection");
+    }
+
     #[test]
     fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));

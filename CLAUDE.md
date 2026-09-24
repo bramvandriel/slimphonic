@@ -710,9 +710,9 @@ Letters are chronological. **Done** (`plans/done/`):
   user left it once the query clears, with nothing to secretly save and
   restore.
 - **20260920. Piano roll interaction fixes** — three, all reported live.
-  A click on empty grid space with an active selection now just clears
-  it, instead of also placing a note the same click (the common editor
-  convention of dismissing a selection before anything else happens).
+  A click on empty grid space with an active selection briefly only
+  cleared it; since 2026-09-24 one click both clears it and places a
+  note (requested live: the two-step version felt slow).
   Resizing the piano roll's own pop-out window no longer restretches the
   timeline (fewer/more beats fitting per pixel on every resize) — `ui::
   preserve_zoom_across_resize` rescales `visible_bars` to hold a
