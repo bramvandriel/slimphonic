@@ -16,7 +16,17 @@
 //! and pre-ringing. Every parameter is a plain atomic read fresh each
 //! block; nothing allocates on the audio thread.
 
+#[cfg(test)]
+mod alloc_tracking;
 mod oversample;
+
+/// `#[cfg(test)]`-only counting allocator so a test can prove `band_
+/// events` doesn't reallocate once warmed up -- see `alloc_tracking`'s
+/// own doc comment.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
 
 use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
@@ -220,6 +230,16 @@ struct PluginInstance {
     /// Scratch for the 2x-rate signal, sized once.
     os_scratch_l: Vec<f32>,
     os_scratch_r: Vec<f32>,
+    /// Per-band param events for the block in progress, bucketed fresh
+    /// each `process()` call -- persisted here and `clear()`-ed (never
+    /// reallocated) rather than a local `vec![Vec::new(); BAND_COUNT]`,
+    /// which unconditionally heap-allocated the outer `Vec` on the
+    /// audio thread every single block regardless of whether any event
+    /// existed (a real-time-safety bug found by an adversarial
+    /// performance review). Same "generously-sized, fixed-capacity
+    /// buffer beats a dynamically-resized one on the audio thread"
+    /// reasoning `audio.rs`'s own `RoutingScratch` is built on.
+    band_events: [Vec<ParamEvent>; BAND_COUNT],
 }
 
 const SMOOTHING_TIME_CONSTANT_MS: f32 = 10.0;
@@ -242,6 +262,7 @@ impl PluginInstance {
             oversampling_active: false,
             os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
             os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
+            band_events: std::array::from_fn(|_| Vec::new()),
         }
     }
 
@@ -439,9 +460,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // Defensive: the scratch buffers are sized for this.
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-    // Bucket param events by sample offset once, up front.
+    // Bucket param events by sample offset once, up front. `inst.band_
+    // events` is cleared, not reallocated -- see its own doc comment.
     let mut type_or_slope_changed = [false; BAND_COUNT];
-    let mut band_events: Vec<Vec<ParamEvent>> = vec![Vec::new(); BAND_COUNT];
+    for events in inst.band_events.iter_mut() {
+        events.clear();
+    }
     if !proc.in_events.is_null() {
         let events = &*proc.in_events;
         let n = (events.size)(proc.in_events);
@@ -463,7 +487,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         if let Some(e) =
                             decode_band_event(ev.param_id, (*header).time as usize, ev.value)
                         {
-                            band_events[band].push(e);
+                            inst.band_events[band].push(e);
                         }
                     }
                 }
@@ -534,7 +558,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     if inst.oversampling_active {
         // Event offsets are at the session rate; doubled in place for the
         // upsampled block.
-        for events in band_events.iter_mut() {
+        for events in inst.band_events.iter_mut() {
             for e in events.iter_mut() {
                 e.sample_offset *= 2;
             }
@@ -554,12 +578,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 biquad::process_block(
                     &mut bands_l[band],
                     &mut inst.os_scratch_l[..os_len],
-                    &band_events[band],
+                    &inst.band_events[band],
                 );
                 biquad::process_block(
                     &mut bands_r[band],
                     &mut inst.os_scratch_r[..os_len],
-                    &band_events[band],
+                    &inst.band_events[band],
                 );
             }
         }
@@ -573,8 +597,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             if inst.last_band_type[band] == BandType::Off {
                 continue;
             }
-            biquad::process_block(&mut bands_l[band], out_l, &band_events[band]);
-            biquad::process_block(&mut bands_r[band], out_r, &band_events[band]);
+            biquad::process_block(&mut bands_l[band], out_l, &inst.band_events[band]);
+            biquad::process_block(&mut bands_r[band], out_r, &inst.band_events[band]);
         }
     }
 
@@ -1031,3 +1055,52 @@ static clap_entry: ClapPluginEntry = ClapPluginEntry {
     deinit: entry_deinit,
     get_factory: entry_get_factory,
 };
+
+#[cfg(test)]
+mod band_events_alloc_tests {
+    use super::*;
+
+    /// The bug this guards: `band_events` used to be a local
+    /// `vec![Vec::new(); BAND_COUNT]` rebuilt every `plugin_process`
+    /// call, unconditionally heap-allocating the outer `Vec` on the
+    /// real-time audio thread every block regardless of whether any
+    /// param event existed (found by an adversarial performance
+    /// review). Now it's a persisted instance field, `clear()`-ed
+    /// rather than reallocated. This test exercises the same clear/
+    /// push cycle `plugin_process` does directly on `PluginInstance`,
+    /// rather than through the full C-ABI `plugin_process` entry point
+    /// (which would need a hand-built `ClapProcess`/event-list harness
+    /// this crate doesn't otherwise have) -- the property under test is
+    /// specifically about `band_events`'s own allocation behavior, not
+    /// `plugin_process`'s full FFI surface.
+    #[test]
+    fn band_events_does_not_reallocate_once_warmed_up() {
+        let mut inst = PluginInstance::new(std::ptr::null());
+        let sample_event = ParamEvent {
+            sample_offset: 0,
+            kind: ParamEventKind::Freq,
+            value: 0.0,
+        };
+
+        // Warm-up: each band's inner `Vec` grows once, deliberately
+        // excluded from the count.
+        for events in inst.band_events.iter_mut() {
+            events.push(sample_event);
+        }
+        for events in inst.band_events.iter_mut() {
+            events.clear();
+        }
+
+        let before = crate::alloc_tracking::thread_alloc_count();
+        for _ in 0..50 {
+            for events in inst.band_events.iter_mut() {
+                events.clear();
+            }
+            for events in inst.band_events.iter_mut() {
+                events.push(sample_event);
+            }
+        }
+        let after = crate::alloc_tracking::thread_alloc_count();
+        assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once every band's Vec has grown past zero capacity once");
+    }
+}
