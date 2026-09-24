@@ -12,14 +12,17 @@ review, `L.ClapExtensionsReview.md`/`M.VST3Review.md`'s spec-gap
 analysis, `T.ThreadingAudioReview.md` + `U.ThreadingAudioFindings.md` +
 `Z.ArchitectureReview-20260917.md`'s literature-first threading audit),
 and current external best practice for adversarial/AI-assisted code
-review. Topics covered, each its own chapter below: the general
-discipline every review pass should follow regardless of subject
-(0); correctness, duplication, and reuse (1); comments and
-documentation (2); real-time audio safety and performance (3);
-reviewing a not-yet-built design doc (4); spec/API-surface completeness
-against an external standard (5); and re-verifying old findings across
-repeated passes over time (6). Read chapter 0 before running any review
-at all — it's the part that makes the rest trustworthy.
+review generally (including the specific, well-documented failure modes
+of using an LLM as the reviewer, not just the target). Topics covered,
+each its own chapter below: the general discipline every review pass
+should follow regardless of subject (0); correctness, duplication, and
+reuse (1); comments and documentation (2); real-time audio safety and
+performance (3); reviewing a not-yet-built design doc (4); spec/API-
+surface completeness against an external standard (5); re-verifying old
+findings across repeated passes over time (6); and untrusted input —
+foreign file decoding and third-party plugin loading, this project's
+actual attack surface (7). Read chapter 0 before running any review at
+all — it's the part that makes the rest trustworthy.
 
 ## 0. General discipline: how to run any review, regardless of topic
 
@@ -37,16 +40,17 @@ to try to prove the work wrong, with no stake in having written it.
 
 **Verify every finding against real, current code before trusting it —
 this is not optional.** LLM reviewers are optimized for plausibility,
-not correctness, and can unanimously "confirm" a defect that was never
-real (a documented, real-world failure mode: dozens of independent
-review agents once endorsed a specific vulnerability in an open-source
-project's crypto code that a maintainer then showed didn't exist). Every
-review this project has run that held up did so because findings were
-checked against the actual file, at the actual current line, not
-against the diff alone or the reviewer's own paraphrase of it. Concretely:
-when a fork reports "X allocates on the hot path," read `X` yourself
-before repeating the claim to the user or committing a fix for it. Three
-real examples from this session where that check mattered: confirming
+not correctness, and false positives are a real, actively-discussed
+failure mode in AI-assisted review generally, not a rare edge case —
+maintainers of major open-source projects have reported being
+effectively flooded by confident-sounding, unverified AI vulnerability
+reports where only a small fraction turned out real. Every review this
+project has run that held up did so because findings were checked
+against the actual file, at the actual current line, not against the
+diff alone or the reviewer's own paraphrase of it. Concretely: when a
+fork reports "X allocates on the hot path," read `X` yourself before
+repeating the claim to the user or committing a fix for it. Three real
+examples from this session where that check mattered: confirming
 `vec![Vec::new(); BAND_COUNT]` really does allocate unconditionally (not
 just plausible-sounding) before calling it a bug; confirming a comment
 really did still say a feature "goes there" after that feature had
@@ -54,7 +58,24 @@ already shipped a commit later; confirming a style-guide entry's "two
 bugs" claim was stale by grepping for how many fixes actually landed.
 Discard anything you can't confirm by reading the real, current text —
 don't launder an unverified claim into a finding just because a
-subagent stated it confidently.
+subagent stated it confidently. One useful, concrete verification
+shape when a finding is high-stakes enough to warrant it: run the
+argument twice, once trying to confirm the finding and once trying to
+refute it (attacking whether the code path is actually reachable, what
+preconditions the "bug" needs, whether a caller already guards against
+it) — asymmetric effort spent specifically hunting for the refutation
+catches plausible-but-wrong findings that a single confirming pass
+tends to wave through.
+
+**A fresh reviewer beats more reviewers, past a point.** Forking a
+second, independently-scoped check is genuinely useful when the
+review's dimensions are separable (this session's own correctness,
+docs, and performance passes were three independent forks for exactly
+this reason). But running a large committee of reviewers on the same
+question has diminishing, then negative, returns — more reviewers
+mostly means more noise to triage, not more real findings. Default to
+one well-scoped fork per genuinely separable question, not several
+forks re-asking the same one.
 
 **Give the reviewer a narrow, concrete brief, not a vague mandate.**
 "Review this for bugs" produces shallow, generic output. State exactly
@@ -442,3 +463,57 @@ comparing this pass to the last one needs "fixed, confirmed" to read
 differently from "never true in the first place" and differently again
 from "still open." All three are real, distinct outcomes worth
 recording explicitly.
+
+## 7. Untrusted input: foreign file decoding and third-party plugin loading
+
+Security review is a near-universal checklist category in general
+software review — injection, unsafe deserialization, secrets in the
+codebase — most of which doesn't map cleanly onto a local, single-user,
+non-networked desktop app like this one. But this project does have a
+real, specific untrusted-input surface, and it's worth a periodic,
+deliberate look rather than assuming "it's not a server, so there's
+nothing here":
+
+- **Foreign audio/MIDI file decoding** (`symphonia` for WAV/AIFF/MP3/
+  AAC/MP4-container formats, `midi_file.rs`'s own hand-rolled Standard
+  MIDI File reader). A user importing a sample or a MIDI file is feeding
+  this project content it didn't create — a malformed or adversarially
+  crafted file reaching a panic, an out-of-bounds read, or a hang in the
+  decode path is a real, plausible bug class distinct from anything
+  exploitable remotely; check for it the same way any file-format parser
+  gets checked, with attention to `midi_file.rs`'s own hand-rolled
+  reader specifically, since a hand-rolled format parser hasn't had the
+  years of fuzzing a mainstream crate like `symphonia` has.
+- **`project.json` deserialization** (`project.rs`, hand-written and
+  explicitly field-mapped, not a raw `#[derive]` on the runtime session
+  structs — see this file's own doc comment for why). A corrupted or
+  hand-edited project file crashing the app on Open, rather than failing
+  with a clean error, is the realistic failure mode worth checking for —
+  Rust's own memory safety already rules out the sharper "malicious
+  project file achieves code execution" class this pattern would be
+  worth checking for in a C/C++ equivalent.
+- **Loading arbitrary third-party plugin binaries** (`clap_host.rs`/
+  `vst3_host.rs`, `dlopen`-ing whatever `.clap`/`.vst3`/`.so` file the
+  user points the host at). This is fundamentally different from the two
+  points above: loading and running a plugin binary *is* arbitrary code
+  execution, by design — that's what a plugin host does, and there's no
+  "fix" for a user choosing to load an untrusted plugin any more than
+  there's a fix for a user choosing to run an untrusted executable. Don't
+  flag this as a finding; do treat the *host's own* code around the
+  boundary (the `dlopen` call itself, symbol resolution, the ABI structs
+  in `crates/clap_abi`/`crates/vst3_abi`) as real, security-relevant code
+  worth the same FFI scrutiny section 11 of `StyleGuideAndTips.md`
+  already asks for — a wrong-vtable-slot bug in the ABI layer is a
+  memory-safety bug regardless of whether the loaded plugin is trusted,
+  because it's *this host's own* code reading memory at the wrong offset,
+  not the plugin's.
+
+**The actual review action**: when reviewing code that touches any of
+these three boundaries, ask whether a malformed/adversarial input
+reaches a `panic!`/unwrap/array-index-without-bounds-check versus a
+handled `Result`/clean error message — and for the plugin-ABI case
+specifically, whether a struct layout was transcribed from the real
+spec header (never recalled from memory; see `StyleGuideAndTips.md`
+section 11's own opening rule) and whether it's been checked against a
+real, independently-built plugin binary, not just a synthetic test
+fixture (section 12's own precedent).
