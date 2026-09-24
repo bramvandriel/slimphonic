@@ -24,6 +24,16 @@ use std::ffi::{c_char, c_void, CStr};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 
+#[cfg(test)]
+mod alloc_tracking;
+
+/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
+/// doc comment.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
+
 fn write_c_string(dst: &mut [c_char], s: &str) {
     let bytes = s.as_bytes();
     let n = bytes.len().min(dst.len() - 1);
@@ -313,6 +323,28 @@ fn ensure_band_limit_cache<'a>(
 
 // Plugin state
 
+/// One bucketed event within a block, kept in event-order alongside its
+/// own sample offset (`PluginInstance::segments`) so the block renders
+/// in offset-aligned segments: a note starts or stops at its exact
+/// sample. Was a `plugin_process`-local enum; moved to module scope so
+/// `segments` -- previously a local `Vec` rebuilt every block -- can
+/// live on `PluginInstance` instead and be `clear()`-ed rather than
+/// reallocated (an adversarial performance review flagged this file's
+/// own per-block `Vec::new()`s).
+enum Pending {
+    // The note's normalized velocity, carried to the voice's gain (this
+    // used to be discarded).
+    NoteOn {
+        key: u8,
+        note_id: i64,
+        velocity: f32,
+    },
+    NoteOff {
+        key: u8,
+    },
+    Choke,
+}
+
 struct PluginInstance {
     sample_rate: f64,
     asset: SampleAsset,
@@ -355,6 +387,11 @@ struct PluginInstance {
     output_gain_db: AtomicF32,
     start_offset: AtomicF32,
     envelope_active: AtomicF32,
+    /// Per-block scratch for `plugin_process` -- persisted and fully
+    /// drained (never reallocated) each call, rather than a local `Vec::
+    /// new()` rebuilt every block. See `Pending`'s own doc comment.
+    segments: Vec<(u32, Pending)>,
+    finished_notes: Vec<(u32, u8, i64)>,
 }
 
 /// C5, matching `SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` on the host side;
@@ -396,6 +433,8 @@ impl PluginInstance {
             output_gain_db: AtomicF32::new(0.0),
             start_offset: AtomicF32::new(0.0),
             envelope_active: AtomicF32::new(0.0),
+            segments: Vec::new(),
+            finished_notes: Vec::new(),
         }
     }
 
@@ -658,21 +697,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     out_r.fill(0.0);
 
     // Bucket every event by sample offset so the block renders in
-    // offset-aligned segments: a note starts or stops at its exact sample.
-    enum Pending {
-        // The note's normalized velocity, carried to the voice's gain (this
-        // used to be discarded).
-        NoteOn {
-            key: u8,
-            note_id: i64,
-            velocity: f32,
-        },
-        NoteOff {
-            key: u8,
-        },
-        Choke,
-    }
-    let mut segments: Vec<(u32, Pending)> = Vec::new();
+    // offset-aligned segments: a note starts or stops at its exact
+    // sample. `inst.segments` is always fully drained below, so it's
+    // already empty here on every call -- no separate clear needed.
     if !proc.in_events.is_null() {
         let events = &*proc.in_events;
         let n = (events.size)(proc.in_events);
@@ -691,7 +718,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     if ev.key >= 0 {
                         // Clamped defensively: FFI-sourced.
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                        segments.push((
+                        inst.segments.push((
                             (*header).time,
                             Pending::NoteOn {
                                 key: ev.key as u8,
@@ -704,17 +731,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 CLAP_EVENT_NOTE_OFF => {
                     let ev = &*(header as *const ClapEventNote);
                     if ev.key >= 0 {
-                        segments.push(((*header).time, Pending::NoteOff { key: ev.key as u8 }));
+                        inst.segments
+                            .push(((*header).time, Pending::NoteOff { key: ev.key as u8 }));
                     }
                 }
                 CLAP_EVENT_NOTE_CHOKE => {
-                    segments.push(((*header).time, Pending::Choke));
+                    inst.segments.push(((*header).time, Pending::Choke));
                 }
                 _ => {}
             }
         }
     }
-    segments.sort_by_key(|(time, _)| *time);
+    inst.segments.sort_by_key(|(time, _)| *time);
 
     // Every `PARAM_VALUE` event was applied in the scan above, so every
     // segment sees the block's final param state.
@@ -724,10 +752,32 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let mut cursor = 0u32;
     // `(finish offset, note, note_id)` so `NOTE_END` carries the real
     // finish time.
-    let mut finished_notes: Vec<(u32, u8, i64)> = Vec::new();
-    for (time, pending) in segments {
+    //
+    // Both `segments` and `finished_notes` are moved out of `inst` here
+    // (`mem::take`, leaving a fresh empty placeholder behind) rather
+    // than borrowed in place: `render_segment` below takes `&mut inst`
+    // as a whole, which the borrow checker can't reconcile with also
+    // holding a live borrow into one of its own fields (e.g. a `Vec::
+    // drain` iterator over `inst.segments`) across that same call. Fully
+    // owning them locally for the rest of this function sidesteps that;
+    // they're moved back into `inst` at the end, by then drained empty
+    // again but with whatever capacity they grew to still intact -- the
+    // property that actually matters for not reallocating next block.
+    let mut segments = std::mem::take(&mut inst.segments);
+    let mut finished_notes = std::mem::take(&mut inst.finished_notes);
+    for (time, pending) in segments.drain(..) {
         let time = time.min(frame_count as u32);
         if time > cursor {
+            // Deliberately left as a plain local, not a third `inst`-
+            // owned scratch field like `segments`/`finished_notes`
+            // above: `render_stereo_and_collect_finished` (`crates/
+            // resampling`) always returns a freshly allocated `Vec`
+            // regardless of what this caller does with it, so reusing
+            // this one wouldn't actually remove the real allocation,
+            // only add `mem::take`/put-back ceremony around it for no
+            // benefit. Usually empty (a voice finishing exactly this
+            // block is the exception, not the rule), so `Vec::new()`'s
+            // own zero-capacity start costs nothing on most calls.
             let mut finished = Vec::new();
             render_segment(
                 inst,
@@ -791,7 +841,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         );
     }
 
-    for (time, note, note_id) in finished_notes {
+    for (time, note, note_id) in finished_notes.drain(..) {
         send_note_end(
             proc.out_events,
             time.min(frame_count.saturating_sub(1) as u32),
@@ -807,6 +857,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             out_r[i] *= gain;
         }
     }
+
+    // Both fully drained by now; moved back so next block's growth (if
+    // any) builds on today's capacity instead of starting from zero.
+    inst.segments = segments;
+    inst.finished_notes = finished_notes;
 
     CLAP_PROCESS_CONTINUE
 }
@@ -1560,5 +1615,49 @@ mod tests {
                 "loop_len={loop_len}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod scratch_alloc_tests {
+    use super::*;
+
+    /// The bug this guards: `segments`/`finished_notes` used to be
+    /// local `Vec::new()`s rebuilt every `plugin_process` call (found
+    /// by an adversarial performance review). Now they're persisted
+    /// `PluginInstance` fields, moved out via `mem::take` and back
+    /// rather than reallocated. Exercises the same push/drain/mem::take
+    /// cycle directly on the fields, rather than through the full
+    /// C-ABI `plugin_process` entry point (no existing harness for
+    /// that in this crate) -- the property under test is these two
+    /// fields' own allocation behavior.
+    #[test]
+    fn segments_and_finished_notes_do_not_reallocate_once_warmed_up() {
+        let mut inst = PluginInstance::new(std::ptr::null());
+
+        // Warm-up: each Vec grows once, deliberately excluded from the
+        // count.
+        inst.segments.push((0, Pending::Choke));
+        inst.finished_notes.push((0, 60, 0));
+        let mut segments = std::mem::take(&mut inst.segments);
+        let mut finished_notes = std::mem::take(&mut inst.finished_notes);
+        segments.clear();
+        finished_notes.clear();
+        inst.segments = segments;
+        inst.finished_notes = finished_notes;
+
+        let before = crate::alloc_tracking::thread_alloc_count();
+        for _ in 0..50 {
+            let mut segments = std::mem::take(&mut inst.segments);
+            let mut finished_notes = std::mem::take(&mut inst.finished_notes);
+            segments.push((0, Pending::Choke));
+            finished_notes.push((0, 60, 0));
+            for _ in segments.drain(..) {}
+            for _ in finished_notes.drain(..) {}
+            inst.segments = segments;
+            inst.finished_notes = finished_notes;
+        }
+        let after = crate::alloc_tracking::thread_alloc_count();
+        assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once both Vecs have grown past zero capacity once");
     }
 }
