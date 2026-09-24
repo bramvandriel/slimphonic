@@ -173,7 +173,7 @@ impl SlimphonicApp {
     /// roll; named after the file (deduped). Never discarded on close, since
     /// it has content.
     pub(crate) fn import_midi_file(&mut self, path: &Path) -> Result<u64, String> {
-        let (notes, _tempo) = midi_file::read_smf(path)
+        let (notes, _tempo, warnings) = midi_file::read_smf(path)
             .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
         self.push_app_undo();
         self.hide_all_instrument_editors();
@@ -202,6 +202,9 @@ impl SlimphonicApp {
         clip.name_needs_focus = true;
         clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
+        if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display())) {
+            self.status_message = Some(msg);
+        }
         Ok(id)
     }
 

@@ -222,7 +222,15 @@ impl SlimphonicApp {
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             match midi_file::read_smf(&abs) {
-                Ok((notes, _tempo)) => {
+                Ok((notes, _tempo, warnings)) => {
+                    // TODO(Step 5): fold `warnings` into a single
+                    // project-wide LoadWarnings instead of only
+                    // reflecting the last sibling loop's own failure.
+                    if let Some(msg) = warnings
+                        .into_status_message(&format!("Loaded {} with issues", abs.display()))
+                    {
+                        self.status_message = Some(msg);
+                    }
                     let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
                     clip.notes = notes

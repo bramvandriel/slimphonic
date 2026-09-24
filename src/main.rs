@@ -25,6 +25,7 @@ mod embedded_gui;
 mod instrument;
 mod ladspa;
 mod live_events;
+mod load_safety;
 mod lock;
 mod metering;
 mod midi;

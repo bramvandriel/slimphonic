@@ -4,7 +4,16 @@
 //! note on/off, a tempo meta event, and running status on read; anything
 //! fancier (multiple tracks, SMPTE division, other meta/sysex events) is
 //! skipped rather than misparsed.
+//!
+//! `read_smf` is lenient by design for *malformed* input too, not just
+//! unsupported features: a truncated or corrupted track stops cleanly
+//! and reports what happened via `LoadWarnings` rather than either
+//! panicking (this file's own per-event parsing used to index the raw
+//! byte slice directly, with no bounds check before most reads) or
+//! silently dropping the rest of the file with no indication anything
+//! was wrong. See `plans/20260924.UntrustedInputHardening.md`.
 
+use crate::load_safety::LoadWarnings;
 use std::io;
 use std::path::Path;
 
@@ -100,30 +109,75 @@ pub fn write_smf(
     std::fs::write(path, file)
 }
 
-fn read_vlq(data: &[u8], pos: &mut usize) -> u32 {
-    let mut value = 0u32;
-    loop {
-        let b = data[*pos];
-        *pos += 1;
-        value = (value << 7) | (b & 0x7F) as u32;
-        if b & 0x80 == 0 {
-            break;
-        }
+/// A bounds-checked read cursor over one track's own byte range — every
+/// read returns `None` instead of panicking once it runs past the end,
+/// replacing this file's old raw `data[pos]`/`data[pos + 1]` indexing,
+/// which had no consistent bounds check before most per-event reads
+/// (found by an adversarial performance review). Kept private to this
+/// file, not extracted into a shared crate: no second binary-format
+/// consumer exists yet, and this project's own convention is to extract
+/// on the *second* real use, not preemptively.
+struct Cursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
     }
-    value
+
+    fn peek_u8(&self) -> Option<u8> {
+        self.data.get(self.pos).copied()
+    }
+
+    /// `None` (and the cursor left unmoved) if `n` bytes aren't actually
+    /// available — never partially advances.
+    fn skip(&mut self, n: usize) -> Option<()> {
+        let new_pos = self.pos.checked_add(n)?;
+        if new_pos > self.data.len() {
+            return None;
+        }
+        self.pos = new_pos;
+        Some(())
+    }
+
+    fn read_vlq(&mut self) -> Option<u32> {
+        let mut value = 0u32;
+        loop {
+            let b = self.read_u8()?;
+            value = (value << 7) | (b & 0x7F) as u32;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        Some(value)
+    }
 }
 
 /// Reads notes (and, if present, the first tempo meta event) back out of an
 /// SMF. Lenient: merges all tracks' note events together and skips event
-/// types it doesn't need, so files from other tools still load.
-pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
+/// types it doesn't need, so files from other tools still load. Also
+/// lenient about *malformed* input: a track that runs out of bytes
+/// mid-event stops there (keeping whatever complete events it already
+/// parsed) and moves on to the next track, rather than aborting the
+/// whole file — the caller decides what to do with the returned
+/// `LoadWarnings` (see that type's own doc comment for why this isn't
+/// just silently dropped).
+pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>, LoadWarnings)> {
     let data = std::fs::read(path)?;
+    let mut warnings = LoadWarnings::default();
     if data.len() < 14 || &data[0..4] != b"MThd" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "not a MIDI file",
         ));
     }
+    // The 14-byte fixed header is already provably in bounds by the
+    // check just above; only the variable-length per-track content
+    // below needs the cursor treatment.
     let mut pos = 8; // skip "MThd" + 4-byte header length (always 6)
     let _format = u16::from_be_bytes([data[pos], data[pos + 1]]);
     pos += 2;
@@ -136,7 +190,7 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
     let mut tempo_bpm = None;
     let mut active: std::collections::HashMap<u8, (u32, u8)> = std::collections::HashMap::new();
 
-    for _ in 0..ntrks.max(1) {
+    for track_index in 0..ntrks.max(1) {
         if pos + 8 > data.len() || &data[pos..pos + 4] != b"MTrk" {
             break;
         }
@@ -145,34 +199,61 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
         pos += 4;
         let track_end = (pos + track_len).min(data.len());
 
+        let mut cursor = Cursor {
+            data: &data[..track_end],
+            pos,
+        };
         let mut tick = 0u32;
         let mut running_status = 0u8;
-        while pos < track_end {
-            tick += read_vlq(&data, &mut pos);
+        let mut truncated = false;
 
-            let status = if data[pos] & 0x80 != 0 {
-                let s = data[pos];
-                pos += 1;
-                running_status = s;
-                s
+        'events: while cursor.pos < track_end {
+            let Some(delta) = cursor.read_vlq() else {
+                truncated = true;
+                break 'events;
+            };
+            tick += delta;
+
+            let Some(peek) = cursor.peek_u8() else {
+                truncated = true;
+                break 'events;
+            };
+            let status = if peek & 0x80 != 0 {
+                cursor.pos += 1; // consume the byte just peeked
+                running_status = peek;
+                peek
             } else {
                 running_status
             };
 
             if status == 0xFF {
-                let meta_type = data[pos];
-                pos += 1;
-                let len = read_vlq(&data, &mut pos) as usize;
+                let (Some(meta_type), Some(len)) = (cursor.read_u8(), cursor.read_vlq()) else {
+                    truncated = true;
+                    break 'events;
+                };
+                let len = len as usize;
                 if meta_type == 0x51 && len == 3 {
-                    let micros = ((data[pos] as u32) << 16)
-                        | ((data[pos + 1] as u32) << 8)
-                        | (data[pos + 2] as u32);
+                    let (Some(b0), Some(b1), Some(b2)) =
+                        (cursor.read_u8(), cursor.read_u8(), cursor.read_u8())
+                    else {
+                        truncated = true;
+                        break 'events;
+                    };
+                    let micros = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
                     tempo_bpm = Some(60_000_000.0 / micros.max(1) as f32);
+                } else if cursor.skip(len).is_none() {
+                    truncated = true;
+                    break 'events;
                 }
-                pos += len;
             } else if status == 0xF0 || status == 0xF7 {
-                let len = read_vlq(&data, &mut pos) as usize;
-                pos += len;
+                let Some(len) = cursor.read_vlq() else {
+                    truncated = true;
+                    break 'events;
+                };
+                if cursor.skip(len as usize).is_none() {
+                    truncated = true;
+                    break 'events;
+                }
             } else {
                 let hi = status & 0xF0;
                 let data_len = match hi {
@@ -180,9 +261,32 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
                     0xC0 | 0xD0 => 1,
                     _ => 0,
                 };
-                let note = data[pos];
-                let vel = if data_len >= 2 { data[pos + 1] } else { 0 };
-                pos += data_len;
+                // Only actually read bytes a real data_len calls for --
+                // the original raw-indexing version read one byte
+                // unconditionally even for the (rare) data_len == 0
+                // "unrecognized status" case, which could itself run
+                // past the end of a track that ends immediately after
+                // such a status byte.
+                let mut note = 0u8;
+                let mut vel = 0u8;
+                if data_len >= 1 {
+                    match cursor.read_u8() {
+                        Some(b) => note = b,
+                        None => {
+                            truncated = true;
+                            break 'events;
+                        }
+                    }
+                }
+                if data_len >= 2 {
+                    match cursor.read_u8() {
+                        Some(b) => vel = b,
+                        None => {
+                            truncated = true;
+                            break 'events;
+                        }
+                    }
+                }
 
                 if hi == 0x90 && vel > 0 {
                     active.insert(note, (tick, vel));
@@ -198,10 +302,17 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>)> {
                 }
             }
         }
+
+        if truncated {
+            warnings.push(format!(
+                "track {} was truncated or malformed and stopped early",
+                track_index + 1
+            ));
+        }
         pos = track_end;
     }
 
-    Ok((notes, tempo_bpm))
+    Ok((notes, tempo_bpm, warnings))
 }
 
 #[cfg(test)]
@@ -210,6 +321,23 @@ mod tests {
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    /// The test-only counterpart of `Cursor::read_vlq`, kept separate
+    /// and allowed to panic on malformed input: it only ever reads a
+    /// buffer this same test just wrote itself, never foreign content,
+    /// so a bug here should fail loudly, not degrade gracefully.
+    fn read_vlq_from_own_output(data: &[u8], pos: &mut usize) -> u32 {
+        let mut value = 0u32;
+        loop {
+            let b = data[*pos];
+            *pos += 1;
+            value = (value << 7) | (b & 0x7F) as u32;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        value
     }
 
     #[test]
@@ -240,7 +368,11 @@ mod tests {
         ];
         write_smf(&path, &notes_in, 140.0, 4).unwrap();
 
-        let (notes_out, tempo_out) = read_smf(&path).unwrap();
+        let (notes_out, tempo_out, warnings) = read_smf(&path).unwrap();
+        assert!(
+            warnings.is_empty(),
+            "a well-formed file we just wrote ourselves should never produce a warning"
+        );
         assert_eq!(notes_out.len(), 3);
         assert!(approx(tempo_out.unwrap(), 140.0), "tempo: {:?}", tempo_out);
 
@@ -290,13 +422,13 @@ mod tests {
         let mut pos = 0usize;
         let mut total_ticks = 0u32;
         while pos < track.len() {
-            total_ticks += read_vlq(track, &mut pos);
+            total_ticks += read_vlq_from_own_output(track, &mut pos);
             let status = track[pos];
             pos += 1;
             if status == 0xFF {
                 let meta_type = track[pos];
                 pos += 1;
-                let len = read_vlq(track, &mut pos) as usize;
+                let len = read_vlq_from_own_output(track, &mut pos) as usize;
                 pos += len;
                 if meta_type == 0x2F {
                     break; // end of track
@@ -311,6 +443,62 @@ mod tests {
             4 * TICKS_PER_QUARTER,
             "expected padding out to a full 4/4 bar"
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn truncated_track_reports_a_warning_and_keeps_notes_parsed_before_the_cut() {
+        let dir = std::env::temp_dir().join(format!("smf_test_trunc_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.mid");
+
+        let notes = vec![SmfNote {
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+        }];
+        write_smf(&path, &notes, 120.0, 4).unwrap();
+
+        // Chop the last 3 bytes off a well-formed file -- lands mid-event
+        // (the end-of-track meta event, at minimum), simulating a file
+        // truncated by a crash mid-write or a bad download.
+        let mut data = std::fs::read(&path).unwrap();
+        data.truncate(data.len() - 3);
+        std::fs::write(&path, &data).unwrap();
+
+        let (_notes, _tempo, warnings) = read_smf(&path).unwrap();
+        assert!(
+            !warnings.is_empty(),
+            "a truncated track must be reported, not silently accepted"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn garbage_after_a_valid_header_does_not_panic() {
+        let dir = std::env::temp_dir().join(format!("smf_test_garbage_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.mid");
+
+        // A real header claiming one track, followed by a track chunk
+        // whose own declared length reaches past the end of the file,
+        // and whose actual bytes are meaningless.
+        let mut data = Vec::new();
+        data.extend_from_slice(b"MThd");
+        data.extend_from_slice(&6u32.to_be_bytes());
+        data.extend_from_slice(&0u16.to_be_bytes());
+        data.extend_from_slice(&1u16.to_be_bytes());
+        data.extend_from_slice(&480u16.to_be_bytes());
+        data.extend_from_slice(b"MTrk");
+        data.extend_from_slice(&1000u32.to_be_bytes()); // claims far more than is actually present
+        data.extend_from_slice(&[0x00, 0x90, 0xFF]); // a lone, incomplete note-on
+        std::fs::write(&path, &data).unwrap();
+
+        let (_notes, _tempo, warnings) = read_smf(&path).unwrap();
+        assert!(!warnings.is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
     }
